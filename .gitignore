@@ -1,0 +1,17 @@
+# Local-only working documents and prototypes
+docs/
+essais/
+
+# Local agent and tooling state
+.claude/
+.worktrees/
+
+# Dependencies and build output
+node_modules/
+dist/
+target/
+
+# Secrets and logs
+.env
+.env.*
+*.log
