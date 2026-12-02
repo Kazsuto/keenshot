@@ -3,197 +3,179 @@ import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useLa
 import { type EditorOutput, call, editorOutput } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
+import {
+  ARROW_STYLES,
+  type Box,
+  COLORED,
+  type HandleKey,
+  type Item,
+  type Kind,
+  LINE,
+  MASK_MODES,
+  type Point,
+  SETTINGS,
+  STEPS,
+  type Scene,
+  type Settings,
+  TEXT_STYLES,
+  bounds,
+  centre,
+  clamp,
+  dragged,
+  drawn,
+  flatten,
+  font,
+  frame,
+  handlesOf,
+  hits,
+  inside,
+  make,
+  moved,
+  render,
+  textLayout,
+  tiny,
+} from "../editor/annotations";
+import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
+import { EmojiPicker } from "../editor/EmojiPicker";
 import { type Key, t } from "../i18n";
 
-/** Positions and sizes are in pixels of the image. Line widths and text sizes are in logical pixels, drawn
- * at the scale of the screen the editor opened on, so an annotation looks the same on any screen. */
-type Point = { x: number; y: number };
-type Arrow = { kind: "arrow"; id: number; color: string; x1: number; y1: number; x2: number; y2: number; width: number };
-type Rect = { kind: "rect"; id: number; color: string; x1: number; y1: number; x2: number; y2: number; width: number };
-type Text = { kind: "text"; id: number; color: string; x: number; y: number; text: string; size: number };
-type Item = Arrow | Rect | Text;
-type Tool = "select" | "rect" | "arrow" | "text";
-/** A handle moves one corner of a shape: the coordinates it sets. */
-type Handle = ["x1" | "x2", "y1" | "y2"];
+type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
 type Gesture =
   | { kind: "pan"; x: number; y: number; left: number; top: number }
-  | { kind: "draw" | "move" | "handle"; id: number; from: Point; start: Item; before: Item[]; moved: boolean; handle?: Handle };
+  | { kind: "marquee"; from: Point; add: boolean; base: number[] }
+  | { kind: "draw"; id: number; from: Point; start: Item; before: Item[]; moved: boolean }
+  | { kind: "move"; ids: number[]; from: Point; starts: Item[]; before: Item[]; moved: boolean; copy: boolean }
+  | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean };
 
-/** Tools of T06, by their key; the 22 tools come with T07. */
-const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
+/** The 22 tools and their keys. Crop, cut and background open with the tasks that build them. */
+const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boolean }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
+  { tool: "rectf", key: "F", label: "editor.rectf", icon: icons.rectf },
+  { tool: "ell", key: "O", label: "editor.ell", icon: icons.ell },
+  { tool: "ellf", key: "E", label: "editor.ellf", icon: icons.ellf },
+  { tool: "line", key: "L", label: "editor.line", icon: icons.line },
+  { tool: "path", key: "N", label: "editor.path", icon: icons.path },
   { tool: "arrow", key: "A", label: "editor.arrow", icon: icons.arrow },
   { tool: "text", key: "T", label: "editor.text", icon: icons.text },
+  { tool: "bubble", key: "U", label: "editor.bubble", icon: icons.bubble },
+  { tool: "count", key: "C", label: "editor.count", icon: icons.count },
+  { tool: "emoji", key: "J", label: "editor.emoji", icon: icons.emoji },
+  { tool: "pencil", key: "D", label: "editor.pencil", icon: icons.pencil },
+  { tool: "hl", key: "M", label: "editor.hl", icon: icons.hl },
+  { tool: "eraser", key: "G", label: "editor.eraser", icon: icons.eraser },
+  { tool: "mask", key: "P", label: "editor.mask", icon: icons.mask },
+  { tool: "spot", key: "H", label: "editor.spot", icon: icons.spot },
+  { tool: "zoom", key: "Z", label: "editor.loupe", icon: icons.loupe },
+  { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop, later: true },
+  { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut, later: true },
+  { tool: "image", key: "I", label: "editor.image", icon: icons.image },
+  { tool: "background", key: "B", label: "editor.background", icon: icons.background, later: true },
 ];
-const COLORS = ["#ff4f8b", "#ff3b30", "#ff9f0a", "#ffe14d", "#30d158", "#0a84ff", "#161618", "#ffffff"];
-const SIZES = [8, 10, 12, 14, 16, 18, 24, 32, 48, 64, 72];
-const FONT = '"Segoe UI", sans-serif';
-const LINE = 1.25;
+const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
+/** Tools that share one button, which shows the last one chosen. */
+const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line"] } satisfies Record<string, Tool[]>;
+type Family = keyof typeof FAMILIES;
+const familyOf = (tool: Tool) => (Object.keys(FAMILIES) as Family[]).find((family) => (FAMILIES[family] as Tool[]).includes(tool));
+const PINS = 4;
+const TEXT_SIZES = [8, 10, 12, 14, 16, 18, 24, 32, 48, 64, 72];
 /** Zoom bounds, the menu's fixed levels, and the step of the keys and of the menu. */
 const ZOOM = { min: 0.25, max: 4, step: 0.1, levels: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] };
 /** Room around the image inside the canvas area, in CSS pixels (`p-7`). */
 const PAD = 28;
-/** How far from a shape a click still takes it, in CSS pixels. */
+/** How far from an annotation a click still takes it, in CSS pixels. */
 const REACH = 6;
+/** How close to a path's first point a click closes it, in CSS pixels. */
+const SNAP = 10;
 
-/** The last settings of each tool and the colour shared by all, kept between sessions. */
-type Prefs = { color: string; arrow: number; rect: number; text: number };
+/** The colour shared by all tools, each tool's last settings, the toolbar's choices and the user's colours, kept between sessions. */
+type Prefs = {
+  color: string;
+  tools: Partial<Record<Kind, Settings>>;
+  families: Record<Family, Tool>;
+  pins: Tool[];
+  mine: string[];
+  recent: string[];
+  emojis: string[];
+};
 const PREFS = "keenshot.editor";
-const loadPrefs = (): Prefs => ({ color: COLORS[0], arrow: 4, rect: 4, text: 32, ...JSON.parse(localStorage.getItem(PREFS) ?? "{}") });
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-const font = (size: number) => `700 ${size}px ${FONT}`;
-const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
-
-/** Where each line of a text starts and how tall it is: its box hugs the lines written. */
-function textLayout(item: Text, scale: number) {
-  const size = item.size * scale;
-  measurer.font = font(size);
-  const metrics = measurer.measureText("Hg");
-  const lines = item.text.split("\n");
-  const width = Math.max(size / 3, ...lines.map((line) => measurer.measureText(line).width));
-  // The baseline sits where a text field puts it: the font's height centred in the line.
-  const baseline = (size * LINE - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 + metrics.fontBoundingBoxAscent;
-  return { lines, size, baseline, box: { x: item.x, y: item.y, w: width, h: lines.length * size * LINE } };
+function loadPrefs(): Prefs {
+  // T06 kept one width per tool at the top level.
+  const { arrow, rect, text, ...saved } = JSON.parse(localStorage.getItem(PREFS) ?? "{}");
+  const older = Object.entries({ arrow, rect, text }).filter(([, size]) => size);
+  return {
+    color: "#ff4f8b",
+    tools: Object.fromEntries(older.map(([kind, size]) => [kind, { size }])),
+    families: { shapes: "rect", lines: "arrow" },
+    pins: [],
+    mine: [],
+    recent: [],
+    emojis: [],
+    ...saved,
+  };
 }
 
-/** The rectangle an item covers, its stroke included. */
-function bounds(item: Item, scale: number) {
-  if (item.kind === "text") return textLayout(item, scale).box;
-  const half = item.width * scale * (item.kind === "arrow" ? 2 : 0.5);
-  const [x, y] = [Math.min(item.x1, item.x2), Math.min(item.y1, item.y2)];
-  return { x: x - half, y: y - half, w: Math.abs(item.x2 - item.x1) + 2 * half, h: Math.abs(item.y2 - item.y1) + 2 * half };
-}
-
-type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-function paint(ctx: Context, item: Item, scale: number) {
-  ctx.fillStyle = ctx.strokeStyle = item.color;
-  ctx.lineCap = ctx.lineJoin = "round";
-  if (item.kind === "text") {
-    const { lines, size, baseline } = textLayout(item, scale);
-    ctx.font = font(size);
-    ctx.textBaseline = "alphabetic";
-    lines.forEach((line, index) => ctx.fillText(line, item.x, item.y + index * size * LINE + baseline));
-    return;
-  }
-  const width = item.width * scale;
-  ctx.lineWidth = width;
-  if (item.kind === "rect") {
-    const [x, y, w, h] = [Math.min(item.x1, item.x2), Math.min(item.y1, item.y2), Math.abs(item.x2 - item.x1), Math.abs(item.y2 - item.y1)];
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, Math.min(4 * scale, w / 2, h / 2));
-    ctx.stroke();
-    return;
-  }
-  // An arrow: a straight shaft and a filled head at the end it was drawn to.
-  const length = Math.hypot(item.x2 - item.x1, item.y2 - item.y1) || 1;
-  const [ux, uy] = [(item.x2 - item.x1) / length, (item.y2 - item.y1) / length];
-  const head = Math.min(length, width * 3 + 6 * scale);
-  const [bx, by, spread] = [item.x2 - ux * head, item.y2 - uy * head, head * 0.6];
-  ctx.beginPath();
-  ctx.moveTo(item.x1, item.y1);
-  ctx.lineTo(bx + ux * width * 0.5, by + uy * width * 0.5);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(item.x2, item.y2);
-  ctx.lineTo(bx - uy * spread, by + ux * spread);
-  ctx.lineTo(bx + uy * spread, by - ux * spread);
-  ctx.closePath();
-  ctx.fill();
-  ctx.lineWidth = Math.min(width, head / 4);
-  ctx.stroke();
-}
-
-/** The image and its annotations: what the canvas shows and what every output sends, pixel for pixel. */
-function render(ctx: Context, base: ImageBitmap, items: Item[], scale: number, hidden?: number) {
-  ctx.clearRect(0, 0, base.width, base.height);
-  ctx.drawImage(base, 0, 0);
-  for (const item of items) if (item.id !== hidden) paint(ctx, item, scale);
-}
-
-function flatten(base: ImageBitmap, items: Item[], scale: number) {
-  const ctx = new OffscreenCanvas(base.width, base.height).getContext("2d")!;
-  render(ctx, base, items, scale);
-  return ctx;
-}
-
-/** True when point `p` is on the item, `reach` image pixels around it counted. */
-function hits(item: Item, p: Point, scale: number, reach: number) {
-  if (item.kind === "text") {
-    const box = textLayout(item, scale).box;
-    return p.x >= box.x - reach && p.x <= box.x + box.w + reach && p.y >= box.y - reach && p.y <= box.y + box.h + reach;
-  }
-  const half = (item.width * scale) / 2 + reach;
-  if (item.kind === "arrow") {
-    const [dx, dy] = [item.x2 - item.x1, item.y2 - item.y1];
-    const along = clamp(((p.x - item.x1) * dx + (p.y - item.y1) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-    return Math.hypot(p.x - item.x1 - along * dx, p.y - item.y1 - along * dy) <= half;
-  }
-  // A rectangle is taken by its outline only, so another one can be drawn inside it.
-  const [left, right] = [Math.min(item.x1, item.x2), Math.max(item.x1, item.x2)];
-  const [top, bottom] = [Math.min(item.y1, item.y2), Math.max(item.y1, item.y2)];
-  const outside = p.x < left - half || p.x > right + half || p.y < top - half || p.y > bottom + half;
-  const inside = p.x > left + half && p.x < right - half && p.y > top + half && p.y < bottom - half;
-  return !outside && !inside;
-}
-
-const handlesOf = (item: Item): Handle[] =>
-  item.kind === "arrow" ? [["x1", "y1"], ["x2", "y2"]] : item.kind === "rect" ? [["x1", "y1"], ["x2", "y1"], ["x1", "y2"], ["x2", "y2"]] : [];
-
-/** Point `p` held by Shift from the fixed point `o`: an arrow by steps of 45°, a rectangle square. */
-function held(kind: Item["kind"], o: Point, p: Point): Point {
-  const [dx, dy] = [p.x - o.x, p.y - o.y];
-  if (kind === "rect") {
-    const side = Math.max(Math.abs(dx), Math.abs(dy));
-    return { x: o.x + Math.sign(dx || 1) * side, y: o.y + Math.sign(dy || 1) * side };
-  }
-  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-  const length = Math.hypot(dx, dy);
-  return { x: o.x + Math.cos(angle) * length, y: o.y + Math.sin(angle) * length };
-}
-
-function moved(item: Item, dx: number, dy: number): Item {
-  if (item.kind === "text") return { ...item, x: item.x + dx, y: item.y + dy };
-  return { ...item, x1: item.x1 + dx, y1: item.y1 + dy, x2: item.x2 + dx, y2: item.y2 + dy };
-}
-
-const tiny = (item: Item) => item.kind !== "text" && Math.abs(item.x2 - item.x1) < 3 && Math.abs(item.y2 - item.y1) < 3;
+const isKind = (tool: Tool): tool is Kind => !["select", "eraser", "crop", "cut", "background"].includes(tool);
+const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
+const hexOf = (pixels: ImageData, x: number, y: number) => {
+  if (x < 0 || y < 0 || x >= pixels.width || y >= pixels.height) return "#000000";
+  const i = (y * pixels.width + x) * 4;
+  return `#${[0, 1, 2].map((ch) => pixels.data[i + ch].toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+};
 
 /**
- * The image editor: a top bar (tools, undo and redo, the main action), the canvas, which zooms and pans,
- * and a bottom bar (zoom, the handle that drags the image out, copy and save). An annotation stays
- * editable until the image leaves; its settings float next to it.
+ * The image editor: a top bar (image tools, annotation tools, undo and redo, the colour, the main action),
+ * the canvas, which zooms and pans, and a bottom bar (zoom, the handle that drags the image out, copy and save).
+ * An annotation stays editable until the image leaves; its settings float next to it.
  */
 export function Editor() {
-  const [base, setBase] = useState<ImageBitmap>();
+  const [scene, setScene] = useState<Scene>();
   const [failed, setFailed] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [past, setPast] = useState<Item[][]>([]);
   const [future, setFuture] = useState<Item[][]>([]);
   const [tool, setTool] = useState<Tool>("arrow");
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selection, setSelection] = useState<number[]>([]);
   const [typing, setTyping] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [prefs, setPrefs] = useState(loadPrefs);
-  const [status, setStatus] = useState<Key | null>(null);
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
   const [maximized, setMaximized] = useState(false);
+  const [marquee, setMarquee] = useState<Box | null>(null);
+  /** The eraser: the annotation under the pointer, and those Shift-clicked to go together. */
+  const [hover, setHover] = useState<number | null>(null);
+  const [marked, setMarked] = useState<number[]>([]);
+  /** The colour picker: on, and the pixel it aims at. */
+  const [pipette, setPipette] = useState(false);
+  const [aim, setAimState] = useState<{ cx: number; cy: number; x: number; y: number; hex: string } | null>(null);
+  /** The aimed pixel as of the last pointer move, for a Tab pressed before the next render. */
+  const aimRef = useRef(aim);
+  const setAim = (next: typeof aim) => {
+    aimRef.current = next;
+    setAimState(next);
+  };
+  const [snap, setSnap] = useState(false);
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const zoomMenu = useRef<HTMLDivElement>(null);
+  const emojiMenu = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const loupe = useRef<HTMLCanvasElement>(null);
   const gesture = useRef<Gesture>(undefined);
   const nextId = useRef(1);
+  const pictures = useRef(new Map<number, ImageBitmap>());
   /** Items when the image last left the editor: closing with others asks first. */
   const clean = useRef<Item[]>([]);
   const dirty = useRef(false);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
+  /** The path being drawn point by point; its last point follows the pointer. */
+  const draft = useRef<{ id: number; before: Item[] } | null>(null);
   /** Items before a slider of the settings started moving. */
   const sliding = useRef<Item[] | null>(null);
   /** The image point to keep under the pointer when the zoom changes. */
@@ -201,10 +183,12 @@ export function Editor() {
   /** The scale of the screen the editor opened on. */
   const scale = useRef(devicePixelRatio).current;
 
+  const base = scene?.base;
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
   dirty.current = JSON.stringify(items) !== JSON.stringify(clean.current);
-  const one = items.find((item) => item.id === selected);
+  const chosen = items.filter((item) => selection.includes(item.id));
+  const one = chosen.length === 1 ? chosen[0] : undefined;
 
   useEffect(() => {
     (async () => {
@@ -218,21 +202,23 @@ export function Editor() {
         // Taken as they are: no colour conversion, so the canvas holds the capture's own pixels.
         bitmap = await createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
       }
+      const reader = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", { willReadFrequently: true })!;
+      reader.drawImage(bitmap, 0, 0);
       const box = view.current!.getBoundingClientRect();
       const fit = Math.min((box.width - 2 * PAD) / bitmap.width, (box.height - 2 * PAD) / bitmap.height) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
-      setBase(bitmap);
+      setScene({ base: bitmap, pixels: reader.getImageData(0, 0, bitmap.width, bitmap.height), scale, pictures: pictures.current });
     })().catch((error) => {
       console.error("editor image:", error);
       setFailed(true);
     });
-  }, []);
+  }, [scale]);
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && base) render(ctx, base, items, scale, typing ?? undefined);
-  }, [base, items, typing, scale]);
+    if (ctx && scene) render(ctx, scene, items, typing ?? undefined);
+  }, [scene, items, typing]);
 
   // Keeps the image point under the pointer where it was, after a zoom.
   useLayoutEffect(() => {
@@ -256,6 +242,19 @@ export function Editor() {
     const timer = setTimeout(() => setStatus(null), 1500);
     return () => clearTimeout(timer);
   }, [status]);
+
+  // The picker's loupe: the image's pixels around the aimed one, enlarged.
+  useLayoutEffect(() => {
+    const ctx = loupe.current?.getContext("2d");
+    if (!ctx || !aim || !base) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, 112, 112);
+    ctx.drawImage(base, aim.x - 7, aim.y - 7, 15, 15, 0, 0, 112, 112);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(52.3, 52.3, 7.4, 7.4);
+  }, [aim, base]);
 
   useEffect(() => {
     const current = getCurrentWindow();
@@ -293,11 +292,26 @@ export function Editor() {
     return () => area.removeEventListener("wheel", onWheel);
   });
 
-  const remember = (change: Partial<Prefs>) => {
-    const next = { ...prefs, ...change };
-    setPrefs(next);
-    localStorage.setItem(PREFS, JSON.stringify(next));
+  const updatePrefs = (change: (now: Prefs) => Prefs) =>
+    setPrefs((now) => {
+      const next = change(now);
+      localStorage.setItem(PREFS, JSON.stringify(next));
+      return next;
+    });
+  /** Makes a setting the next one of its tool; a colour becomes the colour of every tool, the loupe's ring excepted. */
+  const remember = (kind: Kind, change: Partial<Item>) =>
+    updatePrefs((now) => {
+      const kept = Object.fromEntries(Object.entries(change).filter(([key]) => (SETTINGS as readonly string[]).includes(key)));
+      const tools = { ...now.tools, [kind]: { ...now.tools[kind], ...kept, ...(kind === "zoom" && change.color ? { color: change.color } : {}) } };
+      return { ...now, tools, color: change.color && kind !== "zoom" ? change.color : now.color };
+    });
+  /** A colour outside the fixed palette goes first in the recent ones; its opacity is not part of it. */
+  const addRecent = (color: string) => {
+    const rgb = rgbOf(color);
+    if (FIXED.includes(rgb)) return;
+    updatePrefs((now) => ({ ...now, recent: [rgb, ...now.recent.filter((other) => other !== rgb)].slice(0, RECENT) }));
   };
+  const settingsFor = (kind: Kind): Settings => ({ ...prefs.tools[kind], ...(COLORED.includes(kind) ? { color: prefs.color } : {}) });
 
   /** Records a change for undo: `before` is what the items were. */
   const commit = (next: Item[], before: Item[] = items) => {
@@ -306,19 +320,22 @@ export function Editor() {
     setPast([...past, before]);
     setFuture([]);
   };
+  /** Puts back an earlier or a later state; the selection keeps the annotations it still finds. */
+  const restore = (next: Item[]) => {
+    setItems(next);
+    setSelection(selection.filter((id) => next.some((item) => item.id === id)));
+  };
   const undo = () => {
     if (!past.length) return;
     setFuture([items, ...future]);
-    setItems(past[past.length - 1]);
+    restore(past[past.length - 1]);
     setPast(past.slice(0, -1));
-    setSelected(null);
   };
   const redo = () => {
     if (!future.length) return;
     setPast([...past, items]);
-    setItems(future[0]);
+    restore(future[0]);
     setFuture(future.slice(1));
-    setSelected(null);
   };
 
   const endTyping = () => {
@@ -326,24 +343,49 @@ export function Editor() {
     if (!typed) return;
     typingRef.current = null;
     setTyping(null);
-    // A text left empty disappears.
-    const next = items.filter((item) => item.id !== typed.id || (item.kind === "text" && item.text.trim() !== ""));
-    if (!next.some((item) => item.id === typed.id)) setSelected(null);
+    // A text or a bubble left empty disappears.
+    const next = items.filter((item) => item.id !== typed.id || item.text.trim() !== "");
+    if (!next.some((item) => item.id === typed.id)) setSelection([]);
     commit(next, typed.before);
   };
   const startTyping = (id: number, before: Item[]) => {
     typingRef.current = { id, before };
-    setSelected(id);
+    setSelection([id]);
     setTyping(id);
+  };
+
+  /** Ends the path being drawn, open or closed; fewer than two points draw nothing. */
+  const finishPath = (close: boolean) => {
+    const drafted = draft.current;
+    if (!drafted) return;
+    draft.current = null;
+    setSnap(false);
+    const item = items.find((other) => other.id === drafted.id);
+    // The last point follows the pointer: it goes, and so do points clicked twice (a double-click).
+    const points = (item?.points.slice(0, -1) ?? []).filter((p, i, all) => !i || Math.hypot(p.x - all[i - 1].x, p.y - all[i - 1].y) > 0.5);
+    if (!item || points.length < 2) return setItems(drafted.before);
+    commit(items.map((other) => (other.id === item.id ? { ...item, points, closed: close || item.closed } : other)), drafted.before);
+    setSelection([item.id]);
   };
 
   const point = (event: { clientX: number; clientY: number }): Point => {
     const box = canvas.current!.getBoundingClientRect();
     return { x: (event.clientX - box.left) / k, y: (event.clientY - box.top) / k };
   };
+  const under = (p: Point) => [...items].reverse().filter((item) => hits(item, p, scale, REACH / k));
+
+  const copyColor = (hex: string) => {
+    setPipette(false);
+    setAim(null);
+    navigator.clipboard.writeText(hex).then(
+      () => setStatus({ text: `${t("thumb.copied")} ${hex}` }),
+      () => setStatus({ text: t("editor.failed"), error: true }),
+    );
+    updatePrefs((now) => ({ ...now, color: hex.toLowerCase() }));
+  };
 
   const onDown = (event: PointerEvent) => {
-    if (!base) return;
+    if (!scene) return;
     const area = view.current!;
     if (event.button === 1 || (event.button === 0 && space)) {
       event.preventDefault();
@@ -352,92 +394,203 @@ export function Editor() {
       return;
     }
     if (event.button !== 0) return;
+    if (pipette) {
+      if (aimRef.current) copyColor(aimRef.current.hex);
+      return;
+    }
     if (typingRef.current) {
       event.preventDefault(); // the field keeps the focus until the typing ends
       endTyping();
       return;
     }
     const p = point(event);
-    area.setPointerCapture(event.pointerId);
-    const target = [...items].reverse().find((item) => hits(item, p, scale, REACH / k));
-    if (target) {
-      setSelected(target.id);
-      gesture.current = { kind: "move", id: target.id, from: p, start: target, before: items, moved: false };
+    if (draft.current) {
+      // A path: each click adds a point; a click on the first one closes it.
+      const item = items.find((other) => other.id === draft.current!.id)!;
+      const points = item.points.slice(0, -1);
+      if (points.length >= 3 && Math.hypot(p.x - points[0].x, p.y - points[0].y) <= SNAP / k) return finishPath(true);
+      setItems(items.map((other) => (other.id === item.id ? { ...item, points: [...points, p, p] } : other)));
       return;
     }
-    if (tool === "select") return setSelected(null);
-    const id = nextId.current++;
-    const color = prefs.color;
+    area.setPointerCapture(event.pointerId);
+    const found = under(p);
+    if (tool === "eraser") {
+      // The eraser takes annotations off, never the image: a click takes one, with those Shift-clicked before.
+      const target = found[0];
+      if (!target) return;
+      if (event.shiftKey) return setMarked(toggled(marked, target.id));
+      const gone = new Set([...marked, target.id]);
+      commit(items.filter((item) => !gone.has(item.id)));
+      setSelection(selection.filter((id) => !gone.has(id)));
+      setMarked([]);
+      return;
+    }
+    // Alt-click again on the same spot takes the next annotation under it.
+    let target = found[0];
+    if (event.altKey && one && found.length > 1) target = found[(found.findIndex((item) => item.id === one.id) + 1) % found.length];
+    if (target && !event.ctrlKey) {
+      let ids = selection.includes(target.id) && !event.shiftKey ? selection : [target.id];
+      if (event.shiftKey) ids = toggled(selection, target.id);
+      setSelection(ids);
+      if (!ids.includes(target.id)) return;
+      gesture.current = {
+        kind: "move",
+        ids,
+        from: p,
+        starts: items.filter((item) => ids.includes(item.id)),
+        before: items,
+        moved: false,
+        copy: event.altKey,
+      };
+      return;
+    }
+    // A frame from an empty spot selects: dragged right, what it holds; left, what it touches.
+    if (tool === "select" || event.ctrlKey) {
+      gesture.current = { kind: "marquee", from: p, add: event.shiftKey, base: event.shiftKey ? selection : [] };
+      if (!event.shiftKey) setSelection([]);
+      return;
+    }
+    if (!isKind(tool) || tool === "emoji" || tool === "image") return;
+    const item = make(tool, nextId.current++, prefs.color, settingsFor(tool), p);
     if (tool === "text") {
       event.preventDefault(); // the focus goes to the new text field
-      setItems([...items, { kind: "text", id, color, x: p.x, y: p.y, text: "", size: prefs.text }]);
-      return startTyping(id, items);
+      setItems([...items, item]);
+      return startTyping(item.id, items);
     }
-    const shape = { id, color, x1: p.x, y1: p.y, x2: p.x, y2: p.y, width: prefs[tool] };
-    const item: Item = tool === "arrow" ? { kind: "arrow", ...shape } : { kind: "rect", ...shape };
-    setItems([...items, item]);
-    setSelected(id);
-    gesture.current = { kind: "draw", id, from: p, start: item, before: items, moved: false };
+    if (tool === "count") {
+      commit([...items, item]);
+      setSelection([item.id]);
+      return;
+    }
+    if (tool === "path") {
+      draft.current = { id: item.id, before: items };
+      setItems([...items, { ...item, points: [p, p] }]);
+      return;
+    }
+    const start = tool === "pencil" || tool === "hl" ? { ...item, points: [p] } : item;
+    setItems([...items, start]);
+    setSelection([item.id]);
+    gesture.current = { kind: "draw", id: item.id, from: p, start, before: items, moved: false };
   };
 
-  const onHandle = (event: PointerEvent, item: Item, handle: Handle) => {
+  const onHandle = (event: PointerEvent, item: Item, key: HandleKey) => {
     event.stopPropagation();
     if (event.button !== 0) return;
     view.current!.setPointerCapture(event.pointerId);
-    gesture.current = { kind: "handle", id: item.id, from: point(event), start: item, before: items, moved: false, handle };
+    gesture.current = { kind: "handle", id: item.id, key, from: point(event), start: item, before: items, moved: false };
   };
 
   const onMove = (event: PointerEvent) => {
     const now = gesture.current;
-    if (!now) return;
+    if (pipette && scene) {
+      const p = point(event);
+      const [x, y] = [Math.floor(p.x), Math.floor(p.y)];
+      setAim({ cx: event.clientX, cy: event.clientY, x, y, hex: hexOf(scene.pixels, x, y) });
+      return;
+    }
+    if (!now) {
+      if (!scene) return;
+      const p = point(event);
+      if (draft.current) {
+        const item = items.find((other) => other.id === draft.current!.id)!;
+        const first = item.points[0];
+        const near = item.points.length >= 4 && Math.hypot(p.x - first.x, p.y - first.y) <= SNAP / k;
+        setSnap(near);
+        setItems(items.map((other) => (other.id === item.id ? { ...item, points: [...item.points.slice(0, -1), near ? first : p] } : other)));
+      } else if (tool === "eraser") setHover(under(p)[0]?.id ?? null);
+      return;
+    }
     if (now.kind === "pan") {
       view.current!.scrollLeft = now.left - (event.clientX - now.x);
       view.current!.scrollTop = now.top - (event.clientY - now.y);
       return;
     }
     const p = point(event);
-    let next: Item = now.start;
+    if (now.kind === "marquee") {
+      setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
+      return;
+    }
+    let next = items;
     if (now.kind === "move") {
+      if (now.copy && !now.moved) {
+        // Alt + drag moves copies, the originals staying where they were.
+        const copies = now.starts.map((item) => ({ ...item, id: nextId.current++ }));
+        next = [...items, ...copies];
+        now.starts = copies;
+        now.ids = copies.map((item) => item.id);
+        setSelection(now.ids);
+      }
       let [dx, dy] = [p.x - now.from.x, p.y - now.from.y];
       if (event.shiftKey) [dx, dy] = Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]; // one axis
-      next = moved(now.start, dx, dy);
-    } else if (now.start.kind !== "text") {
-      const shape = now.start;
-      // Drawing moves the second corner; a handle moves its own corner, the opposite one staying put.
-      const [xKey, yKey]: Handle = now.handle ?? ["x2", "y2"];
-      const fixed = { x: shape[xKey === "x1" ? "x2" : "x1"], y: shape[yKey === "y1" ? "y2" : "y1"] };
-      const q = event.shiftKey ? held(shape.kind, fixed, p) : p;
-      next = { ...shape, [xKey]: q.x, [yKey]: q.y };
+      const starts = new Map(now.starts.map((item) => [item.id, item]));
+      next = next.map((item) => (starts.has(item.id) ? moved(starts.get(item.id)!, dx, dy) : item));
+    } else {
+      next = items.map((item) => {
+        if (item.id !== now.id) return item;
+        if (now.kind === "handle") return dragged(now.start, now.key, now.from, p, event.shiftKey, scale);
+        if (item.kind === "pencil" || item.kind === "hl") {
+          const last = item.points[item.points.length - 1];
+          return Math.hypot(p.x - last.x, p.y - last.y) < 1 ? item : { ...item, points: [...item.points, p] };
+        }
+        // A bubble is placed where the pointer goes, its tail on the point pressed.
+        if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y };
+        return drawn(now.start, now.from, p, event.shiftKey);
+      });
     }
     now.moved = true;
     setActive(true);
-    setItems(items.map((item) => (item.id === now.id ? next : item)));
+    setItems(next);
   };
 
-  const onUp = () => {
+  const onUp = (event: PointerEvent) => {
     const now = gesture.current;
     gesture.current = undefined;
     setActive(false);
     if (!now || now.kind === "pan") return;
+    if (now.kind === "marquee") {
+      setMarquee(null);
+      const p = point(event);
+      const area = { x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) };
+      if (area.w < 2 && area.h < 2) return;
+      const picked = items.filter((item) => inside(item, area, scale, p.x < now.from.x)).map((item) => item.id);
+      setSelection([...new Set([...now.base, ...picked])]);
+      return;
+    }
     if (now.kind === "draw") {
-      const drawn = items.find((item) => item.id === now.id);
+      let item = items.find((other) => other.id === now.id);
+      if (item?.kind === "bubble") {
+        if (!now.moved) {
+          // A click without a drag: a bubble above the point, or under it when there is no room above.
+          const box = textLayout(item, scale).box;
+          const gap = box.h / 2 + 28 * scale;
+          item = { ...item, y1: item.ty - gap - box.h / 2 >= 0 ? item.ty - gap : item.ty + gap };
+        }
+        setItems(items.map((other) => (other.id === now.id ? item! : other)));
+        return startTyping(now.id, now.before);
+      }
+      // Shift at the release straightens a freehand line.
+      if (item && (item.kind === "pencil" || item.kind === "hl") && event.shiftKey && item.points.length > 1) {
+        item = { ...item, points: [item.points[0], item.points[item.points.length - 1]] };
+      }
       // A click without a drag draws nothing.
-      if (!drawn || tiny(drawn)) {
+      if (!item || tiny(item)) {
         setItems(now.before);
-        setSelected(null);
+        setSelection([]);
         return;
       }
+      commit(items.map((other) => (other.id === now.id ? item! : other)), now.before);
+      return;
     }
     if (now.moved) commit(items, now.before);
   };
 
   /** Applies a setting of the floating settings to the selected item, and makes it the tool's next one. */
-  const restyle = (change: Partial<Arrow> & Partial<Rect> & Partial<Text>, record = true) => {
+  const restyle = (change: Partial<Item>, record = true) => {
     if (!one) return;
-    const next = items.map((item) => (item.id === one.id ? ({ ...item, ...change } as Item) : item));
-    if (change.color) remember({ color: change.color });
-    if (change.width) remember({ [one.kind]: change.width });
-    if (change.size) remember({ text: change.size });
+    // A spotlight's darkness, and a counter's first number and letters, are the same for all of them.
+    const shared = (one.kind === "spot" && "value" in change) || (one.kind === "count" && ("value" in change || "letters" in change));
+    const next = items.map((item) => (item.id === one.id || (shared && item.kind === one.kind) ? { ...item, ...change } : item));
+    remember(one.kind, change);
     if (record && !typingRef.current) commit(next);
     else setItems(next);
   };
@@ -446,36 +599,108 @@ export function Editor() {
     if (sliding.current) commit(items, sliding.current);
     sliding.current = null;
   };
+  /** A colour from the picker: on the selected annotation, or the next colour of every tool. */
+  const pickColor = (color: string, final: boolean) => {
+    if (final) addRecent(color);
+    if (!one) return updatePrefs((now) => ({ ...now, color }));
+    if (final && !sliding.current) return restyle({ color });
+    slideStart();
+    restyle({ color }, false);
+    if (final) slideEnd();
+  };
 
   const remove = () => {
-    if (!one) return;
-    commit(items.filter((item) => item.id !== one.id));
-    setSelected(null);
+    if (!selection.length) return;
+    commit(items.filter((item) => !selection.includes(item.id)));
+    setSelection([]);
+  };
+  const duplicate = () => {
+    if (!chosen.length) return;
+    const copies = chosen.map((item) => ({ ...moved(item, 12 * scale, 12 * scale), id: nextId.current++ }));
+    commit([...items, ...copies]);
+    setSelection(copies.map((item) => item.id));
+  };
+  const nudge = (dx: number, dy: number) => {
+    if (!selection.length) return;
+    commit(items.map((item) => (selection.includes(item.id) ? moved(item, dx, dy) : item)));
+  };
+  /** Keys 1 to 6: the size of the selected annotations, or the next size of the tool. */
+  const step = (index: number) => {
+    const resized = (item: Item) => {
+      const steps = STEPS[item.kind];
+      if (!steps) return item;
+      const value = steps.values[index];
+      if (steps.field === "value" || (item.kind !== "emoji" && item.kind !== "zoom")) return { ...item, [steps.field]: value };
+      const c = centre(frame(item, scale));
+      const half = (value * scale) / 2;
+      return { ...item, size: value, x1: c.x - half, y1: c.y - half, x2: c.x + half, y2: c.y + half };
+    };
+    if (chosen.length) {
+      commit(items.map((item) => (selection.includes(item.id) ? resized(item) : item)));
+      for (const item of chosen) {
+        const steps = STEPS[item.kind];
+        if (steps) remember(item.kind, { [steps.field]: steps.values[index] } as Partial<Item>);
+      }
+    } else if (isKind(tool)) {
+      const steps = STEPS[tool];
+      if (steps) remember(tool, { [steps.field]: steps.values[index] } as Partial<Item>);
+    }
+  };
+
+  const placeEmoji = (emoji: string) => {
+    emojiMenu.current?.hidePopover();
+    if (!base) return;
+    const side = (prefs.tools.emoji?.size ?? 64) * scale;
+    const c = { x: base.width / 2, y: base.height / 2 };
+    const item = { ...make("emoji", nextId.current++, prefs.color, settingsFor("emoji"), c), text: emoji, x1: c.x - side / 2, y1: c.y - side / 2, x2: c.x + side / 2, y2: c.y + side / 2 };
+    commit([...items, item]);
+    setSelection([item.id]);
+    setTool("select");
+    updatePrefs((now) => ({ ...now, emojis: [emoji, ...now.emojis.filter((other) => other !== emoji)].slice(0, 16) }));
+  };
+  const placePicture = async (file: File) => {
+    if (!base) return;
+    try {
+      const picture = await createImageBitmap(file);
+      const src = pictures.current.size + 1;
+      pictures.current.set(src, picture);
+      // A picture larger than most of the image is shown smaller; it resizes by its handles.
+      const fit = Math.min(1, (base.width * 0.6) / picture.width, (base.height * 0.6) / picture.height);
+      const [w, h] = [picture.width * fit, picture.height * fit];
+      const c = { x: base.width / 2, y: base.height / 2 };
+      const item = { ...make("image", nextId.current++, prefs.color, {}, c), src, x1: c.x - w / 2, y1: c.y - h / 2, x2: c.x + w / 2, y2: c.y + h / 2 };
+      commit([...items, item]);
+      setSelection([item.id]);
+      setTool("select");
+    } catch (error) {
+      console.error("editor picture:", error);
+      setStatus({ text: t("editor.unreadable"), error: true });
+    }
   };
 
   /** Sends the flat image out; marks the annotations as kept once it left. */
   const out = async (action: EditorOutput) => {
-    if (!base) return;
-    const image = flatten(base, items, scale).getImageData(0, 0, base.width, base.height);
+    if (!scene) return;
+    const image = flatten(scene, items).getImageData(0, 0, scene.base.width, scene.base.height);
     if (action === "done") clean.current = items;
     try {
       const file = await editorOutput(action, image);
-      if (action === "copy") setStatus("thumb.copied");
+      if (action === "copy") setStatus({ text: t("thumb.copied") });
       if (action === "save" || action === "save_as") {
         if (!file) return; // the dialog was cancelled
-        setStatus("thumb.saved");
+        setStatus({ text: t("thumb.saved") });
       }
       clean.current = items;
     } catch (error) {
       console.error(`editor ${action}:`, error);
-      setStatus("editor.failed");
+      setStatus({ text: t("editor.failed"), error: true });
     }
   };
 
   // Ctrl+P: the flat image alone, fitted to one page.
   const print = async () => {
-    if (!base) return;
-    const blob = await flatten(base, items, scale).canvas.convertToBlob({ type: "image/png" });
+    if (!scene) return;
+    const blob = await flatten(scene, items).canvas.convertToBlob({ type: "image/png" });
     setPrinted((previous) => {
       if (previous) URL.revokeObjectURL(previous);
       return URL.createObjectURL(blob);
@@ -483,21 +708,45 @@ export function Editor() {
   };
 
   const choose = (next: Tool) => {
+    if (entryOf(next).later) return;
     endTyping();
+    finishPath(false);
+    setPipette(false);
+    setMarked([]);
+    setHover(null);
+    // The emoji and the image tools ask what to place, then leave the selection tool on.
+    if (next === "emoji") return emojiMenu.current?.showPopover();
+    if (next === "image") return fileInput.current?.click();
+    const family = familyOf(next);
+    if (family) updatePrefs((now) => ({ ...now, families: { ...now.families, [family]: next } }));
     setTool(next);
-    if (next !== "select") setSelected(null);
+    if (next !== "select") setSelection([]);
+  };
+  const togglePin = (pinned: Tool) =>
+    updatePrefs((now) => ({
+      ...now,
+      pins: now.pins.includes(pinned) ? now.pins.filter((other) => other !== pinned) : now.pins.length < PINS ? [...now.pins, pinned] : now.pins,
+    }));
+  const togglePipette = () => {
+    if (pipette && aimRef.current) return copyColor(aimRef.current.hex);
+    endTyping();
+    setAim(null);
+    setPipette(!pipette);
   };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (typingRef.current) return; // the text field takes every key
+      const target = event.target as Element;
       if (event.code === "Space") {
-        if ((event.target as Element).closest("input, select, button")) return;
+        if (target.closest("input, select, button")) return;
         event.preventDefault();
         return setSpace(event.type === "keydown");
       }
       if (event.type !== "keydown") return;
       const key = event.key.toLowerCase();
+      // A text field keeps its own keys, Ctrl ones included.
+      if (target.closest("input:not([type=range]), textarea")) return;
       if (event.ctrlKey) {
         const zoomKey = key === "=" || key === "+" || event.code === "NumpadAdd" ? 1
           : key === "-" || event.code === "NumpadSubtract" ? -1
@@ -505,6 +754,8 @@ export function Editor() {
         const action: Record<string, () => unknown> = {
           z: event.shiftKey ? redo : undo,
           y: redo,
+          a: () => setSelection(items.map((item) => item.id)),
+          d: duplicate,
           c: () => out("copy"),
           s: () => out(event.shiftKey ? "save_as" : "save"),
           p: print,
@@ -516,13 +767,36 @@ export function Editor() {
         run();
         return;
       }
-      if ((event.target as Element).closest("input, select")) return;
-      if (key === "delete" || key === "backspace") remove();
-      else if (key === "escape") setSelected(null);
-      else if (!event.altKey) {
-        const picked = TOOLS.find((entry) => entry.key.toLowerCase() === key);
-        if (picked) choose(picked.tool);
+      if (target.closest("input, select, [popover]")) return;
+      // Tab picks a colour, unless a control has the focus: then it moves on.
+      if (key === "tab") {
+        if (target.closest("button")) return;
+        event.preventDefault();
+        return togglePipette();
       }
+      if (key === "escape") {
+        if (pipette) return setPipette(false);
+        if (draft.current) {
+          setItems(draft.current.before);
+          draft.current = null;
+          return setSnap(false);
+        }
+        setMarked([]);
+        return setSelection([]);
+      }
+      if (key === "enter") return finishPath(false);
+      if (key === "delete" || key === "backspace") return remove();
+      const arrows: Record<string, [number, number]> = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
+      if (arrows[key]) {
+        event.preventDefault();
+        const by = event.shiftKey ? 10 : 1;
+        return nudge(arrows[key][0] * by, arrows[key][1] * by);
+      }
+      const digit = /^(Digit|Numpad)([1-6])$/.exec(event.code);
+      if (digit) return step(Number(digit[2]) - 1);
+      if (event.altKey) return;
+      const picked = TOOLS.find((entry) => entry.key.toLowerCase() === key);
+      if (picked) choose(picked.tool);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
@@ -532,70 +806,415 @@ export function Editor() {
     };
   });
 
-  const typed = items.find((item): item is Text => item.id === typing && item.kind === "text");
+  const typed = items.find((item) => item.id === typing && (item.kind === "text" || item.kind === "bubble"));
   const box = one && bounds(one, scale);
   const cssHeight = base ? base.height * k : 0;
   // The settings sit under the item, or above it when the image ends first.
   const below = box ? (box.y + box.h) * k + 52 < cssHeight : true;
-  const cursor = gesture.current?.kind === "pan" ? "grabbing" : space ? "grab" : tool === "text" ? "text" : tool === "select" ? "default" : "crosshair";
+  const cursor = pipette ? "crosshair"
+    : gesture.current?.kind === "pan" ? "grabbing"
+    : space ? "grab"
+    : tool === "text" ? "text"
+    : tool === "select" || tool === "eraser" ? "default"
+    : "crosshair";
   const capsule = "inline-flex items-center gap-0.5 rounded-full bg-gc-fill p-[3px]";
   const plain = "grid h-7 min-w-7 place-items-center rounded-full text-gc-ink-2 enabled:hover:bg-gc-fill-h enabled:hover:text-gc-ink disabled:opacity-40";
+  const on = "grid h-7 min-w-7 place-items-center rounded-full bg-gc-primary text-white";
   const round = "grid size-8 place-items-center rounded-full bg-gc-fill text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink";
+  const menu = "w-[220px] rounded-xl bg-(--gc-glass) p-[5px] text-gc-ink shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
+  const row = "flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white";
+  const sep = <span className="mx-0.5 h-[18px] w-px bg-gc-line" />;
   const shift = t("key.shift");
+  /** A popover under its button, above it when the window ends first. */
+  const below6 = (name: string): CSSProperties =>
+    ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline, flip-block flip-inline" }) as CSSProperties;
+
+  const toolButton = (pick: Tool) => {
+    const entry = entryOf(pick);
+    const title = `${t(entry.label)} · ${entry.key}${entry.later ? ` · ${t("bar.later")}` : ""}`;
+    return (
+      <button
+        key={pick}
+        aria-pressed={tool === pick}
+        aria-label={t(entry.label)}
+        title={title}
+        disabled={entry.later}
+        onClick={() => choose(pick)}
+        style={pick === "emoji" ? ({ anchorName: "--emoji" } as CSSProperties) : undefined}
+        className={tool === pick ? on : plain}
+      >
+        {entry.icon}
+      </button>
+    );
+  };
+  const familyButton = (family: Family) => (
+    <span className="inline-flex items-center">
+      {toolButton(prefs.families[family])}
+      <button
+        popoverTarget={`family-${family}`}
+        aria-label={t(`editor.${family}`)}
+        title={t(`editor.${family}`)}
+        style={{ anchorName: `--family-${family}` } as CSSProperties}
+        className="grid h-7 w-3.5 place-items-center rounded-full text-gc-muted hover:text-gc-ink"
+      >
+        {icons.chevron}
+      </button>
+      <div id={`family-${family}`} popover="auto" role="menu" style={below6(`--family-${family}`)} className={menu}>
+        {FAMILIES[family].map((member) => {
+          const entry = entryOf(member);
+          const pinned = prefs.pins.includes(member);
+          return (
+            <div key={member} className="flex items-center gap-0.5">
+              <button
+                role="menuitem"
+                onClick={(event) => {
+                  choose(member);
+                  (event.currentTarget.closest("[popover]") as HTMLElement).hidePopover();
+                }}
+                className={row}
+              >
+                {entry.icon}
+                {t(entry.label)}
+                <span className="ml-auto text-[12px] opacity-70">{entry.key}</span>
+              </button>
+              <button
+                aria-pressed={pinned}
+                aria-label={t(pinned ? "editor.unpin" : "editor.pin")}
+                title={t(pinned ? "editor.unpin" : prefs.pins.length < PINS ? "editor.pin" : "editor.pinsFull")}
+                disabled={!pinned && prefs.pins.length >= PINS}
+                onClick={() => togglePin(member)}
+                className={pinned ? "grid size-7 shrink-0 place-items-center rounded-full text-gc-primary-text" : `${plain} w-7 shrink-0`}
+              >
+                {icons.pin}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </span>
+  );
+  const maskModes = (current: string, apply: (style: string) => void) =>
+    MASK_MODES.map((mode) => ({ value: mode, label: t(`mask.${mode}`) })).map((option) => (
+      <button key={option.value} role="menuitemradio" aria-checked={current === option.value} onClick={() => apply(option.value)} className={row}>
+        {option.label}
+        {current === option.value && <span className="ml-auto">✓</span>}
+      </button>
+    ));
+
+  /** The settings of the selected annotation that float next to it. */
+  const settings = (item: Item) => {
+    const slider = (label: Key, field: "size" | "value", min: number, max: number, stepBy = 1) => (
+      <label className="flex items-center gap-1.5 pr-1" title={t(label)}>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={stepBy}
+          aria-label={t(label)}
+          value={item[field]}
+          onPointerDown={slideStart}
+          onKeyDown={slideStart}
+          onChange={(event) => restyle({ [field]: Number(event.target.value) } as Partial<Item>, false)}
+          onPointerUp={slideEnd}
+          onKeyUp={slideEnd}
+          className="w-20 accent-(--gc-primary-h)"
+        />
+        <output className="w-6 font-mono text-[12px] text-gc-ink-2 tabular-nums">{item[field]}</output>
+      </label>
+    );
+    const seg = <V extends string | number | boolean>(label: Key, options: { value: V; label: string }[], current: V, apply: (value: V) => void) => (
+      <div role="group" aria-label={t(label)} title={t(label)} className="inline-flex rounded-full bg-gc-fill p-[2px]">
+        {options.map((option) => (
+          <button
+            key={String(option.value)}
+            aria-pressed={current === option.value}
+            onClick={() => apply(option.value)}
+            className={`h-6 rounded-full px-2 text-[12px] whitespace-nowrap ${current === option.value ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:text-gc-ink"}`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    );
+    const select = (label: Key, options: { value: string | number; label: string }[], current: string | number, apply: (value: string) => void) => (
+      <select
+        aria-label={t(label)}
+        title={t(label)}
+        value={current}
+        onChange={(event) => apply(event.target.value)}
+        className="h-7 rounded-lg bg-gc-fill px-1.5 text-[12px] text-gc-ink"
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    );
+    const cornerSeg = seg("editor.corners", [0, 1, 2].map((value) => ({ value, label: t(`corner.${value}` as Key) })), item.corner, (corner) => restyle({ corner }));
+    const sizes = (label: Key) =>
+      select(label, TEXT_SIZES.map((size) => ({ value: size, label: String(size) })), item.size, (size) => restyle({ size: Number(size) }));
+    const colored = COLORED.includes(item.kind) || item.kind === "zoom";
+    const parts: ReactNode[] = [];
+    if (colored) {
+      parts.push(
+        <span key="color">
+          <button
+            popoverTarget="colors"
+            aria-label={t(item.kind === "zoom" ? "editor.ring" : "editor.color")}
+            title={t(item.kind === "zoom" ? "editor.ring" : "editor.color")}
+            className="grid size-7 place-items-center rounded-full hover:bg-gc-fill-h"
+            style={{ anchorName: "--colors" } as CSSProperties}
+          >
+            <span className="size-[18px] rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,.35)]" style={{ background: item.color }} />
+          </button>
+          <div
+            id="colors"
+            popover="auto"
+            style={below6("--colors")}
+            className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+          >
+            <ColorPicker
+              value={item.color}
+              mine={prefs.mine}
+              recent={prefs.recent}
+              onPick={pickColor}
+              onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+            />
+          </div>
+        </span>,
+      );
+    }
+    switch (item.kind) {
+      case "rect":
+        parts.push(slider("editor.thickness", "size", 1, 20), cornerSeg);
+        break;
+      case "rectf":
+        parts.push(cornerSeg);
+        break;
+      case "ell":
+      case "line":
+      case "pencil":
+        parts.push(slider("editor.thickness", "size", 1, 20));
+        break;
+      case "hl":
+        parts.push(slider("editor.thickness", "size", 4, 60));
+        break;
+      case "arrow":
+        parts.push(
+          slider("editor.thickness", "size", 1, 20),
+          select("editor.arrowStyle", ARROW_STYLES.map((style) => ({ value: style, label: t(`arrow.${style}`) })), item.style, (style) =>
+            // Curved bends a straight arrow; straight flattens a bent one.
+            restyle({ style, bend: style === "straight" ? 0 : style === "curved" && !item.bend ? Math.hypot(item.x2 - item.x1, item.y2 - item.y1) / 5 : item.bend }),
+          ),
+        );
+        break;
+      case "path":
+        parts.push(
+          slider("editor.thickness", "size", 1, 20),
+          seg("editor.closed", [{ value: true, label: t("editor.closed") }], item.closed, () => restyle({ closed: !item.closed })),
+          seg("editor.filled", [{ value: true, label: t("editor.filled") }], item.fill, () => restyle({ fill: !item.fill, closed: item.closed || !item.fill })),
+        );
+        break;
+      case "text":
+        parts.push(
+          sizes("editor.size"),
+          select("editor.textStyle", TEXT_STYLES.map((style) => ({ value: style, label: t(`textStyle.${style}`) })), item.style, (style) => restyle({ style })),
+        );
+        break;
+      case "bubble":
+        parts.push(sizes("editor.size"), slider("editor.border", "value", 1, 8), cornerSeg);
+        break;
+      case "count":
+        parts.push(
+          slider("editor.size", "size", 16, 64),
+          seg("editor.numbering", [{ value: false, label: "1 2 3" }, { value: true, label: "A B C" }], item.letters, (letters) => restyle({ letters })),
+          <label key="start" className="flex items-center gap-1 text-[12px] text-gc-ink-2" title={t("editor.start")}>
+            {t("editor.start")}
+            <input
+              type="number"
+              min={0}
+              max={999}
+              aria-label={t("editor.start")}
+              value={item.value}
+              onChange={(event) => restyle({ value: clamp(Math.round(Number(event.target.value)) || 0, 0, 999) })}
+              className="h-7 w-12 rounded-lg bg-gc-fill px-1.5 font-mono text-[12px] text-gc-ink"
+            />
+          </label>,
+        );
+        break;
+      case "mask":
+        parts.push(
+          seg("editor.maskMode", MASK_MODES.map((mode) => ({ value: mode as string, label: t(`mask.${mode}`) })), item.style, (style) => restyle({ style })),
+          ...(item.style === "black" ? [] : [slider("editor.strength", "value", 1, 10)]),
+        );
+        break;
+      case "spot":
+        parts.push(slider("editor.darkness", "value", 10, 90, 5));
+        break;
+      case "zoom":
+        parts.push(slider("editor.magnify", "value", 1.5, 5, 0.5));
+        break;
+    }
+    return parts.map((part, index) => (
+      <span key={index} className="contents">
+        {part}
+      </span>
+    ));
+  };
+
+  /** Where the text field sits over a text or a bubble being typed, and how it looks. */
+  const fieldStyle = (item: Item): CSSProperties => {
+    const layout = textLayout(item, scale);
+    const c = centre(layout.box);
+    const [left, top] = [(layout.box.x + layout.pad.x) * k, (layout.box.y + layout.pad.y) * k];
+    return {
+      left,
+      top,
+      minWidth: item.size * scale * k * 0.34,
+      color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
+      caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
+      font: font(layout.size * k, layout.mono),
+      lineHeight: LINE,
+      transform: item.rot ? `rotate(${item.rot}rad)` : undefined,
+      transformOrigin: `${c.x * k - left}px ${c.y * k - top}px`,
+    };
+  };
+
+  const outlined = chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
+  const flagged = items.filter((item) => item.id === hover || marked.includes(item.id));
 
   return (
     <Glass thickness="thick" className="h-full">
       <div className="gc-screen flex h-full flex-col">
-        <header data-tauri-drag-region className="flex items-center gap-2 border-b border-gc-line px-[11px] py-[9px]">
-          <div className={capsule}>
-            {TOOLS.map((entry) => (
-              <button
-                key={entry.tool}
-                aria-pressed={tool === entry.tool}
-                aria-label={t(entry.label)}
-                title={`${t(entry.label)} · ${entry.key}`}
-                onClick={() => choose(entry.tool)}
-                className={tool === entry.tool ? "grid h-7 min-w-7 place-items-center rounded-full bg-gc-primary text-white" : plain}
-              >
-                {entry.icon}
+        <header data-tauri-drag-region className="flex items-start gap-2 border-b border-gc-line px-[11px] py-[9px]">
+          {/* The tools go to a second line when the window is narrow; the actions stay on the first one. */}
+          <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className={capsule}>{(["crop", "image", "background"] as Tool[]).map(toolButton)}</div>
+            <div className={capsule}>
+              {toolButton("select")}
+              {familyButton("shapes")}
+              {familyButton("lines")}
+              {sep}
+              {(["text", "bubble", "count", "emoji"] as Tool[]).map(toolButton)}
+              {sep}
+              {(["pencil", "hl", "eraser"] as Tool[]).map(toolButton)}
+              {sep}
+              <span className="inline-flex items-center">
+                {toolButton("mask")}
+                <button
+                  popoverTarget="mask-modes"
+                  aria-label={t("editor.maskMode")}
+                  title={t("editor.maskMode")}
+                  style={{ anchorName: "--mask-modes" } as CSSProperties}
+                  className="grid h-7 w-3.5 place-items-center rounded-full text-gc-muted hover:text-gc-ink"
+                >
+                  {icons.chevron}
+                </button>
+                <div id="mask-modes" popover="auto" role="menu" style={below6("--mask-modes")} className={menu}>
+                  {maskModes(prefs.tools.mask?.style ?? "pixels", (style) => {
+                    remember("mask", { style });
+                    if (one?.kind === "mask") restyle({ style });
+                    choose("mask");
+                    document.getElementById("mask-modes")?.hidePopover();
+                  })}
+                </div>
+              </span>
+              {(["spot", "zoom"] as Tool[]).map(toolButton)}
+            </div>
+            {prefs.pins.length > 0 && (
+              <div className={capsule} aria-label={t("editor.pinned")}>
+                {prefs.pins.map(toolButton)}
+              </div>
+            )}
+            <div className={capsule}>
+              <button aria-label={t("editor.undo")} title={`${t("editor.undo")} · Ctrl Z`} disabled={!past.length} onClick={undo} className={plain}>
+                {icons.undo}
               </button>
-            ))}
+              <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
+                {icons.redo}
+              </button>
+            </div>
+            <div className={capsule}>
+              <button
+                popoverTarget="current-color"
+                aria-label={t("editor.color")}
+                title={t("editor.color")}
+                style={{ anchorName: "--current-color" } as CSSProperties}
+                className="grid size-7 place-items-center rounded-full hover:bg-gc-fill-h"
+              >
+                <span className="size-[16px] rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,.35)]" style={{ background: prefs.color }} />
+              </button>
+              <div
+                id="current-color"
+                popover="auto"
+                style={below6("--current-color")}
+                className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+              >
+                {!one && (
+                  <ColorPicker
+                    value={prefs.color}
+                    mine={prefs.mine}
+                    recent={prefs.recent}
+                    onPick={pickColor}
+                    onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+                  />
+                )}
+              </div>
+              <button
+                aria-pressed={pipette}
+                title={t(pipette ? "editor.pickerCopy" : "editor.pickerHint")}
+                onClick={togglePipette}
+                className={`flex h-7 items-center gap-1.5 rounded-full px-2 font-mono text-[12px] tabular-nums ${pipette ? "bg-gc-primary text-white" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
+              >
+                {icons.picker}
+                {pipette && aim ? aim.hex : rgbOf(prefs.color).toUpperCase()}
+                <span className="rounded-[4px] px-1 text-[10.5px] opacity-70 shadow-[inset_0_0_0_1px_currentColor]">Tab</span>
+              </button>
+            </div>
           </div>
-          <div className={capsule}>
-            <button aria-label={t("editor.undo")} title={`${t("editor.undo")} · Ctrl Z`} disabled={!past.length} onClick={undo} className={plain}>
-              {icons.undo}
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              title={`Ctrl ${shift} S`}
+              disabled={!base}
+              onClick={() => out("save_as")}
+              className="h-7 rounded-full bg-gc-fill px-3 text-[13px] font-[550] text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line)] enabled:hover:bg-gc-fill-h disabled:opacity-40"
+            >
+              {t("menu.saveAs")}
             </button>
-            <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
-              {icons.redo}
+            <button
+              title={`Ctrl ${t("key.enter")}`}
+              disabled={!base}
+              onClick={() => out("done")}
+              className="h-7 rounded-full bg-gc-primary px-3 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
+            >
+              {t("editor.done")}
+            </button>
+            <span className="mx-1 h-[18px] w-px bg-gc-line" />
+            <button aria-label={t("editor.minimize")} onClick={() => getCurrentWindow().minimize()} className={plain}>
+              {icons.minimize}
+            </button>
+            <button aria-label={t("editor.maximize")} aria-pressed={maximized} onClick={() => getCurrentWindow().toggleMaximize()} className={plain}>
+              {icons.maximize}
+            </button>
+            <button aria-label={t("window.close")} onClick={() => getCurrentWindow().close()} className={plain}>
+              {icons.quit}
             </button>
           </div>
-          <span data-tauri-drag-region className="flex-1 self-stretch" />
-          <button
-            title={`Ctrl ${shift} S`}
-            disabled={!base}
-            onClick={() => out("save_as")}
-            className="h-7 rounded-full bg-gc-fill px-3 text-[13px] font-[550] text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line)] enabled:hover:bg-gc-fill-h disabled:opacity-40"
-          >
-            {t("menu.saveAs")}
-          </button>
-          <button
-            title={`Ctrl ${t("key.enter")}`}
-            disabled={!base}
-            onClick={() => out("done")}
-            className="h-7 rounded-full bg-gc-primary px-3 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
-          >
-            {t("editor.done")}
-          </button>
-          <span className="mx-1 h-[18px] w-px bg-gc-line" />
-          <button aria-label={t("editor.minimize")} onClick={() => getCurrentWindow().minimize()} className={plain}>
-            {icons.minimize}
-          </button>
-          <button aria-label={t("editor.maximize")} aria-pressed={maximized} onClick={() => getCurrentWindow().toggleMaximize()} className={plain}>
-            {icons.maximize}
-          </button>
-          <button aria-label={t("window.close")} onClick={() => getCurrentWindow().close()} className={plain}>
-            {icons.quit}
-          </button>
+          <div id="emoji-picker" ref={emojiMenu} popover="auto" style={below6("--emoji")} className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]">
+            <EmojiPicker recent={prefs.emojis} onPick={placeEmoji} />
+          </div>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/bmp,image/gif"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) placePicture(file);
+            }}
+          />
         </header>
 
         <div
@@ -606,10 +1225,11 @@ export function Editor() {
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
+          onPointerLeave={() => setAim(null)}
           onDoubleClick={(event) => {
-            const p = point(event);
-            const text = [...items].reverse().find((item) => item.kind === "text" && hits(item, p, scale, REACH / k));
-            if (text) startTyping(text.id, items);
+            if (draft.current) return finishPath(false);
+            const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble");
+            if (target && tool !== "eraser") startTyping(target.id, items);
           }}
         >
           {failed && <p className="grid h-full place-items-center text-[14px] text-gc-muted">{t("editor.unreadable")}</p>}
@@ -617,19 +1237,47 @@ export function Editor() {
             <div className="grid min-h-full w-max min-w-full place-items-center p-7">
               <div className="relative shadow-[0_10px_30px_rgba(0,0,0,.25)]" style={{ width: base.width * k, height: cssHeight }}>
                 <canvas ref={canvas} width={base.width} height={base.height} className="block size-full" />
-                {one && one.kind === "text" && typing === null && (
+                {typing === null &&
+                  outlined.map((item) => {
+                    const f = frame(item, scale);
+                    return (
+                      <div
+                        key={item.id}
+                        className="pointer-events-none absolute outline outline-1 outline-(--gc-primary-h)"
+                        style={{ left: f.x * k - 3, top: f.y * k - 3, width: f.w * k + 6, height: f.h * k + 6, transform: `rotate(${item.rot}rad)` }}
+                      />
+                    );
+                  })}
+                {flagged.map((item) => {
+                  const f = bounds(item, scale);
+                  return (
+                    <div
+                      key={item.id}
+                      className="pointer-events-none absolute rounded-[3px] outline-2 outline-gc-record outline-dashed"
+                      style={{ left: f.x * k - 3, top: f.y * k - 3, width: f.w * k + 6, height: f.h * k + 6 }}
+                    />
+                  );
+                })}
+                {marquee && (
                   <div
-                    className="pointer-events-none absolute outline outline-1 outline-(--gc-primary-h)"
-                    style={{ left: box!.x * k - 3, top: box!.y * k - 3, width: box!.w * k + 6, height: box!.h * k + 6 }}
+                    className="pointer-events-none absolute border border-dashed border-(--gc-primary-h) bg-(--gc-primary-h)/10"
+                    style={{ left: marquee.x * k, top: marquee.y * k, width: marquee.w * k, height: marquee.h * k }}
+                  />
+                )}
+                {snap && draft.current && (
+                  <span
+                    className="pointer-events-none absolute size-4 -translate-1/2 rounded-full shadow-[0_0_0_2px_var(--gc-primary-h)]"
+                    style={{ left: items.find((item) => item.id === draft.current!.id)!.points[0].x * k, top: items.find((item) => item.id === draft.current!.id)!.points[0].y * k }}
                   />
                 )}
                 {one && !active && typing === null &&
-                  handlesOf(one).map((handle) => (
+                  handlesOf(one, scale, 22 / k).map(({ key, p }) => (
                     <span
-                      key={handle.join()}
-                      onPointerDown={(event) => onHandle(event, one, handle)}
-                      className="absolute size-2.5 -translate-1/2 cursor-move rounded-full bg-white shadow-[0_0_0_2px_var(--gc-primary-h)]"
-                      style={{ left: one.kind !== "text" ? one[handle[0]] * k : 0, top: one.kind !== "text" ? one[handle[1]] * k : 0 }}
+                      key={key}
+                      title={key === "rot" ? `${t("editor.rotate")} · ${shift} 15°` : undefined}
+                      onPointerDown={(event) => onHandle(event, one, key)}
+                      className={`absolute size-2.5 -translate-1/2 rounded-full bg-white shadow-[0_0_0_2px_var(--gc-primary-h)] ${key === "rot" ? "cursor-grab" : "cursor-move"}`}
+                      style={{ left: p.x * k, top: p.y * k }}
                     />
                   ))}
                 {typed && (
@@ -649,15 +1297,7 @@ export function Editor() {
                     }}
                     onBlur={endTyping}
                     className="absolute resize-none overflow-hidden border-0 bg-transparent p-0 whitespace-pre outline outline-1 outline-(--gc-primary-h) [field-sizing:content]"
-                    style={{
-                      left: typed.x * k,
-                      top: typed.y * k,
-                      minWidth: typed.size * scale * k,
-                      color: typed.color,
-                      font: font(typed.size * scale * k),
-                      lineHeight: LINE,
-                      caretColor: typed.color,
-                    }}
+                    style={fieldStyle(typed)}
                   />
                 )}
                 {one && box && !active && (
@@ -676,49 +1316,11 @@ export function Editor() {
                       cursor: "default",
                     }}
                   >
-                    {COLORS.map((color) => (
-                      <button
-                        key={color}
-                        aria-label={`${t("editor.color")} ${color}`}
-                        aria-pressed={one.color === color}
-                        onClick={() => restyle({ color })}
-                        className={`size-[18px] rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,.35)] ${one.color === color ? "outline-2 outline-offset-2 outline-white" : ""}`}
-                        style={{ background: color }}
-                      />
-                    ))}
-                    <span className="mx-1 h-[18px] w-px bg-gc-line" />
-                    {one.kind === "text" ? (
-                      <select
-                        aria-label={t("editor.size")}
-                        value={one.size}
-                        onChange={(event) => restyle({ size: Number(event.target.value) })}
-                        className="h-7 rounded-lg bg-gc-fill px-1.5 font-mono text-[12px] text-gc-ink"
-                      >
-                        {SIZES.map((size) => (
-                          <option key={size} value={size}>
-                            {size}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <label className="flex items-center gap-1.5 pr-1">
-                        <input
-                          type="range"
-                          min={1}
-                          max={20}
-                          aria-label={t("editor.thickness")}
-                          value={one.width}
-                          onPointerDown={slideStart}
-                          onKeyDown={slideStart}
-                          onChange={(event) => restyle({ width: Number(event.target.value) }, false)}
-                          onPointerUp={slideEnd}
-                          onKeyUp={slideEnd}
-                          className="w-20 accent-(--gc-primary-h)"
-                        />
-                        <output className="w-5 font-mono text-[12px] text-gc-ink-2 tabular-nums">{one.width}</output>
-                      </label>
-                    )}
-                    <span className="mx-1 h-[18px] w-px bg-gc-line" />
+                    {settings(one)}
+                    {sep}
+                    <button aria-label={t("editor.duplicate")} title={`${t("editor.duplicate")} · Ctrl D`} onClick={duplicate} className={plain}>
+                      {icons.duplicate}
+                    </button>
                     <button aria-label={t("editor.delete")} title={`${t("editor.delete")} · ${t("key.delete")}`} onClick={remove} className={plain}>
                       {icons.trash}
                     </button>
@@ -728,6 +1330,12 @@ export function Editor() {
             </div>
           )}
         </div>
+        {pipette && aim && (
+          <div className="pointer-events-none fixed z-20 grid gap-1 text-center" style={{ left: aim.cx + 18, top: aim.cy + 18 }}>
+            <canvas ref={loupe} width={112} height={112} className="size-28 rounded-full shadow-[0_0_0_2px_#fff,var(--gc-sh-panel)]" />
+            <span className="rounded-full bg-(--gc-glass) px-2 font-mono text-[11.5px] text-gc-ink backdrop-blur-[28px]">{aim.hex}</span>
+          </div>
+        )}
 
         <footer className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-gc-line px-[11px] py-[9px]">
           <div>
@@ -763,7 +1371,7 @@ export function Editor() {
                     entry.run();
                     zoomMenu.current?.hidePopover();
                   }}
-                  className="flex h-7 w-full items-center rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                  className={row}
                 >
                   {entry.label}
                   {entry.keys && <span className="ml-auto text-[12px] text-gc-muted">{entry.keys}</span>}
@@ -782,8 +1390,8 @@ export function Editor() {
           </button>
           <div className="flex items-center justify-end gap-1.5">
             {status && (
-              <span role="status" className={`mr-1 text-[12.5px] ${status === "editor.failed" ? "text-gc-record" : "text-gc-muted"}`}>
-                {t(status)}
+              <span role="status" className={`mr-1 text-[12.5px] ${status.error ? "text-gc-record" : "text-gc-muted"}`}>
+                {status.text}
               </span>
             )}
             <button aria-label={t("thumb.copy")} title={`${t("thumb.copy")} · Ctrl C`} disabled={!base} onClick={() => out("copy")} className={round}>

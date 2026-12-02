@@ -1,0 +1,813 @@
+// The annotations of the editor: their model, their geometry and how they are drawn.
+// The canvas on screen and every output draw through `render`, so what leaves is what was shown.
+
+export type Point = { x: number; y: number };
+export type Kind =
+  | "rect"
+  | "rectf"
+  | "ell"
+  | "ellf"
+  | "line"
+  | "arrow"
+  | "path"
+  | "pencil"
+  | "hl"
+  | "text"
+  | "bubble"
+  | "count"
+  | "emoji"
+  | "mask"
+  | "spot"
+  | "zoom"
+  | "image";
+
+/**
+ * One annotation. Positions are in pixels of the image; `size` (a stroke width or a font size) is in logical
+ * pixels, drawn at the scale of the screen the editor opened on, so an annotation looks the same on any screen.
+ * Every kind carries every field; the ones it does not use keep their defaults.
+ */
+export type Item = {
+  kind: Kind;
+  id: number;
+  color: string;
+  /** Two corners of a box, or the two ends of a line; the top-left of a text; the centre of a bubble or a counter. */
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. */
+  rot: number;
+  size: number;
+  /** Strength of a mask, darkness of a spotlight, magnification of a loupe, border of a bubble, first number of a counter. */
+  value: number;
+  /** Arrow style, text style or mask mode. */
+  style: string;
+  /** Corners of a rectangle or a bubble: 0 sharp, 1 rounded, 2 round. */
+  corner: number;
+  /** How far the middle of an arrow is pushed sideways. */
+  bend: number;
+  /** Where a bubble points. */
+  tx: number;
+  ty: number;
+  points: Point[];
+  text: string;
+  /** A path joins its last point to its first, and is filled. A counter shows letters. */
+  closed: boolean;
+  fill: boolean;
+  letters: boolean;
+  /** The picture of an image item: a key of `Scene.pictures`. */
+  src: number;
+};
+
+/** The settings each tool remembers for its next annotation. */
+export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters"] as const;
+export type Settings = Partial<Pick<Item, (typeof SETTINGS)[number] | "color">>;
+
+export const DEFAULTS: Record<Kind, Settings> = {
+  rect: { size: 4, corner: 1 },
+  rectf: { corner: 1 },
+  ell: { size: 4 },
+  ellf: {},
+  line: { size: 4 },
+  arrow: { size: 4, style: "straight" },
+  path: { size: 4 },
+  pencil: { size: 4 },
+  hl: { size: 20 },
+  text: { size: 32, style: "standard" },
+  bubble: { size: 18, value: 3, corner: 1 },
+  count: { size: 28, value: 1 },
+  emoji: { size: 64 },
+  mask: { style: "pixels", value: 5 },
+  spot: { value: 55 },
+  zoom: { size: 120, value: 2, color: "#ffffff" },
+  image: {},
+};
+
+export const ARROW_STYLES = ["straight", "curved", "double", "thin"] as const;
+export const TEXT_STYLES = ["standard", "mono", "outline", "box", "pill", "monobox", "fill"] as const;
+export const MASK_MODES = ["pixels", "blur", "safe", "black"] as const;
+
+/** Kinds drawn in the current colour; the loupe keeps a ring colour of its own. */
+export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count"];
+/** Kinds that keep two corners and resize by eight handles. */
+const BOXED: Kind[] = ["rect", "rectf", "ell", "ellf", "mask", "spot", "zoom", "emoji", "image"];
+/** Kinds that turn by a handle; a point kind turns its points. */
+export const ROTATES: Kind[] = ["rect", "rectf", "ell", "ellf", "text", "emoji", "image"];
+const POINTS: Kind[] = ["path", "pencil", "hl"];
+/** Kinds that stay square: the loupe is round, an emoji keeps its shape. */
+const SQUARE: Kind[] = ["zoom", "emoji"];
+
+/**
+ * What the keys 1 to 6 set on an annotation: the field and its six values.
+ * Emojis and loupes take a box side in logical pixels.
+ */
+export const STEPS: Partial<Record<Kind, { field: "size" | "value"; values: number[] }>> = {
+  rect: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  ell: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  line: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  arrow: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  path: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  pencil: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  hl: { field: "size", values: [8, 12, 20, 28, 40, 56] },
+  text: { field: "size", values: [12, 16, 24, 32, 48, 72] },
+  bubble: { field: "size", values: [12, 14, 18, 24, 32, 48] },
+  count: { field: "size", values: [16, 20, 28, 36, 48, 64] },
+  emoji: { field: "size", values: [24, 32, 48, 64, 96, 128] },
+  zoom: { field: "size", values: [60, 90, 120, 160, 220, 300] },
+  mask: { field: "value", values: [1, 3, 5, 7, 9, 10] },
+  spot: { field: "value", values: [20, 35, 50, 65, 80, 90] },
+};
+
+export function make(kind: Kind, id: number, color: string, settings: Settings, p: Point): Item {
+  return {
+    kind,
+    id,
+    color,
+    x1: p.x,
+    y1: p.y,
+    x2: p.x,
+    y2: p.y,
+    rot: 0,
+    size: 4,
+    value: 0,
+    style: "",
+    corner: 0,
+    bend: 0,
+    tx: p.x,
+    ty: p.y,
+    points: [],
+    text: "",
+    closed: false,
+    fill: false,
+    letters: false,
+    src: 0,
+    ...DEFAULTS[kind],
+    ...settings,
+  };
+}
+
+/** What a drawing reads besides the annotations. */
+export type Scene = {
+  base: ImageBitmap;
+  /** The image's own pixels, read by masks and by the colour picker. */
+  pixels: ImageData;
+  /** The scale of the screen the editor opened on. */
+  scale: number;
+  pictures: Map<number, ImageBitmap>;
+};
+
+export type Box = { x: number; y: number; w: number; h: number };
+
+const FONT = '"Segoe UI", sans-serif';
+const MONO = '"Cascadia Mono", Consolas, monospace';
+const EMOJI = '"Segoe UI Emoji", sans-serif';
+export const LINE = 1.25;
+const BOXES = ["box", "pill", "monobox", "fill"];
+
+export const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+export const font = (size: number, mono = false) => (mono ? `500 ${size}px ${MONO}` : `700 ${size}px ${FONT}`);
+const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
+const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
+
+/** Where each line of a text or a bubble starts and how tall it is: its box hugs the lines written. */
+export function textLayout(item: Item, scale: number) {
+  const size = item.size * scale;
+  const mono = isMono(item);
+  measurer.font = font(size, mono);
+  const metrics = measurer.measureText("Hg");
+  const lines = item.text.split("\n");
+  const width = Math.max(size / 3, ...lines.map((line) => measurer.measureText(line).width));
+  // The baseline sits where a text field puts it: the font's height centred in the line.
+  const baseline = (size * LINE - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 + metrics.fontBoundingBoxAscent;
+  const pad =
+    item.kind === "bubble" ? { x: size * 0.6, y: size * 0.4 }
+    : item.style === "pill" ? { x: size * 0.55, y: size * 0.15 }
+    : BOXES.includes(item.style) ? { x: size * 0.35, y: size * 0.15 }
+    : { x: 0, y: 0 };
+  const [w, h] = [width + 2 * pad.x, lines.length * size * LINE + 2 * pad.y];
+  const [x, y] = item.kind === "bubble" ? [item.x1 - w / 2, item.y1 - h / 2] : [item.x1, item.y1];
+  return { lines, size, baseline, mono, pad, box: { x, y, w, h } };
+}
+
+const extent = (points: Point[]): Box => {
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+};
+
+/** The control point of an arrow's curve: its middle pushed sideways by `bend`, doubled for a quadratic curve. */
+export function control(item: Item): Point {
+  const length = Math.hypot(item.x2 - item.x1, item.y2 - item.y1) || 1;
+  const [nx, ny] = [-(item.y2 - item.y1) / length, (item.x2 - item.x1) / length];
+  return { x: (item.x1 + item.x2) / 2 + nx * item.bend * 2, y: (item.y1 + item.y2) / 2 + ny * item.bend * 2 };
+}
+
+/** The middle of an arrow's curve, where its bending handle sits. */
+export function curveMiddle(item: Item): Point {
+  const c = control(item);
+  return { x: (item.x1 + 2 * c.x + item.x2) / 4, y: (item.y1 + 2 * c.y + item.y2) / 4 };
+}
+
+/** The box an annotation turns about and resizes by, before its turn and without its stroke. */
+export function frame(item: Item, scale: number): Box {
+  if (item.kind === "text" || item.kind === "bubble") return textLayout(item, scale).box;
+  if (item.kind === "count") {
+    const r = (item.size * scale) / 2;
+    return { x: item.x1 - r, y: item.y1 - r, w: 2 * r, h: 2 * r };
+  }
+  if (POINTS.includes(item.kind)) return extent(item.points);
+  const ends = [{ x: item.x1, y: item.y1 }, { x: item.x2, y: item.y2 }];
+  if (item.kind === "arrow") ends.push(curveMiddle(item));
+  return extent(ends);
+}
+
+export const centre = (box: Box): Point => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
+export const turn = (p: Point, o: Point, angle: number): Point => {
+  const [c, s] = [Math.cos(angle), Math.sin(angle)];
+  return { x: o.x + (p.x - o.x) * c - (p.y - o.y) * s, y: o.y + (p.x - o.x) * s + (p.y - o.y) * c };
+};
+
+/** The rectangle an annotation covers on the image, its stroke, its turn and a bubble's tail included. */
+export function bounds(item: Item, scale: number): Box {
+  const box = frame(item, scale);
+  const c = centre(box);
+  const corners = [
+    { x: box.x, y: box.y },
+    { x: box.x + box.w, y: box.y },
+    { x: box.x, y: box.y + box.h },
+    { x: box.x + box.w, y: box.y + box.h },
+  ].map((p) => turn(p, c, item.rot));
+  if (item.kind === "bubble") corners.push({ x: item.tx, y: item.ty });
+  const stroked = ["rect", "ell", "line", "arrow", "path", "pencil", "hl"].includes(item.kind);
+  const half = stroked ? item.size * scale * (item.kind === "arrow" ? 2 : 0.5) : 0;
+  const out = extent(corners);
+  return { x: out.x - half, y: out.y - half, w: out.w + 2 * half, h: out.h + 2 * half };
+}
+
+const segmentDistance = (p: Point, a: Point, b: Point) => {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  const along = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+  return Math.hypot(p.x - a.x - along * dx, p.y - a.y - along * dy);
+};
+const polylineDistance = (p: Point, points: Point[], closed: boolean) => {
+  const all = closed ? [...points, points[0]] : points;
+  if (all.length === 1) return Math.hypot(p.x - all[0].x, p.y - all[0].y);
+  let best = Infinity;
+  for (let i = 1; i < all.length; i++) best = Math.min(best, segmentDistance(p, all[i - 1], all[i]));
+  return best;
+};
+const insidePolygon = (p: Point, points: Point[]) => {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [a, b] = [points[i], points[j]];
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+};
+/** The points of an arrow's curve, close enough to stand for it. */
+const curvePoints = (item: Item) => {
+  const c = control(item);
+  return Array.from({ length: 21 }, (_, i) => {
+    const t = i / 20;
+    const [a, b, d] = [(1 - t) * (1 - t), 2 * t * (1 - t), t * t];
+    return { x: a * item.x1 + b * c.x + d * item.x2, y: a * item.y1 + b * c.y + d * item.y2 };
+  });
+};
+
+/** True when point `p` is on the item, `reach` image pixels around it counted. */
+export function hits(item: Item, p: Point, scale: number, reach: number) {
+  const box = frame(item, scale);
+  const q = item.rot ? turn(p, centre(box), -item.rot) : p;
+  const half = (item.size * scale) / 2 + reach;
+  const inBox = q.x >= box.x - reach && q.x <= box.x + box.w + reach && q.y >= box.y - reach && q.y <= box.y + box.h + reach;
+  switch (item.kind) {
+    case "rect": {
+      // A rectangle is taken by its outline only, so another one can be drawn inside it.
+      const outside = q.x < box.x - half || q.x > box.x + box.w + half || q.y < box.y - half || q.y > box.y + box.h + half;
+      const inside = q.x > box.x + half && q.x < box.x + box.w - half && q.y > box.y + half && q.y < box.y + box.h - half;
+      return !outside && !inside;
+    }
+    case "ell":
+    case "ellf":
+    case "zoom":
+    case "count": {
+      const [a, b] = [box.w / 2 || 1, box.h / 2 || 1];
+      const c = centre(box);
+      const d = Math.hypot((q.x - c.x) / a, (q.y - c.y) / b);
+      if (item.kind !== "ell") return d <= 1 + reach / Math.min(a, b);
+      return Math.abs(d - 1) * Math.min(a, b) <= half;
+    }
+    case "line":
+      return segmentDistance(q, { x: item.x1, y: item.y1 }, { x: item.x2, y: item.y2 }) <= half;
+    case "arrow":
+      return polylineDistance(q, curvePoints(item), false) <= half;
+    case "path":
+      return polylineDistance(q, item.points, item.closed) <= half || (item.fill && item.closed && insidePolygon(q, item.points));
+    case "pencil":
+    case "hl":
+      return polylineDistance(q, item.points, false) <= half;
+    case "bubble":
+      return inBox || segmentDistance(q, centre(box), { x: item.tx, y: item.ty }) <= reach + 4 * scale;
+    default:
+      return inBox;
+  }
+}
+
+/** True when the item lies inside the rectangle, or when it touches it with `touching`. */
+export function inside(item: Item, area: Box, scale: number, touching: boolean) {
+  const b = bounds(item, scale);
+  if (touching) return b.x <= area.x + area.w && b.x + b.w >= area.x && b.y <= area.y + area.h && b.y + b.h >= area.y;
+  return b.x >= area.x && b.y >= area.y && b.x + b.w <= area.x + area.w && b.y + b.h <= area.y + area.h;
+}
+
+/** A handle: a box side or corner, an end, the bend of an arrow, a bubble's tail, the turn, or a path's point. */
+export type HandleKey = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "a" | "b" | "bend" | "tail" | "rot" | `v${number}`;
+const SIDES: HandleKey[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+/** The handles of an item and where they are on the image; the turning handle sits `lift` image pixels above it. */
+export function handlesOf(item: Item, scale: number, lift: number): { key: HandleKey; p: Point }[] {
+  const box = frame(item, scale);
+  const c = centre(box);
+  const at = (key: HandleKey): Point => {
+    const x = key.includes("w") ? box.x : key.includes("e") ? box.x + box.w : c.x;
+    const y = key.includes("n") ? box.y : key.includes("s") ? box.y + box.h : c.y;
+    return turn({ x, y }, c, item.rot);
+  };
+  const out: { key: HandleKey; p: Point }[] = [];
+  if (BOXED.includes(item.kind)) {
+    const keys = SQUARE.includes(item.kind) ? SIDES.filter((key) => key.length === 2) : SIDES;
+    out.push(...keys.map((key) => ({ key, p: at(key) })));
+  }
+  if (item.kind === "line" || item.kind === "arrow") {
+    out.push({ key: "a", p: { x: item.x1, y: item.y1 } }, { key: "b", p: { x: item.x2, y: item.y2 } });
+  }
+  if (item.kind === "arrow") out.push({ key: "bend", p: curveMiddle(item) });
+  if (item.kind === "bubble") out.push({ key: "tail", p: { x: item.tx, y: item.ty } });
+  if (item.kind === "path") out.push(...item.points.map((p, i) => ({ key: `v${i}` as HandleKey, p })));
+  if (ROTATES.includes(item.kind) || POINTS.includes(item.kind)) {
+    out.push({ key: "rot", p: turn({ x: c.x, y: box.y - lift }, c, item.rot) });
+  }
+  return out;
+}
+
+/** Point `p` held from the fixed point `o`: by steps of 45°, or square for a box. */
+export function held(o: Point, p: Point, square: boolean): Point {
+  const [dx, dy] = [p.x - o.x, p.y - o.y];
+  if (square) {
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    return { x: o.x + Math.sign(dx || 1) * side, y: o.y + Math.sign(dy || 1) * side };
+  }
+  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+  const length = Math.hypot(dx, dy);
+  return { x: o.x + Math.cos(angle) * length, y: o.y + Math.sin(angle) * length };
+}
+
+export function moved(item: Item, dx: number, dy: number): Item {
+  return {
+    ...item,
+    x1: item.x1 + dx,
+    y1: item.y1 + dy,
+    x2: item.x2 + dx,
+    y2: item.y2 + dy,
+    tx: item.tx + dx,
+    ty: item.ty + dy,
+    points: item.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+  };
+}
+
+/** The item while it is drawn from `from` to `p`; Shift (or a square kind) holds the shape. */
+export function drawn(start: Item, from: Point, p: Point, shift: boolean): Item {
+  if (start.kind === "pencil" || start.kind === "hl") return start; // points are added as the pointer moves
+  const square = BOXED.includes(start.kind);
+  const q = shift || SQUARE.includes(start.kind) ? held(from, p, square) : p;
+  return { ...start, x2: q.x, y2: q.y };
+}
+
+const STEP15 = Math.PI / 12;
+
+/** The item while its handle `key` is dragged from `from` to `p`. */
+export function dragged(start: Item, key: HandleKey, from: Point, p: Point, shift: boolean, scale: number): Item {
+  const box = frame(start, scale);
+  const c = centre(box);
+  if (key === "a" || key === "b") {
+    const other = key === "a" ? { x: start.x2, y: start.y2 } : { x: start.x1, y: start.y1 };
+    const q = shift ? held(other, p, false) : p;
+    return key === "a" ? { ...start, x1: q.x, y1: q.y } : { ...start, x2: q.x, y2: q.y };
+  }
+  if (key === "bend") {
+    const length = Math.hypot(start.x2 - start.x1, start.y2 - start.y1) || 1;
+    const [nx, ny] = [-(start.y2 - start.y1) / length, (start.x2 - start.x1) / length];
+    return { ...start, bend: (p.x - (start.x1 + start.x2) / 2) * nx + (p.y - (start.y1 + start.y2) / 2) * ny };
+  }
+  if (key === "tail") return { ...start, tx: p.x, ty: p.y };
+  if (key.startsWith("v")) {
+    const index = Number(key.slice(1));
+    return { ...start, points: start.points.map((point, i) => (i === index ? p : point)) };
+  }
+  if (key === "rot") {
+    const angleOf = (q: Point) => Math.atan2(q.y - c.y, q.x - c.x);
+    if (POINTS.includes(start.kind)) {
+      let delta = angleOf(p) - angleOf(from);
+      if (shift) delta = Math.round(delta / STEP15) * STEP15;
+      return { ...start, points: start.points.map((point) => turn(point, c, delta)) };
+    }
+    let angle = angleOf(p) + Math.PI / 2;
+    if (shift) angle = Math.round(angle / STEP15) * STEP15;
+    return { ...start, rot: angle };
+  }
+  // A side or a corner: the opposite one stays where it is on the image, whatever the turn.
+  const q = turn(p, c, -start.rot);
+  const [left, right, top, bottom] = [box.x - c.x, box.x + box.w - c.x, box.y - c.y, box.y + box.h - c.y];
+  let [fx, mx] = key.includes("w") ? [right, q.x - c.x] : key.includes("e") ? [left, q.x - c.x] : [left, right];
+  let [fy, my] = key.includes("n") ? [bottom, q.y - c.y] : key.includes("s") ? [top, q.y - c.y] : [top, bottom];
+  if (SQUARE.includes(start.kind) || (shift && key.length === 2)) {
+    const side = Math.max(Math.abs(mx - fx), Math.abs(my - fy));
+    mx = fx + Math.sign(mx - fx || 1) * side;
+    my = fy + Math.sign(my - fy || 1) * side;
+  }
+  const middle = turn({ x: c.x + (fx + mx) / 2, y: c.y + (fy + my) / 2 }, c, start.rot);
+  const [w, h] = [Math.abs(mx - fx), Math.abs(my - fy)];
+  return { ...start, x1: middle.x - w / 2, y1: middle.y - h / 2, x2: middle.x + w / 2, y2: middle.y + h / 2 };
+}
+
+/** Too small to keep: a click that drew nothing. */
+export function tiny(item: Item) {
+  if (item.kind === "pencil" || item.kind === "hl") return item.points.length < 2;
+  if (["text", "bubble", "count", "path", "emoji", "image"].includes(item.kind)) return false;
+  return Math.abs(item.x2 - item.x1) < 3 && Math.abs(item.y2 - item.y1) < 3;
+}
+
+/** The label of the `index`-th counter: from the first number, in digits or in letters (A, B... Z, AA). */
+export function counterLabel(first: Item, index: number) {
+  if (!first.letters) return String(first.value + index);
+  let n = Math.max(0, first.value - 1) + index;
+  let label = "";
+  do {
+    label = String.fromCharCode(65 + (n % 26)) + label;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return label;
+}
+
+type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+/** A pseudo-random sequence from a seed: masks draw the same noise on screen and in every output. */
+function random(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The image's pixels in `area`, in blocks of `block` pixels, each the block's mean colour shifted by noise. */
+function pixelate(pixels: ImageData, area: Box, block: number, noise: number, seed: number) {
+  const out = new ImageData(area.w, area.h);
+  const next = random(seed);
+  for (let by = 0; by < area.h; by += block) {
+    for (let bx = 0; bx < area.w; bx += block) {
+      const sum = [0, 0, 0, 0];
+      let count = 0;
+      for (let y = by; y < Math.min(by + block, area.h); y++) {
+        const sy = area.y + y;
+        if (sy < 0 || sy >= pixels.height) continue;
+        for (let x = bx; x < Math.min(bx + block, area.w); x++) {
+          const sx = area.x + x;
+          if (sx < 0 || sx >= pixels.width) continue;
+          const i = (sy * pixels.width + sx) * 4;
+          for (let ch = 0; ch < 4; ch++) sum[ch] += pixels.data[i + ch];
+          count++;
+        }
+      }
+      const shift = [0, 1, 2].map(() => (next() * 2 - 1) * noise);
+      const colour = sum.map((value, ch) => clamp(Math.round(value / (count || 1) + (ch < 3 ? shift[ch] : 0)), 0, 255));
+      for (let y = by; y < Math.min(by + block, area.h); y++) {
+        for (let x = bx; x < Math.min(bx + block, area.w); x++) out.data.set(colour, (y * area.w + x) * 4);
+      }
+    }
+  }
+  return out;
+}
+
+const masks = new Map<string, OffscreenCanvas>();
+
+/**
+ * What a mask puts over its area, computed from the image alone. Each mode adds noise or takes everything out,
+ * so the masked content cannot be rebuilt from the image that leaves.
+ */
+function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: Box } | null {
+  const box = frame(item, scene.scale);
+  const [x, y] = [Math.max(0, Math.floor(box.x)), Math.max(0, Math.floor(box.y))];
+  const [w, h] = [Math.min(scene.pixels.width, Math.ceil(box.x + box.w)) - x, Math.min(scene.pixels.height, Math.ceil(box.y + box.h)) - y];
+  if (w < 1 || h < 1) return null;
+  const area = { x, y, w, h };
+  const key = `${item.id}|${item.style}|${item.value}|${x},${y},${w},${h}`;
+  const cached = masks.get(key);
+  if (cached) return { canvas: cached, area };
+  // ponytail: grows without bound while one editor is open; an LRU if long sessions show it matters.
+  if (masks.size > 200) masks.clear();
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const s = scene.scale;
+  const radius = (4 + 2 * item.value) * s;
+  const margin = Math.ceil(radius * 3);
+  if (item.style === "black") {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, w, h);
+  } else if (item.style === "pixels") {
+    ctx.putImageData(pixelate(scene.pixels, area, Math.max(3, Math.round((3 + 3 * item.value) * s)), 40, item.id), 0, 0);
+  } else {
+    // The blurs read beyond the area, so its edges blur like its middle.
+    const wide = { x: x - margin, y: y - margin, w: w + 2 * margin, h: h + 2 * margin };
+    let source: CanvasImageSource = scene.base;
+    let [sx, sy] = [wide.x, wide.y];
+    if (item.style === "safe") {
+      // Scrambled blocks first: the blur then spreads noise, not the original pixels.
+      const scrambled = new OffscreenCanvas(wide.w, wide.h);
+      scrambled.getContext("2d")!.putImageData(pixelate(scene.pixels, wide, Math.max(2, Math.round((2 + item.value) * s)), 56, item.id), 0, 0);
+      [source, sx, sy] = [scrambled, 0, 0];
+    }
+    ctx.filter = `blur(${radius}px)`;
+    ctx.drawImage(source, sx, sy, wide.w, wide.h, -margin, -margin, wide.w, wide.h);
+    ctx.filter = "none";
+    // Fine noise over the blur: a blur alone could be undone.
+    const data = ctx.getImageData(0, 0, w, h);
+    const next = random(item.id ^ 0x5bd1e995);
+    for (let i = 0; i < data.data.length; i += 4) {
+      for (let ch = 0; ch < 3; ch++) data.data[i + ch] = clamp(data.data[i + ch] + Math.round((next() * 2 - 1) * 12), 0, 255);
+    }
+    ctx.putImageData(data, 0, 0);
+  }
+  masks.set(key, canvas);
+  return { canvas, area };
+}
+
+const corners = (corner: number, w: number, h: number, scale: number) => Math.min([0, 6 * scale, 16 * scale][corner] ?? 0, w / 2, h / 2);
+
+/** An arrow: its shaft, curved by its bend, and a head (or two) along the curve's ends. */
+function paintArrow(ctx: Context, item: Item, width: number, scale: number) {
+  const c = control(item);
+  const thin = item.style === "thin";
+  const head = (tip: Point, from: Point) => {
+    const length = Math.hypot(tip.x - from.x, tip.y - from.y) || 1;
+    const [ux, uy] = [(tip.x - from.x) / length, (tip.y - from.y) / length];
+    const size = Math.min(Math.hypot(item.x2 - item.x1, item.y2 - item.y1) / 2, thin ? width * 3 + 8 * scale : width * 3 + 6 * scale);
+    const [bx, by, spread] = [tip.x - ux * size, tip.y - uy * size, size * 0.6];
+    ctx.beginPath();
+    ctx.moveTo(bx - uy * spread, by + ux * spread);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.lineTo(bx + uy * spread, by - ux * spread);
+    if (thin) return ctx.stroke();
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = Math.min(width, size / 4);
+    ctx.stroke();
+    ctx.lineWidth = width;
+    return { x: bx + ux * width * 0.5, y: by + uy * width * 0.5 };
+  };
+  // The shaft stops under a filled head, so its round end does not show past the tip.
+  const shorten = (tip: Point) => {
+    if (thin) return tip;
+    const length = Math.hypot(tip.x - c.x, tip.y - c.y) || 1;
+    const back = Math.min(width * 1.5, length / 2);
+    return { x: tip.x - ((tip.x - c.x) / length) * back, y: tip.y - ((tip.y - c.y) / length) * back };
+  };
+  const both = item.style === "double";
+  const [start, end] = [both ? shorten({ x: item.x1, y: item.y1 }) : { x: item.x1, y: item.y1 }, shorten({ x: item.x2, y: item.y2 })];
+  ctx.beginPath();
+  ctx.moveTo(start.x, start.y);
+  ctx.quadraticCurveTo(c.x, c.y, end.x, end.y);
+  ctx.stroke();
+  head({ x: item.x2, y: item.y2 }, c);
+  if (both) head({ x: item.x1, y: item.y1 }, c);
+}
+
+/** A smooth line through freehand points: each point bends the line towards it. */
+function smooth(ctx: Context, points: Point[]) {
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length - 1; i++) {
+    const [p, q] = [points[i], points[i + 1]];
+    ctx.quadraticCurveTo(p.x, p.y, (p.x + q.x) / 2, (p.y + q.y) / 2);
+  }
+  const last = points[points.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
+  const { lines, size, baseline, mono, pad, box } = textLayout(item, scale);
+  let ink = item.color;
+  if (item.kind === "bubble") {
+    const tail = { x: item.tx, y: item.ty };
+    const c = centre(box);
+    const outside = tail.x < box.x || tail.x > box.x + box.w || tail.y < box.y || tail.y > box.y + box.h;
+    const length = Math.hypot(tail.x - c.x, tail.y - c.y) || 1;
+    const spread = Math.min(box.w, box.h) * 0.22;
+    const [nx, ny] = [(-(tail.y - c.y) / length) * spread, ((tail.x - c.x) / length) * spread];
+    // Body and tail each on their own: filled together, their overlap would cancel out.
+    const shapes = (draw: () => void) => {
+      ctx.beginPath();
+      ctx.roundRect(box.x, box.y, box.w, box.h, corners(item.corner, box.w, box.h, scale) * 1.5);
+      draw();
+      if (!outside) return;
+      ctx.beginPath();
+      ctx.moveTo(c.x + nx, c.y + ny);
+      ctx.lineTo(tail.x, tail.y);
+      ctx.lineTo(c.x - nx, c.y - ny);
+      ctx.closePath();
+      draw();
+    };
+    // A stroke twice as wide, then the white fill over its inner half: body and tail share one outline.
+    ctx.lineWidth = item.value * scale * 2;
+    shapes(() => ctx.stroke());
+    ctx.fillStyle = "#ffffff";
+    shapes(() => ctx.fill());
+    ink = "#161618";
+  } else if (BOXES.includes(item.style)) {
+    ctx.fillStyle = item.style === "fill" ? item.color : item.style === "monobox" ? "#ffffff" : "#ececf1";
+    if (item.style === "monobox") {
+      ctx.shadowColor = "rgba(0, 0, 0, .3)";
+      ctx.shadowBlur = 4 * scale;
+      ctx.shadowOffsetY = scale;
+    }
+    ctx.beginPath();
+    ctx.roundRect(box.x, box.y, box.w, box.h, item.style === "pill" ? box.h / 2 : (item.style === "monobox" ? 3 : 5) * scale);
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    if (item.style === "fill") ink = "#ffffff";
+  }
+  if (!glyphs) return;
+  ctx.font = font(size, mono);
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = ink;
+  lines.forEach((line, index) => {
+    const [x, y] = [box.x + pad.x, box.y + pad.y + index * size * LINE + baseline];
+    if (item.style === "outline") {
+      ctx.lineWidth = size * 0.2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.strokeText(line, x, y);
+    }
+    ctx.fillText(line, x, y);
+  });
+}
+
+/** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
+function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = "") {
+  const scale = scene.scale;
+  const box = frame(item, scale);
+  ctx.save();
+  if (item.rot) {
+    const c = centre(box);
+    ctx.translate(c.x, c.y);
+    ctx.rotate(item.rot);
+    ctx.translate(-c.x, -c.y);
+  }
+  ctx.fillStyle = ctx.strokeStyle = item.color;
+  ctx.lineCap = ctx.lineJoin = "round";
+  const width = item.size * scale;
+  ctx.lineWidth = width;
+  switch (item.kind) {
+    case "rect":
+    case "rectf":
+      ctx.beginPath();
+      ctx.roundRect(box.x, box.y, box.w, box.h, corners(item.corner, box.w, box.h, scale));
+      if (item.kind === "rect") ctx.stroke();
+      else ctx.fill();
+      break;
+    case "ell":
+    case "ellf":
+      ctx.beginPath();
+      ctx.ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2, 0, 0, 2 * Math.PI);
+      if (item.kind === "ell") ctx.stroke();
+      else ctx.fill();
+      break;
+    case "line":
+      ctx.beginPath();
+      ctx.moveTo(item.x1, item.y1);
+      ctx.lineTo(item.x2, item.y2);
+      ctx.stroke();
+      break;
+    case "arrow":
+      paintArrow(ctx, item, width, scale);
+      break;
+    case "path":
+      if (item.points.length < 2) break;
+      ctx.beginPath();
+      item.points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      if (item.closed) ctx.closePath();
+      if (item.fill && item.closed) {
+        ctx.globalAlpha = 0.25;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.stroke();
+      break;
+    case "pencil":
+    case "hl":
+      if (!item.points.length) break;
+      if (item.kind === "hl") {
+        ctx.globalAlpha = 0.42;
+        ctx.lineCap = "butt";
+      }
+      smooth(ctx, item.points.length === 1 ? [item.points[0], item.points[0]] : item.points);
+      ctx.stroke();
+      break;
+    case "text":
+    case "bubble":
+      paintText(ctx, item, scale, glyphs);
+      break;
+    case "count": {
+      const c = centre(box);
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, box.w / 2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.lineWidth = 1.5 * scale;
+      ctx.strokeStyle = "rgba(255, 255, 255, .9)";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = font(box.w * (label.length > 2 ? 0.38 : label.length > 1 ? 0.48 : 0.56));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, c.x, c.y + box.w * 0.03);
+      break;
+    }
+    case "emoji":
+      ctx.font = `${box.h * 0.82}px ${EMOJI}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.text, box.x + box.w / 2, box.y + box.h * 0.54);
+      break;
+    case "image": {
+      const picture = scene.pictures.get(item.src);
+      if (picture) ctx.drawImage(picture, box.x, box.y, box.w, box.h);
+      break;
+    }
+    case "zoom": {
+      // The loupe shows the image as it was taken, whatever mask lies under it.
+      const c = centre(box);
+      const r = box.w / 2;
+      const seen = r / item.value;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, r, 0, 2 * Math.PI);
+      ctx.clip();
+      ctx.drawImage(scene.base, c.x - seen, c.y - seen, 2 * seen, 2 * seen, c.x - r, c.y - r, 2 * r, 2 * r);
+      ctx.restore();
+      ctx.shadowColor = "rgba(0, 0, 0, .35)";
+      ctx.shadowBlur = 10 * scale;
+      ctx.shadowOffsetY = 2 * scale;
+      ctx.lineWidth = 3 * scale;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, r, 0, 2 * Math.PI);
+      ctx.stroke();
+      break;
+    }
+    case "mask": {
+      const out = maskImage(item, scene);
+      if (out) ctx.drawImage(out.canvas, out.area.x, out.area.y);
+      break;
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * The image and its annotations, from the back: the image, its masks, the loupes (which show the image as
+ * taken), the spotlight's veil, the other annotations in the order drawn, then the counters, always on top.
+ */
+export function render(ctx: Context, scene: Scene, items: Item[], typing?: number) {
+  const { base } = scene;
+  ctx.clearRect(0, 0, base.width, base.height);
+  ctx.drawImage(base, 0, 0);
+  for (const item of items) if (item.kind === "mask") paint(ctx, item, scene, true);
+  for (const item of items) if (item.kind === "zoom") paint(ctx, item, scene, true);
+  const spots = items.filter((item) => item.kind === "spot");
+  if (spots.length) {
+    // One veil for every spotlight: its areas stay clear, the rest darkens once.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, base.width, base.height);
+    for (const spot of spots) {
+      const box = frame(spot, scene.scale);
+      ctx.roundRect(box.x, box.y, box.w, box.h, 4 * scene.scale);
+    }
+    ctx.fillStyle = `rgba(0, 0, 0, ${spots[spots.length - 1].value / 100})`;
+    ctx.fill("evenodd");
+    ctx.restore();
+  }
+  const counters = items.filter((item) => item.kind === "count");
+  for (const item of items) {
+    if (!["mask", "zoom", "spot", "count"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
+  }
+  counters.forEach((item, index) => paint(ctx, item, scene, true, counterLabel(counters[0], index)));
+}
+
+export function flatten(scene: Scene, items: Item[]) {
+  const ctx = new OffscreenCanvas(scene.base.width, scene.base.height).getContext("2d")!;
+  render(ctx, scene, items);
+  return ctx;
+}
