@@ -1,22 +1,82 @@
-import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { type Settings, call, on } from "../commands";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type Mode, type Settings, call, on } from "../commands";
+import { Glass } from "../components/Glass";
+import { icons } from "../components/icon";
+import { type Key, t } from "../i18n";
 
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
 type Aim = Pick<Settings, "crosshair" | "loupe" | "freeze">;
+/** A plain selection, the all-in-one bar's screen, or another screen while the bar is open. */
+type Role = "trace" | "bar" | "inert";
+/**
+ * A drag on the overlay, from the area `from`. A side stays where `fx` or `fy` says; a dimension without
+ * one keeps its span. `move` drags the whole area from that point; `before` is the area a click restores.
+ */
+type Grip = { from: Area; fx?: number; fy?: number; move?: { x: number; y: number }; before?: Area };
 
 /** Cells across the loupe; the middle one is the pixel under the pointer. */
 const CELLS = 11;
 const LOUPE = 116;
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+/** Aspect ratios of the bar, width over height. */
+const RATIOS: [string, number][] = [
+  ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
+  ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
+];
+/** Modes of the bar, keys 1 to 6 in this order. Without `mode`, not available yet: scrolling comes with T18, video with T13. */
+const MODES: { label: Key; icon: ReactNode; mode?: Mode | "area" }[] = [
+  { label: "bar.area", icon: icons.area, mode: "area" },
+  { label: "bar.window", icon: icons.window, mode: "window" },
+  { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen" },
+  { label: "bar.scrolling", icon: icons.scroll },
+  { label: "bar.timer", icon: icons.timer, mode: "timer" },
+  { label: "bar.video", icon: icons.record },
+];
+/** The eight handles, by the sides they move, and their cursors. */
+const HANDLES: [string, string][] = [
+  ["nw", "nwse"], ["n", "ns"], ["ne", "nesw"], ["e", "ew"], ["se", "nwse"], ["s", "ns"], ["sw", "nesw"], ["w", "ew"],
+];
 
-/** The rectangle between two points given in CSS pixels, kept inside the screen. */
-function areaBetween(ax: number, ay: number, bx: number, by: number): Area {
-  const scale = devicePixelRatio;
-  const edge = (value: number, max: number) => Math.round(Math.min(Math.max(value, 0), max) * scale);
-  const [left, right] = [edge(Math.min(ax, bx), innerWidth), edge(Math.max(ax, bx), innerWidth)];
-  const [top, bottom] = [edge(Math.min(ay, by), innerHeight), edge(Math.max(ay, by), innerHeight)];
+/** The last area and ratio of the bar on this screen: the overlay page lives as long as KeenShot. */
+// ponytail: in memory and always on; T12's preference "remember the last area of the bar" can turn it off.
+let kept: { area: Area; ratio: number | null } | undefined;
+
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+/** The screen's size in physical pixels. */
+const screenSize = () => [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)];
+
+/** The area a grip gives with the pointer at (px, py), in physical pixels, inside the screen, held to `ratio` when set. */
+function stretch({ from, fx, fy }: Grip, px: number, py: number, ratio: number | null): Area {
+  const [width, height] = screenSize();
+  [px, py] = [clamp(px, 0, width), clamp(py, 0, height)];
+  let [left, right] = fx === undefined ? [from.x, from.x + from.width] : [Math.min(fx, px), Math.max(fx, px)];
+  let [top, bottom] = fy === undefined ? [from.y, from.y + from.height] : [Math.min(fy, py), Math.max(fy, py)];
+  if (ratio) {
+    // A side handle: the other dimension follows. Then both shrink to the ratio, the fixed sides staying put.
+    if (fx === undefined) right = Math.min(left + (bottom - top) * ratio, width);
+    if (fy === undefined) bottom = Math.min(top + (right - left) / ratio, height);
+    const [w, h] = [right - left, bottom - top];
+    const [fitW, fitH] = w > h * ratio ? [h * ratio, h] : [w, w / ratio];
+    if (fx !== undefined && px < fx) left = right - fitW;
+    else right = left + fitW;
+    if (fy !== undefined && py < fy) top = bottom - fitH;
+    else bottom = top + fitH;
+  }
+  [left, right, top, bottom] = [left, right, top, bottom].map(Math.round);
   return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The area at a typed width or height, its top left corner kept unless the screen's edge pushes it. */
+function resized(area: Area, ratio: number | null, side: "width" | "height", value: number): Area {
+  const [width, height] = screenSize();
+  if (side === "width") {
+    const x = Math.min(area.x, Math.max(width - value, 0));
+    return stretch({ from: { ...area, x }, fx: x }, x + value, 0, ratio);
+  }
+  const y = Math.min(area.y, Math.max(height - value, 0));
+  return stretch({ from: { ...area, y }, fy: y }, 0, y + value, ratio);
 }
 
 /** The pixels the core sends: width and height as little-endian u32, then RGBA. */
@@ -27,7 +87,7 @@ function decode(buffer: ArrayBuffer): ImageData {
 
 /** Full-screen selection overlay, one per monitor. Kept hidden and empty between captures. */
 export function Overlay() {
-  const [active, setActive] = useState(false);
+  const [role, setRole] = useState<Role>();
   const [area, setArea] = useState<Area>();
   const [aim, setAim] = useState<Aim>();
   /** The pointer, in CSS pixels. */
@@ -35,22 +95,37 @@ export function Overlay() {
   const [alt, setAlt] = useState(false);
   /** What the screen showed when the selection began, for the loupe and the frozen screen. */
   const [shot, setShot] = useState<ImageData>();
+  const [grip, setGrip] = useState<Grip>();
+  /** The bar: its mode (index in `MODES`), its aspect ratio, and the size fields being typed. */
+  const [mode, setMode] = useState(0);
+  const [ratio, setRatio] = useState<number | null>(null);
+  const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
+  /** The list of aspect ratios is open. */
+  const [listing, setListing] = useState(false);
   const frozen = useRef<HTMLCanvasElement>(null);
-  // Anchor of the drag in progress, in CSS pixels.
-  const drag = useRef<{ x: number; y: number }>(undefined);
+  const keys = useRef<(event: KeyboardEvent) => void>(undefined);
 
   useEffect(() => {
     const clear = () => {
-      drag.current = undefined;
+      setGrip(undefined);
       setArea(undefined);
       setAim(undefined);
       setPointer(undefined);
       setAlt(false);
       setShot(undefined);
+      setTyped({});
+      setListing(false);
     };
     const listeners = Promise.all([
-      on("overlay:show", async () => {
-        setActive(true);
+      on("overlay:show", async (bar) => {
+        const role = bar === null ? "trace" : bar === getCurrentWindow().label ? "bar" : "inert";
+        setRole(role);
+        if (role === "bar") {
+          const [width, height] = screenSize();
+          setArea(kept?.area ?? { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) });
+          setRatio(kept?.ratio ?? null);
+          setMode(0);
+        }
         const settings = await call("settings_get");
         setAim(settings);
         if (settings.freeze || (settings.crosshair !== "off" && settings.loupe))
@@ -58,7 +133,7 @@ export function Overlay() {
       }),
       on("overlay:reset", () => {
         clear();
-        setActive(false);
+        setRole(undefined);
         // A window shown again first displays its last painted frame:
         // let the empty state reach the screen before hiding.
         requestAnimationFrame(() => requestAnimationFrame(() => call("overlay_hide")));
@@ -66,18 +141,7 @@ export function Overlay() {
     ]);
     listeners.then(() => call("overlay_ready"));
 
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") call("overlay_dismiss");
-      if (event.key === "Alt") {
-        event.preventDefault(); // the web view would move the focus to a menu bar it does not have
-        setAlt(event.type === "keydown");
-      }
-      const by = ARROWS[event.key];
-      if (by && event.type === "keydown") {
-        event.preventDefault();
-        call("cursor_nudge", { dx: by[0], dy: by[1] });
-      }
-    };
+    const onKey = (event: KeyboardEvent) => keys.current?.(event);
     const onBlur = () => setAlt(false);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
@@ -94,35 +158,111 @@ export function Overlay() {
     if (shot && aim?.freeze) frozen.current?.getContext("2d")?.putImageData(shot, 0, 0);
   }, [shot, aim]);
 
-  if (!active) return null;
+  useEffect(() => {
+    if (role === "bar" && area && !grip) kept = { area, ratio };
+  }, [role, area, ratio, grip]);
+
+  /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held. */
+  const start = (copy: boolean) => {
+    const chosen = MODES[mode].mode;
+    if (chosen === "area") {
+      if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy }).catch(console.error);
+    } else if (chosen) {
+      call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen })).catch(console.error);
+    }
+  };
+
+  keys.current = (event) => {
+    // Escape closes the list of ratios first, then the selection.
+    if (event.key === "Escape") listing ? setListing(false) : call("overlay_dismiss");
+    if (event.key === "Alt") {
+      event.preventDefault(); // the web view would move the focus to a menu bar it does not have
+      setAlt(event.type === "keydown");
+    }
+    if (event.type !== "keydown") return;
+    const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
+    if (role === "bar") {
+      if (event.key === "Enter" && !listing) {
+        event.preventDefault(); // a focused button would also take Enter as a click
+        if (typing) (event.target as HTMLElement).blur();
+        else start(event.ctrlKey);
+      }
+      // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
+      const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
+      if (!typing && MODES[digit]?.mode) setMode(digit);
+      if (typing) return;
+    }
+    const by = ARROWS[event.key];
+    if (by) {
+      event.preventDefault();
+      call("cursor_nudge", { dx: by[0], dy: by[1] });
+    }
+  };
+
+  if (!role) return null;
 
   const onDown = (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || role === "inert") return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, y: event.clientY };
+    const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
+    const edges = role === "bar" && area ? (event.target as HTMLElement).dataset.grip : undefined;
+    if (area && edges === "move") setGrip({ from: area, move: { x: px, y: py } });
+    else if (area && edges) {
+      const [right, bottom] = [area.x + area.width, area.y + area.height];
+      const fx = edges.includes("w") ? right : edges.includes("e") ? area.x : undefined;
+      const fy = edges.includes("n") ? bottom : edges.includes("s") ? area.y : undefined;
+      setGrip({ from: area, fx, fy });
+    } else setGrip({ from: { x: px, y: py, width: 0, height: 0 }, fx: px, fy: py, before: area });
   };
   const onMove = (event: PointerEvent) => {
     setPointer({ x: event.clientX, y: event.clientY });
-    const from = drag.current;
-    if (from) setArea(areaBetween(from.x, from.y, event.clientX, event.clientY));
+    if (!grip) return;
+    const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
+    if (!grip.move) setArea(stretch(grip, px, py, role === "bar" ? ratio : null));
+    else {
+      const [width, height] = screenSize();
+      const { from, move } = grip;
+      setArea({ ...from, x: clamp(from.x + px - move.x, 0, width - from.width), y: clamp(from.y + py - move.y, 0, height - from.height) });
+    }
   };
   const onUp = (event: PointerEvent) => {
-    if (!drag.current) return;
-    drag.current = undefined;
-    // A click without a drag captures nothing and leaves the selection open.
-    if (area && area.width > 0 && area.height > 0)
-      call("selection_capture", { ...area, copy: event.ctrlKey }).catch(console.error);
+    if (!grip) return;
+    setGrip(undefined);
+    const empty = !area || area.width === 0 || area.height === 0;
+    // With the bar, a click or an area squashed flat gives back the area there was.
+    if (role === "bar") empty && setArea(grip.before ?? grip.from);
+    // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
+    else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey }).catch(console.error);
     else setArea(undefined);
   };
 
   const css = (value: number) => value / devicePixelRatio;
   // The size sits inside the rectangle, or under it when it would not fit.
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
-  const crosshair = pointer && (aim?.crosshair === "always" || (aim?.crosshair === "alt" && alt));
+  const aiming = role === "trace" || (grip && !grip.move);
+  const crosshair = aiming && pointer && (aim?.crosshair === "always" || (aim?.crosshair === "alt" && alt));
+  const sizing = MODES[mode].mode === "area";
+
+  const field = (side: "width" | "height") =>
+    area && (
+      <input
+        aria-label={t(side === "width" ? "bar.width" : "bar.height")}
+        inputMode="numeric"
+        disabled={!sizing}
+        value={typed[side] ?? area[side]}
+        onChange={(event) => {
+          const text = event.target.value.replace(/\D/g, "").slice(0, 5);
+          setTyped({ [side]: text });
+          if (Number(text) > 0) setArea(resized(area, ratio, side, Number(text)));
+        }}
+        onBlur={() => setTyped({})}
+        className="h-7 w-14 rounded-lg bg-gc-fill text-center font-mono text-[13px] font-medium text-gc-ink tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)] disabled:opacity-40"
+      />
+    );
 
   return (
     <div
-      className="fixed inset-0 cursor-crosshair overflow-hidden"
+      className={`fixed inset-0 overflow-hidden ${role === "inert" ? "cursor-default" : "cursor-crosshair"}`}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
@@ -134,14 +274,16 @@ export function Overlay() {
       {!area && <div className="absolute inset-0 bg-gc-veil" />}
       {area && (
         <div
-          className="absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)]"
+          data-grip={role === "bar" ? "move" : undefined}
+          className={`absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)] ${role === "bar" ? "cursor-move" : ""}`}
           style={{ left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height) }}
         >
           <span
-            className={`absolute left-2 rounded-md bg-[rgba(13,13,17,.72)] px-[7px] py-px font-mono text-[11px] leading-[18px] font-medium whitespace-nowrap text-white tabular-nums ${inside ? "top-2" : "top-full mt-2"}`}
+            className={`pointer-events-none absolute left-2 rounded-md bg-[rgba(13,13,17,.72)] px-[7px] py-px font-mono text-[11px] leading-[18px] font-medium whitespace-nowrap text-white tabular-nums ${inside ? "top-2" : "top-full mt-2"}`}
           >
             {area.width} × {area.height}
           </span>
+          {role === "bar" && HANDLES.map(([edges, cursor]) => <Handle key={edges} edges={edges} cursor={cursor} />)}
         </div>
       )}
       {crosshair && (
@@ -151,7 +293,102 @@ export function Overlay() {
           {aim?.loupe && shot && <Loupe shot={shot} x={pointer.x} y={pointer.y} />}
         </>
       )}
+      {role === "bar" && area && (
+        // ponytail: always at the bottom of the screen, even over the area; move it aside if that gets in the way.
+        <div className="absolute bottom-12 left-1/2 -translate-x-1/2 cursor-default" onPointerDown={(event) => event.stopPropagation()}>
+          <Glass thickness="standard" className="rounded-[17px]">
+            <div className="flex items-center gap-1 p-[7px]">
+              {MODES.map((entry, index) => (
+                <button
+                  key={entry.label}
+                  disabled={!entry.mode}
+                  aria-pressed={index === mode}
+                  title={entry.mode ? `${t(entry.label)} · ${index + 1}` : t("bar.later")}
+                  onClick={() => setMode(index)}
+                  className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold disabled:opacity-40 ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 enabled:hover:bg-gc-fill-h enabled:hover:text-gc-ink"}`}
+                >
+                  {entry.icon}
+                  {t(entry.label)}
+                </button>
+              ))}
+              <span className="mx-1 h-[18px] w-px bg-gc-line" />
+              {field("width")}
+              <span className="text-gc-muted">×</span>
+              {field("height")}
+              <button
+                aria-label={t("bar.ratio")}
+                aria-expanded={listing}
+                disabled={!sizing}
+                onClick={() => setListing(!listing)}
+                className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-gc-ink-2 enabled:hover:bg-gc-fill-h disabled:opacity-40"
+              >
+                {icons.lock}
+                {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
+              </button>
+              <button
+                onClick={(event) => start(event.ctrlKey)}
+                className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)"
+              >
+                {t("bar.capture")}
+              </button>
+            </div>
+          </Glass>
+          {listing && (
+            // In a box of its own: the glass is always positioned relative.
+            <div className="absolute right-24 bottom-full mb-2 w-[132px]">
+              <Glass thickness="standard" className="rounded-xl">
+                <div role="menu" className="p-[5px]">
+                  {[["", null] as const, ...RATIOS].map(([name, value]) => (
+                    <button
+                      key={name}
+                      role="menuitemradio"
+                      aria-checked={value === ratio}
+                      autoFocus={value === ratio}
+                      onClick={() => {
+                        setRatio(value);
+                        setListing(false);
+                        if (value) setArea(stretch({ from: area, fx: area.x }, area.x + area.width, 0, value));
+                      }}
+                      className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                    >
+                      <span className="w-3">{value === ratio && "✓"}</span>
+                      {name || t("bar.free")}
+                    </button>
+                  ))}
+                </div>
+              </Glass>
+            </div>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** A handle of the bar's area: a corner bracket or a side tab, in a larger box that takes the pointer. */
+function Handle({ edges, cursor }: { edges: string; cursor: string }) {
+  const corner = edges.length === 2;
+  const at = (side: string, start: string) => (edges.includes(side) ? "100%" : edges.includes(start) ? "0%" : "50%");
+  return (
+    <span
+      data-grip={edges}
+      className="absolute grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center"
+      style={{ left: at("e", "w"), top: at("s", "n"), cursor: `${cursor}-resize` }}
+    >
+      {corner ? (
+        <span
+          className="pointer-events-none absolute size-[13px] border-white"
+          style={{
+            left: edges.includes("w") ? 7 : 0,
+            top: edges.includes("n") ? 7 : 0,
+            borderStyle: "solid",
+            borderWidth: `${edges.includes("n") ? 3 : 0}px ${edges.includes("e") ? 3 : 0}px ${edges.includes("s") ? 3 : 0}px ${edges.includes("w") ? 3 : 0}px`,
+          }}
+        />
+      ) : (
+        <span className={`pointer-events-none rounded-[2px] bg-white ${edges === "n" || edges === "s" ? "h-[3px] w-4" : "h-4 w-[3px]"}`} />
+      )}
+    </span>
   );
 }
 

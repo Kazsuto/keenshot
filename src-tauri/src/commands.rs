@@ -40,10 +40,10 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
     surfaces::open_preferences(&app)
 }
 
-/// Starts an area selection: dims every screen.
+/// Starts an area selection: dims every screen. With `bar`, the all-in-one bar shows on the pointer's screen.
 #[tauri::command]
-pub fn selection_start(app: AppHandle) -> tauri::Result<()> {
-    surfaces::show_overlays(&app)
+pub fn selection_start(app: AppHandle, bar: bool) -> tauri::Result<()> {
+    surfaces::show_overlays(&app, bar)
 }
 
 /// Ends the selection and captures the rectangle traced on the calling overlay, given in physical

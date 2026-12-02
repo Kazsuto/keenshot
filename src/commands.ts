@@ -71,8 +71,8 @@ type Commands = {
   app_info: () => AppInfo;
   quit: () => void;
   preferences_open: () => void;
-  /** Starts an area selection: dims every screen. */
-  selection_start: () => void;
+  /** Starts an area selection: dims every screen. With `bar`, the all-in-one bar shows on the pointer's screen. */
+  selection_start: (request: { bar: boolean }) => void;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
    * `copy`: Ctrl was held at the release, the shot is only copied. */
   selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean }) => void;
@@ -118,7 +118,8 @@ export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Comm
 
 /** Events the core emits to the UI. */
 type Events = {
-  "overlay:show": null;
+  /** The label of the overlay that shows the all-in-one bar, `null` for a plain selection. */
+  "overlay:show": string | null;
   "overlay:reset": null;
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */

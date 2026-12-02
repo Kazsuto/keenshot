@@ -19,9 +19,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-/// Global shortcut of the area capture.
-// ponytail: fixed until the preferences let the user change it and report a conflict.
-const AREA_SHORTCUT: &str = "Ctrl+Shift+Digit1";
+/// Global shortcuts of the area capture and of the all-in-one bar (`true`).
+// ponytail: fixed until the preferences let the user change them and report a conflict.
+const SELECTION_SHORTCUTS: [(&str, bool); 2] = [("Ctrl+Shift+Digit1", false), ("Ctrl+Shift+Digit5", true)];
 
 /// Reports a failed window operation. There is no log file yet: stderr shows in `pnpm tauri dev`.
 fn report(what: &str, result: tauri::Result<()>) {
@@ -77,7 +77,7 @@ fn main() {
                     };
                     match button {
                         // ponytail: always the area capture until the preferences offer the other left-click actions.
-                        MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle())),
+                        MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle(), false)),
                         MouseButton::Right => {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
@@ -92,20 +92,23 @@ fn main() {
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
             modes::init(app.handle());
-            // A shortcut another app already holds must not stop KeenShot from starting.
-            let registered = app.global_shortcut().on_shortcut(AREA_SHORTCUT, |app, _, event| {
-                if event.state() == ShortcutState::Pressed {
-                    report("area shortcut", surfaces::toggle_overlays(app));
+            for (keys, bar) in SELECTION_SHORTCUTS {
+                // A shortcut another app already holds must not stop KeenShot from starting.
+                let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        report("selection shortcut", surfaces::toggle_overlays(app, bar));
+                    }
+                });
+                if let Err(error) = registered {
+                    eprintln!("selection shortcut {keys}: {error}");
                 }
-            });
-            if let Err(error) = registered {
-                eprintln!("area shortcut {AREA_SHORTCUT}: {error}");
             }
 
             // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and
             // starts capture modes at launch, in that order, so a change can be checked without the tray icon.
             // "overlay" dims the screens for three seconds, then dismisses the selection; "select" leaves it
-            // open; "wait" pauses five seconds; any other name is a capture mode (`modes::Mode`).
+            // open; "bar" opens the all-in-one bar; "wait" pauses five seconds; any other name is a capture
+            // mode (`modes::Mode`).
             #[cfg(debug_assertions)]
             if let Ok(open) = std::env::var("KEENSHOT_DEV_OPEN") {
                 let app = app.handle().clone();
@@ -115,11 +118,12 @@ fn main() {
                     for name in open.split(',') {
                         match name {
                             "overlay" => {
-                                report("show overlays", surfaces::show_overlays(&app));
+                                report("show overlays", surfaces::show_overlays(&app, false));
                                 pause(3);
                                 report("dismiss overlays", surfaces::dismiss_overlays(&app));
                             }
-                            "select" => report("show overlays", surfaces::show_overlays(&app)),
+                            "select" => report("show overlays", surfaces::show_overlays(&app, false)),
+                            "bar" => report("show bar", surfaces::show_overlays(&app, true)),
                             "preferences" => report("open preferences", surfaces::open_preferences(&app)),
                             "menu" => {
                                 let cursor = app.cursor_position().unwrap_or_default();
