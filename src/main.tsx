@@ -14,4 +14,7 @@ const name = new URLSearchParams(location.search).get("surface") ?? "";
 const Surface = surfaces[name];
 if (!Surface) throw new Error(`Unknown surface: "${name}"`);
 
+// The web view's own right-click menu (back, reload, print) has no place on a surface.
+window.addEventListener("contextmenu", (event) => event.preventDefault());
+
 createRoot(document.getElementById("root")!).render(<Surface />);
