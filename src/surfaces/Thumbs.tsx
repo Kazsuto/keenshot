@@ -1,9 +1,11 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { type ThumbAction, type ThumbsState, call, on } from "../commands";
+import { type RecordingInfo, type ThumbAction, type ThumbsState, call, on } from "../commands";
 import { iconMaker } from "../components/icon";
 import { dressJob } from "../editor/style";
+import { weight } from "../files";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
+import { clock } from "./RecordBar";
 
 /** The factory thumbnail, in CSS pixels, and the five sizes as a share of it. Keep `SIZE` and `SIZES` in thumbs.rs equal. */
 const SIZE = [168, 120];
@@ -54,14 +56,14 @@ export function Thumbs() {
   return (
     <div className={`flex h-full flex-col gap-2 p-8 ${top ? "justify-start" : "justify-end"}`}>
       {state.thumbs.map((thumb) => (
-        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id || thumb.editing} />
+        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id || thumb.editing} recording={thumb.recording} />
       ))}
     </div>
   );
 }
 
 /** One capture: bare at rest, its buttons on hover. `held` while its right-click menu or an editor is open on it. */
-function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
+function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: boolean; recording: RecordingInfo | null }) {
   const [image, setImage] = useState<string>();
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -149,6 +151,12 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
       onContextMenu={() => act("menu")}
     >
       {image && <img src={image} alt="" draggable={false} className="size-full object-cover" />}
+      {recording && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-between bg-gradient-to-t from-black/60 to-transparent px-2 pt-3 pb-1.5 font-mono text-[11px] font-medium text-white tabular-nums">
+          <span>{recording.gif ? `GIF · ${clock(recording.durationMs)}` : clock(recording.durationMs)}</span>
+          <span>{weight(recording.bytes)}</span>
+        </div>
+      )}
       <div
         className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[rgba(13,13,17,.46)] backdrop-blur-[6px] transition-opacity duration-[180ms] ease-gc ${hovered || done ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
@@ -167,12 +175,16 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
             <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
               {glyphs.close}
             </button>
-            <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>
-              {glyphs.annotate}
-            </button>
-            <button className={`${corner} bottom-[7px] left-[7px]`} aria-label={t("menu.pin")} title={t("menu.pin")} onClick={() => act("pin")}>
-              {glyphs.pin}
-            </button>
+            {!recording && (
+              <>
+                <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>
+                  {glyphs.annotate}
+                </button>
+                <button className={`${corner} bottom-[7px] left-[7px]`} aria-label={t("menu.pin")} title={t("menu.pin")} onClick={() => act("pin")}>
+                  {glyphs.pin}
+                </button>
+              </>
+            )}
             <button className={`${corner} right-[7px] bottom-[7px]`} aria-label={t("thumb.delete")} title={t("thumb.delete")} onClick={() => act("delete")}>
               {glyphs.delete}
             </button>

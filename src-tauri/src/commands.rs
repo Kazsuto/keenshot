@@ -9,7 +9,7 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{editor, glass, history, library, output, pick, pins, shortcuts, surfaces};
+use crate::{audio, editor, glass, history, library, output, pick, pins, record, shortcuts, surfaces};
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
@@ -75,6 +75,74 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
 #[tauri::command]
 pub fn selection_start(app: AppHandle, start: surfaces::Start) -> tauri::Result<()> {
     surfaces::show_overlays(&app, start)
+}
+
+/// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn record_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    gif: bool,
+    mic: bool,
+    system: bool,
+) -> Result<(), String> {
+    let monitor = surfaces::monitor_of(&window)?;
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let request = record::Request { monitor, rect: (x, y, x + width, y + height), scale, gif, mic, system };
+    record::start(&app, request, Some(window.label().to_string()))
+}
+
+/// Stops, pauses or resumes, restarts or abandons the recording in progress.
+#[tauri::command]
+pub fn record_do(app: AppHandle, action: record::Action) {
+    record::act(&app, action);
+}
+
+#[tauri::command]
+pub fn record_state() -> record::State {
+    record::state()
+}
+
+#[derive(Serialize)]
+pub struct Microphones {
+    list: Vec<audio::Microphone>,
+    default: Option<String>,
+}
+
+/// The microphones plugged in, and the id of the one Windows uses by default.
+#[tauri::command(async)]
+pub fn record_microphones() -> Result<Microphones, String> {
+    let (list, default) = audio::microphones()?;
+    Ok(Microphones { list, default })
+}
+
+/// Listens to a microphone for the start panel's level, or stops.
+#[tauri::command(async)]
+pub fn record_meter(on: bool, device: Option<String>) -> Result<(), String> {
+    record::meter(on, device)
+}
+
+#[tauri::command]
+pub fn record_level() -> f32 {
+    record::level()
+}
+
+/// Recovers the recordings a crash interrupted, or puts them in the recycle bin.
+#[tauri::command(async)]
+pub fn record_recover(app: AppHandle, keep: bool) -> Result<(), String> {
+    record::recover(&app, keep)
+}
+
+/// The windows of the overlay's screen, front to back, for a click that records one.
+#[tauri::command(async)]
+pub fn record_windows(window: WebviewWindow) -> Result<Vec<(i32, i32, i32, i32)>, String> {
+    let screen = crate::capture::monitor_rect(surfaces::monitor_of(&window)?)?;
+    Ok(pick::rects(screen))
 }
 
 /// Opens the editor on an image file the user picks, or on the clipboard's image.

@@ -26,7 +26,10 @@ const MARGIN: f64 = 60.0;
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
 /// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 6 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 485.0;
+pub const TRAY_MENU: f64 = 524.0;
+/// The recording's control bar, its glass in logical pixels, and its distance to the recorded area.
+const RECORD_BAR: (f64, f64) = (196.0, 40.0);
+const RECORD_BAR_GAP: f64 = 12.0;
 /// The history band's glass, in logical pixels, and its distance to the top of the work area.
 const HISTORY: (f64, f64) = (968.0, 206.0);
 const HISTORY_TOP: f64 = 12.0;
@@ -36,13 +39,33 @@ static SELECTING: AtomicBool = AtomicBool::new(false);
 /// The selection in progress sends its capture to the editor.
 static TO_EDITOR: AtomicBool = AtomicBool::new(false);
 
-/// What a selection is for: an area capture, the all-in-one bar, or an area for the editor.
-#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+/// What a selection is for: an area capture, the all-in-one bar, an area for the editor, or the start
+/// panel of a recording.
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Start {
     Area,
     Bar,
     Editor,
+    Record,
+}
+
+/// What the overlays show: a selection, and which one has the bar or the recording panel.
+#[derive(serde::Serialize, Clone)]
+struct Showing {
+    start: Start,
+    /// The overlay under the pointer.
+    host: Option<String>,
+}
+
+/// An area being recorded, for the overlays: `host` dims around it, or only frames it when `dim` is off;
+/// the others dim whole unless `only`.
+#[derive(serde::Serialize, Clone)]
+struct Recording {
+    host: Option<String>,
+    area: (u32, u32, u32, u32),
+    dim: bool,
+    only: bool,
 }
 /// The application in front, and its window title, when the last capture started.
 static SOURCE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
@@ -127,6 +150,10 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 /// each one is shot before any overlay shows, while a menu or a hover state is still there.
 /// For the bar, that overlay shows the all-in-one bar and the others stay inert.
 pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
+    // A recording owns the screens until it ends.
+    if crate::record::busy() {
+        return Ok(());
+    }
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
@@ -148,8 +175,76 @@ pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
             host = Some(window.label().to_string());
         }
     }
-    // The label of the overlay that shows the bar, `null` for a plain selection.
-    app.emit("overlay:show", host.filter(|_| start == Start::Bar))
+    app.emit("overlay:show", Showing { start, host })
+}
+
+/// The selection becomes the recording: the overlays let the pointer through and dim the screens around
+/// the area of `monitor` (or only frame it), and the control bar opens under the area. `overlay` is the one
+/// the area was chosen on, if any.
+pub fn start_recording(app: &AppHandle, monitor: isize, rect: capture::Rect, overlay: Option<String>, settings: &settings::Settings) {
+    SELECTING.store(false, Ordering::SeqCst);
+    FROZEN.lock().unwrap().clear();
+    crate::thumbs::refresh(app);
+    let host = overlay.or_else(|| {
+        overlays(app).find(|window| monitor_of(window).ok() == Some(monitor)).map(|window| window.label().to_string())
+    });
+    for window in overlays(app) {
+        let _ = window.set_ignore_cursor_events(true);
+        let _ = window.show();
+    }
+    let (x, y, right, bottom) = rect;
+    let showing = Recording { host, area: (x, y, right - x, bottom - y), dim: settings.rec_dim, only: settings.rec_dim_only };
+    let _ = app.emit("overlay:record", showing);
+    if settings.rec_bar {
+        if let Err(error) = open_record_bar(app, monitor, rect) {
+            eprintln!("record bar: {error}");
+        }
+    }
+}
+
+/// The screens come back from a recording: the overlays empty themselves and hide.
+pub fn undim(app: &AppHandle) {
+    for window in overlays(app) {
+        let _ = window.set_ignore_cursor_events(false);
+    }
+    let _ = app.emit("overlay:reset", ());
+}
+
+/// The recording is over: the screens come back and the control bar closes.
+pub fn end_recording(app: &AppHandle) {
+    undim(app);
+    close(app, "recbar");
+}
+
+/// The control bar (`RecordBar.tsx`) under the recorded area, above it when the screen ends first, inside
+/// its bottom when neither fits. It never takes the keyboard from the application being recorded.
+fn open_record_bar(app: &AppHandle, monitor: isize, rect: capture::Rect) -> tauri::Result<()> {
+    let screen = capture::monitor_rect(monitor).map_err(|_| tauri::Error::WindowNotFound)?;
+    let (left, top) = (screen.left as f64 + rect.0 as f64, screen.top as f64 + rect.1 as f64);
+    let (right, bottom) = (screen.left as f64 + rect.2 as f64, screen.top as f64 + rect.3 as f64);
+    let center = ((left + right) / 2.0, (top + bottom) / 2.0);
+    let Some(found) = app.monitor_from_point(center.0, center.1)? else {
+        return Ok(());
+    };
+    let (scale, area) = (found.scale_factor(), found.work_area());
+    let (area_top, area_left) = (area.position.y as f64, area.position.x as f64);
+    let (area_bottom, area_right) = (area_top + area.size.height as f64, area_left + area.size.width as f64);
+    let (glass_w, glass_h, gap, margin) = (RECORD_BAR.0 * scale, RECORD_BAR.1 * scale, RECORD_BAR_GAP * scale, MARGIN * scale);
+    let glass_y = if bottom + gap + glass_h <= area_bottom {
+        bottom + gap
+    } else if top - gap - glass_h >= area_top {
+        top - gap - glass_h
+    } else {
+        bottom.min(area_bottom) - 2.0 * gap - glass_h
+    };
+    let glass_x = (center.0 - glass_w / 2.0).clamp(area_left + gap, (area_right - glass_w - gap).max(area_left + gap));
+    let label = format!("recbar-{}", crate::history::now_id());
+    let window =
+        surface(app, &label, "recbar").skip_taskbar(true).always_on_top(true).visible(false).focusable(false).build()?;
+    // A logical size after the position: see `open_menu`.
+    window.set_position(PhysicalPosition::new(glass_x - margin, glass_y - margin))?;
+    window.set_size(LogicalSize::new(RECORD_BAR.0 + 2.0 * MARGIN, RECORD_BAR.1 + 2.0 * MARGIN))?;
+    window.show()
 }
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
@@ -213,6 +308,9 @@ pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
 
 /// The selection shortcuts: start a selection, or cancel the one in progress.
 pub fn toggle_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
+    if crate::record::busy() {
+        return Ok(());
+    }
     if SELECTING.load(Ordering::SeqCst) {
         dismiss_overlays(app)
     } else {
@@ -402,10 +500,11 @@ pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
 }
 
 /// A short message at the bottom of the screen (`Toast.tsx`), named by its key in the UI's languages.
-/// It closes itself.
+/// It closes itself, except the offer to recover a recording, which waits for an answer.
 // ponytail: one message at a time, the next replaces it; AC42 (T19) brings the full set of messages.
 pub fn toast(app: &AppHandle, key: &str) {
-    if let Err(error) = floating(app, "toast", &format!("toast&key={key}"), (340.0, 56.0), true, false) {
+    let width = if key == "recovery" { 460.0 } else { 340.0 };
+    if let Err(error) = floating(app, "toast", &format!("toast&key={key}"), (width, 56.0), true, false) {
         eprintln!("toast {key}: {error}");
     }
 }

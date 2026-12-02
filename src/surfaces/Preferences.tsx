@@ -8,6 +8,7 @@ import {
   type Folder,
   type Format,
   type Method,
+  type Microphone,
   type Settings,
   type ShortcutsView,
   type TrayClick,
@@ -75,6 +76,14 @@ const CORNERS = [
 ] as const satisfies [Corner, Key][];
 const SIZE_NAMES: Key[] = ["prefs.sizeXs", "prefs.sizeS", "prefs.sizeM", "prefs.sizeL", "prefs.sizeXl"];
 const DELAYS = [3, 5, 10, 30];
+const COUNTDOWNS = [3, 5, 10];
+const VIDEO_MAX = [
+  ["origin", "prefs.videoOrigin"],
+  ["p1080", "prefs.video1080"],
+  ["p720", "prefs.video720"],
+] as const;
+const GIF_FPS = [15, 12, 10];
+const GIF_WIDTHS = [800, 1200, 0];
 
 /** The nine pages, in the order of the side list. */
 const PAGES = [
@@ -144,7 +153,7 @@ export function Preferences() {
               {page === "after" && <After settings={settings} change={change} />}
               {page === "thumb" && <Thumb settings={settings} change={change} />}
               {page === "captures" && <Captures settings={settings} change={change} />}
-              {page === "recording" && <p className="mt-5 rounded-xl bg-gc-fill px-3.5 py-3 text-[14px] text-gc-muted">{t("prefs.recordingLater")}</p>}
+              {page === "recording" && <Recording settings={settings} change={change} />}
               {page === "editor" && <EditorPage settings={settings} change={change} />}
               {page === "files" && <Files settings={settings} change={change} />}
               {page === "about" && <About />}
@@ -362,6 +371,7 @@ function After({ settings, change }: PageProps) {
             <tr>
               <th />
               <th className="w-[110px] pt-2.5 pb-1.5 text-[12.5px] font-semibold text-gc-muted">{t("prefs.image")}</th>
+              <th className="w-[110px] pt-2.5 pb-1.5 text-[12.5px] font-semibold text-gc-muted">{t("prefs.recordingColumn")}</th>
             </tr>
           </thead>
           <tbody>
@@ -377,6 +387,15 @@ function After({ settings, change }: PageProps) {
                     className="size-[15px] accent-gc-primary"
                   />
                 </td>
+                <td className="text-center">
+                  <input
+                    type="checkbox"
+                    aria-label={`${t(label)}, ${t("prefs.recordingColumn")}`}
+                    checked={settings.afterRecording[key]}
+                    onChange={(event) => change({ afterRecording: { ...settings.afterRecording, [key]: event.target.checked } })}
+                    className="size-[15px] accent-gc-primary"
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -385,6 +404,83 @@ function After({ settings, change }: PageProps) {
       <Group title={t("prefs.behaviour")}>
         <Row label={t("prefs.hideEditor")}>
           <Switch label={t("prefs.hideEditor")} checked={settings.editorHideAfterCopy} onChange={(editorHideAfterCopy) => change({ editorHideAfterCopy })} />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+function Recording({ settings, change }: PageProps) {
+  const [mics, setMics] = useState<{ list: Microphone[]; default: string | null }>();
+  useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
+  const quality = settings.gifQuality >= 80 ? "prefs.gifHigh" : settings.gifQuality >= 50 ? "prefs.gifMedium" : "prefs.gifLow";
+  return (
+    <>
+      <Group title={t("prefs.during")}>
+        <Row label={t("prefs.recBar")} hint={t("prefs.recBarHint")}>
+          <Switch label={t("prefs.recBar")} checked={settings.recBar} onChange={(recBar) => change({ recBar })} />
+        </Row>
+        <Row label={t("prefs.recCountdown")}>
+          <Switch label={t("prefs.recCountdown")} checked={settings.recCountdown} onChange={(recCountdown) => change({ recCountdown })} />
+        </Row>
+        <Row label={t("prefs.recCountdownSeconds")} sub dim={!settings.recCountdown}>
+          <Choice label={t("prefs.recCountdownSeconds")} options={COUNTDOWNS.map((seconds) => [seconds, `${seconds} s`])} value={settings.recCountdownSeconds} onChange={(recCountdownSeconds) => change({ recCountdownSeconds })} />
+        </Row>
+        <Row label={t("prefs.recDim")} hint={t("prefs.recDimHint")}>
+          <Switch label={t("prefs.recDim")} checked={settings.recDim} onChange={(recDim) => change({ recDim })} />
+        </Row>
+        <Row label={t("prefs.recDimOnly")} sub dim={!settings.recDim}>
+          <Switch label={t("prefs.recDimOnly")} checked={settings.recDimOnly} disabled={!settings.recDim} onChange={(recDimOnly) => change({ recDimOnly })} />
+        </Row>
+        <Row label={t("prefs.recRemember")}>
+          <Switch label={t("prefs.recRemember")} checked={settings.recRemember} onChange={(recRemember) => change({ recRemember })} />
+        </Row>
+        <Row label={t("prefs.recCursor")}>
+          <Switch label={t("prefs.recCursor")} checked={settings.recCursor} onChange={(recCursor) => change({ recCursor })} />
+        </Row>
+      </Group>
+      <Group title={t("prefs.video")}>
+        <Row label={t("prefs.videoFps")}>
+          <Choice label={t("prefs.videoFps")} options={[[60, "60"], [30, "30"]]} value={settings.videoFps} onChange={(videoFps) => change({ videoFps })} />
+        </Row>
+        <Row label={t("prefs.videoMax")}>
+          <Choice label={t("prefs.videoMax")} options={VIDEO_MAX.map(([value, key]) => [value, t(key)])} value={settings.videoMax} onChange={(videoMax) => change({ videoMax })} />
+        </Row>
+        <Row label={t("prefs.downscale")} hint={t("prefs.downscaleHint")}>
+          <Switch label={t("prefs.downscale")} checked={settings.videoDownscale} onChange={(videoDownscale) => change({ videoDownscale })} />
+        </Row>
+      </Group>
+      <Group title={t("prefs.sound")}>
+        <Row label={t("prefs.mic")}>
+          <Choice
+            label={t("prefs.mic")}
+            options={[["", t("record.micDefault")], ...(mics?.list ?? []).map((one): [string, string] => [one.id, one.name])]}
+            value={settings.recMicDevice ?? ""}
+            onChange={(id) => change({ recMicDevice: id || null })}
+          />
+        </Row>
+        <Row label={t("prefs.audioMono")}>
+          <Switch label={t("prefs.audioMono")} checked={settings.audioMono} onChange={(audioMono) => change({ audioMono })} />
+        </Row>
+        <Row label={t("prefs.audioTracks")} hint={t("prefs.audioTracksHint")}>
+          <Seg label={t("prefs.audioTracks")} options={[["one", t("prefs.trackOne")], ["two", t("prefs.trackTwo")]]} value={settings.audioSeparate ? "two" : "one"} onChange={(tracks) => change({ audioSeparate: tracks === "two" })} />
+        </Row>
+      </Group>
+      <Group title={t("prefs.gif")}>
+        <Row label={t("prefs.gifFps")}>
+          <Choice label={t("prefs.gifFps")} options={GIF_FPS.map((fps) => [fps, String(fps)])} value={settings.gifFps} onChange={(gifFps) => change({ gifFps })} />
+        </Row>
+        <Row label={t("prefs.gifWidth")} hint={t("prefs.gifWidthHint")}>
+          <Choice label={t("prefs.gifWidth")} options={GIF_WIDTHS.map((width) => [width, width ? `${width} px` : t("prefs.videoOrigin")])} value={settings.gifWidth} onChange={(gifWidth) => change({ gifWidth })} />
+        </Row>
+        <Row label={t("prefs.gifOptimize")} hint={t("prefs.gifOptimizeHint")}>
+          <Switch label={t("prefs.gifOptimize")} checked={settings.gifOptimize} onChange={(gifOptimize) => change({ gifOptimize })} />
+        </Row>
+        <Row label={t("prefs.gifQuality")}>
+          <Range label={t("prefs.gifQuality")} min={1} max={100} value={settings.gifQuality} text={t(quality)} onChange={(gifQuality) => change({ gifQuality })} />
+        </Row>
+        <Row label={t("prefs.gifKeepMp4")} hint={t("prefs.gifKeepMp4Hint")}>
+          <Switch label={t("prefs.gifKeepMp4")} checked={settings.gifKeepMp4} onChange={(gifKeepMp4) => change({ gifKeepMp4 })} />
         </Row>
       </Group>
     </>

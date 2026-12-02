@@ -64,7 +64,7 @@ fn run(app: &AppHandle, mode: Mode, plain: bool) -> Result<(), String> {
 
 /// The route of the tray menu, which shows the icons entry by what it will do and the timer's duration.
 pub fn tray_route(app: &AppHandle) -> String {
-    format!("menu&icons={}&timer={}", shell::icons_shown() as u8, settings::get(app).timer)
+    format!("menu&icons={}&timer={}&recording={}", shell::icons_shown() as u8, settings::get(app).timer, crate::record::busy() as u8)
 }
 
 /// Hides the desktop icons for a capture when the settings ask for it. `settle` waits for the desktop
@@ -188,10 +188,20 @@ fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
     if cancel_timer(app) {
         return Ok(());
     }
+    match count_down(app, settings::get(app).timer) {
+        true => fullscreen(app, plain),
+        false => Ok(()),
+    }
+}
+
+/// Counts `seconds` down on screen, the timer's way; false when Escape, a click on the countdown or
+/// `cancel_timer` stopped it. Blocks until then.
+pub fn count_down(app: &AppHandle, seconds: u8) -> bool {
     let id = COUNTDOWNS.fetch_add(1, Ordering::SeqCst) + 1;
     COUNTDOWN.store(id, Ordering::SeqCst);
-    let seconds = settings::get(app).timer;
-    surfaces::open_countdown(app, seconds).map_err(|error| error.to_string())?;
+    if let Err(error) = surfaces::open_countdown(app, seconds) {
+        eprintln!("countdown: {error}");
+    }
     let escape = app.global_shortcut().on_shortcut("Escape", |app, _, event| {
         if event.state() == ShortcutState::Pressed {
             let app = app.clone();
@@ -206,15 +216,15 @@ fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
         for _ in 0..20 {
             thread::sleep(Duration::from_millis(50));
             if COUNTDOWN.load(Ordering::SeqCst) != id {
-                return Ok(());
+                return false;
             }
         }
     }
     if COUNTDOWN.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        return Ok(());
+        return false;
     }
     end_countdown(app);
-    fullscreen(app, plain)
+    true
 }
 
 /// Stops the countdown running, if any; true when there was one.

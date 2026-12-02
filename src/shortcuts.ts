@@ -24,6 +24,14 @@ export const SHORTCUT_GROUPS: [Key, [Action, Key][]][] = [
     ],
   ],
   [
+    "shortcuts.recording",
+    [
+      ["recordScreen", "action.recordScreen"],
+      ["recordArea", "action.recordArea"],
+      ["recordPause", "action.recordPause"],
+    ],
+  ],
+  [
     "shortcuts.stack",
     [
       ["thumbsHide", "action.thumbsHide"],

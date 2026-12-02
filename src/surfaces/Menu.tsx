@@ -10,17 +10,18 @@ import { keyNames } from "../shortcuts";
 /** `plain`: Shift was held at the pick, the capture leaves without the preset of every capture. */
 type Entry = { icon: ReactNode; label: string; keys?: string; run: (plain: boolean) => Promise<unknown> };
 
-/** Right-click menu of thumbnail `id`. Keep `MENU_HEIGHT` in thumbs.rs at the height of these rows. */
-const thumbGroups = (id: number): Entry[][] => {
+/** Right-click menu of thumbnail `id`; a recording's has nothing that works on an image. Keep `MENU_HEIGHT` and
+ * `RECORDING_MENU_HEIGHT` in thumbs.rs at the height of these rows. */
+const thumbGroups = (id: number, recording: boolean): Entry[][] => {
   const one = (action: ThumbAction) => () => call("thumb_do", { action, id });
   const all = (action: StackAction) => () => call("thumb_do", { action });
   return [
-    [
+    ...(recording ? [] : [[
       { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
       { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
       { icon: icons.rotate, label: t("menu.rotate"), run: one("rotate") },
       { icon: icons.flip, label: t("menu.flip"), run: one("flip") },
-    ],
+    ]]),
     [
       { icon: icons.copy, label: t("thumb.copy"), keys: "Ctrl C", run: one("copy") },
       { icon: icons.save, label: t("menu.saveAs"), run: one("save_as") },
@@ -51,14 +52,15 @@ const pinGroups = (id: number): Entry[][] => {
   ];
 };
 
-/** Right-click menu of history entry `id`. Keep `MENU_HEIGHT` in history.rs at the height of these rows. */
-const historyGroups = (id: number): Entry[][] => {
+/** Right-click menu of history entry `id`; a recording's has neither annotate nor pin. Keep `MENU_HEIGHT` and
+ * `RECORDING_MENU_HEIGHT` in history.rs at the height of these rows. */
+const historyGroups = (id: number, recording: boolean): Entry[][] => {
   const one = (action: HistoryAction) => () => call("history_do", { action, id });
   return [
-    [
+    ...(recording ? [] : [[
       { icon: icons.annotate, label: t("menu.annotate"), run: one("annotate") },
       { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
-    ],
+    ]]),
     [{ icon: icons.trash, label: t("history.delete"), keys: t("key.delete"), run: one("delete") }],
   ];
 };
@@ -67,6 +69,7 @@ const historyGroups = (id: number): Entry[][] => {
 export function Menu() {
   const route = new URLSearchParams(location.search);
   const [thumb, pin, history] = [route.get("thumb"), route.get("pin"), route.get("history")];
+  const recording = route.get("recording") === "1";
   const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
   // Each entry recalls the shortcut the preferences give its action, when it has one that is on.
   const [shortcuts, setShortcuts] = useState<ShortcutsView>();
@@ -76,7 +79,7 @@ export function Menu() {
     return row?.on && row.keys ? keyNames(row.keys).join(" ") : undefined;
   };
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
-  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history)) : [
+  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb), recording) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history), recording) : [
     [{ icon: icons.bar, label: t("menu.bar"), keys: keysOf("bar"), run: () => call("selection_start", { start: "bar" }) }],
     [
       { icon: icons.area, label: t("menu.captureArea"), keys: keysOf("area"), run: () => call("selection_start", { start: "area" }) },
@@ -85,6 +88,12 @@ export function Menu() {
       { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: keysOf("fullscreen"), run: mode("fullscreen") },
       { icon: icons.window, label: t("menu.window"), keys: keysOf("window"), run: mode("window") },
       { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: keysOf("timer"), run: mode("timer") },
+    ],
+    [
+      // While a recording runs, the entry stops it.
+      recording
+        ? { icon: icons.record, label: t("menu.recordStop"), keys: keysOf("recordArea"), run: () => call("record_do", { action: "stop" }) }
+        : { icon: icons.record, label: t("menu.record"), keys: keysOf("recordArea"), run: () => call("selection_start", { start: "record" }) },
     ],
     [
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },

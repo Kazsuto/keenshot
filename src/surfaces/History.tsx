@@ -4,6 +4,7 @@ import { type HistoryAction, type HistoryView, type Kind, call, fileUrl, on } fr
 import { Glass } from "../components/Glass";
 import { age, weight } from "../files";
 import { type Key, t } from "../i18n";
+import { clock } from "./RecordBar";
 
 const FILTERS = [
   ["all", "history.all"],
@@ -116,21 +117,38 @@ export function History() {
                     aria-selected={chosen}
                     title={entry.name}
                     onClick={() => setSelected(entry.id)}
-                    onDoubleClick={() => act("annotate", entry.id)}
+                    onDoubleClick={() => act(entry.kind === "image" ? "annotate" : "restore", entry.id)}
                     onContextMenu={() => {
                       setSelected(entry.id);
                       act("menu", entry.id);
                     }}
                     className="grid w-[118px] flex-none justify-items-center gap-1.5 text-[12px] text-gc-muted"
                   >
-                    <img
-                      src={fileUrl(view!.folder, `${entry.id}.png`)}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      draggable={false}
-                      className={`aspect-[1.5] w-[118px] rounded-[9px] bg-gc-fill object-cover ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
-                    />
+                    <span className="relative">
+                    {entry.kind === "video" ? (
+                      <video
+                        src={fileUrl(view!.folder, `${entry.id}.mp4`)}
+                        preload="metadata"
+                        muted
+                        className={`aspect-[1.5] w-[118px] rounded-[9px] bg-[#1b1c24] object-cover ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
+                      />
+                    ) : (
+                      <img
+                        src={fileUrl(view!.folder, `${entry.id}.${entry.kind === "gif" ? "gif" : "png"}`)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        className={`aspect-[1.5] w-[118px] rounded-[9px] bg-gc-fill object-cover ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
+                      />
+                    )}
+                    {entry.kind !== "image" && (
+                      <em className="pointer-events-none absolute inset-x-1.5 bottom-1 flex justify-between font-mono text-[10px] text-white not-italic [text-shadow:0_1px_2px_rgba(0,0,0,.6)]">
+                        <span>{entry.kind === "gif" ? "GIF" : t("library.video")}</span>
+                        {entry.durationMs != null && <span>{clock(entry.durationMs)}</span>}
+                      </em>
+                    )}
+                    </span>
                     {chosen ? (
                       <button
                         onClick={() => act("restore", entry.id)}

@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type Mode, type Settings, call, on } from "../commands";
+import { type Microphone, type Mode, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
@@ -9,8 +9,9 @@ import { appSettings } from "../settings";
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
 type Aim = Pick<Settings, "crosshair" | "loupe" | "freeze">;
-/** A plain selection, the all-in-one bar's screen, or another screen while the bar is open. */
-type Role = "trace" | "bar" | "inert";
+/** A plain selection, the all-in-one bar's screen, the recording's start panel, another screen while the bar
+ * or the panel is open, or a recording in progress (the area left clear, or framed). */
+type Role = "trace" | "bar" | "record" | "inert" | "recording";
 /**
  * A drag on the overlay, from the area `from`. A side stays where `fx` or `fy` says; a dimension without
  * one keeps its span. `move` drags the whole area from that point; `before` is the area a click restores.
@@ -26,14 +27,15 @@ const RATIOS: [string, number][] = [
   ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
   ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
 ];
-/** Modes of the bar, keys 1 to 6 in this order. Without `mode`, not available yet: scrolling comes with T18, video with T13. */
-const MODES: { label: Key; icon: ReactNode; mode?: Mode | "area" }[] = [
+/** Modes of the bar, keys 1 to 6 in this order. Without `mode`, not available yet: scrolling comes with T18.
+ * Video turns the bar into the recording's start panel, on the same area. */
+const MODES: { label: Key; icon: ReactNode; mode?: Mode | "area" | "record" }[] = [
   { label: "bar.area", icon: icons.area, mode: "area" },
   { label: "bar.window", icon: icons.window, mode: "window" },
   { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen" },
   { label: "bar.scrolling", icon: icons.scroll },
   { label: "bar.timer", icon: icons.timer, mode: "timer" },
-  { label: "bar.video", icon: icons.record },
+  { label: "bar.video", icon: icons.record, mode: "record" },
 ];
 /** The eight handles, by the sides they move, and their cursors. */
 const HANDLES: [string, string][] = [
@@ -41,8 +43,9 @@ const HANDLES: [string, string][] = [
 ];
 
 /** The last area and ratio of the bar on this screen: the overlay page lives as long as KeenShot. */
-// ponytail: in memory and always on; T12's preference "remember the last area of the bar" can turn it off.
 let kept: { area: Area; ratio: number | null } | undefined;
+/** The last area recorded on this screen. */
+let keptRecord: Area | undefined;
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 /** The screen's size in physical pixels. */
@@ -103,6 +106,10 @@ export function Overlay() {
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
   /** The list of aspect ratios is open. */
   const [listing, setListing] = useState(false);
+  /** The windows of this screen, front to back, for a click that records one. */
+  const [windows, setWindows] = useState<[number, number, number, number][]>([]);
+  /** While recording: the screens dim around the area, or the area is only framed. */
+  const [dim, setDim] = useState(true);
   const frozen = useRef<HTMLCanvasElement>(null);
   const keys = useRef<(event: KeyboardEvent) => void>(undefined);
 
@@ -116,23 +123,43 @@ export function Overlay() {
       setShot(undefined);
       setTyped({});
       setListing(false);
+      setWindows([]);
     };
     const listeners = Promise.all([
-      on("overlay:show", async (bar) => {
-        const role = bar === null ? "trace" : bar === getCurrentWindow().label ? "bar" : "inert";
+      on("overlay:show", async ({ start, host }) => {
+        const here = host === getCurrentWindow().label;
+        const role = start === "bar" ? (here ? "bar" : "inert") : start === "record" ? (here ? "record" : "inert") : "trace";
         setRole(role);
+        const [width, height] = screenSize();
+        const half = { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
         if (role === "bar") {
-          const [width, height] = screenSize();
           // The last area comes back unless the preferences ask for a fresh one each time.
           const last = appSettings().barRemember ? kept : undefined;
-          setArea(last?.area ?? { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) });
+          setArea(last?.area ?? half);
           setRatio(last?.ratio ?? null);
           setMode(0);
+        }
+        if (role === "record") {
+          setArea((appSettings().recRemember && keptRecord) || half);
+          setRatio(null);
+          call("record_windows").then(setWindows).catch(console.error);
         }
         const settings = await call("settings_get");
         setAim(settings);
         if (settings.freeze || (settings.crosshair !== "off" && settings.loupe))
           call("overlay_shot").then((buffer) => setShot(decode(buffer))).catch(console.error);
+      }),
+      on("overlay:record", ({ host, area, dim, only }) => {
+        clear();
+        setDim(dim);
+        if (host === getCurrentWindow().label) {
+          setRole("recording");
+          setArea({ x: area[0], y: area[1], width: area[2], height: area[3] });
+        } else if (dim && !only) setRole("recording");
+        else {
+          setRole(undefined);
+          requestAnimationFrame(() => requestAnimationFrame(() => call("overlay_hide")));
+        }
       }),
       on("overlay:reset", () => {
         clear();
@@ -163,13 +190,15 @@ export function Overlay() {
 
   useEffect(() => {
     if (role === "bar" && area && !grip) kept = { area, ratio };
+    if (role === "record" && area && !grip) keptRecord = area;
   }, [role, area, ratio, grip]);
 
   /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held;
    * `plain`: Shift was, the capture leaves without the preset of every capture. */
   const start = (copy: boolean, plain: boolean) => {
     const chosen = MODES[mode].mode;
-    if (chosen === "area") {
+    if (chosen === "record") setRole("record");
+    else if (chosen === "area") {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain }).catch(console.error);
     } else if (chosen) {
       call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
@@ -185,6 +214,14 @@ export function Overlay() {
     }
     if (event.type !== "keydown") return;
     const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
+    if (role === "record") {
+      if (event.key === "Enter" && !listing) {
+        event.preventDefault();
+        if (typing) (event.target as HTMLElement).blur();
+        else record(event.altKey);
+      }
+      if (typing) return;
+    }
     if (role === "bar") {
       if (event.key === "Enter" && !listing) {
         event.preventDefault(); // a focused button would also take Enter as a click
@@ -193,7 +230,7 @@ export function Overlay() {
       }
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
-      if (!typing && MODES[digit]?.mode) setMode(digit);
+      if (!typing && MODES[digit]?.mode) MODES[digit].mode === "record" ? setRole("record") : setMode(digit);
       if (typing) return;
     }
     const by = ARROWS[event.key];
@@ -203,13 +240,22 @@ export function Overlay() {
     }
   };
 
+  /** Starts recording the area, as a GIF when `gif`, with the panel's switches. */
+  const record = (gif: boolean) => {
+    if (!area || area.width < 2 || area.height < 2) return;
+    const { recMic, recSystem } = appSettings();
+    call("record_start", { ...area, gif, mic: recMic, system: recSystem }).catch(console.error);
+  };
+
   if (!role) return null;
+  // The bar and the recording panel both hold an area with handles.
+  const framed = role === "bar" || role === "record";
 
   const onDown = (event: PointerEvent) => {
-    if (event.button !== 0 || role === "inert") return;
+    if (event.button !== 0 || role === "inert" || role === "recording") return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
-    const edges = role === "bar" && area ? (event.target as HTMLElement).dataset.grip : undefined;
+    const edges = framed && area ? (event.target as HTMLElement).dataset.grip : undefined;
     if (area && edges === "move") setGrip({ from: area, move: { x: px, y: py } });
     else if (area && edges) {
       const [right, bottom] = [area.x + area.width, area.y + area.height];
@@ -222,7 +268,7 @@ export function Overlay() {
     setPointer({ x: event.clientX, y: event.clientY });
     if (!grip) return;
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
-    if (!grip.move) setArea(stretch(grip, px, py, role === "bar" ? ratio : null));
+    if (!grip.move) setArea(stretch(grip, px, py, framed ? ratio : null));
     else {
       const [width, height] = screenSize();
       const { from, move } = grip;
@@ -233,8 +279,14 @@ export function Overlay() {
     if (!grip) return;
     setGrip(undefined);
     const empty = !area || area.width === 0 || area.height === 0;
-    // With the bar, a click or an area squashed flat gives back the area there was.
-    if (role === "bar") empty && setArea(grip.before ?? grip.from);
+    const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
+    // Released where it was pressed, off the handles: a click, whether a move was reported in between or not.
+    const click = grip.from.width === 0 && grip.from.height === 0 && Math.hypot(px - grip.from.x, py - grip.from.y) < 4;
+    // With the panel, a click records the window under it; with the bar, it gives back the area there was.
+    if (role === "record" && (click || empty)) {
+      const hit = windows.find(([x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
+      setArea(hit ? { x: hit[0], y: hit[1], width: hit[2], height: hit[3] } : (grip.before ?? grip.from));
+    } else if (framed) empty && setArea(grip.before ?? grip.from);
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
     else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
     else setArea(undefined);
@@ -245,7 +297,7 @@ export function Overlay() {
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
   const aiming = role === "trace" || (grip && !grip.move);
   const crosshair = aiming && pointer && (aim?.crosshair === "always" || (aim?.crosshair === "alt" && alt));
-  const sizing = MODES[mode].mode === "area";
+  const sizing = MODES[mode].mode === "area" || role === "record";
 
   const field = (side: "width" | "height") =>
     area && (
@@ -266,7 +318,7 @@ export function Overlay() {
 
   return (
     <div
-      className={`fixed inset-0 overflow-hidden ${role === "inert" ? "cursor-default" : "cursor-crosshair"}`}
+      className={`fixed inset-0 overflow-hidden ${role === "inert" || role === "recording" ? "cursor-default" : "cursor-crosshair"}`}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
@@ -275,11 +327,17 @@ export function Overlay() {
       {aim?.freeze && shot && (
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />
       )}
-      {!area && <div className="absolute inset-0 bg-gc-veil" />}
-      {area && (
+      {!area && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
+      {area && role === "recording" && (
         <div
-          data-grip={role === "bar" ? "move" : undefined}
-          className={`absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)] ${role === "bar" ? "cursor-move" : ""}`}
+          className={`absolute ${dim ? "shadow-[0_0_0_1px_rgba(255,255,255,.7),0_0_0_9999px_var(--gc-veil)]" : "shadow-[0_0_0_2px_var(--gc-record)]"}`}
+          style={{ left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height) }}
+        />
+      )}
+      {area && role !== "recording" && (
+        <div
+          data-grip={framed ? "move" : undefined}
+          className={`absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)] ${framed ? "cursor-move" : ""}`}
           style={{ left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height) }}
         >
           <span
@@ -287,8 +345,19 @@ export function Overlay() {
           >
             {area.width} × {area.height}
           </span>
-          {role === "bar" && HANDLES.map(([edges, cursor]) => <Handle key={edges} edges={edges} cursor={cursor} />)}
+          {framed && HANDLES.map(([edges, cursor]) => <Handle key={edges} edges={edges} cursor={cursor} />)}
         </div>
+      )}
+      {role === "record" && area && (
+        <RecordPanel
+          area={area}
+          field={field}
+          onWhole={() => {
+            const [width, height] = screenSize();
+            setArea({ x: 0, y: 0, width, height });
+          }}
+          onStart={record}
+        />
       )}
       {crosshair && (
         <>
@@ -448,5 +517,168 @@ function Loupe({ shot, x, y }: { shot: ImageData; x: number; y: number }) {
         X {px} · Y {py} · {hex}
       </span>
     </div>
+  );
+}
+
+/** The microphone the panel lists: Windows' default one, then each one plugged in. */
+type Mics = { list: Microphone[]; default: string | null };
+
+/**
+ * The recording's start panel, at the centre of the area: its size, the sound switches, then the two starts.
+ * Enter records a video, Alt + Enter a GIF. A right click on the microphone picks one, its level live.
+ */
+function RecordPanel({
+  area,
+  field,
+  onWhole,
+  onStart,
+}: {
+  area: Area;
+  field: (side: "width" | "height") => ReactNode;
+  onWhole: () => void;
+  onStart: (gif: boolean) => void;
+}) {
+  const settings = appSettings();
+  const [mics, setMics] = useState<Mics>();
+  const [picking, setPicking] = useState(false);
+  const [level, setLevel] = useState(0);
+  const chosen = settings.recMicDevice ?? mics?.default ?? null;
+  const mic = mics?.list.find((one) => one.id === chosen);
+  const set = (change: Partial<Settings>) => call("settings_set", { settings: { ...appSettings(), ...change } }).catch(console.error);
+
+  useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
+
+  // The level of the chosen microphone, while it is on.
+  useEffect(() => {
+    if (!settings.recMic || !mic) return;
+    let live = true;
+    call("record_meter", { on: true, device: settings.recMicDevice }).catch(console.error);
+    const timer = setInterval(() => call("record_level").then((value) => live && setLevel(value)), 100);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      setLevel(0);
+      call("record_meter", { on: false, device: null }).catch(console.error);
+    };
+  }, [settings.recMic, settings.recMicDevice, mic?.id]);
+
+  const warning = settings.recMic && mics ? (!mic ? t("record.micMissing") : mic.muted ? t("record.micMuted") : undefined) : undefined;
+  const css = (value: number) => value / devicePixelRatio;
+  const [width, height] = [328, warning ? 216 : 190];
+  const left = clamp(css(area.x + area.width / 2) - width / 2, 8, innerWidth - width - 8);
+  const top = clamp(css(area.y + area.height / 2) - height / 2, 8, innerHeight - height - 8);
+  const cell = "relative grid h-[50px] place-items-center text-gc-ink-2 enabled:hover:bg-gc-fill enabled:hover:text-gc-ink disabled:opacity-40";
+  const on = "text-gc-ink! after:absolute after:bottom-2 after:size-1 after:rounded-full after:bg-gc-success";
+  const row = "flex h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-[550] text-gc-ink hover:bg-gc-fill outline-none focus-visible:bg-gc-fill";
+  const kbd = "ml-auto rounded-md bg-gc-fill px-1.5 font-mono text-[11px] leading-5 font-medium text-gc-ink-2";
+
+  return (
+    <div className="absolute grid gap-2 cursor-default" style={{ left, top, width }} onPointerDown={(event) => event.stopPropagation()}>
+      <Glass thickness="standard" className="rounded-[18px]">
+        <div className="grid grid-cols-5">
+          <button className={cell} title={t("record.settings")} aria-label={t("record.settings")} onClick={() => call("preferences_open")}>
+            {icons.sliders}
+          </button>
+          <div className="col-span-3 flex items-center justify-center gap-1.5 border-x border-gc-line">
+            {field("width")}
+            <span className="text-gc-muted">×</span>
+            {field("height")}
+          </div>
+          <button className={cell} title={t("record.whole")} aria-label={t("record.whole")} onClick={onWhole}>
+            {icons.expand}
+          </button>
+        </div>
+        <div className="grid grid-cols-4 border-t border-gc-line">
+          <button
+            // The level takes the place of the dot when the microphone is there.
+            className={`${cell} ${settings.recMic && !mic ? on : settings.recMic ? "text-gc-ink!" : ""}`}
+            aria-pressed={settings.recMic}
+            title={`${mic?.name ?? t("record.mic")} · ${t("record.micPick")}`}
+            onClick={() => set({ recMic: !settings.recMic })}
+            onContextMenu={() => setPicking(!picking)}
+          >
+            {icons.mic}
+            {settings.recMic && mic && <Level value={level} />}
+          </button>
+          <button className={`${cell} border-l border-gc-line ${settings.recSystem ? on : ""}`} aria-pressed={settings.recSystem} title={t("record.system")} onClick={() => set({ recSystem: !settings.recSystem })}>
+            {icons.sound}
+          </button>
+          <button className={`${cell} border-l border-gc-line`} disabled title={`${t("record.clicks")} · ${t("bar.later")}`}>
+            {icons.click}
+          </button>
+          <button className={`${cell} border-l border-gc-line`} disabled title={`${t("record.keys")} · ${t("bar.later")}`}>
+            {icons.keys}
+          </button>
+        </div>
+        {warning && (
+          <p role="alert" className="border-t border-gc-line px-4 py-1.5 text-[12.5px] leading-[18px] text-gc-warn">
+            {warning}
+          </p>
+        )}
+      </Glass>
+      <Glass thickness="standard" className="rounded-[18px]">
+        <button className={row} onClick={() => onStart(true)} title={t("record.gifSilent")}>
+          <span className="rounded-[5px] bg-gc-ink px-[5px] text-[10px] leading-4 font-bold text-gc-bg">GIF</span>
+          {t("record.gif")}
+          <span className={kbd}>Alt ↵</span>
+        </button>
+        <button className={`${row} border-t border-gc-line`} onClick={() => onStart(false)} autoFocus>
+          {icons.video}
+          {t("record.video")}
+          <span className={kbd}>↵</span>
+        </button>
+      </Glass>
+      {picking && mics && (
+        <div className="absolute bottom-full left-0 mb-2 w-[290px]">
+          <Glass thickness="standard" className="rounded-xl">
+            <div role="menu" className="p-[5px] font-medium">
+              {[{ id: null as string | null, name: t("record.micDefault") }, ...mics.list].map((one) => (
+                <button
+                  key={one.id ?? ""}
+                  role="menuitemradio"
+                  aria-checked={settings.recMic && settings.recMicDevice === one.id}
+                  onClick={() => {
+                    set({ recMic: true, recMicDevice: one.id });
+                    setPicking(false);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                >
+                  <span className="w-3 shrink-0">{settings.recMic && settings.recMicDevice === one.id && "✓"}</span>
+                  <span className="truncate">{one.name}</span>
+                  {settings.recMic && settings.recMicDevice === one.id && <span className="ml-auto"><Level value={level} wide /></span>}
+                </button>
+              ))}
+              <hr className="mx-[9px] my-[5px] h-px border-0 bg-gc-line" />
+              <button
+                role="menuitemradio"
+                aria-checked={!settings.recMic}
+                onClick={() => {
+                  set({ recMic: false });
+                  setPicking(false);
+                }}
+                className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+              >
+                <span className="w-3 shrink-0">{!settings.recMic && "✓"}</span>
+                {t("record.noMic")}
+              </button>
+            </div>
+          </Glass>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A microphone's level, 0 to 1, as a green bar. */
+function Level({ value, wide }: { value: number; wide?: boolean }) {
+  return (
+    <span
+      role="meter"
+      aria-label={t("record.level")}
+      aria-valuenow={Math.round(value * 100)}
+      className={`block h-1 overflow-hidden rounded-full bg-gc-fill-h ${wide ? "w-[46px]" : "absolute bottom-[7px] w-6"}`}
+    >
+      <span className="block h-full rounded-full bg-gc-success transition-[width] duration-100" style={{ width: `${Math.min(100, Math.sqrt(value) * 100)}%` }} />
+    </span>
   );
 }

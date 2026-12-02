@@ -6,8 +6,8 @@ use image::{imageops, ImageFormat};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, IsIconic};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, GWL_EXSTYLE, WS_EX_TRANSPARENT};
 use windows_capture::window::Window;
 
 use crate::capture::{self, Target};
@@ -43,6 +43,31 @@ pub fn list() -> Vec<Listed> {
                 IsIconic(hwnd).as_bool() || cloaked != 0 || String::from_utf16_lossy(&class[..length]) == "Progman"
             };
             (!skip && window.process_id().ok()? != own).then_some(Listed { id: hwnd.0 as isize, title })
+        })
+        .collect()
+}
+
+/// The visible frame of each window a click can aim at, front to back, in physical pixels from the top left
+/// corner of `screen` (virtual-screen coordinates), cut to it; windows off that screen, and the overlays
+/// of other applications that let clicks through, are left out.
+pub fn rects(screen: RECT) -> Vec<(i32, i32, i32, i32)> {
+    list()
+        .into_iter()
+        .filter(|listed| unsafe { GetWindowLongW(HWND(listed.id as *mut c_void), GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as i32 == 0)
+        .filter_map(|listed| {
+            let mut frame = RECT::default();
+            unsafe {
+                DwmGetWindowAttribute(
+                    HWND(listed.id as *mut c_void),
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut frame as *mut RECT as *mut c_void,
+                    size_of::<RECT>() as u32,
+                )
+                .ok()?;
+            }
+            let (left, top) = (frame.left.max(screen.left), frame.top.max(screen.top));
+            let (right, bottom) = (frame.right.min(screen.right), frame.bottom.min(screen.bottom));
+            (right > left && bottom > top).then(|| (left - screen.left, top - screen.top, right - left, bottom - top))
         })
         .collect()
 }

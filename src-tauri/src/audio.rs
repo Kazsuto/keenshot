@@ -1,0 +1,203 @@
+//! Sound through WASAPI, built into Windows: a microphone, or what the PC plays (loopback, nothing to
+//! install), always as 48 kHz 16-bit stereo whatever the device's own format.
+
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde::Serialize;
+use windows::core::{HSTRING, PWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+
+use crate::media::{init_thread, RATE};
+
+/// Every source gives stereo.
+pub const CHANNELS: usize = 2;
+
+fn text(error: windows::core::Error) -> String {
+    error.message()
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+    pub muted: bool,
+}
+
+/// What can be recorded: a microphone (`None`: the one Windows uses by default), or the PC's own sound.
+#[derive(Clone, Debug)]
+pub enum Input {
+    Mic(Option<String>),
+    System,
+}
+
+unsafe fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+}
+
+unsafe fn take(text: PWSTR) -> String {
+    let value = text.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(text.0 as *const _));
+    value
+}
+
+unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
+    let id = take(device.GetId()?);
+    let store = device.OpenPropertyStore(STGM_READ)?;
+    let name = take(PropVariantToStringAlloc(&store.GetValue(&PKEY_Device_FriendlyName)?)?);
+    let muted = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).and_then(|volume| volume.GetMute()).is_ok_and(|muted| muted.as_bool());
+    Ok(Microphone { id, name, muted })
+}
+
+/// The microphones plugged in, and the one Windows uses by default (its id), if any.
+pub fn microphones() -> Result<(Vec<Microphone>, Option<String>), String> {
+    init_thread();
+    unsafe {
+        let enumerator = enumerator().map_err(text)?;
+        let all = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).map_err(text)?;
+        let mut found = Vec::new();
+        for index in 0..all.GetCount().map_err(text)? {
+            match all.Item(index).and_then(|device| describe(&device)) {
+                Ok(microphone) => found.push(microphone),
+                Err(error) => eprintln!("microphone {index}: {error}"),
+            }
+        }
+        let default = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok().and_then(|device| device.GetId().ok()).map(|id| take(id));
+        Ok((found, default))
+    }
+}
+
+/// A sound being captured on a thread of its own, until dropped.
+pub struct Source {
+    samples: Arc<Mutex<Vec<i16>>>,
+    /// The loudest sample since the last `level`.
+    peak: Arc<AtomicU16>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Source {
+    /// Starts capturing; fails when the device is absent or will not open.
+    pub fn start(input: Input) -> Result<Source, String> {
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let peak = Arc::new(AtomicU16::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, started) = mpsc::channel();
+        let (into, high, halt) = (samples.clone(), peak.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            if let Err(error) = capture(input, &into, &high, &halt, &ready) {
+                eprintln!("sound: {error}");
+                let _ = ready.send(Err(error));
+            }
+        });
+        started.recv().map_err(|_| "the sound did not start".to_string())??;
+        Ok(Source { samples, peak, stop, thread: Some(thread) })
+    }
+
+    /// The samples captured since the last call, interleaved stereo.
+    pub fn take(&self) -> Vec<i16> {
+        std::mem::take(&mut *self.samples.lock().unwrap())
+    }
+
+    /// The loudest sample since the last call, from 0 to 1.
+    pub fn level(&self) -> f32 {
+        self.peak.swap(0, Ordering::SeqCst) as f32 / i16::MAX as f32
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn capture(
+    input: Input,
+    into: &Mutex<Vec<i16>>,
+    peak: &AtomicU16,
+    stop: &AtomicBool,
+    ready: &mpsc::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    init_thread();
+    unsafe {
+        let enumerator = enumerator().map_err(text)?;
+        let device = match &input {
+            Input::Mic(Some(id)) => enumerator.GetDevice(&HSTRING::from(id.as_str())),
+            Input::Mic(None) => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
+            Input::System => enumerator.GetDefaultAudioEndpoint(eRender, eConsole),
+        }
+        .map_err(|_| "absent".to_string())?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(text)?;
+        let block = (CHANNELS * 2) as u16;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: CHANNELS as u16,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * block as u32,
+            nBlockAlign: block,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        // Windows converts from the device's format to this one.
+        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if matches!(input, Input::System) {
+            flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+        }
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None).map_err(text)?;
+        let reader: IAudioCaptureClient = client.GetService().map_err(text)?;
+        client.Start().map_err(text)?;
+        let _ = ready.send(Ok(()));
+        while !stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+            while reader.GetNextPacketSize().map_err(text)? > 0 {
+                let (mut data, mut frames, mut state) = (std::ptr::null_mut(), 0, 0);
+                reader.GetBuffer(&mut data, &mut frames, &mut state, None, None).map_err(text)?;
+                let count = frames as usize * CHANNELS;
+                let mut samples = into.lock().unwrap();
+                if state & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    let length = samples.len() + count;
+                    samples.resize(length, 0);
+                } else {
+                    let read = std::slice::from_raw_parts(data as *const i16, count);
+                    let loudest = read.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+                    peak.fetch_max(loudest.min(i16::MAX as u16), Ordering::SeqCst);
+                    samples.extend_from_slice(read);
+                }
+                drop(samples);
+                reader.ReleaseBuffer(frames).map_err(text)?;
+            }
+        }
+        let _ = client.Stop();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pc_sound_and_the_microphones_can_be_read() {
+        let (microphones, default) = microphones().unwrap();
+        println!("{} microphone(s), default {default:?}: {microphones:?}", microphones.len());
+        let system = Source::start(Input::System).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        // Loopback gives nothing while the PC plays nothing: only check that it runs.
+        println!("system: {} samples", system.take().len());
+        if default.is_some() {
+            let mic = Source::start(Input::Mic(None)).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            let taken = mic.take().len();
+            assert!(taken > RATE as usize * CHANNELS / 10, "{taken} samples in 300 ms");
+        }
+    }
+}

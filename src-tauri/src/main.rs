@@ -2,16 +2,19 @@
 // the UI renders and sends the typed commands of `commands.rs`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod capture;
 mod commands;
 mod editor;
 mod glass;
 mod history;
 mod library;
+mod media;
 mod modes;
 mod output;
 mod pick;
 mod pins;
+mod record;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -62,6 +65,14 @@ fn main() {
             commands::editor_image,
             commands::editor_output,
             commands::selection_capture,
+            commands::record_start,
+            commands::record_do,
+            commands::record_state,
+            commands::record_microphones,
+            commands::record_meter,
+            commands::record_level,
+            commands::record_recover,
+            commands::record_windows,
             commands::overlay_shot,
             commands::cursor_nudge,
             commands::capture_mode,
@@ -143,6 +154,7 @@ fn main() {
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
             history::init(app.handle());
+            record::init(app.handle());
             editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
             shortcuts::apply(app.handle());
             if !settings::get(app.handle()).onboarded {
@@ -171,6 +183,9 @@ fn main() {
                             "select" => report("show overlays", surfaces::show_overlays(&app, Start::Area)),
                             "bar" => report("show bar", surfaces::show_overlays(&app, Start::Bar)),
                             "editor" => report("show overlays", surfaces::show_overlays(&app, Start::Editor)),
+                            "record" => report("show overlays", surfaces::show_overlays(&app, Start::Record)),
+                            "recordscreen" => record::toggle_screen(&app),
+                            "stop" => record::act(&app, record::Action::Stop),
                             "clipboard" => {
                                 if let Err(error) = editor::open_clipboard(&app) {
                                     eprintln!("clipboard: {error}");

@@ -36,6 +36,8 @@ const TAB: f64 = 16.0;
 const MOST: usize = 3;
 /// Height of the right-click menu: 10 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 312.0;
+/// That of a recording's, without the four rows on the image: 6 rows, two separators.
+const RECORDING_MENU_HEIGHT: f64 = 200.0;
 
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
 const HOVER_KEYS: [&str; 5] = ["Ctrl+KeyC", "Ctrl+KeyS", "Ctrl+KeyW", "Ctrl+KeyE", "Space"];
@@ -52,6 +54,17 @@ struct Thumb {
     editing: bool,
     /// The capture before a preset dressed it, and that look: the editor opens on them, the look still free.
     plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
+    /// A video or a GIF: `image` is then its first frame.
+    recording: Option<Recording>,
+}
+
+/// The file of a recording, made when it stopped, and what its thumbnail says of it.
+#[derive(Clone)]
+pub struct Recording {
+    file: PathBuf,
+    /// The MP4 a GIF was made from, saved next to it when the settings keep it.
+    raw: Option<PathBuf>,
+    duration_ms: u64,
 }
 
 impl Thumb {
@@ -59,7 +72,10 @@ impl Thumb {
     /// is the one saved to the captures folder. It outlives the thumbnail, because the
     /// application it was dropped on may read it later; the folder is emptied at the next launch.
     fn file(&self) -> PathBuf {
-        temp().join(format!("{}-{}", self.id, self.rev)).join(&self.name)
+        match &self.recording {
+            Some(recording) => recording.file.clone(),
+            None => temp().join(format!("{}-{}", self.id, self.rev)).join(&self.name),
+        }
     }
 }
 
@@ -115,6 +131,15 @@ struct ThumbView {
     id: u64,
     rev: u32,
     editing: bool,
+    recording: Option<RecordingView>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct RecordingView {
+    duration_ms: u64,
+    bytes: u64,
+    gif: bool,
 }
 
 /// An outcome the UI confirms on the thumbnail.
@@ -262,7 +287,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
     };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name: name.clone(), saved: None, editing: false, plain };
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name: name.clone(), saved: None, editing: false, plain, recording: None };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         if after.thumbnail {
             stack.anchor = (cursor.x, cursor.y);
@@ -299,7 +324,7 @@ pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
     let cursor = app.cursor_position().unwrap_or_default();
     let (image, file) = with(app, |stack| {
         stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain: None };
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain: None, recording: None };
         let out = (thumb.image.clone(), thumb.file());
         stack.anchor = (cursor.x, cursor.y);
         stack.push(thumb);
@@ -311,13 +336,73 @@ pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
     }
 }
 
+/// A recording just made (`fresh`), or restored from the history: its file, the MP4 a GIF was made from if
+/// it is kept, its first frame and its length. A fresh one follows the settings for recordings, like `add`.
+pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poster: RgbaImage, duration_ms: u64, fresh: bool) {
+    let settings = settings::get(app);
+    let after = match fresh {
+        true => settings.after_recording,
+        false => settings::After { thumbnail: true, copy: false, save: false },
+    };
+    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let cursor = app.cursor_position().unwrap_or_default();
+    let recording = Recording { file: file.clone(), raw, duration_ms };
+    let id = with(app, |stack| {
+        stack.next += 1;
+        let thumb = Thumb {
+            id: stack.next,
+            rev: 0,
+            image: Arc::new(poster),
+            name: name.clone(),
+            saved: None,
+            editing: false,
+            plain: None,
+            recording: Some(recording),
+        };
+        let id = thumb.id;
+        if after.thumbnail {
+            stack.anchor = (cursor.x, cursor.y);
+            stack.push(thumb);
+        } else {
+            stack.closed = Some(thumb);
+        }
+        id
+    });
+    if after.thumbnail {
+        refresh(app);
+    }
+    if fresh {
+        crate::history::record_file(app, file, name, duration_ms);
+    }
+    if after.save {
+        if let Err(error) = save(app, id) {
+            eprintln!("save: {error}");
+            done(app, id, "unusable");
+        }
+    }
+    if after.copy {
+        if let Err(error) = copy(app, id) {
+            eprintln!("copy: {error}");
+        }
+    }
+}
+
 pub fn view(app: &AppHandle) -> View {
     with(app, |stack| View {
         thumbs: stack
             .thumbs
             .iter()
             .rev()
-            .map(|thumb| ThumbView { id: thumb.id, rev: thumb.rev, editing: thumb.editing })
+            .map(|thumb| ThumbView {
+                id: thumb.id,
+                rev: thumb.rev,
+                editing: thumb.editing,
+                recording: thumb.recording.as_ref().map(|recording| RecordingView {
+                    duration_ms: recording.duration_ms,
+                    bytes: fs::metadata(&recording.file).map_or(0, |meta| meta.len()),
+                    gif: recording.file.extension().is_some_and(|extension| extension == "gif"),
+                }),
+            })
             .collect(),
         hidden: stack.hidden,
         menu: stack.menu,
@@ -440,6 +525,11 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     ensure(app, &image, &file)?;
     let path = free_path(&folder, &name);
     fs::copy(&file, &path).map_err(|error| error.to_string())?;
+    // The MP4 a GIF was made from goes next to it, under the same name.
+    if let Some(raw) = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.raw.clone())) {
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        fs::copy(raw, free_path(&folder, &format!("{stem}.mp4"))).map_err(|error| error.to_string())?;
+    }
     set_saved(app, id, &path);
     Ok(path)
 }
@@ -453,10 +543,17 @@ fn current_file(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf), S
     }
 }
 
-/// Puts the image and its file on the clipboard.
+/// Puts the image and its file on the clipboard; a recording's file alone, which applications paste as a video.
 fn copy(app: &AppHandle, id: u64) -> Result<(), String> {
     let (image, file) = current_file(app, id)?;
-    shell::copy_image(&image, Some(&file))
+    match is_recording(app, id) {
+        true => shell::copy_file(&file),
+        false => shell::copy_image(&image, Some(&file)),
+    }
+}
+
+fn is_recording(app: &AppHandle, id: u64) -> bool {
+    with(app, |stack| stack.find(id).is_ok_and(|thumb| thumb.recording.is_some()))
 }
 
 fn set_saved(app: &AppHandle, id: u64, path: &Path) {
@@ -475,6 +572,9 @@ fn done(app: &AppHandle, id: u64, what: &'static str) {
 pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), String> {
     crate::commands::trace(format_args!("thumb {action:?} {id:?}"));
     let one = || id.ok_or("this action needs a thumbnail");
+    if matches!(action, Action::Rotate | Action::Flip | Action::Annotate | Action::Pin) && is_recording(app, one()?) {
+        return Err("not for a recording".into());
+    }
     match action {
         Action::Copy => {
             copy(app, one()?)?;
@@ -487,10 +587,19 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::SaveAs => {
             let (image, _, _, name) = read(app, one()?)?;
-            let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
+            let recording = is_recording(app, one()?);
+            let extension = Path::new(&name).extension().and_then(|extension| extension.to_str()).unwrap_or("png");
+            let path = match recording {
+                true => shell::save_file_dialog(&name, extension),
+                false => shell::save_dialog(&name, Format::of(Path::new(&name))),
+            };
+            let Some(path) = path else {
                 return Ok(());
             };
-            write(app, &image, &path)?;
+            match recording {
+                true => fs::copy(current_file(app, one()?)?.1, &path).map(|_| ()).map_err(|error| error.to_string())?,
+                false => write(app, &image, &path)?,
+            }
             set_saved(app, one()?, &path);
             done(app, one()?, "saved");
         }
@@ -553,7 +662,11 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
             let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-            surfaces::open_menu(app, cursor, &format!("menu&thumb={id}"), MENU_HEIGHT)
+            let (route, height) = match is_recording(app, id) {
+                true => (format!("menu&thumb={id}&recording=1"), RECORDING_MENU_HEIGHT),
+                false => (format!("menu&thumb={id}"), MENU_HEIGHT),
+            };
+            surfaces::open_menu(app, cursor, &route, height)
                 .map_err(|error| error.to_string())?;
         }
         Action::Hide => with(app, |stack| stack.hidden = !stack.hidden),
@@ -652,7 +765,7 @@ mod tests {
     use super::*;
 
     fn thumb(id: u64) -> Thumb {
-        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false, plain: None }
+        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false, plain: None, recording: None }
     }
 
     #[test]
