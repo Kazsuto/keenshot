@@ -29,6 +29,7 @@ The tray icon is the entry point: left click starts an area capture, right click
 | Shortcut | Capture |
 | --- | --- |
 | `Ctrl+Shift+1` | An area. Drag to trace it, release to capture it; Esc, or the shortcut again, cancels. Hold `Ctrl` at the release to only copy it. |
+| `Ctrl+Shift+5` | The capture bar: an area with eight handles to adjust it, and a bar with the modes, the exact width and height, an aspect ratio to lock and the capture button. Keys `1` to `6` pick a mode, `Enter` captures, `Esc` cancels. The bar reopens on the last area of its screen. |
 | `Ctrl+Alt+Shift+1` | The previous area again, without tracing it. |
 | `Ctrl+Shift+3` | The whole screen under the pointer, pointer included if the preferences say so. |
 | `Ctrl+Shift+4` | A window, picked in a grid of every open window, covered ones included. It sits on the wallpaper with a margin, or on transparency, with or without a shadow. Hold `Shift` at the click for transparency, `Alt` for no shadow, `Ctrl` to only copy it. |
@@ -48,7 +49,7 @@ A thumbnail sits in the bottom right corner of the screen under the pointer; up 
 
 Three environment variables help when checking a change in a development build:
 
-- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
+- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from every capture.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 

@@ -24,9 +24,9 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 5 × 28 + 11 (separator) + 28 + 11 + 2 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 5 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 256.0;
+pub const TRAY_MENU: f64 = 295.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
@@ -106,7 +106,8 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 
 /// Dims every screen and gives the keyboard to the overlay under the pointer. To freeze the screen,
 /// each one is shot before any overlay shows, while a menu or a hover state is still there.
-pub fn show_overlays(app: &AppHandle) -> tauri::Result<()> {
+/// With `bar`, that overlay shows the all-in-one bar and the others stay inert.
+pub fn show_overlays(app: &AppHandle, bar: bool) -> tauri::Result<()> {
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
     let settings = settings::get(app);
@@ -117,15 +118,18 @@ pub fn show_overlays(app: &AppHandle) -> tauri::Result<()> {
     SELECTING.store(true, Ordering::SeqCst);
     crate::thumbs::refresh(app); // the stack steps aside for the selection
     let cursor = app.cursor_position()?;
+    let mut host = None;
     for window in overlays(app) {
         window.show()?;
         let (origin, size) = (window.outer_position()?, window.outer_size()?);
         let (x, y) = (cursor.x - origin.x as f64, cursor.y - origin.y as f64);
         if x >= 0.0 && y >= 0.0 && x < size.width as f64 && y < size.height as f64 {
             window.set_focus()?;
+            host = Some(window.label().to_string());
         }
     }
-    app.emit("overlay:show", ())
+    // The label of the overlay that shows the bar, `null` for a plain selection.
+    app.emit("overlay:show", host.filter(|_| bar))
 }
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
@@ -187,12 +191,12 @@ pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
     app.emit("overlay:reset", ())
 }
 
-/// The area shortcut: starts a selection, or cancels the one in progress.
-pub fn toggle_overlays(app: &AppHandle) -> tauri::Result<()> {
+/// The area and bar shortcuts: start a selection, with the bar or not, or cancel the one in progress.
+pub fn toggle_overlays(app: &AppHandle, bar: bool) -> tauri::Result<()> {
     if SELECTING.load(Ordering::SeqCst) {
         dismiss_overlays(app)
     } else {
-        show_overlays(app)
+        show_overlays(app, bar)
     }
 }
 
