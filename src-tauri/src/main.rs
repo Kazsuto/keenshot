@@ -9,6 +9,7 @@ mod glass;
 mod modes;
 mod output;
 mod pick;
+mod pins;
 mod settings;
 mod shell;
 mod style;
@@ -63,6 +64,12 @@ fn main() {
             commands::overlay_dismiss,
             commands::overlay_hide,
             commands::glass_backdrop,
+            commands::pin_open,
+            commands::pin_image,
+            commands::pin_ready,
+            commands::pin_zoom,
+            commands::pin_move,
+            commands::pin_do,
             commands::thumbs_state,
             commands::thumb_image,
             commands::thumb_do,
@@ -104,6 +111,7 @@ fn main() {
                 .build(app)?;
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
+            pins::init(app.handle());
             modes::init(app.handle());
             editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
             for (keys, start) in SELECTION_SHORTCUTS {

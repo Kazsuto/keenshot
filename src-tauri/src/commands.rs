@@ -9,7 +9,7 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{editor, glass, output, pick, surfaces};
+use crate::{editor, glass, output, pick, pins, surfaces};
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
@@ -235,6 +235,57 @@ pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folde
     }
     settings::update(&app, |settings| settings.folder = Some(path.clone()))?;
     Ok(Some(Folder { path, usable: true }))
+}
+
+/// Pins an image file the user picks.
+#[tauri::command(async)]
+pub fn pin_open(app: AppHandle) -> Result<(), String> {
+    pins::open_file_dialog(&app)
+}
+
+/// The pin a window shows, by its label `pin-<id>`.
+fn pin_id(window: &WebviewWindow) -> Result<u64, String> {
+    window.label().strip_prefix("pin-").and_then(|id| id.parse().ok()).ok_or("not a pin".into())
+}
+
+/// The calling pin's image: width and height as little-endian `u32` then RGBA, or the bytes of its file.
+#[tauri::command(async)]
+pub fn pin_image(window: WebviewWindow) -> Result<Response, String> {
+    pins::image(pin_id(&window)?).map(Response::new)
+}
+
+/// The calling pin shows its image, `width` × `height` pixels (headers); the body holds the RGBA pixels it
+/// decoded from a file, or nothing.
+#[tauri::command(async)]
+pub fn pin_ready(app: AppHandle, window: WebviewWindow, request: Request) -> Result<(), String> {
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
+    let height: u32 = header("height").parse().map_err(|_| "the image has no height")?;
+    let decoded = match request.body() {
+        InvokeBody::Raw(rgba) if !rgba.is_empty() => {
+            Some(image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?)
+        }
+        _ => None,
+    };
+    pins::ready(&app, &window, pin_id(&window)?, (width, height), decoded)
+}
+
+/// Grows (positive) or shrinks the calling pin by tenths of its image's size.
+#[tauri::command(async)]
+pub fn pin_zoom(window: WebviewWindow, steps: i32) -> Result<(), String> {
+    pins::zoom(&window, pin_id(&window)?, steps)
+}
+
+/// Moves the calling pin by physical pixels.
+#[tauri::command(async)]
+pub fn pin_move(window: WebviewWindow, dx: i32, dy: i32) -> Result<(), String> {
+    pins::nudge(&window, dx, dy)
+}
+
+/// Runs an action on pin `id`.
+#[tauri::command(async)]
+pub fn pin_do(app: AppHandle, action: pins::Action, id: u64) -> Result<(), String> {
+    pins::act(&app, action, id)
 }
 
 #[tauri::command]

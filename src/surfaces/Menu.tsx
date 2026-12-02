@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { type Mode, type StackAction, type ThumbAction, call } from "../commands";
+import { type Mode, type PinAction, type StackAction, type ThumbAction, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
@@ -16,6 +16,7 @@ const thumbGroups = (id: number): Entry[][] => {
   return [
     [
       { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
+      { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
       { icon: icons.rotate, label: t("menu.rotate"), run: one("rotate") },
       { icon: icons.flip, label: t("menu.flip"), run: one("flip") },
     ],
@@ -32,15 +33,32 @@ const thumbGroups = (id: number): Entry[][] => {
   ];
 };
 
-/** A menu: the tray menu, or the menu of a thumbnail when the route names one (`&thumb=<id>`). The core closes its window as soon as it loses the focus. */
+/** Right-click menu of pin `id`. Keep `MENU_HEIGHT` in pins.rs at the height of these rows. */
+const pinGroups = (id: number): Entry[][] => {
+  const one = (action: PinAction) => () => call("pin_do", { action, id });
+  return [
+    [
+      { icon: icons.copy, label: t("thumb.copy"), keys: "Ctrl C", run: one("copy") },
+      { icon: icons.save, label: t("thumb.save"), keys: "Ctrl S", run: one("save") },
+      { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
+    ],
+    [{ icon: icons.lock, label: t("pin.lock"), run: one("lock") }],
+    [
+      { icon: icons.quit, label: t("window.close"), keys: "Esc", run: one("close") },
+      { icon: icons.quit, label: t("pin.closeAll"), run: one("close_all") },
+    ],
+  ];
+};
+
+/** A menu: the tray menu, or the menu of a thumbnail or a pin when the route names one (`&thumb=<id>`, `&pin=<id>`). The core closes its window as soon as it loses the focus. */
 export function Menu() {
   const route = new URLSearchParams(location.search);
-  const thumb = route.get("thumb");
+  const [thumb, pin] = [route.get("thumb"), route.get("pin")];
   const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
   const [shift, alt] = [t("key.shift"), t("key.alt")];
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
   // ponytail: the shortcuts are written here until the preferences make them editable; the core will then send them.
-  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : [
+  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : pin ? pinGroups(Number(pin)) : [
     [{ icon: icons.bar, label: t("menu.bar"), keys: `Ctrl ${shift} 5`, run: () => call("selection_start", { start: "bar" }) }],
     [
       { icon: icons.area, label: t("menu.captureArea"), keys: `Ctrl ${shift} 1`, run: () => call("selection_start", { start: "area" }) },
@@ -53,6 +71,7 @@ export function Menu() {
     [
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
       { icon: icons.paste, label: t("menu.openClipboard"), run: () => call("editor_open", { from: "clipboard" }) },
+      { icon: icons.pin, label: t("menu.pinFile"), run: () => call("pin_open") },
     ],
     [
       {
