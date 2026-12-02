@@ -1,0 +1,74 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { call } from "../commands";
+
+type Props = {
+  thickness: "thin" | "standard" | "thick";
+  className?: string;
+  children: ReactNode;
+};
+
+/**
+ * Computed glass: the core shoots the screen behind the window (KeenShot's own
+ * surfaces are excluded from captures) and this blurs it under a tint.
+ * Falls back to the solid fill when the shot fails or the system asks for less transparency.
+ */
+export function Glass({ thickness, className = "", children }: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  const previous = useRef<string>(undefined);
+  const [backdrop, setBackdrop] = useState<string>();
+  const [offset, setOffset] = useState({ left: 0, top: 0 });
+
+  useLayoutEffect(() => {
+    const box = root.current!.getBoundingClientRect();
+    setOffset({ left: -box.left, top: -box.top });
+  }, []);
+
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more)").matches) return;
+    let timer = 0;
+    const refresh = async () => {
+      try {
+        const bytes = await call("glass_backdrop");
+        setBackdrop((current) => {
+          previous.current = current;
+          return URL.createObjectURL(new Blob([bytes], { type: "image/bmp" }));
+        });
+      } catch (error) {
+        console.error("glass backdrop failed, using the solid fill:", error);
+        setBackdrop(undefined);
+      }
+    };
+    refresh();
+    // The shot freezes while the window moves and is retaken once it stops.
+    const unlisten = getCurrentWindow().onMoved(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(refresh, 60);
+    });
+    return () => {
+      clearTimeout(timer);
+      unlisten.then((off) => off());
+    };
+  }, []);
+
+  return (
+    <div
+      ref={root}
+      className={`gc-glass gc-glass-${thickness} ${className}`}
+      data-solid={backdrop ? undefined : ""}
+    >
+      {backdrop && (
+        <img
+          className="gc-glass-backdrop"
+          style={offset}
+          src={backdrop}
+          alt=""
+          onLoad={() => previous.current && URL.revokeObjectURL(previous.current)}
+        />
+      )}
+      <div className="gc-glass-tint" />
+      <div className="relative h-full">{children}</div>
+      <div className="gc-glass-edge" />
+    </div>
+  );
+}

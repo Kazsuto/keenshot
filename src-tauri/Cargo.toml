@@ -1,0 +1,14 @@
+[package]
+name = "keenshot"
+version = "0.1.0"
+description = "Screen capture, annotation and recording for Windows 11"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
