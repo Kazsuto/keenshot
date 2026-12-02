@@ -1,4 +1,5 @@
-//! What KeenShot asks of the Windows shell: clipboard, recycle bin, File Explorer, save dialog, drag and drop.
+//! What KeenShot asks of Windows and its shell: clock, foreground window, clipboard, recycle bin,
+//! File Explorer, file and folder dialogs, drag and drop.
 
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -6,28 +7,39 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use image::RgbaImage;
-use windows::core::{implement, w, BOOL, HRESULT, HSTRING, PWSTR};
+use windows::core::{implement, w, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, POINT, SIZE, S_OK,
+    CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HGLOBAL, HWND,
+    POINT, SIZE, S_OK,
 };
+use windows::Win32::Globalization::GetDateFormatEx;
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, BITMAPINFOHEADER};
-use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
+    DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
 use windows::Win32::UI::Shell::{
-    CLSID_DragDropHelper, IDragSourceHelper, IShellItem, SHCreateItemFromParsingName, SHFileOperationW,
-    BHID_DataObject, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHDRAGIMAGE,
-    SHFILEOPSTRUCTW,
+    BHID_DataObject, CLSID_DragDropHelper, FileOpenDialog, IDragSourceHelper, IFileOpenDialog, IShellItem,
+    SHCreateItemFromParsingName, SHFileOperationW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+    FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+
+use crate::output::{Format, Moment};
 
 fn text(error: windows::core::Error) -> String {
     error.to_string()
@@ -38,13 +50,54 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0, 0]).collect()
 }
 
-/// Local date and time, in a form valid in a file name: `2026-01-31 16.22.05`.
-pub fn stamp() -> String {
+/// The local date and time, month and weekday named in the language of Windows, and `app` and `title`.
+pub fn moment(app: String, title: String) -> Moment {
     let now = unsafe { GetLocalTime() };
-    format!(
-        "{:04}-{:02}-{:02} {:02}.{:02}.{:02}",
-        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
-    )
+    let named = |pattern: PCWSTR| {
+        let mut buffer = [0u16; 64];
+        let length = unsafe {
+            GetDateFormatEx(PCWSTR::null(), Default::default(), Some(&now), pattern, Some(&mut buffer), PCWSTR::null())
+        };
+        String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize])
+    };
+    Moment {
+        year: now.wYear,
+        month: now.wMonth,
+        day: now.wDay,
+        hour: now.wHour,
+        minute: now.wMinute,
+        second: now.wSecond,
+        month_name: named(w!("MMMM")),
+        weekday: named(w!("dddd")),
+        app,
+        title,
+    }
+}
+
+/// The application in front, by the name of its program file, and the title of its window.
+pub fn foreground() -> (String, String) {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut title = [0u16; 512];
+        let length = GetWindowTextW(window, &mut title).max(0) as usize;
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        let mut program = [0u16; 1024];
+        let mut size = program.len() as u32;
+        let app = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process)
+            .and_then(|handle| {
+                let read =
+                    QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(program.as_mut_ptr()), &mut size);
+                let _ = CloseHandle(handle);
+                read
+            })
+            .map(|_| {
+                let path = PathBuf::from(String::from_utf16_lossy(&program[..size as usize]));
+                path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+            })
+            .unwrap_or_default();
+        (app, String::from_utf16_lossy(&title[..length]))
+    }
 }
 
 /// Blue, green, red, alpha bytes of the image, rows from the bottom up when `bottom_up`.
@@ -60,8 +113,24 @@ fn bgra(image: &RgbaImage, bottom_up: bool, premultiply: bool) -> Vec<u8> {
     out
 }
 
-/// Puts the image on the clipboard, as a device-independent bitmap every application pastes.
-pub fn copy_image(image: &RgbaImage) -> Result<(), String> {
+/// `bytes` in movable global memory, as the clipboard takes it.
+fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(text)?;
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory) as *mut u8, bytes.len());
+        let _ = GlobalUnlock(memory);
+        Ok(memory)
+    }
+}
+
+/// The bytes of a plain structure, as Windows lays it out.
+fn raw<T>(value: &T) -> Vec<u8> {
+    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }.to_vec()
+}
+
+/// Puts the image on the clipboard as a device-independent bitmap every application pastes and,
+/// with it, the file, which File Explorer pastes as a copy of that file.
+pub fn copy_image(image: &RgbaImage, file: &Path) -> Result<(), String> {
     let header = BITMAPINFOHEADER {
         biSize: 40,
         biWidth: image.width() as i32,
@@ -70,24 +139,32 @@ pub fn copy_image(image: &RgbaImage) -> Result<(), String> {
         biBitCount: 32,
         ..Default::default()
     };
-    let pixels = bgra(image, true, false);
+    let mut bitmap = raw(&header);
+    bitmap.extend(bgra(image, true, false));
+    // A list of wide paths, after the header that says where it starts.
+    let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+    let mut files = raw(&list);
+    files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
+
+    let formats = [(CF_DIB, global(&bitmap)?), (CF_HDROP, global(&files)?)];
     unsafe {
-        let memory = GlobalAlloc(GMEM_MOVEABLE, 40 + pixels.len()).map_err(text)?;
-        let target = GlobalLock(memory) as *mut u8;
-        std::ptr::copy_nonoverlapping(&header as *const _ as *const u8, target, 40);
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), target.add(40), pixels.len());
-        let _ = GlobalUnlock(memory);
-        let set = OpenClipboard(None).and_then(|_| {
+        let opened = OpenClipboard(None).map_err(text);
+        if opened.is_ok() {
             let _ = EmptyClipboard();
-            let set = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(memory.0)));
-            let _ = CloseClipboard();
-            set
-        });
-        // The clipboard owns the memory once it took it; it is ours to free otherwise.
-        if set.is_err() {
-            let _ = GlobalFree(Some(memory));
         }
-        set.map(|_| ()).map_err(text)
+        let mut result = opened.clone();
+        for (format, memory) in formats {
+            let set = opened.clone().and_then(|_| SetClipboardData(format.0 as u32, Some(HANDLE(memory.0))).map_err(text));
+            // The clipboard owns the memory once it took it; it is ours to free otherwise.
+            if let Err(error) = set {
+                let _ = GlobalFree(Some(memory));
+                result = result.and(Err(error));
+            }
+        }
+        if opened.is_ok() {
+            let _ = CloseClipboard();
+        }
+        result
     }
 }
 
@@ -120,18 +197,32 @@ pub fn open(path: &Path) -> Result<(), String> {
     Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
-/// Asks where to save a PNG, `name` proposed. `None` when the user cancels.
-pub fn save_dialog(name: &str) -> Option<PathBuf> {
+/// Asks where to save an image, `name` proposed and its `format` chosen in the list of types.
+/// `None` when the user cancels.
+pub fn save_dialog(name: &str, format: Format) -> Option<PathBuf> {
+    const FORMATS: [Format; 4] = [Format::Png, Format::Jpeg, Format::Webp, Format::Avif];
     let mut file = [0u16; 1024];
     for (slot, unit) in file.iter_mut().zip(name.encode_utf16().take(1000)) {
         *slot = unit;
     }
+    // A label then a pattern for each type, the list ending with an empty pair.
+    let filters: Vec<u16> = FORMATS
+        .iter()
+        .flat_map(|format| {
+            let extension = format.extension();
+            format!("{}\0*.{extension}\0", extension.to_uppercase()).encode_utf16().collect::<Vec<_>>()
+        })
+        .chain([0])
+        .collect();
+    let extension = HSTRING::from(format.extension());
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        lpstrFilter: w!("PNG\0*.png\0"),
+        lpstrFilter: PCWSTR(filters.as_ptr()),
+        nFilterIndex: FORMATS.iter().position(|each| *each == format).unwrap_or(0) as u32 + 1,
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: file.len() as u32,
-        lpstrDefExt: w!("png"),
+        // The dialog then adds the extension of the type the user picks.
+        lpstrDefExt: PCWSTR(extension.as_ptr()),
         Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
@@ -139,6 +230,28 @@ pub fn save_dialog(name: &str) -> Option<PathBuf> {
         let length = file.iter().position(|&unit| unit == 0).unwrap_or(0);
         PathBuf::from(String::from_utf16_lossy(&file[..length]))
     })
+}
+
+/// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
+/// cancels. Runs on a thread of its own: the dialog needs a single-threaded COM apartment.
+pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
+        dialog.SetOptions(dialog.GetOptions().map_err(text)? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).map_err(text)?;
+        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_path()), None) {
+            let _ = dialog.SetFolder(&folder);
+        }
+        if dialog.Show(Some(HWND(owner as _))).is_err() {
+            return Ok(None); // cancelled
+        }
+        let name = dialog.GetResult().and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH)).map_err(text)?;
+        let path = name.to_string().map(PathBuf::from).map_err(|error| error.to_string());
+        CoTaskMemFree(Some(name.0 as _));
+        path.map(Some)
+    })
+    .join()
+    .map_err(|_| "the folder dialog failed".to_string())?
 }
 
 /// True while Alt or Ctrl is held: the keys that keep a thumbnail after its file was dropped.
@@ -212,9 +325,9 @@ mod tests {
     }
 
     #[test]
-    fn stamp_is_a_valid_file_name() {
-        let stamp = stamp();
-        assert_eq!(stamp.len(), 19);
-        assert!(!stamp.contains([':', '/', '\\']));
+    fn moment_names_the_month() {
+        let moment = moment(String::new(), String::new());
+        assert!((1..=12).contains(&moment.month));
+        assert!(!moment.month_name.is_empty() && !moment.month_name.contains('\0'));
     }
 }

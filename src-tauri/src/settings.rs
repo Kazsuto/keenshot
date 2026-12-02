@@ -1,0 +1,120 @@
+//! The user's settings: read at launch from `settings.json` in KeenShot's configuration folder,
+//! written again at each change. A setting missing from the file takes its factory value.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::output::Format;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// The captures folder; `None` is `Pictures\KeenShot`. Changed only through `pick_folder`.
+    pub folder: Option<PathBuf>,
+    /// File name template: text and `{token}`s, listed in `output::name` and offered by `Preferences.tsx`.
+    pub template: String,
+    /// The next value of `{counter}`.
+    pub counter: u64,
+    pub format: Format,
+    /// 1 to 100, for JPEG, WebP and AVIF.
+    pub quality: u8,
+    /// Bring a capture from a screen at 150 % or 200 % back to 100 %.
+    pub downscale: bool,
+    pub border: bool,
+    /// What follows an image capture.
+    pub after: After,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct After {
+    pub thumbnail: bool,
+    pub copy: bool,
+    pub save: bool,
+}
+
+pub const TEMPLATE: &str = "KeenShot {year}-{month}-{day} {hour}.{minute}.{second}";
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            folder: None,
+            template: TEMPLATE.into(),
+            counter: 1,
+            format: Format::Png,
+            quality: 85,
+            downscale: false,
+            border: false,
+            after: After::default(),
+        }
+    }
+}
+
+impl Default for After {
+    fn default() -> Self {
+        After { thumbnail: true, copy: true, save: true }
+    }
+}
+
+pub struct Store(Mutex<Settings>);
+
+fn file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|error| error.to_string())?.join("settings.json"))
+}
+
+/// The settings saved last time. A file KeenShot cannot read is kept aside as `settings.json.bad`
+/// instead of being overwritten by the next change.
+pub fn load(app: &AppHandle) -> Store {
+    let settings = file(app).ok().and_then(|path| {
+        let text = fs::read_to_string(&path).ok()?;
+        serde_json::from_str(&text)
+            .inspect_err(|error| {
+                eprintln!("settings: {error}");
+                let _ = fs::rename(&path, path.with_extension("json.bad"));
+            })
+            .ok()
+    });
+    Store(Mutex::new(settings.unwrap_or_default()))
+}
+
+pub fn get(app: &AppHandle) -> Settings {
+    app.state::<Store>().0.lock().unwrap().clone()
+}
+
+/// Changes the settings, keeps them within bounds and writes them. Returns what is now in force.
+pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let store = app.state::<Store>();
+    let mut settings = store.0.lock().unwrap();
+    change(&mut settings);
+    settings.quality = settings.quality.clamp(1, 100);
+    if settings.template.trim().is_empty() {
+        settings.template = TEMPLATE.into();
+    }
+    let path = file(app)?;
+    fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(|error| error.to_string())?;
+    let part = path.with_extension("part");
+    fs::write(&part, serde_json::to_vec_pretty(&*settings).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+    fs::rename(part, path).map_err(|error| error.to_string())?;
+    Ok(settings.clone())
+}
+
+/// Where captures are saved.
+pub fn folder(app: &AppHandle, settings: &Settings) -> Result<PathBuf, String> {
+    match &settings.folder {
+        Some(folder) => Ok(folder.clone()),
+        None => Ok(app.path().picture_dir().map_err(|error| error.to_string())?.join("KeenShot")),
+    }
+}
+
+/// Fails unless KeenShot can create a file in `folder`, which it creates if needed.
+pub fn usable(folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let probe = folder.join(format!(".keenshot-{}", std::process::id()));
+    fs::File::create_new(&probe).map_err(|error| error.to_string())?;
+    fs::remove_file(probe).map_err(|error| error.to_string())
+}

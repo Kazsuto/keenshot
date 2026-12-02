@@ -5,6 +5,8 @@
 mod capture;
 mod commands;
 mod glass;
+mod output;
+mod settings;
 mod shell;
 mod surfaces;
 mod thumbs;
@@ -12,7 +14,7 @@ mod thumbs;
 use std::thread;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::RunEvent;
+use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// Global shortcut of the area capture.
@@ -47,8 +49,14 @@ fn main() {
             commands::thumb_do,
             commands::thumb_hover,
             commands::thumb_drag,
+            commands::settings_get,
+            commands::settings_set,
+            commands::name_preview,
+            commands::folder_info,
+            commands::folder_pick,
         ])
         .setup(|app| {
+            app.manage(settings::load(app.handle()));
             let icon = app.default_window_icon().expect("bundled icon").clone();
             TrayIconBuilder::new()
                 .icon(icon)

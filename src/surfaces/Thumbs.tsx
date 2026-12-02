@@ -6,8 +6,10 @@ import { t } from "../i18n";
 /** A thumbnail left alone closes itself after this long. */
 // ponytail: fixed until the preferences offer the switch and the delays.
 const AUTO_CLOSE_MS = 5000;
-/** How long a thumbnail says "Copied" or "Saved". */
+/** How long a thumbnail says "Copied" or "Saved", and that the captures folder refused its file. */
 const DONE_MS = 1200;
+// ponytail: an error that fades; it stays until closed once KeenShot has its messages.
+const ERROR_MS = 4000;
 /** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
 const DRAG_START = 5;
 
@@ -53,7 +55,7 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
   const [image, setImage] = useState<string>();
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [done, setDone] = useState<"copied" | "saved">();
+  const [done, setDone] = useState<"copied" | "saved" | "unusable">();
   const press = useRef<{ x: number; y: number }>(undefined);
 
   useEffect(() => {
@@ -76,7 +78,7 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
 
   useEffect(() => {
     if (!done) return;
-    const timer = setTimeout(() => setDone(undefined), DONE_MS);
+    const timer = setTimeout(() => setDone(undefined), done === "unusable" ? ERROR_MS : DONE_MS);
     return () => clearTimeout(timer);
   }, [done]);
 
@@ -138,7 +140,9 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
         className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[rgba(13,13,17,.46)] backdrop-blur-[6px] transition-opacity duration-[180ms] ease-gc ${hovered || done ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
         {done ? (
-          <span className={pill}>{t(`thumb.${done}`)}</span>
+          <span role="status" className={`${pill} ${done === "unusable" ? "text-gc-record!" : ""}`}>
+            {t(`thumb.${done}`)}
+          </span>
         ) : (
           <>
             <button className={pill} onClick={() => act("copy")}>

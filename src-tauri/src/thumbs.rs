@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 
-use crate::{shell, surfaces};
+use crate::output::{self, Format};
+use crate::{settings, shell, surfaces};
 
 /// A thumbnail in logical pixels, the gap between two, the transparent ring the window keeps around
 /// the stack for its shadow (`p-8` in the UI), the distance to the screen edges, and the height of
@@ -48,7 +49,8 @@ struct Thumb {
 }
 
 impl Thumb {
-    /// The PNG behind a drag or a preview, written on demand. It outlives the thumbnail, because the
+    /// The file behind a drag, a copy or a preview, in the format of `name`, written at the capture. It
+    /// is the one saved to the captures folder. It outlives the thumbnail, because the
     /// application it was dropped on may read it later; the folder is emptied at the next launch.
     fn file(&self) -> PathBuf {
         temp().join(format!("{}-{}", self.id, self.rev)).join(&self.name)
@@ -82,6 +84,12 @@ impl Stack {
     fn take(&mut self, id: u64) -> Result<Thumb, String> {
         let index = self.thumbs.iter().position(|thumb| thumb.id == id).ok_or("this thumbnail is closed")?;
         Ok(self.thumbs.remove(index))
+    }
+
+    /// A thumbnail on screen, or the last one closed: a capture taken without a thumbnail goes there.
+    fn find(&mut self, id: u64) -> Result<&mut Thumb, String> {
+        let mut all = self.thumbs.iter_mut().chain(self.closed.iter_mut());
+        all.find(|thumb| thumb.id == id).ok_or("this thumbnail is closed".into())
     }
 }
 
@@ -141,24 +149,29 @@ fn with<T>(app: &AppHandle, run: impl FnOnce(&mut Stack) -> T) -> T {
 /// Image, temporary file, saved file and name of a thumbnail, read without keeping the stack locked.
 fn read(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf, Option<PathBuf>, String), String> {
     with(app, |stack| {
-        let thumb = stack.thumbs.iter().find(|thumb| thumb.id == id).ok_or("this thumbnail is closed")?;
+        let thumb = stack.find(id)?;
         Ok((thumb.image.clone(), thumb.file(), thumb.saved.clone(), thumb.name.clone()))
     })
 }
 
-/// Writes the PNG of an image unless it is there already. One writer at a time: a drag started
+/// Writes the image to `file`, in the format its extension names, at the quality of the settings.
+fn write(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
+    let bytes = output::encode(image, Format::of(file), settings::get(app).quality)?;
+    fs::create_dir_all(file.parent().ok_or("no folder")?).map_err(|error| error.to_string())?;
+    let part = file.with_extension("part");
+    fs::write(&part, bytes).map_err(|error| error.to_string())?;
+    fs::rename(part, file).map_err(|error| error.to_string())
+}
+
+/// Writes the temporary file of an image unless it is there already. One writer at a time: a drag started
 /// while the file of a fresh capture is still being written waits for it instead of reading half of it.
-fn ensure(image: &RgbaImage, file: &Path) -> Result<(), String> {
+fn ensure(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = WRITING.lock().unwrap();
     if file.exists() {
         return Ok(());
     }
-    let folder = file.parent().ok_or("no folder")?;
-    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let part = file.with_extension("part");
-    image.save_with_format(&part, ImageFormat::Png).map_err(|error| error.to_string())?;
-    fs::rename(part, file).map_err(|error| error.to_string())
+    write(app, image, file)
 }
 
 /// `name` in `folder`, or `name (2)`, `name (3)`... when it is taken: saving never overwrites.
@@ -213,23 +226,51 @@ fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
     });
 }
 
-/// Adds a capture on top of the stack, on the screen under the pointer.
-pub fn push(app: &AppHandle, image: RgbaImage) {
+/// Takes a capture shot on a screen of `scale` and does what the settings want after it: a thumbnail
+/// on top of the stack, on the screen under the pointer, then saved, then copied. A capture without
+/// a thumbnail becomes the last one closed, which the reopen shortcut brings back.
+pub fn push(app: &AppHandle, image: RgbaImage, scale: f64) {
+    let settings = settings::get(app);
+    let image = output::finish(image, scale, &settings);
+    if settings.template.contains("{counter}") {
+        if let Err(error) = settings::update(app, |settings| settings.counter += 1) {
+            eprintln!("settings: {error}");
+        }
+    }
+    let (app_name, title) = surfaces::source();
+    let moment = shell::moment(app_name, title);
+    let name = output::name(&settings.template, &moment, settings.counter, settings.format);
     let cursor = app.cursor_position().unwrap_or_default();
-    let (image, file) = with(app, |stack| {
+    let after = settings.after;
+    let (id, image, file) = with(app, |stack| {
         stack.next += 1;
-        // ponytail: fixed name until the file name template of the preferences.
-        let name = format!("KeenShot {}.png", shell::stamp());
         let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None };
-        let out = (thumb.image.clone(), thumb.file());
-        stack.anchor = (cursor.x, cursor.y);
-        stack.push(thumb);
+        let out = (thumb.id, thumb.image.clone(), thumb.file());
+        if after.thumbnail {
+            stack.anchor = (cursor.x, cursor.y);
+            stack.push(thumb);
+        } else {
+            stack.closed = Some(thumb);
+        }
         out
     });
-    refresh(app);
-    // The thumbnail shows first; its file is then ready before a drag can start.
-    if let Err(error) = ensure(&image, &file) {
+    if after.thumbnail {
+        refresh(app); // the thumbnail shows first, then its file is written
+    }
+    if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
+    }
+    // Saved before the copy, so the file on the clipboard is the saved one.
+    if after.save {
+        if let Err(error) = save(app, id) {
+            eprintln!("save: {error}");
+            done(app, id, "unusable");
+        }
+    }
+    if after.copy {
+        if let Err(error) = copy(app, id) {
+            eprintln!("copy: {error}");
+        }
     }
 }
 
@@ -335,33 +376,38 @@ pub fn menu_closed(app: &AppHandle) {
 }
 
 /// Saves a thumbnail to the captures folder, once, and returns where.
-// ponytail: `Pictures\KeenShot` and PNG until the preferences choose the folder and the format.
 fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     let (image, file, saved, name) = read(app, id)?;
     if let Some(path) = saved {
         return Ok(path);
     }
-    let folder = app.path().picture_dir().map_err(|error| error.to_string())?.join("KeenShot");
+    let folder = settings::folder(app, &settings::get(app))?;
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    ensure(&image, &file)?;
+    ensure(app, &image, &file)?;
     let path = free_path(&folder, &name);
     fs::copy(&file, &path).map_err(|error| error.to_string())?;
     set_saved(app, id, &path);
     Ok(path)
 }
 
-/// The file to open or drag: the saved one while it exists, the temporary PNG otherwise.
+/// The file to open, drag or copy: the saved one while it exists, the temporary one otherwise.
 fn current_file(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf), String> {
     let (image, file, saved, _) = read(app, id)?;
     match saved.filter(|path| path.exists()) {
         Some(path) => Ok((image, path)),
-        None => ensure(&image, &file).map(|_| (image, file)),
+        None => ensure(app, &image, &file).map(|_| (image, file)),
     }
+}
+
+/// Puts the image and its file on the clipboard.
+fn copy(app: &AppHandle, id: u64) -> Result<(), String> {
+    let (image, file) = current_file(app, id)?;
+    shell::copy_image(&image, &file)
 }
 
 fn set_saved(app: &AppHandle, id: u64, path: &Path) {
     with(app, |stack| {
-        if let Some(thumb) = stack.thumbs.iter_mut().find(|thumb| thumb.id == id) {
+        if let Ok(thumb) = stack.find(id) {
             thumb.saved = Some(path.to_path_buf());
         }
     });
@@ -377,20 +423,20 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
     let one = || id.ok_or("this action needs a thumbnail");
     match action {
         Action::Copy => {
-            shell::copy_image(&read(app, one()?)?.0)?;
+            copy(app, one()?)?;
             done(app, one()?, "copied");
         }
         Action::Save => {
-            save(app, one()?)?;
-            done(app, one()?, "saved");
+            let id = one()?;
+            save(app, id).inspect_err(|_| done(app, id, "unusable"))?;
+            done(app, id, "saved");
         }
         Action::SaveAs => {
-            let (image, file, _, name) = read(app, one()?)?;
-            let Some(path) = shell::save_dialog(&name) else {
+            let (image, _, _, name) = read(app, one()?)?;
+            let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
                 return Ok(());
             };
-            ensure(&image, &file)?;
-            fs::copy(&file, &path).map_err(|error| error.to_string())?;
+            write(app, &image, &path)?;
             set_saved(app, one()?, &path);
             done(app, one()?, "saved");
         }
@@ -413,16 +459,16 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 _ => imageops::flip_horizontal(&*image),
             };
             let (image, file, saved) = with(app, |stack| {
-                let thumb = stack.thumbs.iter_mut().find(|thumb| thumb.id == id).ok_or("this thumbnail is closed")?;
+                let thumb = stack.find(id)?;
                 thumb.image = Arc::new(turned);
                 thumb.rev += 1;
                 Ok::<_, String>((thumb.image.clone(), thumb.file(), thumb.saved.clone()))
             })?;
             refresh(app);
-            ensure(&image, &file)?;
-            // The saved file is the capture: it follows the change.
+            ensure(app, &image, &file)?;
+            // The saved file is the capture: it follows the change, in its own format.
             if let Some(path) = saved {
-                fs::copy(&file, path).map_err(|error| error.to_string())?;
+                write(app, &image, &path)?;
             }
             return Ok(());
         }
@@ -444,7 +490,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }),
         Action::SaveAll => {
             for id in with(app, |stack| stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>()) {
-                save(app, id)?;
+                save(app, id).inspect_err(|_| done(app, id, "unusable"))?;
                 done(app, id, "saved");
             }
         }
@@ -506,6 +552,7 @@ mod tests {
         assert_eq!(stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>(), [2, 3, 4]);
         assert_eq!(stack.closed.as_ref().map(|thumb| thumb.id), Some(1));
         assert!(stack.take(1).is_err());
+        assert_eq!(stack.find(1).unwrap().id, 1, "the closed one is still found");
         assert_eq!(stack.take(3).unwrap().id, 3);
     }
 

@@ -8,6 +8,28 @@ export type AppInfo = { name: string; version: string };
 /** What the thumbnail window draws, newest first. `menu` is the thumbnail whose right-click menu is open. */
 export type ThumbsState = { thumbs: { id: number; rev: number }[]; hidden: boolean; menu: number | null };
 
+export type Format = "png" | "jpeg" | "webp" | "avif";
+
+/** The user's settings, as `settings.rs` keeps them. */
+export type Settings = {
+  /** `null` is the Pictures\KeenShot folder. Changed through `folder_pick` only. */
+  folder: string | null;
+  /** File name template: text and `{token}`s. */
+  template: string;
+  /** The next value of `{counter}`. */
+  counter: number;
+  format: Format;
+  /** 1 to 100, for JPEG, WebP and AVIF. */
+  quality: number;
+  downscale: boolean;
+  border: boolean;
+  /** What follows an image capture. */
+  after: { thumbnail: boolean; copy: boolean; save: boolean };
+};
+
+/** The captures folder, and whether KeenShot can write to it. */
+export type Folder = { path: string; usable: boolean };
+
 /** Actions on one thumbnail; they need its `id`. */
 export type ThumbAction =
   | "copy"
@@ -46,6 +68,14 @@ type Commands = {
   thumb_hover: (thumb: { id: number | null }) => void;
   /** Drags the file of a thumbnail out of KeenShot; resolves once the mouse button is released. */
   thumb_drag: (thumb: { id: number }) => void;
+  settings_get: () => Settings;
+  /** Writes the settings, the folder and the counter aside; returns what is now in force. */
+  settings_set: (request: { settings: Settings }) => Settings;
+  /** The file name the template would give a capture taken now. */
+  name_preview: (request: { template: string }) => string;
+  folder_info: () => Folder;
+  /** Asks for a new captures folder; an unusable one comes back refused. `null` when cancelled. */
+  folder_pick: () => Folder | null;
 };
 
 export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Commands[K]>) =>
@@ -56,8 +86,8 @@ type Events = {
   "overlay:show": null;
   "overlay:reset": null;
   "thumbs:state": ThumbsState;
-  /** An action succeeded on a thumbnail, which confirms it. */
-  "thumbs:done": { id: number; what: "copied" | "saved" };
+  /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */
+  "thumbs:done": { id: number; what: "copied" | "saved" | "unusable" };
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

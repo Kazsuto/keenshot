@@ -26,9 +26,11 @@ Run the core's checks with `cargo test` inside `src-tauri/`.
 
 The tray icon is the entry point: left click starts an area capture, right click opens the menu. `Ctrl+Shift+1` starts an area capture from any application. Drag to trace the area, release to capture it; Esc, or the shortcut again, cancels. Only one KeenShot runs at a time: a second launch exits at once.
 
-Each capture lands in a thumbnail in the bottom right corner of the screen under the pointer; up to three stack there, the newest on top. A thumbnail closes itself after five seconds unless the pointer is over it.
+By default each capture is shown in a thumbnail, saved to `Pictures\KeenShot` and copied to the clipboard, image and file together, so it pastes into a document as an image and into File Explorer as a file. Preferences choose which of the three happen, the folder, the file name (text and tokens such as date, application or window title, with a live preview), the format (PNG, JPEG, WebP or AVIF, with a quality for the last three), and whether to scale a capture from a 150 % or 200 % screen back to 100 % and add a 1 px border. A name never overwrites a file: a taken one gets ` (2)`. Settings live in `%APPDATA%\app.keenshot\settings.json`.
 
-- **Hover** shows its buttons: Copy, Save (a PNG in `Pictures\KeenShot`), close, delete. While the pointer is over it, `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes and `Space` opens the image in your default viewer, from any application.
+A thumbnail sits in the bottom right corner of the screen under the pointer; up to three stack there, the newest on top. It closes itself after five seconds unless the pointer is over it.
+
+- **Hover** shows its buttons: Copy, Save, close, delete. While the pointer is over it, `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes and `Space` opens the image in your default viewer, from any application.
 - **Drag** it into a folder, a document or a chat to drop the file there, saved or not. The thumbnail closes after the drop; hold `Alt` or `Ctrl` at the drop to keep it. File Explorer only accepts `Ctrl`: it reads `Alt` as "create a shortcut".
 - **Right click** opens its menu: rotate, flip, copy, save as, show in File Explorer, move to the Recycle Bin, hide for now, close all.
 - `Ctrl+Shift+8` hides or shows the thumbnails, `Ctrl+Shift+9` saves them all, `Ctrl+Shift+0` closes them all and `Ctrl+Shift+6` reopens the last one closed.
