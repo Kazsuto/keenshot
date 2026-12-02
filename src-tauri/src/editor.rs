@@ -247,7 +247,7 @@ fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
     let (reply, outcome) = mpsc::channel();
     // Drag and drop belongs to the thread that owns the windows.
     app.run_on_main_thread(move || {
-        let _ = reply.send(shell::drag_file(&file, &small));
+        let _ = reply.send(shell::drag_file(&file, Some(&small)));
     })
     .map_err(|error| error.to_string())?;
     outcome.recv().map_err(|error| error.to_string())?.map(|_| ())

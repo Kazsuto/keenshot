@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, and sets it on a background with presets. Recording and the full preferences come next.
+> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, and sets it on a background with presets. A history brings back the captures of the last days, and a library shows the whole captures folder. Recording and the full preferences come next.
 
 ## How it is built
 
@@ -62,9 +62,14 @@ A pin keeps an image above every window, without a frame, until you close it. Pi
 - **Middle click** or `Esc` closes it. **Right click** copies it, saves it to the captures folder, opens it in the editor (the pin closes), locks it, closes it or closes all pins; `Ctrl+C`, `Ctrl+S` and `Ctrl+E` do the same while it has the keyboard.
 - `Ctrl+Shift+7` hides or shows every pin; a hidden pin takes no click.
 
+The tray menu opens the history and the library.
+
+- **History** is a band at the top of the screen; the rest of the screen stays usable. It shows the captures of the last week, newest on the left, filtered by kind. **Restore** (`Enter`) brings one back as a thumbnail, as if it had just been taken, even when its file was deleted; the band stays open. Double click annotates it, `Space` opens it in your default viewer, `Ctrl+C` copies it, `Delete` removes it, and its right-click menu annotates, pins or removes it. KeenShot keeps a private PNG copy of each capture in `%APPDATA%\app.keenshot\history`, apart from the captures folder. The preferences keep the history from one day to one month, or turn it off, and clear it after a confirmation; saved files are never touched.
+- **Library** is a window over the captures folder (its top level only): filters by kind, search, sort by date, name or size, a grid or a list, and the chosen file's dimensions, size and date. Its actions copy the image and the file, open it in the editor, pin it, convert a copy to another format next to it, show it in File Explorer, or move it to the Recycle Bin; a file also drags out like a thumbnail. Arrows move the selection, `Space` or a double click shows it large, `Enter` opens it in the editor, `Ctrl+C` copies it, `Delete` sends it to the Recycle Bin.
+
 Three environment variables help when checking a change in a development build:
 
-- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
+- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `history` and `library` open them, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from every capture.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 

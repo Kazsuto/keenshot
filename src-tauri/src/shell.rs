@@ -473,9 +473,9 @@ impl IDropSource_Impl for DropSource_Impl {
     }
 }
 
-/// Drags the file out of KeenShot, `preview` following the pointer, until the mouse button is released.
+/// Drags the file out of KeenShot, `preview` following the pointer if there is one, until the mouse button is released.
 /// True when a target took the file. Call it on the main thread while the button is down.
-pub fn drag_file(path: &Path, preview: &RgbaImage) -> Result<bool, String> {
+pub fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
     unsafe {
         // Already done by the window runtime on its thread; a second call only counts a reference.
         let _ = OleInitialize(None);
@@ -484,8 +484,8 @@ pub fn drag_file(path: &Path, preview: &RgbaImage) -> Result<bool, String> {
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).map_err(text)?;
         let source: IDropSource = DropSource.into();
 
-        if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
-        {
+        let helper = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        if let (Ok(helper), Some(preview)) = (helper, preview) {
             let (width, height) = (preview.width() as i32, preview.height() as i32);
             let pixels = bgra(preview, false, true);
             let bitmap = CreateBitmap(width, height, 1, 32, Some(pixels.as_ptr().cast()));

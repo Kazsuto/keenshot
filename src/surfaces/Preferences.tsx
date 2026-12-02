@@ -24,6 +24,14 @@ const METHODS = [
   ["fast", "prefs.methodFast"],
   ["compatible", "prefs.methodCompatible"],
 ] as const satisfies [Method, Key][];
+/** How long the history keeps a capture, in days; 0 keeps none. */
+const KEEP = [
+  [7, "prefs.keepWeek"],
+  [0, "prefs.keepOff"],
+  [1, "prefs.keepDay"],
+  [3, "prefs.keepDays"],
+  [30, "prefs.keepMonth"],
+] as const satisfies [number, Key][];
 const AFTER = [
   ["thumbnail", "prefs.afterThumbnail"],
   ["copy", "prefs.afterCopy"],
@@ -285,6 +293,25 @@ export function Preferences() {
                       className="h-7 shrink-0 rounded-lg bg-gc-fill px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
                     >
                       {t("prefs.choose")}
+                    </button>
+                  </Row>
+                </Group>
+
+                <Group title={t("history.title")}>
+                  <Row label={t("prefs.keep")}>
+                    <Choice
+                      label={t("prefs.keep")}
+                      options={KEEP.map(([days, key]) => [days, t(key)])}
+                      value={settings.historyDays}
+                      onChange={(historyDays) => change({ historyDays })}
+                    />
+                  </Row>
+                  <Row label={t("prefs.clearHistory")} hint={t("prefs.clearHistoryHint")}>
+                    <button
+                      onClick={() => confirm(t("prefs.clearHistoryConfirm")) && call("history_clear").catch(console.error)}
+                      className="h-7 shrink-0 rounded-lg bg-gc-fill px-3 text-[13px] text-gc-record shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
+                    >
+                      {t("prefs.clearHistoryButton")}
                     </button>
                   </Row>
                 </Group>

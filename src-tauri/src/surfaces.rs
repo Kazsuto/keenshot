@@ -24,9 +24,12 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 6 × 28 + 11 + 3 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 6 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 418.0;
+pub const TRAY_MENU: f64 = 485.0;
+/// The history band's glass, in logical pixels, and its distance to the top of the work area.
+const HISTORY: (f64, f64) = (968.0, 206.0);
+const HISTORY_TOP: f64 = 12.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
@@ -233,6 +236,38 @@ pub fn open_preferences(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(860.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
         .build()?;
+    Ok(())
+}
+
+/// Opens the history band at the top of the screen under the pointer, or brings it forward. The rest of the
+/// screen stays usable: it keeps its place until it is closed, so several captures can be restored.
+pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("history") {
+        return window.set_focus();
+    }
+    let cursor = app.cursor_position()?;
+    let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
+        Some(monitor) => monitor,
+        None => app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound)?,
+    };
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let width = HISTORY.0.min(area.size.width as f64 / scale - 2.0 * HISTORY_TOP);
+    let x = area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
+    let y = area.position.y as f64 + (HISTORY_TOP - MARGIN) * scale;
+    let window = surface(app, "history", "history").skip_taskbar(true).always_on_top(true).visible(false).build()?;
+    // A logical size after the position: see `open_menu`.
+    window.set_position(PhysicalPosition::new(x, y))?;
+    window.set_size(LogicalSize::new(width + 2.0 * MARGIN, HISTORY.1 + 2.0 * MARGIN))?;
+    window.show()?;
+    window.set_focus()
+}
+
+/// Opens the library window, or brings it forward. Destroyed when closed.
+pub fn open_library(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("library") {
+        return window.set_focus();
+    }
+    surface(app, "library", "library").inner_size(1040.0 + 2.0 * MARGIN, 640.0 + 2.0 * MARGIN).center().build()?;
     Ok(())
 }
 

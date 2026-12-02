@@ -7,6 +7,7 @@ export type Key = keyof typeof fr;
 const languages: Record<"fr" | "en", Record<Key, string>> = { fr, en };
 
 // Follows the system language. A user setting will override it once preferences exist.
-const current = navigator.language.startsWith("fr") ? languages.fr : languages.en;
+export const locale = navigator.language.startsWith("fr") ? "fr" : "en";
+const current = languages[locale];
 
 export const t = (key: Key): string => current[key];

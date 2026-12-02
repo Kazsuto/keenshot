@@ -6,6 +6,8 @@ mod capture;
 mod commands;
 mod editor;
 mod glass;
+mod history;
+mod library;
 mod modes;
 mod output;
 mod pick;
@@ -70,6 +72,14 @@ fn main() {
             commands::pin_zoom,
             commands::pin_move,
             commands::pin_do,
+            commands::history_open,
+            commands::history_list,
+            commands::history_do,
+            commands::history_clear,
+            commands::library_open,
+            commands::library_list,
+            commands::library_do,
+            commands::library_image,
             commands::thumbs_state,
             commands::thumb_image,
             commands::thumb_do,
@@ -112,6 +122,7 @@ fn main() {
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
             pins::init(app.handle());
+            history::init(app.handle());
             modes::init(app.handle());
             editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
             for (keys, start) in SELECTION_SHORTCUTS {
@@ -129,7 +140,7 @@ fn main() {
             // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and
             // starts capture modes at launch, in that order, so a change can be checked without the tray icon.
             // "overlay" dims the screens for three seconds, then dismisses the selection; "select" leaves it
-            // open; "bar" opens the all-in-one bar; "editor" opens a selection for the editor; "clipboard"
+            // open; "history" and "library" open them; "bar" opens the all-in-one bar; "editor" opens a selection for the editor; "clipboard"
             // opens the clipboard's image in the editor; "wait" pauses five seconds; any other name is a
             // capture mode (`modes::Mode`).
             #[cfg(debug_assertions)]
@@ -154,6 +165,8 @@ fn main() {
                                 }
                             }
                             "preferences" => report("open preferences", surfaces::open_preferences(&app)),
+                            "history" => report("open history", surfaces::open_history(&app)),
+                            "library" => report("open library", surfaces::open_library(&app)),
                             "menu" => {
                                 let cursor = app.cursor_position().unwrap_or_default();
                                 let route = modes::tray_route(&app);

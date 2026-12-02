@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import "./style/tokens.css";
 import { Countdown } from "./surfaces/Countdown";
 import { Editor } from "./surfaces/Editor";
+import { History } from "./surfaces/History";
+import { Library } from "./surfaces/Library";
 import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Pin } from "./surfaces/Pin";
@@ -15,6 +17,8 @@ import { Windows } from "./surfaces/Windows";
 const surfaces: Record<string, ComponentType> = {
   countdown: Countdown,
   editor: Editor,
+  history: History,
+  library: Library,
   menu: Menu,
   overlay: Overlay,
   pin: Pin,

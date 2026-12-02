@@ -49,6 +49,8 @@ pub struct Settings {
     pub style_preset: Option<String>,
     /// With that preset, each capture gets the next background instead of the preset's own.
     pub style_shuffle: bool,
+    /// Days the history keeps a copy of each capture, 0 (off) to 30.
+    pub history_days: u16,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -93,6 +95,7 @@ impl Default for Settings {
             method: Method::Auto,
             style_preset: None,
             style_shuffle: false,
+            history_days: 7,
         }
     }
 }
@@ -136,6 +139,7 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     settings.quality = settings.quality.clamp(1, 100);
     settings.timer = settings.timer.clamp(1, 99);
     settings.window_margin = settings.window_margin.clamp(1, 7);
+    settings.history_days = settings.history_days.min(30);
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
