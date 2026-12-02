@@ -9,7 +9,7 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{editor, glass, history, library, output, pick, pins, surfaces};
+use crate::{editor, glass, history, library, output, pick, pins, shortcuts, surfaces};
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
@@ -189,13 +189,69 @@ pub fn settings_get(app: AppHandle) -> Settings {
     settings::get(&app)
 }
 
-/// Replaces the settings the preferences change. The folder and the counter stay as they are:
-/// only `folder_pick` and the captures change them.
+/// Replaces the settings the preferences change. The folder, the counter and the shortcuts stay as they
+/// are: only `folder_pick`, the captures and `shortcut_set` change them.
 #[tauri::command]
 pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, String> {
-    settings::update(&app, |current| {
-        *current = Settings { folder: current.folder.clone(), counter: current.counter, ..settings }
-    })
+    let saved = settings::update(&app, |current| {
+        *current = Settings {
+            folder: current.folder.clone(),
+            counter: current.counter,
+            shortcuts: current.shortcuts.clone(),
+            ..settings
+        }
+    })?;
+    // Open thumbnails take the new corner and size at once.
+    thumbs::refresh(&app);
+    if let Some(tray) = app.tray_by_id(crate::TRAY) {
+        tray.set_visible(saved.tray_icon).map_err(|error| error.to_string())?;
+    }
+    Ok(saved)
+}
+
+/// Each action's shortcut, and whether Windows keeps Print Screen for its own tool.
+#[tauri::command(async)]
+pub fn shortcuts_get(app: AppHandle) -> shortcuts::View {
+    shortcuts::view(&app)
+}
+
+/// Sets the keys and switch of one shortcut; keys another action has come back as `conflict:<action>`.
+#[tauri::command(async)]
+pub fn shortcut_set(app: AppHandle, action: shortcuts::Action, keys: String, on: bool) -> Result<shortcuts::View, String> {
+    shortcuts::set(&app, action, shortcuts::Binding { keys, on })?;
+    Ok(shortcuts::view(&app))
+}
+
+/// Gives every shortcut back while a field of the preferences listens for keys (`on`), then takes them again.
+#[tauri::command(async)]
+pub fn shortcuts_suspend(app: AppHandle, on: bool) {
+    match on {
+        true => shortcuts::suspend(&app),
+        false => shortcuts::apply(&app),
+    }
+}
+
+#[tauri::command(async)]
+pub fn autostart_get() -> bool {
+    crate::shell::autostart()
+}
+
+#[tauri::command(async)]
+pub fn autostart_set(on: bool) -> Result<bool, String> {
+    crate::shell::set_autostart(on)?;
+    Ok(crate::shell::autostart())
+}
+
+/// Opens Windows' keyboard settings, where Print Screen is given back to other applications.
+#[tauri::command(async)]
+pub fn keyboard_settings_open() -> Result<(), String> {
+    crate::shell::open_keyboard_settings()
+}
+
+/// The first-launch steps are over: they do not come back.
+#[tauri::command(async)]
+pub fn welcome_done(app: AppHandle) -> Result<(), String> {
+    settings::update(&app, |settings| settings.onboarded = true).map(|_| ())
 }
 
 /// The file name `template` would give a capture taken now from the window in front.

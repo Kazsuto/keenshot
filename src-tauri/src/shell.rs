@@ -1,5 +1,6 @@
 //! What KeenShot asks of Windows and its shell: clock, foreground window, pointer, desktop
-//! icons and wallpaper, clipboard, recycle bin, File Explorer, file and folder dialogs, drag and drop.
+//! icons and wallpaper, clipboard, recycle bin, File Explorer, file and folder dialogs, drag and drop,
+//! start at sign-in and the Print Screen key.
 
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -26,6 +27,9 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, Global
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
     DROPEFFECT_NONE,
+};
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
@@ -505,6 +509,48 @@ pub fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, Strin
         let result = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
         Ok(result == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
     }
+}
+
+const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+
+/// KeenShot starts when the user signs in to Windows.
+pub fn autostart() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot"), RRF_RT_REG_SZ, None, None, None) }.is_ok()
+}
+
+/// Makes KeenShot start at sign-in, this executable, or stop doing so.
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let result = if on {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let line: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot"), REG_SZ.0, Some(line.as_ptr().cast()), (line.len() * 2) as u32) }
+    } else {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot")) }
+    };
+    result.ok().map_err(text)
+}
+
+/// Windows opens its own capture tool on Print Screen (a setting of Windows, on unless the user turned it off).
+pub fn print_screen_reserved() -> bool {
+    let mut value = 1u32;
+    let mut size = 4u32;
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\Keyboard"),
+            w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    value != 0
+}
+
+/// Opens the page of Windows' settings where Print Screen is given back to other applications.
+pub fn open_keyboard_settings() -> Result<(), String> {
+    Command::new("explorer.exe").arg("ms-settings:easeofaccess-keyboard").spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ mod pick;
 mod pins;
 mod settings;
 mod shell;
+mod shortcuts;
 mod style;
 mod surfaces;
 mod thumbs;
@@ -22,14 +23,12 @@ use std::thread;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, RunEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use settings::TrayClick;
 use surfaces::Start;
 
-/// Global shortcuts of the area capture, of the area for the editor and of the all-in-one bar.
-// ponytail: fixed until the preferences let the user change them and report a conflict.
-const SELECTION_SHORTCUTS: [(&str, Start); 3] =
-    [("Ctrl+Shift+Digit1", Start::Area), ("Ctrl+Shift+Digit2", Start::Editor), ("Ctrl+Shift+Digit5", Start::Bar)];
+/// The id of the tray icon, which the preferences show or hide.
+pub const TRAY: &str = "keenshot";
 
 /// Reports a failed window operation. There is no log file yet: stderr shows in `pnpm tauri dev`.
 fn report(what: &str, result: tauri::Result<()>) {
@@ -41,8 +40,16 @@ fn report(what: &str, result: tauri::Result<()>) {
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
-        // A second launch only hands over its arguments: `--edit <file>` opens that file in the editor.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| editor::from_args(app, &args)))
+        // A second launch only hands over its arguments: `--edit <file>` opens that file in the editor;
+        // without one, the preferences open, the way back when the tray icon is hidden.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|arg| arg == "--edit") {
+                editor::from_args(app, &args);
+            } else {
+                let app = app.clone();
+                thread::spawn(move || report("open preferences", surfaces::open_preferences(&app)));
+            }
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(thumbs::Thumbs::default())
         .invoke_handler(tauri::generate_handler![
@@ -87,6 +94,13 @@ fn main() {
             commands::thumb_drag,
             commands::settings_get,
             commands::settings_set,
+            commands::shortcuts_get,
+            commands::shortcut_set,
+            commands::shortcuts_suspend,
+            commands::autostart_get,
+            commands::autostart_set,
+            commands::keyboard_settings_open,
+            commands::welcome_done,
             commands::name_preview,
             commands::folder_info,
             commands::folder_pick,
@@ -97,7 +111,7 @@ fn main() {
         .setup(|app| {
             app.manage(settings::load(app.handle()));
             let icon = app.default_window_icon().expect("bundled icon").clone();
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id(TRAY)
                 .icon(icon)
                 .tooltip("KeenShot")
                 .on_tray_icon_event(|tray, event| {
@@ -105,42 +119,40 @@ fn main() {
                     else {
                         return;
                     };
-                    match button {
-                        // ponytail: always the area capture until the preferences offer the other left-click actions.
-                        MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle(), Start::Area)),
-                        MouseButton::Right => {
+                    let app = tray.app_handle();
+                    let click = match button {
+                        MouseButton::Left => settings::get(app).tray_click,
+                        MouseButton::Right => TrayClick::Menu,
+                        _ => TrayClick::Nothing,
+                    };
+                    match click {
+                        TrayClick::Area => report("show overlays", surfaces::show_overlays(app, Start::Area)),
+                        TrayClick::Editor => report("show overlays", surfaces::show_overlays(app, Start::Editor)),
+                        TrayClick::Menu => {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
                             thread::spawn(move || {
                                 report("open menu", surfaces::open_menu(&app, position, &modes::tray_route(&app), surfaces::TRAY_MENU))
                             });
                         }
-                        _ => {}
+                        TrayClick::Nothing => {}
                     }
                 })
-                .build(app)?;
+                .build(app)?
+                .set_visible(settings::get(app.handle()).tray_icon)?;
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
-            pins::init(app.handle());
             history::init(app.handle());
-            modes::init(app.handle());
             editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
-            for (keys, start) in SELECTION_SHORTCUTS {
-                // A shortcut another app already holds must not stop KeenShot from starting.
-                let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        report("selection shortcut", surfaces::toggle_overlays(app, start));
-                    }
-                });
-                if let Err(error) = registered {
-                    eprintln!("selection shortcut {keys}: {error}");
-                }
+            shortcuts::apply(app.handle());
+            if !settings::get(app.handle()).onboarded {
+                surfaces::open_welcome(app.handle())?;
             }
 
             // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and
             // starts capture modes at launch, in that order, so a change can be checked without the tray icon.
             // "overlay" dims the screens for three seconds, then dismisses the selection; "select" leaves it
-            // open; "history" and "library" open them; "bar" opens the all-in-one bar; "editor" opens a selection for the editor; "clipboard"
+            // open; "history", "library" and "welcome" (the first launch) open them; "bar" opens the all-in-one bar; "editor" opens a selection for the editor; "clipboard"
             // opens the clipboard's image in the editor; "wait" pauses five seconds; any other name is a
             // capture mode (`modes::Mode`).
             #[cfg(debug_assertions)]
@@ -165,6 +177,7 @@ fn main() {
                                 }
                             }
                             "preferences" => report("open preferences", surfaces::open_preferences(&app)),
+                            "welcome" => report("open welcome", surfaces::open_welcome(&app)),
                             "history" => report("open history", surfaces::open_history(&app)),
                             "library" => report("open library", surfaces::open_library(&app)),
                             "menu" => {

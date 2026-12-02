@@ -1,9 +1,18 @@
 @import "tailwindcss";
 
-/* Design tokens of the KeenShot style. Dark by default, light follows the system.
-   Forcing a theme = setting `color-scheme` on the root element. */
+/* Design tokens of the KeenShot style. Light or dark follows the system; the theme setting forces one
+   through `data-theme` on the root element (settings.ts). The build turns `light-dark()` into variables
+   that only a `color-scheme` written in a rule switches, not one set inline. */
 :root {
   color-scheme: light dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+:root {
 
   --gc-bg: light-dark(#ffffff, #0e0f13);
   --gc-bg-2: light-dark(#f6f7f9, #16171c);
@@ -83,7 +92,8 @@ body {
    Without a shot (capture failed, reduced transparency, more contrast) the tint is a solid fill. */
 .gc-glass {
   position: relative;
-  overflow: hidden;
+  /* clip, not hidden: the blurred shot overflows, and a focus or scrollIntoView would scroll a hidden box. */
+  overflow: clip;
   box-shadow: var(--shadow);
 }
 .gc-glass-standard {
@@ -118,11 +128,17 @@ body {
   box-shadow: var(--gc-edge);
   pointer-events: none;
 }
-.gc-glass[data-solid] .gc-glass-tint {
+/* The setting "Reduce transparency" sets `data-solid` on the root: every glass becomes its solid fill. */
+.gc-glass[data-solid] .gc-glass-tint,
+:root[data-solid] .gc-glass-tint {
   background: var(--solid);
 }
-.gc-glass[data-solid] .gc-glass-edge {
+.gc-glass[data-solid] .gc-glass-edge,
+:root[data-solid] .gc-glass-edge {
   box-shadow: inset 0 0 0 1px var(--gc-line-2);
+}
+:root[data-solid] .gc-glass-backdrop {
+  display: none;
 }
 
 /* Thumbnail: a hairline and a shadow. It arrives with a blue ring that fades. */

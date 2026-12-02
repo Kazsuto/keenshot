@@ -13,12 +13,21 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 use crate::output::{self, Format};
 use crate::style::{self, Dress};
+use crate::settings::Corner;
 use crate::{settings, shell, surfaces};
 
-/// A thumbnail in logical pixels, the gap between two, the transparent ring the window keeps around
-/// the stack for its shadow (`p-8` in the UI), the distance to the screen edges, and the height of
-/// the tab shown while the stack is hidden.
+/// A thumbnail of the factory size in logical pixels, the gap between two, the transparent ring the window
+/// keeps around the stack for its shadow (`p-8` in the UI), the distance to the screen edges, and the
+/// height of the tab shown while the stack is hidden.
 const SIZE: (f64, f64) = (168.0, 120.0);
+/// The five sizes of the preferences, as a share of the factory one (3). Keep `SIZES` in `Thumbs.tsx` equal.
+const SIZES: [f64; 5] = [0.667, 0.833, 1.0, 1.25, 1.5];
+
+/// A thumbnail at the size of the settings, in logical pixels.
+fn size(settings: &settings::Settings) -> (f64, f64) {
+    let k = SIZES[(settings.thumb_size.clamp(1, 5) - 1) as usize];
+    ((SIZE.0 * k).round(), (SIZE.1 * k).round())
+}
 const GAP: f64 = 8.0;
 const RING: f64 = 32.0;
 const EDGE: f64 = 16.0;
@@ -28,14 +37,6 @@ const MOST: usize = 3;
 /// Height of the right-click menu: 10 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 312.0;
 
-/// Global shortcuts of the stack.
-// ponytail: fixed until the preferences let the user change them and report a conflict.
-const GLOBAL_KEYS: [(&str, Action); 4] = [
-    ("Ctrl+Shift+Digit6", Action::Reopen),
-    ("Ctrl+Shift+Digit8", Action::Hide),
-    ("Ctrl+Shift+Digit9", Action::SaveAll),
-    ("Ctrl+Shift+Digit0", Action::CloseAll),
-];
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
 const HOVER_KEYS: [&str; 5] = ["Ctrl+KeyC", "Ctrl+KeyS", "Ctrl+KeyW", "Ctrl+KeyE", "Space"];
 
@@ -199,7 +200,7 @@ pub(crate) fn scaled(image: &RgbaImage, scale: f64) -> RgbaImage {
     imageops::thumbnail(image, side(image.width()), side(image.height()))
 }
 
-/// Creates the hidden window of the stack and registers its global shortcuts.
+/// Creates the hidden window of the stack.
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     // Files of the previous session, in a folder only KeenShot writes to.
     let _ = fs::remove_dir_all(temp());
@@ -210,22 +211,11 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .focusable(false)
         .build()?;
-    for (keys, action) in GLOBAL_KEYS {
-        // A shortcut another app already holds must not stop KeenShot from starting.
-        let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
-            if event.state() == ShortcutState::Pressed {
-                spawn(app, action, None);
-            }
-        });
-        if let Err(error) = registered {
-            eprintln!("thumbnail shortcut {keys}: {error}");
-        }
-    }
     Ok(())
 }
 
 /// Runs an action off the main thread, which a shortcut handler must not block.
-fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
+pub(crate) fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
     let app = app.clone();
     thread::spawn(move || {
         if let Err(error) = act(&app, action, id) {
@@ -366,16 +356,26 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
         },
     };
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    // Bottom right corner. Hidden, the stack is a tab resting on the bottom edge.
-    // ponytail: fixed corner and size until the preferences offer the four corners and the five sizes.
+    let settings = settings::get(app);
+    let size = size(&settings);
+    // In the corner of the settings. Hidden, the stack is a tab resting on the top or bottom edge.
     let (height, ring, lift) =
-        if hidden { (TAB, 0.0, 0.0) } else { (count * SIZE.1 + (count - 1.0) * GAP, RING, EDGE) };
-    let right = area.position.x as f64 + area.size.width as f64 - EDGE * scale;
-    let bottom = area.position.y as f64 + area.size.height as f64 - lift * scale;
+        if hidden { (TAB, 0.0, 0.0) } else { (count * size.1 + (count - 1.0) * GAP, RING, EDGE) };
+    let (width, height) = (size.0 + 2.0 * ring, height + 2.0 * ring);
+    let (left, top) = (area.position.x as f64, area.position.y as f64);
+    let (right, bottom) = (left + area.size.width as f64, top + area.size.height as f64);
+    let x = match settings.thumb_corner {
+        Corner::BottomLeft | Corner::TopLeft => left + (EDGE - ring) * scale,
+        Corner::BottomRight | Corner::TopRight => right - (EDGE - ring + width) * scale,
+    };
+    let y = match settings.thumb_corner {
+        Corner::TopLeft | Corner::TopRight => top + (lift - ring) * scale,
+        Corner::BottomLeft | Corner::BottomRight => bottom - (lift - ring + height) * scale,
+    };
     // A logical size: when the window lands on a screen of another scale, Windows rescales it
     // after these calls return, and a size given in physical pixels would come out wrong.
-    window.set_position(PhysicalPosition::new(right - (SIZE.0 + ring) * scale, bottom - (height + ring) * scale))?;
-    window.set_size(LogicalSize::new(SIZE.0 + 2.0 * ring, height + 2.0 * ring))?;
+    window.set_position(PhysicalPosition::new(x, y))?;
+    window.set_size(LogicalSize::new(width, height))?;
     window.show()
 }
 
@@ -614,7 +614,8 @@ pub fn edited(app: &AppHandle, id: u64) {
 /// PNG of a thumbnail's image, shrunk to what its box shows on a dense screen.
 pub fn preview(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
     let (image, ..) = read(app, id)?;
-    let cover = (2.0 * SIZE.0 / image.width() as f64).max(2.0 * SIZE.1 / image.height() as f64);
+    let size = size(&settings::get(app));
+    let cover = (2.0 * size.0 / image.width() as f64).max(2.0 * size.1 / image.height() as f64);
     let mut bytes = Vec::new();
     scaled(&image, cover)
         .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
@@ -623,12 +624,14 @@ pub fn preview(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
 }
 
 /// Drags the file of a thumbnail to another application, until the mouse button is released.
-/// A drop that a target took closes the thumbnail, unless Alt or Ctrl is held at that moment.
+/// A drop that a target took closes the thumbnail, if the settings say so, unless Alt or Ctrl is held at that moment.
 /// Ctrl counts too because File Explorer reads Alt at the drop as "create a shortcut" and then refuses
 /// a drag that only copies, while Ctrl is its own key for "copy".
 pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
     let (image, path) = current_file(app, id)?;
-    let fit = (SIZE.0 / image.width() as f64).min(SIZE.1 / image.height() as f64);
+    let settings = settings::get(app);
+    let size = size(&settings);
+    let fit = (size.0 / image.width() as f64).min(size.1 / image.height() as f64);
     let small = scaled(&image, fit);
     let (reply, outcome) = mpsc::channel();
     // Drag and drop belongs to the thread that owns the windows.
@@ -638,7 +641,7 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
     })
     .map_err(|error| error.to_string())?;
     let (dropped, keep) = outcome.recv().map_err(|error| error.to_string())?;
-    if dropped? && !keep {
+    if dropped? && settings.thumb_drop_close && !keep {
         act(app, Action::Close, Some(id))?;
     }
     Ok(())

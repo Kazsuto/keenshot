@@ -2,6 +2,7 @@
 // Keep it in sync with src-tauri/src/commands.rs: one entry per #[tauri::command].
 import { type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { Language } from "./i18n";
 
 export type AppInfo = { name: string; version: string };
 
@@ -52,6 +53,58 @@ export type Settings = {
   styleShuffle: boolean;
   /** Days the history keeps each capture, 0 (off) to 30. */
   historyDays: number;
+  language: Language;
+  theme: "system" | "light" | "dark";
+  /** A solid fill instead of the glass. */
+  solid: boolean;
+  trayClick: TrayClick;
+  /** Without the tray icon, KeenShot answers its shortcuts only; a second launch opens the preferences. */
+  trayIcon: boolean;
+  /** The first-launch steps were gone through. */
+  onboarded: boolean;
+  /** Changed through `shortcut_set` only. */
+  shortcuts: Record<Action, Binding>;
+  thumbCorner: Corner;
+  /** 1 (smallest) to 5, 3 being the factory size. */
+  thumbSize: number;
+  thumbAutoClose: boolean;
+  /** Seconds before a thumbnail left alone closes. */
+  thumbDelay: number;
+  /** A thumbnail dropped into another application closes; Ctrl held at the drop keeps it. */
+  thumbDropClose: boolean;
+  /** The all-in-one bar opens on its last area. */
+  barRemember: boolean;
+  pinRound: boolean;
+  pinBorder: boolean;
+  /** An editor goes down to the taskbar once its image is copied. */
+  editorHideAfterCopy: boolean;
+};
+
+export type TrayClick = "editor" | "area" | "menu" | "nothing";
+export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
+/** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
+export type Action =
+  | "bar"
+  | "history"
+  | "reopen"
+  | "icons"
+  | "area"
+  | "areaEditor"
+  | "previous"
+  | "fullscreen"
+  | "window"
+  | "timer"
+  | "thumbsHide"
+  | "saveAll"
+  | "closeAll"
+  | "pinsHide";
+/** Keys as the core reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty for none; `on` false gives them back. */
+export type Binding = { keys: string; on: boolean };
+/** Each action's shortcut; `refused` when Windows or another application holds its keys. */
+export type ShortcutsView = {
+  rows: (Binding & { action: Action; refused: boolean })[];
+  /** Windows opens its own capture tool on Print Screen. */
+  printScreenReserved: boolean;
 };
 
 export type Kind = "image" | "video" | "gif";
@@ -158,6 +211,18 @@ type Commands = {
   /** Drags the file of a thumbnail out of KeenShot; resolves once the mouse button is released. */
   thumb_drag: (thumb: { id: number }) => void;
   settings_get: () => Settings;
+  shortcuts_get: () => ShortcutsView;
+  /** Keys another action has are refused with `conflict:<action>`. */
+  shortcut_set: (request: { action: Action } & Binding) => ShortcutsView;
+  /** Gives every shortcut back while a field listens for keys (`on`), then takes them again. */
+  shortcuts_suspend: (request: { on: boolean }) => void;
+  /** KeenShot starts when the user signs in to Windows. */
+  autostart_get: () => boolean;
+  autostart_set: (request: { on: boolean }) => boolean;
+  /** Opens Windows' keyboard settings, where Print Screen is given back to other applications. */
+  keyboard_settings_open: () => void;
+  /** The first-launch steps are over. */
+  welcome_done: () => void;
   /** Writes the settings, the folder and the counter aside; returns what is now in force. */
   settings_set: (request: { settings: Settings }) => Settings;
   /** The file name the template would give a capture taken now. */
@@ -223,6 +288,8 @@ type Events = {
   "pin:state": { locked: boolean };
   /** An entry entered or left the history. */
   "history:changed": null;
+  /** The settings changed; every surface follows. */
+  "settings:changed": Settings;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

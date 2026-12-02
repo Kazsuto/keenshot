@@ -232,10 +232,28 @@ pub fn open_preferences(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("preferences") {
         return window.set_focus();
     }
-    surface(app, "preferences", "preferences")
-        .inner_size(860.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
+    let window = surface(app, "preferences", "preferences")
+        .inner_size(920.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
         .build()?;
+    // Closed while a shortcut field listened: the shortcuts it gave back come back.
+    let app = app.clone();
+    window.on_window_event(move |event| {
+        // Off the main thread: `apply` waits on it while it holds its lock.
+        if let tauri::WindowEvent::Destroyed = event {
+            let app = app.clone();
+            std::thread::spawn(move || crate::shortcuts::apply(&app));
+        }
+    });
+    Ok(())
+}
+
+/// Opens the first-launch steps, centred, or brings them forward.
+pub fn open_welcome(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("welcome") {
+        return window.set_focus();
+    }
+    surface(app, "welcome", "welcome").inner_size(600.0 + 2.0 * MARGIN, 460.0 + 2.0 * MARGIN).center().build()?;
     Ok(())
 }
 
