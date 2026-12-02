@@ -25,8 +25,8 @@ const EDGE: f64 = 16.0;
 const TAB: f64 = 16.0;
 /// A new capture beyond this closes the oldest thumbnail.
 const MOST: usize = 3;
-/// Height of the right-click menu: 9 rows of 28, two separators of 11, 5 of padding above and below.
-const MENU_HEIGHT: f64 = 284.0;
+/// Height of the right-click menu: 10 rows of 28, two separators of 11, 5 of padding above and below.
+const MENU_HEIGHT: f64 = 312.0;
 
 /// Global shortcuts of the stack.
 // ponytail: fixed until the preferences let the user change them and report a conflict.
@@ -137,6 +137,7 @@ pub enum Action {
     Reveal,
     Preview,
     Annotate,
+    Pin,
     Menu,
     // On the stack.
     Hide,
@@ -521,6 +522,13 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 })
             })?;
             crate::editor::open(app, crate::editor::Image::Raw(image), Some(id), surfaces::source(), look)?;
+        }
+        Action::Pin => {
+            // The capture moves from the stack to the pin; the reopen shortcut brings the thumbnail back.
+            let id = one()?;
+            let (image, ..) = read(app, id)?;
+            crate::pins::open(app, crate::editor::Image::Raw(image), Default::default())?;
+            with(app, |stack| stack.take(id).map(|thumb| stack.closed = Some(thumb)))?;
         }
         Action::Menu => {
             let id = one()?;

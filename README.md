@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save or drag into another app, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, and sets it on a background with presets. Recording and the full preferences come next.
+> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, and sets it on a background with presets. Recording and the full preferences come next.
 
 ## How it is built
 
@@ -49,10 +49,18 @@ By default each capture is shown in a thumbnail, saved to `Pictures\KeenShot` an
 
 A thumbnail sits in the bottom right corner of the screen under the pointer; up to three stack there, the newest on top. It closes itself after five seconds unless the pointer is over it.
 
-- **Hover** shows its buttons: Copy, Save, close, delete. While the pointer is over it, `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes and `Space` opens the image in your default viewer, from any application.
+- **Hover** shows its buttons: Copy, Save, close, annotate, pin, delete. While the pointer is over it, `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes and `Space` opens the image in your default viewer, from any application.
 - **Drag** it into a folder, a document or a chat to drop the file there, saved or not. The thumbnail closes after the drop; hold `Alt` or `Ctrl` at the drop to keep it. File Explorer only accepts `Ctrl`: it reads `Alt` as "create a shortcut".
-- **Right click** opens its menu: rotate, flip, copy, save as, show in File Explorer, move to the Recycle Bin, hide for now, close all.
+- **Right click** opens its menu: annotate, pin to the screen, rotate, flip, copy, save as, show in File Explorer, move to the Recycle Bin, hide for now, close all.
 - `Ctrl+Shift+8` hides or shows the thumbnails, `Ctrl+Shift+9` saves them all, `Ctrl+Shift+0` closes them all and `Ctrl+Shift+6` reopens the last one closed.
+
+A pin keeps an image above every window, without a frame, until you close it. Pin a capture from its thumbnail (the pin button or its menu), or an image file from the tray menu; it opens in the middle of the screen under the pointer, at its own size or half the screen at most, and as many pins as you like can stay open.
+
+- **Drag** it anywhere to move it; the arrow keys move it by one pixel (`Shift` for 10).
+- **The wheel** changes its opacity; `Ctrl` with the wheel, `+` or `-` changes its size in steps of 10 %, shown at the top on hover.
+- **Lock** it with the padlock on hover: the pointer then goes through the image, and clicks and the wheel reach the application under it. Only the padlock stays; click it to unlock.
+- **Middle click** or `Esc` closes it. **Right click** copies it, saves it to the captures folder, opens it in the editor (the pin closes), locks it, closes it or closes all pins; `Ctrl+C`, `Ctrl+S` and `Ctrl+E` do the same while it has the keyboard.
+- `Ctrl+Shift+7` hides or shows every pin; a hidden pin takes no click.
 
 Three environment variables help when checking a change in a development build:
 

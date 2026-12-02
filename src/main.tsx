@@ -5,6 +5,7 @@ import { Countdown } from "./surfaces/Countdown";
 import { Editor } from "./surfaces/Editor";
 import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
+import { Pin } from "./surfaces/Pin";
 import { Preferences } from "./surfaces/Preferences";
 import { Thumbs } from "./surfaces/Thumbs";
 import { Toast } from "./surfaces/Toast";
@@ -16,6 +17,7 @@ const surfaces: Record<string, ComponentType> = {
   editor: Editor,
   menu: Menu,
   overlay: Overlay,
+  pin: Pin,
   preferences: Preferences,
   thumbs: Thumbs,
   toast: Toast,

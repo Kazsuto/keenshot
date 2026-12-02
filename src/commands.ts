@@ -69,9 +69,12 @@ export type ThumbAction =
   | "flip"
   | "reveal"
   | "annotate"
+  | "pin"
   | "menu";
 /** Actions on the whole stack the UI sends; the core also binds others to global shortcuts. `hide` hides it or shows it again. */
 export type StackAction = "hide" | "close_all";
+/** Actions on pin `id`; `close_all` closes every pin. */
+export type PinAction = "copy" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
 type Commands = {
   app_info: () => AppInfo;
@@ -111,6 +114,15 @@ type Commands = {
   overlay_hide: () => void;
   /** BMP shot of the screen behind the calling window, at a quarter of its size. */
   glass_backdrop: () => ArrayBuffer;
+  /** Pins an image file the user picks. */
+  pin_open: () => void;
+  /** The calling pin's image: width and height as little-endian u32 then RGBA pixels, or the bytes of its file. */
+  pin_image: () => ArrayBuffer;
+  /** Grows (positive) or shrinks the calling pin by tenths of its image's own size, around its centre. */
+  pin_zoom: (by: { steps: number }) => void;
+  /** Moves the calling pin by physical pixels. */
+  pin_move: (by: { dx: number; dy: number }) => void;
+  pin_do: (request: { action: PinAction; id: number }) => void;
   thumbs_state: () => ThumbsState;
   /** PNG of a thumbnail's image, at the size its box shows. */
   thumb_image: (thumb: { id: number }) => ArrayBuffer;
@@ -146,6 +158,12 @@ export const editorOutput = (action: EditorOutput, image: ImageData) =>
     headers: { action, width: String(image.width) },
   });
 
+/** The calling pin shows its image; `decoded` holds the pixels it decoded from a file. The core then sizes and shows its window. */
+export const pinReady = (width: number, height: number, decoded?: ImageData) =>
+  invoke<void>("pin_ready", decoded ? new Uint8Array(decoded.data.buffer) : new Uint8Array(), {
+    headers: { width: String(width), height: String(height) },
+  });
+
 /** The dressed capture of job `id`, with the look it wears, or nothing when it could not be dressed. */
 export const styleResult = (id: number, dressed?: { image: ImageData; style: string }) =>
   invoke<void>("style_result", dressed ? new Uint8Array(dressed.image.data.buffer) : new Uint8Array(), {
@@ -166,6 +184,10 @@ type Events = {
   /** Seconds left on the timer's countdown. */
   "countdown:tick": number;
   "style:job": StyleJob;
+  /** Sent to one pin: an action on it succeeded, or the captures folder refused its file. */
+  "pin:done": "copied" | "saved" | "unusable";
+  /** Sent to one pin: it was locked or unlocked. */
+  "pin:state": { locked: boolean };
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

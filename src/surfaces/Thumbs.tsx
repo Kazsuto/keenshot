@@ -19,6 +19,7 @@ const glyphs = {
   close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
   delete: glyph(<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3.2 3.5l.5 6.5h4.6l.5-6.5" />),
   show: glyph(<path d="M2.5 7.5L6 4l3.5 3.5" />),
+  pin: glyph(<path d="M4.5 1.5h3l-.4 3.4L9 6.8H3l1.9-1.9zM6 6.8v3.7" />),
   annotate: glyph(<path d="M2 10l.6-2.4L8 2.2a1 1 0 0 1 1.4 0l.4.4a1 1 0 0 1 0 1.4L4.4 9.4zM7 3.2l1.8 1.8" />),
 };
 
@@ -163,6 +164,9 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
             </button>
             <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>
               {glyphs.annotate}
+            </button>
+            <button className={`${corner} bottom-[7px] left-[7px]`} aria-label={t("menu.pin")} title={t("menu.pin")} onClick={() => act("pin")}>
+              {glyphs.pin}
             </button>
             <button className={`${corner} right-[7px] bottom-[7px]`} aria-label={t("thumb.delete")} title={t("thumb.delete")} onClick={() => act("delete")}>
               {glyphs.delete}
