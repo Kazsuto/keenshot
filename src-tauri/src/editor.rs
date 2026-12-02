@@ -1,0 +1,243 @@
+//! The image editor: one window per image (`Editor.tsx`). The core keeps each window's image until the
+//! window closes, and turns the flat image the UI sends back into a copy, a file or a thumbnail.
+//! Nothing is written to disk before one of those outputs.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+use image::RgbaImage;
+use serde::Serialize;
+use tauri::{AppHandle, LogicalSize, PhysicalPosition, WebviewWindow, WindowEvent};
+
+use crate::output::Format;
+use crate::{settings, shell, surfaces, thumbs};
+
+/// The image an editor opens.
+pub enum Image {
+    /// Pixels the core holds: a capture or a thumbnail.
+    Raw(Arc<RgbaImage>),
+    /// An image file, decoded by the web view, which reads every format KeenShot writes.
+    File(PathBuf),
+}
+
+struct Doc {
+    label: String,
+    image: Image,
+    /// The thumbnail the image came from: "Done" puts the result back into it.
+    thumb: Option<u64>,
+    /// Application and window title the capture was taken from, for the name of a saved file.
+    source: (String, String),
+}
+
+static DOCS: Mutex<Vec<Doc>> = Mutex::new(Vec::new());
+
+/// Room the editor's bars and the canvas padding take around the image, in logical pixels, with a margin.
+const CHROME: (f64, f64) = (2.0 * 36.0, 2.0 * 56.0 + 2.0 * 36.0);
+const SMALLEST: (f64, f64) = (720.0, 480.0);
+
+/// Opens an editor window on `image`, centred on the screen under the pointer, as large as the image
+/// shows at 100 % within nine tenths of that screen.
+pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, String)) -> Result<(), String> {
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    let label = format!("editor-{}", OPENED.fetch_add(1, Ordering::SeqCst));
+    let pixels = match &image {
+        Image::Raw(image) => Some(image.dimensions()),
+        Image::File(path) => image::ImageReader::open(path)
+            .ok()
+            .and_then(|reader| reader.with_guessed_format().ok())
+            .and_then(|reader| reader.into_dimensions().ok()),
+    };
+    crate::commands::trace(format_args!("editor_open {label} {pixels:?} thumb={thumb:?}"));
+    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source });
+    build(app, &label, pixels.unwrap_or((1280, 800))).inspect_err(|_| forget(app, &label))
+}
+
+fn build(app: &AppHandle, label: &str, (width, height): (u32, u32)) -> Result<(), String> {
+    let text = |error: tauri::Error| error.to_string();
+    let cursor = app.cursor_position().map_err(text)?;
+    let monitor = match app.monitor_from_point(cursor.x, cursor.y).map_err(text)? {
+        Some(monitor) => monitor,
+        None => app.primary_monitor().map_err(text)?.ok_or("no screen")?,
+    };
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let room = (area.size.width as f64 / scale * 0.9, area.size.height as f64 / scale * 0.9);
+    let size = (
+        (width as f64 / scale + CHROME.0).clamp(SMALLEST.0, room.0.max(SMALLEST.0)),
+        (height as f64 / scale + CHROME.1).clamp(SMALLEST.1, room.1.max(SMALLEST.1)),
+    );
+    let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
+    let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
+    // A plain window with the system's shadow and rounded corners, which the user moves, resizes and maximizes.
+    let window = surfaces::surface(app, label, "editor")
+        .transparent(false)
+        .shadow(true)
+        .resizable(true)
+        .min_inner_size(SMALLEST.0, SMALLEST.1)
+        .visible(false)
+        .build()
+        .map_err(text)?;
+    // A logical size after the position: see `surfaces::open_menu`.
+    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
+    window.set_size(LogicalSize::new(size.0, size.1)).map_err(text)?;
+    let (app_handle, closing) = (app.clone(), label.to_string());
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            forget(&app_handle, &closing);
+        }
+    });
+    window.show().map_err(text)?;
+    window.set_focus().map_err(text)
+}
+
+/// The editor `label` closed: its image goes, and its thumbnail may close itself again.
+fn forget(app: &AppHandle, label: &str) {
+    let mut docs = DOCS.lock().unwrap();
+    let Some(index) = docs.iter().position(|doc| doc.label == label) else {
+        return;
+    };
+    let doc = docs.remove(index);
+    drop(docs);
+    if let Some(id) = doc.thumb {
+        thumbs::edited(app, id);
+    }
+}
+
+fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
+    DOCS.lock().unwrap().iter().find(|doc| doc.label == label).map(read).ok_or("this editor is closed".into())
+}
+
+/// What the UI needs before the image: whether it comes as a file to decode, and from a thumbnail.
+#[derive(Serialize)]
+pub struct Info {
+    file: bool,
+    thumb: bool,
+}
+
+pub fn info(label: &str) -> Result<Info, String> {
+    with(label, |doc| Info { file: matches!(doc.image, Image::File(_)), thumb: doc.thumb.is_some() })
+}
+
+/// The editor's image: width and height as little-endian `u32` then the RGBA pixels, or the bytes of its file.
+pub fn image(label: &str) -> Result<Vec<u8>, String> {
+    let image = with(label, |doc| match &doc.image {
+        Image::Raw(image) => Ok(image.clone()),
+        Image::File(path) => Err(path.clone()),
+    })?;
+    match image {
+        Ok(image) => {
+            let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
+            bytes.extend(image.width().to_le_bytes());
+            bytes.extend(image.height().to_le_bytes());
+            bytes.extend(image.as_raw());
+            Ok(bytes)
+        }
+        Err(path) => std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display())),
+    }
+}
+
+/// The capture of an area, straight into an editor. Nothing is copied or saved.
+pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64) -> Result<(), String> {
+    let image = crate::output::finish(image, scale, &settings::get(app));
+    open(app, Image::Raw(Arc::new(image)), None, surfaces::source())
+}
+
+/// Asks for an image file and opens it.
+pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
+    match shell::pick_image()? {
+        Some(path) => open(app, Image::File(path), None, Default::default()),
+        None => Ok(()),
+    }
+}
+
+/// Opens the image on the clipboard, or says there is none.
+pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
+    match shell::paste()? {
+        Some(shell::Pasted::Image(image)) => open(app, Image::Raw(Arc::new(image)), None, Default::default()),
+        Some(shell::Pasted::File(path)) => open(app, Image::File(path), None, Default::default()),
+        None => {
+            surfaces::toast(app, "noImage");
+            Ok(())
+        }
+    }
+}
+
+/// `--edit <file>` on the command line, as File Explorer's "Annotate with KeenShot" passes it, opens that
+/// file. A second launch hands its arguments to the running KeenShot, which comes here.
+pub fn from_args(app: &AppHandle, args: &[String]) {
+    let Some(path) = args.iter().position(|arg| arg == "--edit").and_then(|at| args.get(at + 1)) else {
+        return;
+    };
+    let (app, path) = (app.clone(), PathBuf::from(path));
+    // Windows deadlocks when a window is created from an event handler: build it on another thread.
+    thread::spawn(move || {
+        if let Err(error) = open(&app, Image::File(path), None, Default::default()) {
+            eprintln!("edit: {error}");
+        }
+    });
+}
+
+/// What the user asks of the flat image the editor sends.
+pub enum Output {
+    Copy,
+    Save,
+    SaveAs,
+    /// Back into its thumbnail, or a new capture, and the editor closes.
+    Done,
+    /// Dragged to another application, as a file, until the mouse button is released.
+    Drag,
+}
+
+/// Sends the flat image of editor `window` (RGBA, `width` pixels across) where `output` says. Returns the
+/// file written, if any.
+pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, width: u32, rgba: Vec<u8>) -> Result<Option<PathBuf>, String> {
+    let height = rgba.len() as u32 / 4 / width.max(1);
+    let image = RgbaImage::from_raw(width, height, rgba).ok_or("the image does not match its size")?;
+    let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
+    crate::commands::trace(format_args!("editor_output {} {}x{}", window.label(), image.width(), image.height()));
+    match output {
+        Output::Copy => shell::copy_image(&image, None).map(|_| None),
+        Output::Save => {
+            let folder = settings::folder(app, &settings::get(app))?;
+            std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            let path = thumbs::free_path(&folder, &thumbs::next_name(app, source));
+            thumbs::write(app, &image, &path)?;
+            Ok(Some(path))
+        }
+        Output::SaveAs => {
+            let settings = settings::get(app);
+            let moment = shell::moment(source.0, source.1);
+            let name = crate::output::name(&settings.template, &moment, settings.counter, settings.format);
+            let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
+                return Ok(None);
+            };
+            thumbs::write(app, &image, &path)?;
+            Ok(Some(path))
+        }
+        Output::Done => {
+            if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
+                thumbs::add(app, image, false, source);
+            }
+            window.destroy().map_err(|error| error.to_string())?;
+            Ok(None)
+        }
+        Output::Drag => drag(app, window.label(), image).map(|_| None),
+    }
+}
+
+/// Writes the image to a file of its own in KeenShot's temporary folder and drags it out.
+fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
+    let format = settings::get(app).format;
+    let file = thumbs::temp().join(label).join(format!("KeenShot.{}", format.extension()));
+    thumbs::write(app, &image, &file)?;
+    let fit = (168.0 / image.width() as f64).min(120.0 / image.height() as f64);
+    let small = thumbs::scaled(&image, fit);
+    let (reply, outcome) = mpsc::channel();
+    // Drag and drop belongs to the thread that owns the windows.
+    app.run_on_main_thread(move || {
+        let _ = reply.send(shell::drag_file(&file, &small));
+    })
+    .map_err(|error| error.to_string())?;
+    outcome.recv().map_err(|error| error.to_string())?.map(|_| ())
+}

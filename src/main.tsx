@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import "./style/tokens.css";
 import { Countdown } from "./surfaces/Countdown";
+import { Editor } from "./surfaces/Editor";
 import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Preferences } from "./surfaces/Preferences";
@@ -12,6 +13,7 @@ import { Windows } from "./surfaces/Windows";
 // One route per surface: the core opens index.html?surface=<name> in each window.
 const surfaces: Record<string, ComponentType> = {
   countdown: Countdown,
+  editor: Editor,
   menu: Menu,
   overlay: Overlay,
   preferences: Preferences,

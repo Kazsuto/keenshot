@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save or drag into another app. Annotation, recording and the full preferences come next.
+> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save or drag into another app, and annotates it with arrows, rectangles and text. The other annotation tools, recording and the full preferences come next.
 
 ## How it is built
 
@@ -29,12 +29,15 @@ The tray icon is the entry point: left click starts an area capture, right click
 | Shortcut | Capture |
 | --- | --- |
 | `Ctrl+Shift+1` | An area. Drag to trace it, release to capture it; Esc, or the shortcut again, cancels. Hold `Ctrl` at the release to only copy it. |
+| `Ctrl+Shift+2` | An area, straight into the editor. Nothing is copied or saved until the image leaves the editor. |
 | `Ctrl+Shift+5` | The capture bar: an area with eight handles to adjust it, and a bar with the modes, the exact width and height, an aspect ratio to lock and the capture button. Keys `1` to `6` pick a mode, `Enter` captures, `Esc` cancels. The bar reopens on the last area of its screen. |
 | `Ctrl+Alt+Shift+1` | The previous area again, without tracing it. |
 | `Ctrl+Shift+3` | The whole screen under the pointer, pointer included if the preferences say so. |
 | `Ctrl+Shift+4` | A window, picked in a grid of every open window, covered ones included. It sits on the wallpaper with a margin, or on transparency, with or without a shadow. Hold `Shift` at the click for transparency, `Alt` for no shadow, `Ctrl` to only copy it. |
 | `Ctrl+Alt+Shift+3` | The screen under the pointer after a countdown (5 s by default). A click on the countdown, Esc or the shortcut again cancels it. |
 | `Ctrl+Alt+Shift+D` | Not a capture: hides or shows the desktop icons. They also hide while a capture is taken. |
+
+The editor opens from a thumbnail (its pencil button, `Ctrl+E` while the pointer is over it, or its right-click menu), from `Ctrl+Shift+2`, and from the tray menu on an image file or the clipboard's image. The installer adds "Annotate with KeenShot" to File Explorer's right-click menu on images (under "Show more options"). In the editor, `V`, `R`, `A` and `T` pick the select, rectangle, arrow and text tools; a shape's settings float under it. The wheel, `Ctrl` with `+`, `-` or `0` and the zoom menu zoom; `Space` held while dragging moves the view. `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo; `Ctrl+C` copies, `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints; the grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes it a new capture.
 
 To aim at a pixel, the preferences add a crosshair (always, or while `Alt` is held) with a loupe that shows the pixel grid, the coordinates and the color; the arrow keys move the pointer by one pixel. Freezing the screen while the area is traced captures an open menu or a hover state. A capture that comes out black is taken again with the compatible method, and a message says so; the method can also be forced (automatic, fast, compatible).
 
@@ -49,7 +52,7 @@ A thumbnail sits in the bottom right corner of the screen under the pointer; up 
 
 Three environment variables help when checking a change in a development build:
 
-- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
+- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from every capture.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 

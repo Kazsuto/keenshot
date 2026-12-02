@@ -4,6 +4,7 @@
 
 mod capture;
 mod commands;
+mod editor;
 mod glass;
 mod modes;
 mod output;
@@ -19,9 +20,12 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-/// Global shortcuts of the area capture and of the all-in-one bar (`true`).
+use surfaces::Start;
+
+/// Global shortcuts of the area capture, of the area for the editor and of the all-in-one bar.
 // ponytail: fixed until the preferences let the user change them and report a conflict.
-const SELECTION_SHORTCUTS: [(&str, bool); 2] = [("Ctrl+Shift+Digit1", false), ("Ctrl+Shift+Digit5", true)];
+const SELECTION_SHORTCUTS: [(&str, Start); 3] =
+    [("Ctrl+Shift+Digit1", Start::Area), ("Ctrl+Shift+Digit2", Start::Editor), ("Ctrl+Shift+Digit5", Start::Bar)];
 
 /// Reports a failed window operation. There is no log file yet: stderr shows in `pnpm tauri dev`.
 fn report(what: &str, result: tauri::Result<()>) {
@@ -33,7 +37,8 @@ fn report(what: &str, result: tauri::Result<()>) {
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
-        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        // A second launch only hands over its arguments: `--edit <file>` opens that file in the editor.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| editor::from_args(app, &args)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(thumbs::Thumbs::default())
         .invoke_handler(tauri::generate_handler![
@@ -41,6 +46,10 @@ fn main() {
             commands::quit,
             commands::preferences_open,
             commands::selection_start,
+            commands::editor_open,
+            commands::editor_info,
+            commands::editor_image,
+            commands::editor_output,
             commands::selection_capture,
             commands::overlay_shot,
             commands::cursor_nudge,
@@ -77,7 +86,7 @@ fn main() {
                     };
                     match button {
                         // ponytail: always the area capture until the preferences offer the other left-click actions.
-                        MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle(), false)),
+                        MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle(), Start::Area)),
                         MouseButton::Right => {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
@@ -92,11 +101,12 @@ fn main() {
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
             modes::init(app.handle());
-            for (keys, bar) in SELECTION_SHORTCUTS {
+            editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
+            for (keys, start) in SELECTION_SHORTCUTS {
                 // A shortcut another app already holds must not stop KeenShot from starting.
                 let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
                     if event.state() == ShortcutState::Pressed {
-                        report("selection shortcut", surfaces::toggle_overlays(app, bar));
+                        report("selection shortcut", surfaces::toggle_overlays(app, start));
                     }
                 });
                 if let Err(error) = registered {
@@ -107,8 +117,9 @@ fn main() {
             // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and
             // starts capture modes at launch, in that order, so a change can be checked without the tray icon.
             // "overlay" dims the screens for three seconds, then dismisses the selection; "select" leaves it
-            // open; "bar" opens the all-in-one bar; "wait" pauses five seconds; any other name is a capture
-            // mode (`modes::Mode`).
+            // open; "bar" opens the all-in-one bar; "editor" opens a selection for the editor; "clipboard"
+            // opens the clipboard's image in the editor; "wait" pauses five seconds; any other name is a
+            // capture mode (`modes::Mode`).
             #[cfg(debug_assertions)]
             if let Ok(open) = std::env::var("KEENSHOT_DEV_OPEN") {
                 let app = app.handle().clone();
@@ -118,12 +129,18 @@ fn main() {
                     for name in open.split(',') {
                         match name {
                             "overlay" => {
-                                report("show overlays", surfaces::show_overlays(&app, false));
+                                report("show overlays", surfaces::show_overlays(&app, Start::Area));
                                 pause(3);
                                 report("dismiss overlays", surfaces::dismiss_overlays(&app));
                             }
-                            "select" => report("show overlays", surfaces::show_overlays(&app, false)),
-                            "bar" => report("show bar", surfaces::show_overlays(&app, true)),
+                            "select" => report("show overlays", surfaces::show_overlays(&app, Start::Area)),
+                            "bar" => report("show bar", surfaces::show_overlays(&app, Start::Bar)),
+                            "editor" => report("show overlays", surfaces::show_overlays(&app, Start::Editor)),
+                            "clipboard" => {
+                                if let Err(error) = editor::open_clipboard(&app) {
+                                    eprintln!("clipboard: {error}");
+                                }
+                            }
                             "preferences" => report("open preferences", surfaces::open_preferences(&app)),
                             "menu" => {
                                 let cursor = app.cursor_position().unwrap_or_default();

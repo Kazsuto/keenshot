@@ -20,7 +20,7 @@
     "icon": ["icons/icon.ico"],
     "windows": {
       "webviewInstallMode": { "type": "skip" },
-      "nsis": { "languages": ["English", "French"] }
+      "nsis": { "languages": ["English", "French"], "installerHooks": "./windows/hooks.nsh" }
     }
   }
 }

@@ -19,8 +19,10 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
     DROPEFFECT_NONE,
@@ -34,10 +36,11 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CLSID_DragDropHelper, IFolderView2, IShellBrowser, IShellWindows, ShellWindows, SID_STopLevelBrowser,
     FOLDERFLAGS, FWF_NOICONS, SWC_DESKTOP, SWFO_NEEDDISPATCH, FileOpenDialog, IDragSourceHelper, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SHFileOperationW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+    SHCreateItemFromParsingName, SHFileOperationW, DragQueryFileW, DROPFILES, FILEOPENDIALOGOPTIONS, HDROP, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
     FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -211,8 +214,8 @@ fn raw<T>(value: &T) -> Vec<u8> {
 }
 
 /// Puts the image on the clipboard as a device-independent bitmap every application pastes and,
-/// with it, the file, which File Explorer pastes as a copy of that file.
-pub fn copy_image(image: &RgbaImage, file: &Path) -> Result<(), String> {
+/// with it, the file if there is one, which File Explorer pastes as a copy of that file.
+pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> {
     let header = BITMAPINFOHEADER {
         biSize: 40,
         biWidth: image.width() as i32,
@@ -223,12 +226,14 @@ pub fn copy_image(image: &RgbaImage, file: &Path) -> Result<(), String> {
     };
     let mut bitmap = raw(&header);
     bitmap.extend(bgra(image, true, false));
-    // A list of wide paths, after the header that says where it starts.
-    let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
-    let mut files = raw(&list);
-    files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
-
-    let formats = [(CF_DIB, global(&bitmap)?), (CF_HDROP, global(&files)?)];
+    let mut formats = vec![(CF_DIB, global(&bitmap)?)];
+    if let Some(file) = file {
+        // A list of wide paths, after the header that says where it starts.
+        let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+        let mut files = raw(&list);
+        files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
+        formats.push((CF_HDROP, global(&files)?));
+    }
     unsafe {
         let opened = OpenClipboard(None).map_err(text);
         if opened.is_ok() {
@@ -248,6 +253,91 @@ pub fn copy_image(image: &RgbaImage, file: &Path) -> Result<(), String> {
         }
         result
     }
+}
+
+/// What the clipboard holds for the editor.
+pub enum Pasted {
+    Image(RgbaImage),
+    /// An image file copied in File Explorer.
+    File(PathBuf),
+}
+
+/// The image on the clipboard: a PNG (browsers and office applications put one), a bitmap, or an
+/// image file copied in File Explorer. `None` when it holds no image.
+pub fn paste() -> Result<Option<Pasted>, String> {
+    unsafe {
+        OpenClipboard(None).map_err(text)?;
+        let pasted = read_clipboard();
+        let _ = CloseClipboard();
+        pasted
+    }
+}
+
+/// The bytes of a clipboard format, if the clipboard holds it. The clipboard must be open.
+unsafe fn clipboard_bytes(format: u32) -> Option<Vec<u8>> {
+    let handle = GetClipboardData(format).ok()?;
+    let memory = HGLOBAL(handle.0);
+    let pointer = GlobalLock(memory) as *const u8;
+    if pointer.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(pointer, GlobalSize(memory)).to_vec();
+    let _ = GlobalUnlock(memory);
+    Some(bytes)
+}
+
+unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
+    let png = RegisterClipboardFormatW(w!("PNG"));
+    if let Some(bytes) = (png != 0).then(|| clipboard_bytes(png)).flatten() {
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+        return Ok(Some(Pasted::Image(image.to_rgba8())));
+    }
+    if let Some(bytes) = clipboard_bytes(CF_DIB.0 as u32) {
+        return from_dib(&bytes).map(|image| Some(Pasted::Image(image)));
+    }
+    let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) else {
+        return Ok(None);
+    };
+    let mut path = [0u16; 1024];
+    let length = DragQueryFileW(HDROP(handle.0), 0, Some(&mut path)) as usize;
+    let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
+    let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    Ok(extension.filter(|extension| IMAGES.contains(&extension.as_str())).map(|_| Pasted::File(path)))
+}
+
+/// A device-independent bitmap of 24 or 32 bits, as the clipboard holds it, made RGBA.
+fn from_dib(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let field = |at: usize, size: usize| -> Result<u32, String> {
+        let slice = bytes.get(at..at + size).ok_or("the clipboard bitmap is cut short")?;
+        Ok(slice.iter().rev().fold(0, |value, byte| value << 8 | *byte as u32))
+    };
+    let (header, width, height) = (field(0, 4)? as usize, field(4, 4)? as i32, field(8, 4)? as i32);
+    let (bits, compression, palette) = (field(14, 2)?, field(16, 4)?, field(32, 4)? as usize);
+    if (bits != 24 && bits != 32) || (compression != 0 && compression != 3) || width <= 0 || height == 0 {
+        return Err(format!("unsupported clipboard bitmap ({bits} bits, compression {compression})"));
+    }
+    // A 40-byte header with bit fields is followed by its three colour masks; the masks KeenShot
+    // meets are the standard ones, so they are skipped rather than read.
+    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let start = header + masks + palette * 4;
+    let (width, rows) = (width as u32, height.unsigned_abs());
+    let depth = bits as usize / 8;
+    let stride = (width as usize * depth + 3) & !3;
+    let pixels = bytes.get(start..start + stride * rows as usize).ok_or("the clipboard bitmap is cut short")?;
+    let mut image = RgbaImage::new(width, rows);
+    for (y, row) in pixels.chunks_exact(stride).enumerate() {
+        // A positive height runs from the bottom row up.
+        let y = if height > 0 { rows - 1 - y as u32 } else { y as u32 };
+        for (x, pixel) in row.chunks_exact(depth).take(width as usize).enumerate() {
+            let alpha = if depth == 4 { pixel[3] } else { 255 };
+            image.put_pixel(x as u32, y, image::Rgba([pixel[2], pixel[1], pixel[0], alpha]));
+        }
+    }
+    // Many applications leave the fourth byte at zero: a bitmap without any alpha is opaque.
+    if image.pixels().all(|pixel| pixel[3] == 0) {
+        image.pixels_mut().for_each(|pixel| pixel[3] = 255);
+    }
+    Ok(image)
 }
 
 /// Moves a file to the recycle bin, without asking.
@@ -315,14 +405,36 @@ pub fn save_dialog(name: &str, format: Format) -> Option<PathBuf> {
 }
 
 /// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
-/// cancels. Runs on a thread of its own: the dialog needs a single-threaded COM apartment.
+/// cancels.
 pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
+    pick(owner, Some(start))
+}
+
+/// Asks for an image file to open. `None` when the user cancels.
+pub fn pick_image() -> Result<Option<PathBuf>, String> {
+    pick(0, None)
+}
+
+/// The image files KeenShot opens, by extension: those the editor's web view decodes.
+pub const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "avif", "bmp", "gif"];
+
+/// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
+/// its own: the dialog needs a single-threaded COM apartment.
+fn pick(owner: isize, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
-        dialog.SetOptions(dialog.GetOptions().map_err(text)? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).map_err(text)?;
-        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_path()), None) {
-            let _ = dialog.SetFolder(&folder);
+        let kind = if start.is_some() { FOS_PICKFOLDERS } else { FILEOPENDIALOGOPTIONS(0) };
+        dialog.SetOptions(dialog.GetOptions().map_err(text)? | kind | FOS_FORCEFILESYSTEM).map_err(text)?;
+        // Format names only: they read the same in every language.
+        let (name, spec) = (HSTRING::from("PNG, JPEG, WebP, AVIF, BMP, GIF"), HSTRING::from(IMAGES.map(|e| format!("*.{e}")).join(";")));
+        if start.is_none() {
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }]).map_err(text)?;
+        }
+        if let Some(start) = start.filter(|start| start.is_dir()) {
+            if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_path()), None) {
+                let _ = dialog.SetFolder(&folder);
+            }
         }
         if dialog.Show(Some(HWND(owner as _))).is_err() {
             return Ok(None); // cancelled
@@ -404,6 +516,23 @@ mod tests {
         let image = RgbaImage::from_raw(1, 2, vec![1, 2, 3, 255, 10, 20, 30, 128]).unwrap();
         assert_eq!(bgra(&image, true, false), [30, 20, 10, 128, 3, 2, 1, 255]);
         assert_eq!(bgra(&image, false, true), [3, 2, 1, 255, 15, 10, 5, 128]);
+    }
+
+    #[test]
+    fn a_clipboard_bitmap_reads_back() {
+        let image = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 80, y as u8 * 90, 7, 200]));
+        let header = BITMAPINFOHEADER { biSize: 40, biWidth: 3, biHeight: 2, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut dib = raw(&header);
+        dib.extend(bgra(&image, true, false));
+        assert_eq!(from_dib(&dib).unwrap(), image, "bottom-up, alpha kept");
+
+        // 24 bits, top-down, rows padded to four bytes: opaque.
+        let header = BITMAPINFOHEADER { biSize: 40, biWidth: 1, biHeight: -2, biPlanes: 1, biBitCount: 24, ..Default::default() };
+        let mut dib = raw(&header);
+        dib.extend([3, 2, 1, 0, 30, 20, 10, 0]);
+        let read = from_dib(&dib).unwrap();
+        assert_eq!(read.as_raw(), &[1, 2, 3, 255, 10, 20, 30, 255]);
+        assert!(from_dib(&dib[..44]).is_err(), "cut short");
     }
 
     #[test]

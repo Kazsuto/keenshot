@@ -24,12 +24,23 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 5 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 6 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 295.0;
+pub const TRAY_MENU: f64 = 390.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
+/// The selection in progress sends its capture to the editor.
+static TO_EDITOR: AtomicBool = AtomicBool::new(false);
+
+/// What a selection is for: an area capture, the all-in-one bar, or an area for the editor.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Area,
+    Bar,
+    Editor,
+}
 /// The application in front, and its window title, when the last capture started.
 static SOURCE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 /// With the screen frozen, the shot of each overlay's screen taken before it showed, by overlay label.
@@ -38,6 +49,11 @@ static FROZEN: Mutex<Vec<(String, Shot)>> = Mutex::new(Vec::new());
 
 pub fn selecting() -> bool {
     SELECTING.load(Ordering::SeqCst)
+}
+
+/// The last selection was started for the editor.
+pub fn to_editor() -> bool {
+    TO_EDITOR.load(Ordering::SeqCst)
 }
 
 /// The application and window the last capture was started from, for `{app}` and `{title}`.
@@ -106,8 +122,9 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 
 /// Dims every screen and gives the keyboard to the overlay under the pointer. To freeze the screen,
 /// each one is shot before any overlay shows, while a menu or a hover state is still there.
-/// With `bar`, that overlay shows the all-in-one bar and the others stay inert.
-pub fn show_overlays(app: &AppHandle, bar: bool) -> tauri::Result<()> {
+/// For the bar, that overlay shows the all-in-one bar and the others stay inert.
+pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
+    TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
     let settings = settings::get(app);
@@ -129,7 +146,7 @@ pub fn show_overlays(app: &AppHandle, bar: bool) -> tauri::Result<()> {
         }
     }
     // The label of the overlay that shows the bar, `null` for a plain selection.
-    app.emit("overlay:show", host.filter(|_| bar))
+    app.emit("overlay:show", host.filter(|_| start == Start::Bar))
 }
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
@@ -191,12 +208,12 @@ pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
     app.emit("overlay:reset", ())
 }
 
-/// The area and bar shortcuts: start a selection, with the bar or not, or cancel the one in progress.
-pub fn toggle_overlays(app: &AppHandle, bar: bool) -> tauri::Result<()> {
+/// The selection shortcuts: start a selection, or cancel the one in progress.
+pub fn toggle_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
     if SELECTING.load(Ordering::SeqCst) {
         dismiss_overlays(app)
     } else {
-        show_overlays(app, bar)
+        show_overlays(app, start)
     }
 }
 
