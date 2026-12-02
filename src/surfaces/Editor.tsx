@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EditorOutput, call, editorOutput } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
@@ -37,6 +37,24 @@ import {
 } from "../editor/annotations";
 import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
+import { ResizeDialog } from "../editor/ResizeDialog";
+import {
+  type Band,
+  MIN,
+  type Reshaped,
+  borderColor,
+  cropped,
+  cssColor,
+  cutOut,
+  edgeLines,
+  flipped,
+  middleBand,
+  reframed,
+  resized,
+  snapTo,
+  spanned,
+  turnedLeft,
+} from "../editor/transform";
 import { type Key, t } from "../i18n";
 
 type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
@@ -45,9 +63,13 @@ type Gesture =
   | { kind: "marquee"; from: Point; add: boolean; base: number[] }
   | { kind: "draw"; id: number; from: Point; start: Item; before: Item[]; moved: boolean }
   | { kind: "move"; ids: number[]; from: Point; starts: Item[]; before: Item[]; moved: boolean; copy: boolean }
-  | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean };
+  | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean }
+  | { kind: "crop"; key: string; from: Point; start: Box }
+  | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band };
+/** One state of the undo history: the annotations and the image under them. */
+type Step = { items: Item[]; scene: Scene };
 
-/** The 22 tools and their keys. Crop, cut and background open with the tasks that build them. */
+/** The 22 tools and their keys. The background opens with the task that builds it. */
 const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boolean }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
@@ -67,8 +89,8 @@ const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boo
   { tool: "mask", key: "P", label: "editor.mask", icon: icons.mask },
   { tool: "spot", key: "H", label: "editor.spot", icon: icons.spot },
   { tool: "zoom", key: "Z", label: "editor.loupe", icon: icons.loupe },
-  { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop, later: true },
-  { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut, later: true },
+  { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop },
+  { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut },
   { tool: "image", key: "I", label: "editor.image", icon: icons.image },
   { tool: "background", key: "B", label: "editor.background", icon: icons.background, later: true },
 ];
@@ -81,8 +103,23 @@ const PINS = 4;
 const TEXT_SIZES = [8, 10, 12, 14, 16, 18, 24, 32, 48, 64, 72];
 /** Zoom bounds, the menu's fixed levels, and the step of the keys and of the menu. */
 const ZOOM = { min: 0.25, max: 4, step: 0.1, levels: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] };
-/** Room around the image inside the canvas area, in CSS pixels (`p-7`). */
+/** Room around the image inside the canvas area, in CSS pixels; wider while cropping, to reach past the image. */
 const PAD = 28;
+const TRIM_PAD = 64;
+/** The crop proportions, width by height; "free" keeps none. */
+const RATIOS = ["free", "1:1", "4:3", "3:2", "16:9"] as const;
+type Ratio = (typeof RATIOS)[number];
+/** How close to a line of the image a crop edge snaps, in CSS pixels. */
+const MAGNET = 8;
+/** The crop handles, and where each sits on the box. */
+const CROP_HANDLES: [string, number, number][] = [
+  ["nw", 0, 0], ["n", 0.5, 0], ["ne", 1, 0], ["e", 1, 0.5], ["se", 1, 1], ["s", 0.5, 1], ["sw", 0, 1], ["w", 0, 0.5],
+];
+/** A transparent area, and the thirds drawn over the crop box. */
+const CHECKER = "repeating-conic-gradient(#c8c8cc 0 25%, #ffffff 0 50%) 0 0 / 16px 16px";
+const THIRDS = [33.333, 66.667]
+  .flatMap((at) => [`linear-gradient(#fff6, #fff6) ${at}% 0 / 1px 100% no-repeat`, `linear-gradient(#fff6, #fff6) 0 ${at}% / 100% 1px no-repeat`])
+  .join(", ");
 /** How far from an annotation a click still takes it, in CSS pixels. */
 const REACH = 6;
 /** How close to a path's first point a click closes it, in CSS pixels. */
@@ -97,6 +134,10 @@ type Prefs = {
   mine: string[];
   recent: string[];
   emojis: string[];
+  /** Crop edges snap to the image's lines; Alt does the other. */
+  magnet: boolean;
+  /** What fills a crop past the image: the colour found on its border, or nothing. */
+  fill: "color" | "none";
 };
 const PREFS = "keenshot.editor";
 function loadPrefs(): Prefs {
@@ -111,6 +152,8 @@ function loadPrefs(): Prefs {
     mine: [],
     recent: [],
     emojis: [],
+    magnet: true,
+    fill: "color",
     ...saved,
   };
 }
@@ -132,8 +175,8 @@ export function Editor() {
   const [scene, setScene] = useState<Scene>();
   const [failed, setFailed] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
-  const [past, setPast] = useState<Item[][]>([]);
-  const [future, setFuture] = useState<Item[][]>([]);
+  const [past, setPast] = useState<Step[]>([]);
+  const [future, setFuture] = useState<Step[]>([]);
   const [tool, setTool] = useState<Tool>("arrow");
   const [selection, setSelection] = useState<number[]>([]);
   const [typing, setTyping] = useState<number | null>(null);
@@ -158,6 +201,11 @@ export function Editor() {
     setAimState(next);
   };
   const [snap, setSnap] = useState(false);
+  /** Cropping: the box kept, in image pixels, which may reach past the image; its proportions. Cutting: the strip taken out. */
+  const [crop, setCrop] = useState<Box | null>(null);
+  const [ratio, setRatio] = useState<Ratio>("free");
+  const [portrait, setPortrait] = useState(false);
+  const [band, setBand] = useState<Band | null>(null);
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const view = useRef<HTMLDivElement>(null);
@@ -169,8 +217,8 @@ export function Editor() {
   const gesture = useRef<Gesture>(undefined);
   const nextId = useRef(1);
   const pictures = useRef(new Map<number, ImageBitmap>());
-  /** Items when the image last left the editor: closing with others asks first. */
-  const clean = useRef<Item[]>([]);
+  /** Items and image when the image last left the editor: closing with others asks first. */
+  const clean = useRef<{ items: Item[]; base?: Scene["base"] }>({ items: [] });
   const dirty = useRef(false);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
@@ -182,11 +230,23 @@ export function Editor() {
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number }>(undefined);
   /** The scale of the screen the editor opened on. */
   const scale = useRef(devicePixelRatio).current;
+  const resizeMenu = useRef<HTMLDivElement>(null);
 
   const base = scene?.base;
+  const trimming = tool === "crop" || tool === "cut";
+  const pad = trimming ? TRIM_PAD : PAD;
+  const ratioOf = (pick: Ratio) => {
+    if (pick === "free") return null;
+    const [w, h] = pick.split(":").map(Number);
+    return portrait ? h / w : w / h;
+  };
+  const kept = ratioOf(ratio);
+  // The lines a crop edge snaps to and the colour a crop past the image takes, read once per image.
+  const lines = useMemo(() => (trimming && scene ? edgeLines(scene.pixels) : null), [trimming, scene]);
+  const found = useMemo(() => (scene ? borderColor(scene.pixels) : 0), [scene]);
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
-  dirty.current = JSON.stringify(items) !== JSON.stringify(clean.current);
+  dirty.current = JSON.stringify(items) !== JSON.stringify(clean.current.items) || (!!clean.current.base && base !== clean.current.base);
   const chosen = items.filter((item) => selection.includes(item.id));
   const one = chosen.length === 1 ? chosen[0] : undefined;
 
@@ -208,6 +268,7 @@ export function Editor() {
       const fit = Math.min((box.width - 2 * PAD) / bitmap.width, (box.height - 2 * PAD) / bitmap.height) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
+      clean.current = { items: [], base: bitmap };
       setScene({ base: bitmap, pixels: reader.getImageData(0, 0, bitmap.width, bitmap.height), scale, pictures: pictures.current });
     })().catch((error) => {
       console.error("editor image:", error);
@@ -275,10 +336,10 @@ export function Editor() {
     if (box) anchor.current = { ix: (c.x - box.left) / k, iy: (c.y - box.top) / k, cx: c.x, cy: c.y };
     setZoom(clamp(Math.round(next * 100) / 100, ZOOM.min, ZOOM.max));
   };
-  const fitZoom = () => {
+  const fitZoom = (room = pad) => {
     if (!base) return;
     const area = view.current!.getBoundingClientRect();
-    zoomTo(Math.min((area.width - 2 * PAD) / base.width, (area.height - 2 * PAD) / base.height) * devicePixelRatio);
+    zoomTo(Math.min((area.width - 2 * room) / base.width, (area.height - 2 * room) / base.height) * devicePixelRatio);
   };
 
   // The wheel zooms around the pointer; the listener must be active to keep the page from scrolling.
@@ -317,25 +378,110 @@ export function Editor() {
   const commit = (next: Item[], before: Item[] = items) => {
     setItems(next);
     if (JSON.stringify(next) === JSON.stringify(before)) return;
-    setPast([...past, before]);
+    setPast([...past, { items: before, scene: scene! }]);
     setFuture([]);
   };
+  /** Records a change of the image itself, one undo step; tells how many annotations it took away. */
+  const reshape = (next: Reshaped) => {
+    setPast([...past, { items, scene: scene! }]);
+    setFuture([]);
+    setScene(next.scene);
+    setItems(next.items);
+    setSelection([]);
+    if (next.removed) setStatus({ text: t(next.removed > 1 ? "editor.removedMany" : "editor.removedOne").replace("{n}", String(next.removed)) });
+  };
   /** Puts back an earlier or a later state; the selection keeps the annotations it still finds. */
-  const restore = (next: Item[]) => {
-    setItems(next);
-    setSelection(selection.filter((id) => next.some((item) => item.id === id)));
+  const restore = (step: Step) => {
+    setItems(step.items);
+    setScene(step.scene);
+    setSelection(selection.filter((id) => step.items.some((item) => item.id === id)));
   };
   const undo = () => {
     if (!past.length) return;
-    setFuture([items, ...future]);
+    setFuture([{ items, scene: scene! }, ...future]);
     restore(past[past.length - 1]);
     setPast(past.slice(0, -1));
   };
   const redo = () => {
     if (!future.length) return;
-    setPast([...past, items]);
+    setPast([...past, { items, scene: scene! }]);
     restore(future[0]);
     setFuture(future.slice(1));
+  };
+
+  // Each image, and each entry into a mode, starts from a fresh frame: the whole image, or a strip across its middle.
+  useEffect(() => {
+    setCrop(tool === "crop" && base ? { x: 0, y: 0, w: base.width, h: base.height } : null);
+    setBand(tool === "cut" && base ? middleBand(base.width, base.height) : null);
+  }, [tool, base]);
+
+  /** Snaps a crop edge or a strip edge to the image's lines, unless Alt says otherwise. */
+  const snapper = (alt: boolean) => (v: number, vertical: boolean) =>
+    prefs.magnet !== alt && lines ? snapTo(v, vertical ? lines.cols : lines.rows, MAGNET / k) : v;
+  /** A crop reaches at most one image past each side. */
+  const limited = (box: Box): Box => {
+    if (!base) return box;
+    const [l, t, r, b] = [
+      clamp(box.x, -base.width, 2 * base.width - MIN),
+      clamp(box.y, -base.height, 2 * base.height - MIN),
+      clamp(box.x + box.w, -base.width + MIN, 2 * base.width),
+      clamp(box.y + box.h, -base.height + MIN, 2 * base.height),
+    ];
+    return { x: l, y: t, w: Math.max(r - l, MIN), h: Math.max(b - t, MIN) };
+  };
+  const rounded = (box: Box): Box => {
+    const [x, y] = [Math.round(box.x), Math.round(box.y)];
+    return { x, y, w: Math.round(box.x + box.w) - x, h: Math.round(box.y + box.h) - y };
+  };
+  /** The size the image will have once the crop or the cut applies. */
+  const result = !base ? null
+    : crop ? rounded(crop)
+    : band ? { x: 0, y: 0, w: band.dir === "v" ? base.width - (band.b - band.a) : base.width, h: band.dir === "h" ? base.height - (band.b - band.a) : base.height }
+    : null;
+  const applyTrim = () => {
+    if (!scene || !base) return;
+    if (crop) {
+      const box = rounded(crop);
+      if (box.x || box.y || box.w !== base.width || box.h !== base.height) reshape(cropped(scene, items, box, prefs.fill === "color" ? found : null));
+    } else if (band) reshape(cutOut(scene, items, band));
+  };
+  const leaveTrim = () => setTool("select");
+  /** Applies a proportion to the crop box, about its middle, its width kept. */
+  const reratio = (next: Ratio, upright = portrait) => {
+    setRatio(next);
+    setPortrait(upright);
+    if (!crop || next === "free") return;
+    const [w, h] = next.split(":").map(Number);
+    const height = crop.w / (upright ? h / w : w / h);
+    setCrop(limited({ ...crop, y: crop.y + (crop.h - height) / 2, h: height }));
+  };
+  /** The width or the height typed in the bar; with a proportion, the other side follows. */
+  const resizeCrop = (side: "w" | "h", value: number) => {
+    if (!crop || !(value >= MIN)) return;
+    const next = { ...crop, [side]: value };
+    if (kept) {
+      if (side === "w") next.h = value / kept;
+      else next.w = value * kept;
+    }
+    setCrop(limited(next));
+  };
+  const onTrimHandle = (event: PointerEvent, key: string) => {
+    event.stopPropagation();
+    if (event.button !== 0 || !base) return;
+    view.current!.setPointerCapture(event.pointerId);
+    const p = point(event);
+    if (crop) return void (gesture.current = { kind: "crop", key, from: p, start: crop });
+    if (!band) return;
+    if (key !== "flip") return void (gesture.current = { kind: "band", key: key as "a" | "b", from: p, start: band });
+    // A handle on a short side turns the strip the other way, its thickness kept, under the pointer.
+    const dir = band.dir === "h" ? "v" : "h";
+    const length = dir === "h" ? base.height : base.width;
+    if (length < 3 * MIN) return;
+    const thick = clamp(band.b - band.a, MIN, length - 2 * MIN);
+    const a = Math.round(clamp((dir === "h" ? p.y : p.x) - thick / 2, MIN, length - MIN - thick));
+    const turned = { dir, a, b: a + thick } as Band;
+    setBand(turned);
+    gesture.current = { kind: "band", key: "move", from: p, start: turned };
   };
 
   const endTyping = () => {
@@ -404,6 +550,20 @@ export function Editor() {
       return;
     }
     const p = point(event);
+    if (trimming) {
+      if (!base) return;
+      const onImage = p.x >= 0 && p.y >= 0 && p.x <= base.width && p.y <= base.height;
+      const inCrop = crop && p.x >= crop.x && p.y >= crop.y && p.x <= crop.x + crop.w && p.y <= crop.y + crop.h;
+      // A click beside the image leaves the mode; inside the frame it moves it, elsewhere it draws a new one.
+      if (!onImage && !inCrop) return leaveTrim();
+      area.setPointerCapture(event.pointerId);
+      if (crop) gesture.current = { kind: "crop", key: inCrop ? "move" : "new", from: p, start: crop };
+      else if (band) {
+        const at = band.dir === "h" ? p.y : p.x;
+        gesture.current = { kind: "band", key: at >= band.a && at <= band.b ? "move" : "new", from: p, start: band };
+      }
+      return;
+    }
     if (draft.current) {
       // A path: each click adds a point; a click on the first one closes it.
       const item = items.find((other) => other.id === draft.current!.id)!;
@@ -506,6 +666,37 @@ export function Editor() {
       return;
     }
     const p = point(event);
+    if (now.kind === "crop") {
+      const snap = snapper(event.altKey);
+      const d = { x: p.x - now.from.x, y: p.y - now.from.y };
+      const next = now.key === "move" ? { ...now.start, x: now.start.x + d.x, y: now.start.y + d.y }
+        : now.key === "new" ? spanned(now.from, { x: snap(p.x, true), y: snap(p.y, false) }, kept)
+        : reframed(now.start, now.key, d, kept, snap);
+      setCrop(limited(next));
+      return;
+    }
+    if (now.kind === "band") {
+      if (!base) return;
+      const snap = snapper(event.altKey);
+      const { dir, a, b } = now.start;
+      const vertical = dir === "v";
+      const length = vertical ? base.width : base.height;
+      const along = (q: Point) => (vertical ? q.x : q.y);
+      const delta = along(p) - along(now.from);
+      let [from, to] = [a, b];
+      if (now.key === "move") {
+        from = clamp(a + delta, MIN, length - MIN - (b - a));
+        to = from + (b - a);
+      } else if (now.key === "a") from = clamp(snap(a + delta, vertical), MIN, b - MIN);
+      else if (now.key === "b") to = clamp(snap(b + delta, vertical), a + MIN, length - MIN);
+      else {
+        [from, to] = [Math.min(along(now.from), along(p)), Math.max(along(now.from), along(p))].map((v) => snap(v, vertical));
+        from = clamp(from, MIN, length - 2 * MIN);
+        to = clamp(to, from + MIN, length - MIN);
+      }
+      setBand({ dir, a: Math.round(from), b: Math.round(to) });
+      return;
+    }
     if (now.kind === "marquee") {
       setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
       return;
@@ -546,7 +737,7 @@ export function Editor() {
     const now = gesture.current;
     gesture.current = undefined;
     setActive(false);
-    if (!now || now.kind === "pan") return;
+    if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band") return;
     if (now.kind === "marquee") {
       setMarquee(null);
       const p = point(event);
@@ -682,7 +873,7 @@ export function Editor() {
   const out = async (action: EditorOutput) => {
     if (!scene) return;
     const image = flatten(scene, items).getImageData(0, 0, scene.base.width, scene.base.height);
-    if (action === "done") clean.current = items;
+    if (action === "done") clean.current = { items, base: scene.base };
     try {
       const file = await editorOutput(action, image);
       if (action === "copy") setStatus({ text: t("thumb.copied") });
@@ -690,7 +881,7 @@ export function Editor() {
         if (!file) return; // the dialog was cancelled
         setStatus({ text: t("thumb.saved") });
       }
-      clean.current = items;
+      clean.current = { items, base: scene.base };
     } catch (error) {
       console.error(`editor ${action}:`, error);
       setStatus({ text: t("editor.failed"), error: true });
@@ -719,6 +910,11 @@ export function Editor() {
     if (next === "image") return fileInput.current?.click();
     const family = familyOf(next);
     if (family) updatePrefs((now) => ({ ...now, families: { ...now.families, [family]: next } }));
+    // Cropping shows the whole image, with room around it to reach past it.
+    if ((next === "crop" || next === "cut") && base) {
+      const area = view.current!.getBoundingClientRect();
+      if (base.width * k > area.width - 2 * TRIM_PAD || base.height * k > area.height - 2 * TRIM_PAD) fitZoom(TRIM_PAD);
+    }
     setTool(next);
     if (next !== "select") setSelection([]);
   };
@@ -774,6 +970,9 @@ export function Editor() {
         event.preventDefault();
         return togglePipette();
       }
+      if (trimming && key === "escape") return leaveTrim();
+      // Enter on a focused button presses it; anywhere else it applies the crop or the cut.
+      if (trimming && key === "enter") return target.closest("button") ? undefined : applyTrim();
       if (key === "escape") {
         if (pipette) return setPipette(false);
         if (draft.current) {
@@ -1081,6 +1280,121 @@ export function Editor() {
     };
   };
 
+  const history = (
+    <div className={capsule}>
+      <button aria-label={t("editor.undo")} title={`${t("editor.undo")} · Ctrl Z`} disabled={!past.length} onClick={undo} className={plain}>
+        {icons.undo}
+      </button>
+      <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
+        {icons.redo}
+      </button>
+    </div>
+  );
+  const numberField = "h-7 w-[60px] rounded-full bg-transparent px-2 font-mono text-[12px] text-gc-ink tabular-nums hover:bg-gc-fill-h";
+  /** The bar while cropping or cutting: the mode, the crop's proportions and size, then turn, flip and resize. */
+  const trimBar = (
+    <>
+      <div role="group" aria-label={t("editor.trim")} className={capsule}>
+        {(["crop", "cut"] as Tool[]).map((mode) => (
+          <button
+            key={mode}
+            aria-pressed={tool === mode}
+            title={`${t(entryOf(mode).label)} · ${entryOf(mode).key}`}
+            onClick={() => choose(mode)}
+            className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-[550] ${tool === mode ? "bg-gc-primary text-white" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
+          >
+            {entryOf(mode).icon}
+            {t(entryOf(mode).label)}
+          </button>
+        ))}
+      </div>
+      {crop && (
+        <div className={capsule}>
+          <select
+            aria-label={t("editor.ratio")}
+            title={t("editor.ratio")}
+            value={ratio}
+            onChange={(event) => reratio(event.target.value as Ratio)}
+            className="h-7 rounded-full bg-transparent px-2 text-[12px] text-gc-ink hover:bg-gc-fill-h"
+          >
+            {RATIOS.map((option) => (
+              <option key={option} value={option}>
+                {option === "free" ? t("editor.free") : portrait ? option.split(":").reverse().join(":") : option}
+              </option>
+            ))}
+          </select>
+          <input type="number" min={MIN} aria-label={t("editor.width")} title={t("editor.width")} value={Math.round(crop.w)} onChange={(event) => resizeCrop("w", Number(event.target.value))} className={numberField} />
+          <button
+            aria-label={t("editor.swap")}
+            title={t("editor.swap")}
+            onClick={() => {
+              setPortrait(!portrait);
+              setCrop(limited({ x: crop.x + (crop.w - crop.h) / 2, y: crop.y + (crop.h - crop.w) / 2, w: crop.h, h: crop.w }));
+            }}
+            className={plain}
+          >
+            {icons.swap}
+          </button>
+          <input type="number" min={MIN} aria-label={t("editor.height")} title={t("editor.height")} value={Math.round(crop.h)} onChange={(event) => resizeCrop("h", Number(event.target.value))} className={numberField} />
+          {sep}
+          <span
+            className="ml-1 size-4 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--gc-line)]"
+            style={{ background: prefs.fill === "color" ? cssColor(found) : CHECKER }}
+          />
+          <select
+            aria-label={t("editor.fill")}
+            title={t("editor.fill")}
+            value={prefs.fill}
+            onChange={(event) => updatePrefs((now) => ({ ...now, fill: event.target.value as Prefs["fill"] }))}
+            className="h-7 rounded-full bg-transparent px-2 text-[12px] text-gc-ink hover:bg-gc-fill-h"
+          >
+            <option value="color">{t("editor.fillColor")}</option>
+            <option value="none">{t("editor.fillNone")}</option>
+          </select>
+        </div>
+      )}
+      <div className={capsule}>
+        <button aria-label={t("editor.turnLeft")} title={t("editor.turnLeft")} disabled={!scene} onClick={() => scene && reshape(turnedLeft(scene, items))} className={plain}>
+          {icons.rotate}
+        </button>
+        <button aria-label={t("editor.flip")} title={t("editor.flip")} disabled={!scene} onClick={() => scene && reshape(flipped(scene, items))} className={plain}>
+          {icons.flip}
+        </button>
+        <button
+          popoverTarget="resize"
+          title={t("editor.imageSize")}
+          disabled={!base}
+          style={{ anchorName: "--resize" } as CSSProperties}
+          className="flex h-7 items-center gap-1 rounded-full px-2 font-mono text-[12px] text-gc-ink-2 tabular-nums enabled:hover:bg-gc-fill-h enabled:hover:text-gc-ink disabled:opacity-40"
+        >
+          {base && `${base.width} × ${base.height} px`}
+          {icons.chevron}
+        </button>
+        <div
+          id="resize"
+          ref={resizeMenu}
+          popover="auto"
+          style={below6("--resize")}
+          className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+        >
+          {base && (
+            <ResizeDialog
+              key={`${base.width}x${base.height}`}
+              width={base.width}
+              height={base.height}
+              onApply={(w, h, flat) => {
+                resizeMenu.current?.hidePopover();
+                if (scene) reshape(resized(scene, items, w, h, flat));
+              }}
+              onCancel={() => resizeMenu.current?.hidePopover()}
+            />
+          )}
+        </div>
+      </div>
+      {history}
+    </>
+  );
+
   const outlined = chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
   const flagged = items.filter((item) => item.id === hover || marked.includes(item.id));
 
@@ -1090,6 +1404,8 @@ export function Editor() {
         <header data-tauri-drag-region className="flex items-start gap-2 border-b border-gc-line px-[11px] py-[9px]">
           {/* The tools go to a second line when the window is narrow; the actions stay on the first one. */}
           <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {trimming ? trimBar : (
+            <>
             <div className={capsule}>{(["crop", "image", "background"] as Tool[]).map(toolButton)}</div>
             <div className={capsule}>
               {toolButton("select")}
@@ -1127,14 +1443,7 @@ export function Editor() {
                 {prefs.pins.map(toolButton)}
               </div>
             )}
-            <div className={capsule}>
-              <button aria-label={t("editor.undo")} title={`${t("editor.undo")} · Ctrl Z`} disabled={!past.length} onClick={undo} className={plain}>
-                {icons.undo}
-              </button>
-              <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
-                {icons.redo}
-              </button>
-            </div>
+            {history}
             <div className={capsule}>
               <button
                 popoverTarget="current-color"
@@ -1172,8 +1481,30 @@ export function Editor() {
                 <span className="rounded-[4px] px-1 text-[10.5px] opacity-70 shadow-[inset_0_0_0_1px_currentColor]">Tab</span>
               </button>
             </div>
+            </>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {trimming ? (
+              <>
+                <button
+                  title={t("key.escape")}
+                  onClick={leaveTrim}
+                  className="h-7 rounded-full bg-gc-fill px-3 text-[13px] font-[550] text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
+                >
+                  {t("editor.cancel")}
+                </button>
+                <button
+                  title={t("key.enter")}
+                  disabled={!result}
+                  onClick={applyTrim}
+                  className="h-7 rounded-full bg-gc-primary px-3 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
+                >
+                  {t("editor.apply")}
+                </button>
+              </>
+            ) : (
+              <>
             <button
               title={`Ctrl ${shift} S`}
               disabled={!base}
@@ -1190,6 +1521,8 @@ export function Editor() {
             >
               {t("editor.done")}
             </button>
+              </>
+            )}
             <span className="mx-1 h-[18px] w-px bg-gc-line" />
             <button aria-label={t("editor.minimize")} onClick={() => getCurrentWindow().minimize()} className={plain}>
               {icons.minimize}
@@ -1234,9 +1567,61 @@ export function Editor() {
         >
           {failed && <p className="grid h-full place-items-center text-[14px] text-gc-muted">{t("editor.unreadable")}</p>}
           {base && (
-            <div className="grid min-h-full w-max min-w-full place-items-center p-7">
+            <div className="grid min-h-full w-max min-w-full place-items-center" style={{ padding: pad }}>
               <div className="relative shadow-[0_10px_30px_rgba(0,0,0,.25)]" style={{ width: base.width * k, height: cssHeight }}>
-                <canvas ref={canvas} width={base.width} height={base.height} className="block size-full" />
+                {crop && (
+                  // Behind the image: what fills the crop past it.
+                  <div
+                    className="absolute"
+                    style={{ left: crop.x * k, top: crop.y * k, width: crop.w * k, height: crop.h * k, background: prefs.fill === "color" ? cssColor(found) : CHECKER }}
+                  />
+                )}
+                <canvas ref={canvas} width={base.width} height={base.height} className="relative block size-full" />
+                {crop && (
+                  <>
+                    <div
+                      className="pointer-events-none absolute shadow-[0_0_0_9999px_rgba(13,13,17,.55)] outline outline-1 outline-white/90"
+                      style={{ left: crop.x * k, top: crop.y * k, width: crop.w * k, height: crop.h * k, background: THIRDS }}
+                    />
+                    {CROP_HANDLES.map(([key, fx, fy]) => (
+                      <span
+                        key={key}
+                        onPointerDown={(event) => onTrimHandle(event, key)}
+                        className="absolute size-2.5 -translate-1/2 rounded-full bg-white shadow-[0_0_0_2px_var(--gc-primary-h)]"
+                        style={{ left: (crop.x + crop.w * fx) * k, top: (crop.y + crop.h * fy) * k, cursor: `${key}-resize` }}
+                      />
+                    ))}
+                  </>
+                )}
+                {band &&
+                  (() => {
+                    const across = band.dir === "h";
+                    const [a, b, middle] = [band.a * k, band.b * k, ((band.a + band.b) / 2) * k];
+                    const [w, h] = [base.width * k, cssHeight];
+                    const handles: [string, number, number][] = across
+                      ? [["a", w / 2, a], ["b", w / 2, b], ["flip", 0, middle], ["flip", w, middle]]
+                      : [["a", a, h / 2], ["b", b, h / 2], ["flip", middle, 0], ["flip", middle, h]];
+                    return (
+                      <>
+                        <div
+                          className={`pointer-events-none absolute border-dashed border-[#ff4f8b] ${across ? "border-y-[1.5px]" : "border-x-[1.5px]"}`}
+                          style={{
+                            ...(across ? { left: 0, top: a, width: w, height: b - a } : { left: a, top: 0, width: b - a, height: h }),
+                            background: "repeating-linear-gradient(135deg, rgba(255, 79, 139, .32) 0 6px, transparent 6px 12px)",
+                          }}
+                        />
+                        {handles.map(([key, x, y], index) => (
+                          <span
+                            key={index}
+                            title={key === "flip" ? t("editor.turnStrip") : undefined}
+                            onPointerDown={(event) => onTrimHandle(event, key)}
+                            className="absolute size-2.5 -translate-1/2 rounded-full bg-white shadow-[0_0_0_2px_var(--gc-primary-h)]"
+                            style={{ left: x, top: y, cursor: key === "flip" ? "pointer" : across ? "ns-resize" : "ew-resize" }}
+                          />
+                        ))}
+                      </>
+                    );
+                  })()}
                 {typing === null &&
                   outlined.map((item) => {
                     const f = frame(item, scale);
@@ -1379,6 +1764,18 @@ export function Editor() {
               ))}
             </div>
           </div>
+          {trimming ? (
+            <label className="flex items-center gap-2 text-[12.5px] font-medium text-gc-ink">
+              <input
+                type="checkbox"
+                checked={prefs.magnet}
+                onChange={(event) => updatePrefs((now) => ({ ...now, magnet: event.target.checked }))}
+                className="accent-(--gc-primary-h)"
+              />
+              {t("editor.magnet")}
+              <span className="rounded-[4px] px-1 text-[10.5px] text-gc-ink-2 shadow-[inset_0_0_0_1px_currentColor]">{t("editor.altInverts")}</span>
+            </label>
+          ) : (
           <button
             title={t("editor.dragHint")}
             disabled={!base}
@@ -1388,18 +1785,30 @@ export function Editor() {
             {icons.grip}
             {t("editor.drag")}
           </button>
+          )}
           <div className="flex items-center justify-end gap-1.5">
             {status && (
               <span role="status" className={`mr-1 text-[12.5px] ${status.error ? "text-gc-record" : "text-gc-muted"}`}>
                 {status.text}
               </span>
             )}
-            <button aria-label={t("thumb.copy")} title={`${t("thumb.copy")} · Ctrl C`} disabled={!base} onClick={() => out("copy")} className={round}>
-              {icons.copy}
-            </button>
-            <button aria-label={t("thumb.save")} title={`${t("thumb.save")} · Ctrl S`} disabled={!base} onClick={() => out("save")} className={round}>
-              {icons.save}
-            </button>
+            {/* The size after the crop or the cut, down here: the top bar keeps its height while a frame is dragged. */}
+            {trimming ? (
+              result && (
+                <span className="flex h-8 items-center font-mono text-[12px] text-gc-ink-2 tabular-nums">
+                  {t("editor.result")} {result.w} × {result.h} px
+                </span>
+              )
+            ) : (
+              <>
+              <button aria-label={t("thumb.copy")} title={`${t("thumb.copy")} · Ctrl C`} disabled={!base} onClick={() => out("copy")} className={round}>
+                {icons.copy}
+              </button>
+              <button aria-label={t("thumb.save")} title={`${t("thumb.save")} · Ctrl S`} disabled={!base} onClick={() => out("save")} className={round}>
+                {icons.save}
+              </button>
+              </>
+            )}
           </div>
         </footer>
       </div>
