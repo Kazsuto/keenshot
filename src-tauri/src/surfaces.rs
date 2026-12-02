@@ -4,6 +4,7 @@
 //! capture nor in the backdrop of another surface's glass.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -22,9 +23,16 @@ pub const TRAY_MENU: f64 = 105.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
+/// The application in front, and its window title, when the last selection started.
+static SOURCE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
 pub fn selecting() -> bool {
     SELECTING.load(Ordering::SeqCst)
+}
+
+/// The application and window the last selection was started from, for `{app}` and `{title}`.
+pub fn source() -> (String, String) {
+    SOURCE.lock().unwrap().clone()
 }
 
 /// Debug builds only: KEENSHOT_DEV_CAPTURABLE lets screenshot tools see the surfaces.
@@ -78,6 +86,8 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 
 /// Dims every screen and gives the keyboard to the overlay under the pointer.
 pub fn show_overlays(app: &AppHandle) -> tauri::Result<()> {
+    // Read before an overlay takes the focus.
+    *SOURCE.lock().unwrap() = crate::shell::foreground();
     SELECTING.store(true, Ordering::SeqCst);
     crate::thumbs::refresh(app); // the stack steps aside for the selection
     let cursor = app.cursor_position()?;

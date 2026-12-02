@@ -16,6 +16,7 @@ tauri-plugin-single-instance = "2"
 windows-capture = "2.0.1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -23,12 +24,16 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
+    "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "avif"] }
+webp = { version = "0.3", default-features = false }
+serde_json = "1"
 windows-core = "0.62"
 
 # Encoding a full-screen PNG unoptimized takes seconds: keep dependencies fast in development builds.

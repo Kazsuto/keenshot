@@ -1,13 +1,16 @@
 //! Commands the UI may call. Keep in sync with `src/commands.ts`, the typed side of this contract.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 
+use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{capture, glass, surfaces};
+use crate::{capture, glass, output, surfaces};
 
 /// Debug builds print each surface call, so a run can be checked from the terminal.
 pub fn trace(message: std::fmt::Arguments) {
@@ -74,8 +77,61 @@ pub fn selection_capture(
             shot.save(std::path::Path::new(&folder).join("capture.png")).map_err(|error| error.to_string())?;
         }
     }
-    thumbs::push(&app, shot);
+    thumbs::push(&app, shot, window.scale_factor().map_err(|error| error.to_string())?);
     Ok(())
+}
+
+#[tauri::command]
+pub fn settings_get(app: AppHandle) -> Settings {
+    settings::get(&app)
+}
+
+/// Replaces the settings the preferences change. The folder and the counter stay as they are:
+/// only `folder_pick` and the captures change them.
+#[tauri::command]
+pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    settings::update(&app, |current| {
+        *current = Settings { folder: current.folder.clone(), counter: current.counter, ..settings }
+    })
+}
+
+/// The file name `template` would give a capture taken now from the window in front.
+#[tauri::command]
+pub fn name_preview(app: AppHandle, template: String) -> String {
+    let current = settings::get(&app);
+    let (app_name, title) = crate::shell::foreground();
+    output::name(&template, &crate::shell::moment(app_name, title), current.counter, current.format)
+}
+
+#[derive(Serialize)]
+pub struct Folder {
+    path: PathBuf,
+    usable: bool,
+}
+
+/// The captures folder, and whether KeenShot can write to it.
+#[tauri::command(async)]
+pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
+    let path = settings::folder(&app, &settings::get(&app))?;
+    let usable = settings::usable(&path).inspect_err(|error| eprintln!("folder {path:?}: {error}")).is_ok();
+    Ok(Folder { path, usable })
+}
+
+/// Asks for a new captures folder. A folder KeenShot cannot write to is refused and returned unusable;
+/// the captures keep going to the previous one. `None` when the user cancels.
+#[tauri::command(async)]
+pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folder>, String> {
+    let start = settings::folder(&app, &settings::get(&app))?;
+    let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+    let Some(path) = crate::shell::pick_folder(owner, start)? else {
+        return Ok(None);
+    };
+    if let Err(error) = settings::usable(&path) {
+        eprintln!("folder {path:?}: {error}");
+        return Ok(Some(Folder { path, usable: false }));
+    }
+    settings::update(&app, |settings| settings.folder = Some(path.clone()))?;
+    Ok(Some(Folder { path, usable: true }))
 }
 
 #[tauri::command]
