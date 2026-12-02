@@ -350,6 +350,15 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The file to open or drag: the saved one while it exists, the temporary PNG otherwise.
+fn current_file(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf), String> {
+    let (image, file, saved, _) = read(app, id)?;
+    match saved.filter(|path| path.exists()) {
+        Some(path) => Ok((image, path)),
+        None => ensure(&image, &file).map(|_| (image, file)),
+    }
+}
+
 fn set_saved(app: &AppHandle, id: u64, path: &Path) {
     with(app, |stack| {
         if let Some(thumb) = stack.thumbs.iter_mut().find(|thumb| thumb.id == id) {
@@ -418,14 +427,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             return Ok(());
         }
         Action::Reveal => shell::reveal(&save(app, one()?)?)?,
-        Action::Preview => {
-            let (image, file, saved, _) = read(app, one()?)?;
-            let path = match saved.filter(|path| path.exists()) {
-                Some(path) => path,
-                None => ensure(&image, &file).map(|_| file)?,
-            };
-            shell::open(&path)?;
-        }
+        Action::Preview => shell::open(&current_file(app, one()?)?.1)?,
         Action::Menu => {
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
@@ -472,11 +474,7 @@ pub fn preview(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
 /// Ctrl counts too because File Explorer reads Alt at the drop as "create a shortcut" and then refuses
 /// a drag that only copies, while Ctrl is its own key for "copy".
 pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
-    let (image, file, saved, _) = read(app, id)?;
-    let path = match saved.filter(|path| path.exists()) {
-        Some(path) => path,
-        None => ensure(&image, &file).map(|_| file)?,
-    };
+    let (image, path) = current_file(app, id)?;
     let fit = (SIZE.0 / image.width() as f64).min(SIZE.1 / image.height() as f64);
     let small = scaled(&image, fit);
     let (reply, outcome) = mpsc::channel();

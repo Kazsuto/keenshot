@@ -10,68 +10,38 @@
   --gc-ink: light-dark(#161618, #f4f4f6);
   --gc-ink-2: light-dark(rgba(22, 22, 24, 0.78), rgba(255, 255, 255, 0.78));
   --gc-muted: light-dark(rgba(22, 22, 24, 0.64), #a3a3ad);
-  --gc-subtle: light-dark(rgba(22, 22, 24, 0.64), #8a8a94);
   --gc-line: light-dark(rgba(22, 22, 24, 0.11), rgba(255, 255, 255, 0.1));
   --gc-line-2: light-dark(rgba(22, 22, 24, 0.2), rgba(255, 255, 255, 0.18));
   --gc-fill: light-dark(rgba(22, 22, 24, 0.055), rgba(255, 255, 255, 0.07));
   --gc-fill-h: light-dark(rgba(22, 22, 24, 0.1), rgba(255, 255, 255, 0.13));
-  --gc-glass-thin: light-dark(rgba(248, 248, 251, 0.62), rgba(30, 31, 38, 0.58));
   --gc-glass: light-dark(rgba(246, 246, 250, 0.74), rgba(28, 29, 36, 0.7));
   --gc-glass-thick: light-dark(rgba(248, 248, 251, 0.86), rgba(24, 25, 31, 0.82));
   --gc-primary: #0d44e8;
   --gc-primary-h: #174ef2;
-  --gc-primary-text: light-dark(#0d44e8, #86a8ff);
   --gc-glow: rgba(66, 174, 247, 0.48);
-  --gc-seg: #ffffff;
-  --gc-seg-ink: #161618;
-  --gc-record: #ff3b30;
-  --gc-warn: #ffb020;
-  --gc-success: #30d158;
-  --gc-annot: #ff4f8b;
-  --gc-highlight: #ffe14d;
   --gc-veil: rgba(13, 13, 17, 0.52);
 
   --gc-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   --gc-sh-chip: 0 4px 14px rgba(0, 0, 0, 0.28);
   --gc-sh-panel: 0 16px 40px -10px rgba(0, 0, 0, 0.5);
   --gc-sh-window: 0 32px 72px -18px rgba(0, 0, 0, 0.62);
-  --gc-sh-primary: 0 2px 6px -1px rgba(4, 24, 85, 0.28), inset 0 6px 14px 0 rgba(66, 174, 247, 0.48);
-  --gc-sh-seg: 0 1px 3px rgba(0, 0, 0, 0.25);
 
   --gc-ease: cubic-bezier(0.2, 0, 0, 1);
   /* Transparent ring every glass window keeps around its surface, so the shadow has room. */
   --gc-margin: 60px;
 }
 
-/* Tailwind utilities: bg-gc-fill, text-gc-muted, shadow-gc-panel, font-mono... */
+/* Tailwind utilities: bg-gc-fill, text-gc-muted, ease-gc, font-mono... */
 @theme inline {
-  --color-gc-bg: var(--gc-bg);
   --color-gc-bg-2: var(--gc-bg-2);
   --color-gc-ink: var(--gc-ink);
   --color-gc-ink-2: var(--gc-ink-2);
   --color-gc-muted: var(--gc-muted);
-  --color-gc-subtle: var(--gc-subtle);
   --color-gc-line: var(--gc-line);
-  --color-gc-line-2: var(--gc-line-2);
   --color-gc-fill: var(--gc-fill);
   --color-gc-fill-h: var(--gc-fill-h);
   --color-gc-primary: var(--gc-primary);
-  --color-gc-primary-h: var(--gc-primary-h);
-  --color-gc-primary-text: var(--gc-primary-text);
-  --color-gc-glow: var(--gc-glow);
-  --color-gc-seg: var(--gc-seg);
-  --color-gc-seg-ink: var(--gc-seg-ink);
-  --color-gc-record: var(--gc-record);
-  --color-gc-warn: var(--gc-warn);
-  --color-gc-success: var(--gc-success);
-  --color-gc-annot: var(--gc-annot);
-  --color-gc-highlight: var(--gc-highlight);
   --color-gc-veil: var(--gc-veil);
-  --shadow-gc-chip: var(--gc-sh-chip);
-  --shadow-gc-panel: var(--gc-sh-panel);
-  --shadow-gc-window: var(--gc-sh-window);
-  --shadow-gc-primary: var(--gc-sh-primary);
-  --shadow-gc-seg: var(--gc-sh-seg);
   --ease-gc: var(--gc-ease);
   --font-sans: "Google Sans Flex", "Segoe UI Variable", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
@@ -103,12 +73,6 @@ body {
   position: relative;
   overflow: hidden;
   box-shadow: var(--shadow);
-}
-.gc-glass-thin {
-  --blur: 16px;
-  --tint: var(--gc-glass-thin);
-  --solid: var(--gc-bg-2);
-  --shadow: var(--gc-sh-chip);
 }
 .gc-glass-standard {
   --blur: 28px;

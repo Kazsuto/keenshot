@@ -18,10 +18,9 @@ export type ThumbAction =
   | "rotate"
   | "flip"
   | "reveal"
-  | "preview"
   | "menu";
-/** Actions on the whole stack. `hide` hides it or shows it again. */
-export type StackAction = "hide" | "close_all" | "save_all" | "reopen";
+/** Actions on the whole stack the UI sends; the core also binds others to global shortcuts. `hide` hides it or shows it again. */
+export type StackAction = "hide" | "close_all";
 
 type Commands = {
   app_info: () => AppInfo;

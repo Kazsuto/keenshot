@@ -17,8 +17,8 @@ function areaBetween(ax: number, ay: number, bx: number, by: number): Area {
 export function Overlay() {
   const [active, setActive] = useState(false);
   const [area, setArea] = useState<Area>();
-  // Anchor and pointer of the drag in progress, in CSS pixels.
-  const drag = useRef<{ ax: number; ay: number; px: number; py: number }>(undefined);
+  // Anchor of the drag in progress, in CSS pixels.
+  const drag = useRef<{ x: number; y: number }>(undefined);
 
   useEffect(() => {
     const clear = () => {
@@ -52,22 +52,17 @@ export function Overlay() {
   const onDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { ax: event.clientX, ay: event.clientY, px: event.clientX, py: event.clientY };
+    drag.current = { x: event.clientX, y: event.clientY };
   };
   const onMove = (event: PointerEvent) => {
-    const d = drag.current;
-    if (!d) return;
-    d.px = event.clientX;
-    d.py = event.clientY;
-    setArea(areaBetween(d.ax, d.ay, d.px, d.py));
+    const from = drag.current;
+    if (from) setArea(areaBetween(from.x, from.y, event.clientX, event.clientY));
   };
   const onUp = () => {
-    const d = drag.current;
+    if (!drag.current) return;
     drag.current = undefined;
-    if (!d) return;
-    const traced = areaBetween(d.ax, d.ay, d.px, d.py);
     // A click without a drag captures nothing and leaves the selection open.
-    if (traced.width > 0 && traced.height > 0) call("selection_capture", traced).catch(console.error);
+    if (area && area.width > 0 && area.height > 0) call("selection_capture", area).catch(console.error);
     else setArea(undefined);
   };
 

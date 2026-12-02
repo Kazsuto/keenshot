@@ -1,5 +1,6 @@
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { type ThumbAction, type ThumbsState, call, on } from "../commands";
+import { iconMaker } from "../components/icon";
 import { t } from "../i18n";
 
 /** A thumbnail left alone closes itself after this long. */
@@ -10,20 +11,7 @@ const DONE_MS = 1200;
 /** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
 const DRAG_START = 5;
 
-const glyph = (path: ReactNode) => (
-  <svg
-    width="12"
-    height="12"
-    viewBox="0 0 12 12"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    {path}
-  </svg>
-);
+const glyph = iconMaker(12, 1.8);
 const glyphs = {
   close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
   delete: glyph(<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3.2 3.5l.5 6.5h4.6l.5-6.5" />),

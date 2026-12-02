@@ -31,16 +31,6 @@ windows = { version = "0.62", features = [
 image = { version = "0.25", default-features = false, features = ["png"] }
 windows-core = "0.62"
 
-# Encoding a full-screen PNG unoptimized takes seconds: keep the image crates fast in development builds.
-[profile.dev.package.image]
-opt-level = 3
-[profile.dev.package.png]
-opt-level = 3
-[profile.dev.package.fdeflate]
-opt-level = 3
-[profile.dev.package.miniz_oxide]
-opt-level = 3
-[profile.dev.package.simd-adler32]
-opt-level = 3
-[profile.dev.package.crc32fast]
+# Encoding a full-screen PNG unoptimized takes seconds: keep dependencies fast in development builds.
+[profile.dev.package."*"]
 opt-level = 3

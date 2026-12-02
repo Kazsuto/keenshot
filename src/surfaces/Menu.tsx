@@ -2,22 +2,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { type StackAction, type ThumbAction, call } from "../commands";
 import { Glass } from "../components/Glass";
+import { iconMaker } from "../components/icon";
 import { t } from "../i18n";
 
-const icon = (path: ReactNode) => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    {path}
-  </svg>
-);
+const icon = iconMaker(16, 1.5);
 const icons = {
   area: icon(<path d="M2 5.5V3a1 1 0 0 1 1-1h2.5M10.5 2H13a1 1 0 0 1 1 1v2.5M14 10.5V13a1 1 0 0 1-1 1h-2.5M5.5 14H3a1 1 0 0 1-1-1v-2.5" />),
   preferences: icon(<path d="M2 4.5h4M10 4.5h4M2 11.5h6M12 11.5h2M8 3v3M10 10v3" />),
