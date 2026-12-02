@@ -34,14 +34,14 @@ pub fn quit(app: AppHandle) {
 }
 
 #[tauri::command(async)]
-pub fn preferences_open(app: AppHandle) -> Result<(), String> {
-    surfaces::open_preferences(&app).map_err(|error| error.to_string())
+pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
+    surfaces::open_preferences(&app)
 }
 
 /// Starts an area selection: dims every screen.
 #[tauri::command]
-pub fn selection_start(app: AppHandle) -> Result<(), String> {
-    surfaces::show_overlays(&app).map_err(|error| error.to_string())
+pub fn selection_start(app: AppHandle) -> tauri::Result<()> {
+    surfaces::show_overlays(&app)
 }
 
 /// Ends the selection and captures the rectangle traced on the calling overlay,
@@ -111,20 +111,20 @@ pub fn thumb_drag(app: AppHandle, id: u64) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn overlay_ready(window: WebviewWindow) -> Result<(), String> {
+pub fn overlay_ready(window: WebviewWindow) -> tauri::Result<()> {
     trace(format_args!("overlay_ready {}", window.label()));
-    surfaces::warm_overlay(&window).map_err(|error| error.to_string())
+    surfaces::warm_overlay(&window)
 }
 
 #[tauri::command]
-pub fn overlay_dismiss(app: AppHandle) -> Result<(), String> {
-    surfaces::dismiss_overlays(&app).map_err(|error| error.to_string())
+pub fn overlay_dismiss(app: AppHandle) -> tauri::Result<()> {
+    surfaces::dismiss_overlays(&app)
 }
 
 #[tauri::command]
-pub fn overlay_hide(window: WebviewWindow) -> Result<(), String> {
+pub fn overlay_hide(window: WebviewWindow) -> tauri::Result<()> {
     trace(format_args!("overlay_hide {}", window.label()));
-    surfaces::hide_overlay(&window).map_err(|error| error.to_string())
+    surfaces::hide_overlay(&window)
 }
 
 #[tauri::command(async)]

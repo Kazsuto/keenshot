@@ -12,7 +12,7 @@ mod thumbs;
 use std::thread;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, RunEvent};
+use tauri::RunEvent;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// Global shortcut of the area capture.
@@ -24,12 +24,6 @@ fn report(what: &str, result: tauri::Result<()>) {
     if let Err(error) = result {
         eprintln!("{what}: {error}");
     }
-}
-
-fn open_menu(app: &AppHandle, anchor: tauri::PhysicalPosition<f64>) {
-    // Windows deadlocks when a window is created from an event handler: build it on another thread.
-    let app = app.clone();
-    thread::spawn(move || report("open menu", surfaces::open_menu(&app, anchor, "menu", surfaces::TRAY_MENU)));
 }
 
 fn main() {
@@ -67,7 +61,13 @@ fn main() {
                     match button {
                         // ponytail: always the area capture until the preferences offer the other left-click actions.
                         MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle())),
-                        MouseButton::Right => open_menu(tray.app_handle(), position),
+                        MouseButton::Right => {
+                            // Windows deadlocks when a window is created from an event handler: build it on another thread.
+                            let app = tray.app_handle().clone();
+                            thread::spawn(move || {
+                                report("open menu", surfaces::open_menu(&app, position, "menu", surfaces::TRAY_MENU))
+                            });
+                        }
                         _ => {}
                     }
                 })

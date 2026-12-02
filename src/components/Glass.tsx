@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { call } from "../commands";
 
 type Props = {
-  thickness: "thin" | "standard" | "thick";
+  thickness: "standard" | "thick";
   className?: string;
   children: ReactNode;
 };
