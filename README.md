@@ -31,6 +31,8 @@ In a development build, the tray icon is the entry point: left click dims the sc
 
 Both are ignored by release builds.
 
+**No icon after launch?** KeenShot starts without a window. Windows 11 files every new tray icon under its hidden icons; if that menu is turned off, the icon is not reachable at all. Turn KeenShot on in Settings > Personalization > Taskbar > Other system tray icons.
+
 ## Privacy
 
 At runtime KeenShot makes no network request. The only planned exception is an update check that can be turned off.
