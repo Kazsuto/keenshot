@@ -1,0 +1,242 @@
+//! The capture history: a private PNG copy of each capture, kept in KeenShot's data folder for the number
+//! of days the settings say, apart from the captures folder. Restoring a copy brings the capture back as a
+//! thumbnail even when its saved file is gone. The band that shows it is `History.tsx`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::{editor, settings, shell, surfaces, thumbs};
+
+/// Height of an entry's right-click menu: 3 rows of 28, one separator of 11, 5 of padding above and below.
+const MENU_HEIGHT: f64 = 105.0;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Image,
+    Video,
+    Gif,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Entry {
+    /// Milliseconds since 1970 when the capture was taken, unique: it also names the copy, `<id>.png`.
+    pub id: u64,
+    /// The capture's file name.
+    pub name: String,
+    pub kind: Kind,
+    /// Size of the copy on disk.
+    pub bytes: u64,
+}
+
+impl Entry {
+    fn file(&self) -> String {
+        format!("{}.png", self.id)
+    }
+}
+
+/// What the band shows, newest first.
+#[derive(Serialize)]
+pub struct View {
+    folder: PathBuf,
+    /// False when the settings keep no history.
+    enabled: bool,
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Restore,
+    Annotate,
+    Pin,
+    Copy,
+    Preview,
+    Delete,
+    Menu,
+}
+
+/// Oldest first; `None` until `init` read the index.
+static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
+/// The last id given, so two captures of the same millisecond get two entries.
+static LAST: AtomicU64 = AtomicU64::new(0);
+
+fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("history"))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
+}
+
+fn with<T>(run: impl FnOnce(&mut Vec<Entry>) -> T) -> T {
+    run(INDEX.lock().unwrap().get_or_insert_with(Vec::new))
+}
+
+/// Reads the index, drops what the retention no longer keeps and the files no entry names (a capture cut
+/// short by a crash), and lets the pages load the copies.
+pub fn init(app: &AppHandle) {
+    let Ok(folder) = folder(app) else {
+        return;
+    };
+    let read = fs::read_to_string(folder.join("index.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let read: Vec<Entry> = read.unwrap_or_default();
+    LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
+    *INDEX.lock().unwrap() = Some(read);
+    prune(app);
+    let kept: Vec<String> = with(|entries| entries.iter().map(Entry::file).chain(["index.json".into()]).collect());
+    for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
+        if !kept.iter().any(|name| file.file_name() == name.as_str()) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    let _ = app.asset_protocol_scope().allow_directory(&folder, false);
+}
+
+/// The entries older than the retention, all of them when the history is off.
+fn expired(entries: &[Entry], days: u16, now: u64) -> Vec<u64> {
+    let oldest = now.saturating_sub(days as u64 * DAY_MS);
+    entries.iter().filter(|entry| days == 0 || entry.id < oldest).map(|entry| entry.id).collect()
+}
+
+fn prune(app: &AppHandle) {
+    let gone = with(|entries| expired(entries, settings::get(app).history_days, now()));
+    if !gone.is_empty() {
+        remove(app, &gone);
+    }
+}
+
+/// Writes the index next to the copies.
+fn save(app: &AppHandle) -> Result<(), String> {
+    let folder = folder(app)?;
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let text = with(|entries| serde_json::to_vec(entries)).map_err(|error| error.to_string())?;
+    let part = folder.join("index.part");
+    fs::write(&part, text).map_err(|error| error.to_string())?;
+    fs::rename(part, folder.join("index.json")).map_err(|error| error.to_string())
+}
+
+fn changed(app: &AppHandle) {
+    let _ = app.emit("history:changed", ());
+}
+
+/// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
+/// the capture's thumbnail, copy and file do not wait for it.
+pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String) {
+    if settings::get(app).history_days == 0 {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let time = now();
+        let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(time.max(last + 1))).unwrap_or(0);
+        let id = time.max(last + 1);
+        let entry = Entry { id, name, kind: Kind::Image, bytes: 0 };
+        let written = folder(&app).and_then(|folder| {
+            let path = folder.join(entry.file());
+            thumbs::write(&app, &image, &path)?;
+            Ok(fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0))
+        });
+        match written {
+            Ok(bytes) => {
+                with(|entries| entries.push(Entry { bytes, ..entry }));
+                prune(&app);
+                if let Err(error) = save(&app) {
+                    eprintln!("history index: {error}");
+                }
+                changed(&app);
+            }
+            Err(error) => eprintln!("history copy: {error}"),
+        }
+    });
+}
+
+/// Removes entries and their copies; the files saved in the captures folder stay.
+fn remove(app: &AppHandle, ids: &[u64]) {
+    let gone: Vec<Entry> = with(|entries| {
+        let (gone, kept) = entries.drain(..).partition(|entry| ids.contains(&entry.id));
+        *entries = kept;
+        gone
+    });
+    if let Ok(folder) = folder(app) {
+        for entry in gone {
+            let _ = fs::remove_file(folder.join(entry.file()));
+        }
+    }
+    if let Err(error) = save(app) {
+        eprintln!("history index: {error}");
+    }
+    changed(app);
+}
+
+/// Empties the history.
+pub fn clear(app: &AppHandle) {
+    let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
+    remove(app, &all);
+}
+
+pub fn view(app: &AppHandle) -> Result<View, String> {
+    prune(app);
+    Ok(View {
+        folder: folder(app)?,
+        enabled: settings::get(app).history_days > 0,
+        entries: with(|entries| entries.iter().rev().cloned().collect()),
+    })
+}
+
+/// The copy of entry `id` and its entry.
+fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
+    let entry = with(|entries| entries.iter().find(|entry| entry.id == id).cloned()).ok_or("this capture left the history")?;
+    Ok((folder(app)?.join(entry.file()), entry))
+}
+
+fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
+    Ok(image::open(path).map_err(|error| format!("{}: {error}", path.display()))?.to_rgba8())
+}
+
+pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
+    crate::commands::trace(format_args!("history {action:?} {id}"));
+    let (path, entry) = find(app, id)?;
+    match action {
+        // A thumbnail again, as if the capture had just been taken; the band stays open for more.
+        Action::Restore => thumbs::restore(app, decode(&path)?, entry.name),
+        Action::Annotate => editor::open(app, editor::Image::File(path), None, Default::default(), Default::default())?,
+        Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default())?,
+        Action::Copy => shell::copy_image(&decode(&path)?, None)?,
+        Action::Preview => shell::open(&path)?,
+        Action::Delete => remove(app, &[id]),
+        Action::Menu => {
+            let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+            surfaces::open_menu(app, cursor, &format!("menu&history={id}"), MENU_HEIGHT).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: u64) -> Entry {
+        Entry { id, name: String::new(), kind: Kind::Image, bytes: 0 }
+    }
+
+    #[test]
+    fn the_retention_drops_older_entries_and_off_drops_all() {
+        let now = 10 * DAY_MS;
+        let entries = [entry(now - 8 * DAY_MS), entry(now - 2 * DAY_MS), entry(now - 1)];
+        assert_eq!(expired(&entries, 7, now), [now - 8 * DAY_MS]);
+        assert_eq!(expired(&entries, 1, now), [now - 8 * DAY_MS, now - 2 * DAY_MS]);
+        assert_eq!(expired(&entries, 30, now), Vec::<u64>::new());
+        assert_eq!(expired(&entries, 0, now).len(), 3);
+    }
+}

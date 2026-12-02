@@ -1,6 +1,6 @@
 // The typed contract between the UI and the Rust core.
 // Keep it in sync with src-tauri/src/commands.rs: one entry per #[tauri::command].
-import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
+import { type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type AppInfo = { name: string; version: string };
@@ -50,7 +50,24 @@ export type Settings = {
   stylePreset: string | null;
   /** With that preset, each capture gets the next background instead of the preset's own. */
   styleShuffle: boolean;
+  /** Days the history keeps each capture, 0 (off) to 30. */
+  historyDays: number;
 };
+
+export type Kind = "image" | "video" | "gif";
+/** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number };
+/** The history, newest first, and the folder of its copies. `enabled` is false when the settings keep none. */
+export type HistoryView = { folder: string; enabled: boolean; entries: HistoryEntry[] };
+export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "preview" | "delete" | "menu";
+/** A file at the top of the captures folder; `created` in ms since 1970. */
+export type LibraryFile = { name: string; kind: Kind; bytes: number; created: number };
+export type Listing = { folder: string; files: LibraryFile[] };
+/** Actions on a file of the captures folder; `drag` resolves once the mouse button is released. */
+export type LibraryAction = "annotate" | "pin" | "reveal" | "trash" | "drag";
+
+/** What a page loads file `name` of `folder` from: the core lets the pages read the captures and history folders. */
+export const fileUrl = (folder: string, name: string) => convertFileSrc(`${folder}\\${name}`);
 
 /** A window the picker offers; `id` is its handle. */
 export type Listed = { id: number; title: string };
@@ -123,6 +140,15 @@ type Commands = {
   /** Moves the calling pin by physical pixels. */
   pin_move: (by: { dx: number; dy: number }) => void;
   pin_do: (request: { action: PinAction; id: number }) => void;
+  /** Opens the history band at the top of the screen, or brings it forward. */
+  history_open: () => void;
+  history_list: () => HistoryView;
+  history_do: (request: { action: HistoryAction; id: number }) => void;
+  /** Empties the history; the files saved in the captures folder stay. */
+  history_clear: () => void;
+  library_open: () => void;
+  library_list: () => Listing;
+  library_do: (request: { action: LibraryAction; name: string }) => void;
   thumbs_state: () => ThumbsState;
   /** PNG of a thumbnail's image, at the size its box shows. */
   thumb_image: (thumb: { id: number }) => ArrayBuffer;
@@ -164,6 +190,13 @@ export const pinReady = (width: number, height: number, decoded?: ImageData) =>
     headers: { width: String(width), height: String(height) },
   });
 
+/** The pixels of library file `name`, decoded by the page, are copied with the file, or written next to it in
+ * `format`; a conversion resolves to the new file's name. */
+export const libraryImage = (action: "copy" | "convert", name: string, image: ImageData, format?: Format) =>
+  invoke<string | null>("library_image", new Uint8Array(image.data.buffer), {
+    headers: { action, name: encodeURIComponent(name), width: String(image.width), ...(format && { format }) },
+  });
+
 /** The dressed capture of job `id`, with the look it wears, or nothing when it could not be dressed. */
 export const styleResult = (id: number, dressed?: { image: ImageData; style: string }) =>
   invoke<void>("style_result", dressed ? new Uint8Array(dressed.image.data.buffer) : new Uint8Array(), {
@@ -188,6 +221,8 @@ type Events = {
   "pin:done": "copied" | "saved" | "unusable";
   /** Sent to one pin: it was locked or unlocked. */
   "pin:state": { locked: boolean };
+  /** An entry entered or left the history. */
+  "history:changed": null;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

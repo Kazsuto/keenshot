@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { type Mode, type PinAction, type StackAction, type ThumbAction, call } from "../commands";
+import { type HistoryAction, type Mode, type PinAction, type StackAction, type ThumbAction, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
@@ -50,15 +50,27 @@ const pinGroups = (id: number): Entry[][] => {
   ];
 };
 
-/** A menu: the tray menu, or the menu of a thumbnail or a pin when the route names one (`&thumb=<id>`, `&pin=<id>`). The core closes its window as soon as it loses the focus. */
+/** Right-click menu of history entry `id`. Keep `MENU_HEIGHT` in history.rs at the height of these rows. */
+const historyGroups = (id: number): Entry[][] => {
+  const one = (action: HistoryAction) => () => call("history_do", { action, id });
+  return [
+    [
+      { icon: icons.annotate, label: t("menu.annotate"), run: one("annotate") },
+      { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
+    ],
+    [{ icon: icons.trash, label: t("history.delete"), keys: t("key.delete"), run: one("delete") }],
+  ];
+};
+
+/** A menu: the tray menu, or the menu of a thumbnail, a pin or a history entry when the route names one (`&thumb=<id>`, `&pin=<id>`, `&history=<id>`). The core closes its window as soon as it loses the focus. */
 export function Menu() {
   const route = new URLSearchParams(location.search);
-  const [thumb, pin] = [route.get("thumb"), route.get("pin")];
+  const [thumb, pin, history] = [route.get("thumb"), route.get("pin"), route.get("history")];
   const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
   const [shift, alt] = [t("key.shift"), t("key.alt")];
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
   // ponytail: the shortcuts are written here until the preferences make them editable; the core will then send them.
-  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : pin ? pinGroups(Number(pin)) : [
+  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history)) : [
     [{ icon: icons.bar, label: t("menu.bar"), keys: `Ctrl ${shift} 5`, run: () => call("selection_start", { start: "bar" }) }],
     [
       { icon: icons.area, label: t("menu.captureArea"), keys: `Ctrl ${shift} 1`, run: () => call("selection_start", { start: "area" }) },
@@ -72,6 +84,11 @@ export function Menu() {
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
       { icon: icons.paste, label: t("menu.openClipboard"), run: () => call("editor_open", { from: "clipboard" }) },
       { icon: icons.pin, label: t("menu.pinFile"), run: () => call("pin_open") },
+    ],
+    [
+      // ponytail: no shortcut while Ctrl Shift 7 hides the pins; the preferences (T12) settle it.
+      { icon: icons.clock, label: t("history.title"), run: () => call("history_open") },
+      { icon: icons.folder, label: t("library.title"), run: () => call("library_open") },
     ],
     [
       {

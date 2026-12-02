@@ -272,7 +272,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
     };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain };
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name: name.clone(), saved: None, editing: false, plain };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         if after.thumbnail {
             stack.anchor = (cursor.x, cursor.y);
@@ -285,6 +285,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
     if after.thumbnail {
         refresh(app); // the thumbnail shows first, then its file is written
     }
+    crate::history::record(app, image.clone(), name);
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
@@ -299,6 +300,24 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
         if let Err(error) = copy(app, id) {
             eprintln!("copy: {error}");
         }
+    }
+}
+
+/// A capture of the history back on top of the stack, as if it had just been taken: neither saved nor
+/// copied again, and not recorded twice.
+pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
+    let cursor = app.cursor_position().unwrap_or_default();
+    let (image, file) = with(app, |stack| {
+        stack.next += 1;
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain: None };
+        let out = (thumb.image.clone(), thumb.file());
+        stack.anchor = (cursor.x, cursor.y);
+        stack.push(thumb);
+        out
+    });
+    refresh(app);
+    if let Err(error) = ensure(app, &image, &file) {
+        eprintln!("thumbnail file: {error}");
     }
 }
 
@@ -614,7 +633,7 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
     let (reply, outcome) = mpsc::channel();
     // Drag and drop belongs to the thread that owns the windows.
     app.run_on_main_thread(move || {
-        let dropped = shell::drag_file(&path, &small);
+        let dropped = shell::drag_file(&path, Some(&small));
         let _ = reply.send((dropped, shell::keep_down()));
     })
     .map_err(|error| error.to_string())?;

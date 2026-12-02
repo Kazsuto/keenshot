@@ -9,7 +9,7 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{editor, glass, output, pick, pins, surfaces};
+use crate::{editor, glass, history, library, output, pick, pins, surfaces};
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
@@ -288,6 +288,82 @@ pub fn pin_do(app: AppHandle, action: pins::Action, id: u64) -> Result<(), Strin
     pins::act(&app, action, id)
 }
 
+#[tauri::command(async)]
+pub fn history_open(app: AppHandle) -> tauri::Result<()> {
+    surfaces::open_history(&app)
+}
+
+#[tauri::command(async)]
+pub fn history_list(app: AppHandle) -> Result<history::View, String> {
+    history::view(&app)
+}
+
+/// Runs an action on history entry `id`.
+#[tauri::command(async)]
+pub fn history_do(app: AppHandle, action: history::Action, id: u64) -> Result<(), String> {
+    history::act(&app, action, id)
+}
+
+/// Empties the history; the saved files stay.
+#[tauri::command(async)]
+pub fn history_clear(app: AppHandle) {
+    history::clear(&app);
+}
+
+#[tauri::command(async)]
+pub fn library_open(app: AppHandle) -> tauri::Result<()> {
+    surfaces::open_library(&app)
+}
+
+#[tauri::command(async)]
+pub fn library_list(app: AppHandle) -> Result<library::Listing, String> {
+    library::list(&app)
+}
+
+/// Runs an action on file `name` of the captures folder; a drag returns once the mouse button is released.
+#[tauri::command(async)]
+pub fn library_do(app: AppHandle, action: library::Action, name: String) -> Result<(), String> {
+    let result = library::act(&app, action, &name);
+    trace(format_args!("library_do {action:?} {result:?}"));
+    result
+}
+
+/// The pixels of a library file the page decoded (raw RGBA in the body, `width` header) are copied with the
+/// file (`action` copy) or written next to it in another `format` (`action` convert, returns the new name).
+/// The `name` header is URI-encoded: headers carry ASCII only.
+#[tauri::command(async)]
+pub fn library_image(app: AppHandle, request: Request) -> Result<Option<String>, String> {
+    let InvokeBody::Raw(rgba) = request.body() else {
+        return Err("the image is missing".into());
+    };
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let name = decode_uri(header("name")).ok_or("a bad file name")?;
+    let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
+    let height = rgba.len() as u32 / 4 / width.max(1);
+    let image = image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?;
+    match header("action") {
+        "copy" => library::copy(&app, &name, &image).map(|_| None),
+        "convert" => {
+            let format = serde_json::from_value(header("format").into()).map_err(|error| error.to_string())?;
+            library::convert(&app, &name, &image, format).map(Some)
+        }
+        other => Err(format!("unknown library output {other}")),
+    }
+}
+
+/// Undoes `encodeURIComponent`.
+fn decode_uri(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'%' => u8::from_str_radix(std::str::from_utf8(&[rest.next()?, rest.next()?]).ok()?, 16).ok()?,
+            other => other,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
 #[tauri::command]
 pub fn thumbs_state(app: AppHandle) -> View {
     thumbs::view(&app)
@@ -345,4 +421,13 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
     let shot = glass::backdrop(origin.x, origin.y, size.width as i32, size.height as i32);
     trace(format_args!("glass_backdrop {} {:.1} ms", window.label(), start.elapsed().as_secs_f64() * 1000.0));
     shot.map(Response::new)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_uri_encoded_name_decodes_and_a_broken_one_is_refused() {
+        assert_eq!(super::decode_uri("%C3%89cran%20(2).png").as_deref(), Some("Écran (2).png"));
+        assert_eq!(super::decode_uri("bad%2"), None);
+    }
 }

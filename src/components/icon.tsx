@@ -70,5 +70,9 @@ export const icons = {
   chevron: iconMaker(10, 1.5)(<path d="M3 4l2 2 2-2" />),
   pin: icon(<path d="M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2zM8 9.5v4" />),
   duplicate: icon(<path d="M5.5 5.5h7a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM2.5 10.5v-7a1 1 0 0 1 1-1h7M9 7.5v4M7 9.5h4" />),
+  clock: icon(<path d="M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM8 4.8V8l2.2 1.4" />),
+  grid: icon(<path d="M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z" />),
+  list: icon(<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" />),
+  gif: icon(<path d="M3 2.5h10a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6.5 6.2v3.6L10 8z" />),
   picker: icon(<path d="M10 2.5l3.5 3.5-1.5 1.5-3.5-3.5zM9.5 5.5l-6 6V13h1.5l6-6M3.5 13l-1 1" />),
 };
