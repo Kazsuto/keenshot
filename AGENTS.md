@@ -10,7 +10,7 @@ Screen capture, annotation and recording app for Windows 11. Open source, offlin
 
 ## Commands
 
-None yet: the project is not scaffolded. Add build, dev and test commands here with the scaffold.
+None yet (not scaffolded). Add build, dev and test commands with the scaffold.
 
 ## Universal Rules
 
@@ -20,8 +20,7 @@ None yet: the project is not scaffolded. Add build, dev and test commands here w
 - **NEVER** write an absolute local path, a personal name or a personal email address into a tracked file.
 - Commit spec progress (ticked checkboxes, trace rows) with `git -C docs`, never in this repository.
 - Do not delete a finished spec folder, and do not run a spec in a Git worktree: a worktree has no `docs/`.
-- Commit with the repository's local Git identity. Never override `user.name` or `user.email`, never add `Co-Authored-By` or AI attribution.
-- Before any push, `git ls-files docs` must print nothing and `git log --format="%an %ae"` must show only the handle and the GitHub `noreply` address.
+- Commit with the repository's local Git identity: never override `user.name` or `user.email`, never add `Co-Authored-By` or AI attribution. Before any push, `git ls-files docs` must print nothing and `git log --format="%an %ae"` must show only the handle and the GitHub `noreply` address.
 - **NEVER** create a remote, push or publish a release without the owner's explicit request.
 - Embed only permissively licensed dependencies (MIT, Apache-2.0, BSD). No GPL or AGPL code.
 - Original work only: no third-party product name, asset, text or UI copy in code, UI strings or public docs.
@@ -30,4 +29,4 @@ None yet: the project is not scaffolded. Add build, dev and test commands here w
 
 ## Rules
 
-Detailed rules live in `.agents/rules/`. Read the relevant file before acting. None yet: add each new rule file there and link it here.
+Detailed rules live in `.agents/rules/`; read the relevant file before acting. None yet: link each new file here.
