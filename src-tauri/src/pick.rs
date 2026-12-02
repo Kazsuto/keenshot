@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, IsIc
 use windows_capture::window::Window;
 
 use crate::capture::{self, Target};
+use crate::style::Dress;
 use crate::{modes, output, settings, shell, surfaces};
 
 /// Largest size of a picker thumbnail, twice what its box shows, for dense screens.
@@ -76,10 +77,13 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     let _ = unsafe { GetWindowRect(HWND(id as *mut c_void), &mut rect) };
     let (x, y) = (((rect.left + rect.right) / 2) as f64, ((rect.top + rect.bottom) / 2) as f64);
     let scale = app.monitor_from_point(x, y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
-    let transparent = !settings.window_wallpaper || held.shift;
-    let shadow = settings.window_shadow && !held.alt;
+    // Dressed by the preset of every capture, the window comes alone: the preset gives it its background
+    // and its shadow. Shift leaves the preset out, as it leaves the wallpaper out.
+    let how = Dress::of(&settings, held.shift, true);
+    let transparent = !settings.window_wallpaper || held.shift || how == Dress::Window;
+    let shadow = settings.window_shadow && !held.alt && how != Dress::Window;
     let image = output::frame_window(image, scale, &settings, transparent, shadow);
-    modes::deliver(app, image, scale, held.ctrl, notice);
+    modes::deliver(app, image, scale, held.ctrl, notice, how);
     Ok(())
 }
 

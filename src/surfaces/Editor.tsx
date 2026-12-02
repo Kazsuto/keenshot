@@ -38,6 +38,8 @@ import {
 import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
 import { ResizeDialog } from "../editor/ResizeDialog";
+import { type Style, balanced, layout, paintCapture, paintUnder, pictureOf, presetStyle } from "../editor/style";
+import { StylePanel } from "../editor/StylePanel";
 import {
   type Band,
   MIN,
@@ -92,7 +94,7 @@ const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boo
   { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop },
   { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut },
   { tool: "image", key: "I", label: "editor.image", icon: icons.image },
-  { tool: "background", key: "B", label: "editor.background", icon: icons.background, later: true },
+  { tool: "background", key: "B", label: "editor.background", icon: icons.background },
 ];
 const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
 /** Tools that share one button, which shows the last one chosen. */
@@ -206,8 +208,16 @@ export function Editor() {
   const [ratio, setRatio] = useState<Ratio>("free");
   const [portrait, setPortrait] = useState(false);
   const [band, setBand] = useState<Band | null>(null);
+  /** The look around the capture, `null` for none; the background panel, open or not; the image of a wallpaper or picture background. */
+  const [look, setLook] = useState<Style | null>(null);
+  const [panel, setPanel] = useState(false);
+  const [picture, setPicture] = useState<ImageBitmap | null>(null);
 
   const canvas = useRef<HTMLCanvasElement>(null);
+  /** The capture's place on the canvas: the annotations, their handles and the pointer use its coordinates. */
+  const stage = useRef<HTMLDivElement>(null);
+  /** The annotated capture, drawn there first when a look surrounds it. */
+  const layer = useRef<OffscreenCanvasRenderingContext2D>(undefined);
   const view = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const zoomMenu = useRef<HTMLDivElement>(null);
@@ -218,7 +228,7 @@ export function Editor() {
   const nextId = useRef(1);
   const pictures = useRef(new Map<number, ImageBitmap>());
   /** Items and image when the image last left the editor: closing with others asks first. */
-  const clean = useRef<{ items: Item[]; base?: Scene["base"] }>({ items: [] });
+  const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
   const dirty = useRef(false);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
@@ -230,6 +240,8 @@ export function Editor() {
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number }>(undefined);
   /** The scale of the screen the editor opened on. */
   const scale = useRef(devicePixelRatio).current;
+  /** The scale of the capture's screen, which sizes the look as it is on the capture; this screen's when unknown. */
+  const [lookScale, setLookScale] = useState(scale);
   const resizeMenu = useRef<HTMLDivElement>(null);
 
   const base = scene?.base;
@@ -246,7 +258,23 @@ export function Editor() {
   const found = useMemo(() => (scene ? borderColor(scene.pixels) : 0), [scene]);
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
-  dirty.current = JSON.stringify(items) !== JSON.stringify(clean.current.items) || (!!clean.current.base && base !== clean.current.base);
+  // The look: where everything goes, and what lies under the capture, drawn once per change of the look.
+  const trimBox = useMemo(() => (look?.balance && scene ? balanced(scene.pixels) : undefined), [look?.balance, scene]);
+  const at = useMemo(() => (look && base ? layout(base.width, base.height, look, lookScale, trimBox) : null), [look, base, lookScale, trimBox]);
+  const backdrop = useMemo(() => {
+    if (!at || !look) return null;
+    const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+    paintUnder(ctx, at, look, lookScale, look.insetColor ?? cssColor(found), picture);
+    return ctx.canvas;
+  }, [at, look, lookScale, found, picture]);
+  /** The look shows, except while cropping or cutting: those change the capture alone. */
+  const dressed = trimming ? null : at;
+  const [outerW, outerH] = dressed ? [dressed.w, dressed.h] : base ? [base.width, base.height] : [0, 0];
+  const [ox, oy] = dressed ? [dressed.content.x - dressed.trim.x, dressed.content.y - dressed.trim.y] : [0, 0];
+  dirty.current =
+    JSON.stringify(items) !== JSON.stringify(clean.current.items) ||
+    (!!clean.current.base && base !== clean.current.base) ||
+    JSON.stringify(look) !== JSON.stringify(clean.current.look ?? null);
   const chosen = items.filter((item) => selection.includes(item.id));
   const one = chosen.length === 1 ? chosen[0] : undefined;
 
@@ -264,22 +292,46 @@ export function Editor() {
       }
       const reader = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", { willReadFrequently: true })!;
       reader.drawImage(bitmap, 0, 0);
+      const pixels = reader.getImageData(0, 0, bitmap.width, bitmap.height);
+      // The look the capture already wore, or the one of the preset that dresses every capture.
+      const worn: Style | null = info.style ? JSON.parse(info.style) : info.preset ? presetStyle(info.preset) : null;
+      const outer = worn ? layout(bitmap.width, bitmap.height, worn, info.scale ?? scale, worn.balance ? balanced(pixels) : undefined) : { w: bitmap.width, h: bitmap.height };
       const box = view.current!.getBoundingClientRect();
-      const fit = Math.min((box.width - 2 * PAD) / bitmap.width, (box.height - 2 * PAD) / bitmap.height) * devicePixelRatio;
+      const fit = Math.min((box.width - 2 * PAD) / outer.w, (box.height - 2 * PAD) / outer.h) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
-      clean.current = { items: [], base: bitmap };
-      setScene({ base: bitmap, pixels: reader.getImageData(0, 0, bitmap.width, bitmap.height), scale, pictures: pictures.current });
+      clean.current = { items: [], base: bitmap, look: worn };
+      setLook(worn);
+      setLookScale(info.scale ?? scale);
+      setScene({ base: bitmap, pixels, scale, pictures: pictures.current });
     })().catch((error) => {
       console.error("editor image:", error);
       setFailed(true);
     });
   }, [scale]);
 
+  /** Draws the canvas: the annotated capture, inside its look when it has one. */
+  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed) => {
+    if (!around || !backdrop) return render(ctx, shown, items, typed);
+    const { width, height } = shown.base;
+    if (layer.current?.canvas.width !== width || layer.current.canvas.height !== height) layer.current = new OffscreenCanvas(width, height).getContext("2d")!;
+    render(layer.current, shown, items, typed);
+    ctx.clearRect(0, 0, around.w, around.h);
+    ctx.drawImage(backdrop, 0, 0);
+    paintCapture(ctx, around, layer.current.canvas);
+  };
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && scene) render(ctx, scene, items, typing ?? undefined);
-  }, [scene, items, typing]);
+    if (ctx && scene) draw(ctx, scene, typing ?? undefined);
+  }, [scene, items, typing, backdrop, dressed]); // what `draw` reads
+
+  // The image of a wallpaper or picture background, read when the look asks for it.
+  const fillKey = JSON.stringify(look?.fill ?? null);
+  useEffect(() => {
+    let live = true;
+    pictureOf(JSON.parse(fillKey) ?? { kind: "transparent" }).then((image) => live && setPicture(image));
+    return () => void (live = false);
+  }, [fillKey]);
 
   // Keeps the image point under the pointer where it was, after a zoom.
   useLayoutEffect(() => {
@@ -339,8 +391,14 @@ export function Editor() {
   const fitZoom = (room = pad) => {
     if (!base) return;
     const area = view.current!.getBoundingClientRect();
-    zoomTo(Math.min((area.width - 2 * room) / base.width, (area.height - 2 * room) / base.height) * devicePixelRatio);
+    zoomTo(Math.min((area.width - 2 * room) / outerW, (area.height - 2 * room) / outerH) * devicePixelRatio);
   };
+  // The panel takes room and a look makes the image larger: when either comes, an image that no longer fits shows whole.
+  const grown = `${panel} ${!!look}`;
+  useEffect(() => {
+    const area = view.current?.getBoundingClientRect();
+    if (area && base && (outerW * k > area.width - 2 * pad || outerH * k > area.height - 2 * pad)) fitZoom();
+  }, [grown]); // only when the panel or the look comes or goes
 
   // The wheel zooms around the pointer; the listener must be active to keep the page from scrolling.
   useEffect(() => {
@@ -515,7 +573,7 @@ export function Editor() {
   };
 
   const point = (event: { clientX: number; clientY: number }): Point => {
-    const box = canvas.current!.getBoundingClientRect();
+    const box = stage.current!.getBoundingClientRect();
     return { x: (event.clientX - box.left) / k, y: (event.clientY - box.top) / k };
   };
   const under = (p: Point) => [...items].reverse().filter((item) => hits(item, p, scale, REACH / k));
@@ -869,11 +927,22 @@ export function Editor() {
     }
   };
 
-  /** Sends the flat image out; marks the annotations as kept once it left. */
+  /**
+   * The image that leaves: the canvas itself, drawn again without the text being typed, so the file is the
+   * canvas. While cropping, the look is drawn apart, as it will be once the mode ends.
+   */
+  const flat = (shown: Scene) => {
+    if (!at) return flatten(shown, items).getImageData(0, 0, shown.base.width, shown.base.height);
+    const ctx = dressed ? canvas.current!.getContext("2d")! : new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+    draw(ctx, shown, undefined, at);
+    return ctx.getImageData(0, 0, at.w, at.h);
+  };
+
+  /** Sends the flat image out; marks the annotations and the look as kept once it left. */
   const out = async (action: EditorOutput) => {
     if (!scene) return;
-    const image = flatten(scene, items).getImageData(0, 0, scene.base.width, scene.base.height);
-    if (action === "done") clean.current = { items, base: scene.base };
+    const image = flat(scene);
+    if (action === "done") clean.current = { items, base: scene.base, look };
     try {
       const file = await editorOutput(action, image);
       if (action === "copy") setStatus({ text: t("thumb.copied") });
@@ -881,7 +950,7 @@ export function Editor() {
         if (!file) return; // the dialog was cancelled
         setStatus({ text: t("thumb.saved") });
       }
-      clean.current = { items, base: scene.base };
+      clean.current = { items, base: scene.base, look };
     } catch (error) {
       console.error(`editor ${action}:`, error);
       setStatus({ text: t("editor.failed"), error: true });
@@ -891,7 +960,10 @@ export function Editor() {
   // Ctrl+P: the flat image alone, fitted to one page.
   const print = async () => {
     if (!scene) return;
-    const blob = await flatten(scene, items).canvas.convertToBlob({ type: "image/png" });
+    const image = flat(scene);
+    const sheet = new OffscreenCanvas(image.width, image.height);
+    sheet.getContext("2d")!.putImageData(image, 0, 0);
+    const blob = await sheet.convertToBlob({ type: "image/png" });
     setPrinted((previous) => {
       if (previous) URL.revokeObjectURL(previous);
       return URL.createObjectURL(blob);
@@ -900,6 +972,8 @@ export function Editor() {
 
   const choose = (next: Tool) => {
     if (entryOf(next).later) return;
+    // The background opens or closes its panel; the tool in hand stays.
+    if (next === "background") return setPanel(!panel);
     endTyping();
     finishPath(false);
     setPipette(false);
@@ -1034,13 +1108,13 @@ export function Editor() {
     return (
       <button
         key={pick}
-        aria-pressed={tool === pick}
+        aria-pressed={pick === "background" ? panel : tool === pick}
         aria-label={t(entry.label)}
         title={title}
         disabled={entry.later}
         onClick={() => choose(pick)}
         style={pick === "emoji" ? ({ anchorName: "--emoji" } as CSSProperties) : undefined}
-        className={tool === pick ? on : plain}
+        className={(pick === "background" ? panel : tool === pick) ? on : plain}
       >
         {entry.icon}
       </button>
@@ -1550,9 +1624,19 @@ export function Editor() {
           />
         </header>
 
+        <div className="flex min-h-0 flex-1">
+        {panel && (
+          <StylePanel
+            look={look}
+            onLook={setLook}
+            mine={prefs.mine}
+            recent={prefs.recent}
+            onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+          />
+        )}
         <div
           ref={view}
-          className="relative min-h-0 flex-1 overflow-hidden bg-black/20"
+          className="relative min-w-0 flex-1 overflow-hidden bg-black/20"
           style={{ cursor }}
           onPointerDown={onDown}
           onPointerMove={onMove}
@@ -1568,7 +1652,10 @@ export function Editor() {
           {failed && <p className="grid h-full place-items-center text-[14px] text-gc-muted">{t("editor.unreadable")}</p>}
           {base && (
             <div className="grid min-h-full w-max min-w-full place-items-center" style={{ padding: pad }}>
-              <div className="relative shadow-[0_10px_30px_rgba(0,0,0,.25)]" style={{ width: base.width * k, height: cssHeight }}>
+              <div
+                className="relative shadow-[0_10px_30px_rgba(0,0,0,.25)]"
+                style={{ width: outerW * k, height: outerH * k, background: dressed && look?.fill.kind === "transparent" ? CHECKER : undefined }}
+              >
                 {crop && (
                   // Behind the image: what fills the crop past it.
                   <div
@@ -1576,7 +1663,9 @@ export function Editor() {
                     style={{ left: crop.x * k, top: crop.y * k, width: crop.w * k, height: crop.h * k, background: prefs.fill === "color" ? cssColor(found) : CHECKER }}
                   />
                 )}
-                <canvas ref={canvas} width={base.width} height={base.height} className="relative block size-full" />
+                <canvas ref={canvas} width={outerW} height={outerH} className="relative block size-full" />
+                {/* The capture's place, inside its look: what follows is drawn in the capture's coordinates. */}
+                <div ref={stage} className="absolute" style={{ left: ox * k, top: oy * k, width: base.width * k, height: cssHeight }}>
                 {crop && (
                   <>
                     <div
@@ -1711,9 +1800,11 @@ export function Editor() {
                     </button>
                   </div>
                 )}
+                </div>
               </div>
             </div>
           )}
+        </div>
         </div>
         {pipette && aim && (
           <div className="pointer-events-none fixed z-20 grid gap-1 text-center" style={{ left: aim.cx + 18, top: aim.cy + 18 }}>

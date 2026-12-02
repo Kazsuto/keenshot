@@ -6,7 +6,8 @@ import { icons } from "../components/icon";
 import { t } from "../i18n";
 
 
-type Entry = { icon: ReactNode; label: string; keys?: string; run: () => Promise<unknown> };
+/** `plain`: Shift was held at the pick, the capture leaves without the preset of every capture. */
+type Entry = { icon: ReactNode; label: string; keys?: string; run: (plain: boolean) => Promise<unknown> };
 
 /** Right-click menu of thumbnail `id`. Keep `MENU_HEIGHT` in thumbs.rs at the height of these rows. */
 const thumbGroups = (id: number): Entry[][] => {
@@ -35,7 +36,7 @@ const thumbGroups = (id: number): Entry[][] => {
 export function Menu() {
   const route = new URLSearchParams(location.search);
   const thumb = route.get("thumb");
-  const mode = (mode: Mode) => () => call("capture_mode", { mode });
+  const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
   const [shift, alt] = [t("key.shift"), t("key.alt")];
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
   // ponytail: the shortcuts are written here until the preferences make them editable; the core will then send them.
@@ -94,7 +95,7 @@ export function Menu() {
                   key={entry.label}
                   role="menuitem"
                   // A pick closes the menu, unless a dialog it opened took the focus and closed it already.
-                  onClick={() => entry.run().catch(console.error).finally(close)}
+                  onClick={(event) => entry.run(event.shiftKey).catch(console.error).finally(close)}
                   onPointerEnter={(event) => event.currentTarget.focus()}
                   className="group flex h-7 w-full items-center gap-2.5 rounded-[7px] px-[9px] text-left outline-none! focus:bg-gc-primary focus:text-white"
                 >

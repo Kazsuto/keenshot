@@ -46,6 +46,10 @@ export type Settings = {
   /** The desktop icons hide while a capture is taken. */
   hideIcons: boolean;
   method: Method;
+  /** The preset (its id in `keenshot.styles`) that dresses every capture; Shift held leaves a capture plain. */
+  stylePreset: string | null;
+  /** With that preset, each capture gets the next background instead of the preset's own. */
+  styleShuffle: boolean;
 };
 
 /** A window the picker offers; `id` is its handle. */
@@ -78,18 +82,21 @@ type Commands = {
   selection_start: (request: { start: "area" | "bar" | "editor" }) => void;
   /** Opens the editor on an image file the user picks, or on the clipboard's image. */
   editor_open: (request: { from: "file" | "clipboard" }) => void;
-  /** Whether the calling editor's image comes as a file to decode, and from a thumbnail. */
-  editor_info: () => { file: boolean; thumb: boolean };
+  /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
+   * with: a preset's, by its id, or one the capture already wore (a `Style` as JSON); the scale of the
+   * capture's screen, which sizes that look. */
+  editor_info: () => { file: boolean; thumb: boolean; preset: string | null; style: string | null; scale: number | null };
   /** The calling editor's image: width and height as little-endian u32 then RGBA pixels, or the bytes of its file. */
   editor_image: () => ArrayBuffer;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
-   * `copy`: Ctrl was held at the release, the shot is only copied. */
-  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean }) => void;
+   * `copy`: Ctrl was held at the release, the shot is only copied; `plain`: Shift was, no preset dresses it. */
+  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean }) => void;
   /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
   overlay_shot: () => ArrayBuffer;
   /** Moves the pointer by physical pixels. */
   cursor_nudge: (by: { dx: number; dy: number }) => void;
-  capture_mode: (request: { mode: Mode }) => void;
+  /** `plain`: Shift was held, no preset dresses the capture. */
+  capture_mode: (request: { mode: Mode; plain: boolean }) => void;
   timer_cancel: () => void;
   windows_list: () => Listed[];
   /** PNG of a window, for the picker's grid. */
@@ -120,6 +127,10 @@ type Commands = {
   folder_info: () => Folder;
   /** Asks for a new captures folder; an unusable one comes back refused. `null` when cancelled. */
   folder_pick: () => Folder | null;
+  /** The capture the core asks to dress: width and height as little-endian u32, then RGBA pixels. */
+  style_source: (job: { id: number }) => ArrayBuffer;
+  /** The desktop's wallpaper: width and height as little-endian u32, then RGBA pixels. */
+  wallpaper_image: () => ArrayBuffer;
 };
 
 export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Commands[K]>) =>
@@ -135,6 +146,15 @@ export const editorOutput = (action: EditorOutput, image: ImageData) =>
     headers: { action, width: String(image.width) },
   });
 
+/** The dressed capture of job `id`, with the look it wears, or nothing when it could not be dressed. */
+export const styleResult = (id: number, dressed?: { image: ImageData; style: string }) =>
+  invoke<void>("style_result", dressed ? new Uint8Array(dressed.image.data.buffer) : new Uint8Array(), {
+    headers: { id: String(id), ...(dressed && { width: String(dressed.image.width), style: dressed.style }) },
+  });
+
+/** A capture the core asks the thumbnails' window to dress with a preset. */
+export type StyleJob = { id: number; preset: string; scale: number; window: boolean; shuffle: boolean };
+
 /** Events the core emits to the UI. */
 type Events = {
   /** The label of the overlay that shows the all-in-one bar, `null` for a plain selection. */
@@ -145,6 +165,7 @@ type Events = {
   "thumbs:done": { id: number; what: "copied" | "saved" | "unusable" };
   /** Seconds left on the timer's countdown. */
   "countdown:tick": number;
+  "style:job": StyleJob;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

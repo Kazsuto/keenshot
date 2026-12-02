@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 
 use crate::output::{self, Format};
+use crate::style::{self, Dress};
 use crate::{settings, shell, surfaces};
 
 /// A thumbnail in logical pixels, the gap between two, the transparent ring the window keeps around
@@ -48,6 +49,8 @@ struct Thumb {
     saved: Option<PathBuf>,
     /// Open in an editor: it stays on screen until the editor closes.
     editing: bool,
+    /// The capture before a preset dressed it, and that look: the editor opens on them, the look still free.
+    plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
 }
 
 impl Thumb {
@@ -243,16 +246,22 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
     output::name(&settings.template, &moment, settings.counter, settings.format)
 }
 
-/// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), then `add`s it.
-pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
-    let image = output::finish(image, scale, &settings::get(app));
-    add(app, image, copy_only, surfaces::source());
+/// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses
+/// it with the preset of every capture unless `how` says otherwise, then `add`s it.
+pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, how: Dress) {
+    let settings = settings::get(app);
+    let image = output::finish(image, scale, &settings);
+    let scale = if settings.downscale { scale.min(1.0) } else { scale };
+    match style::dress(app, image, scale, how, &settings) {
+        Ok(dressed) => add(app, dressed.image, copy_only, surfaces::source(), Some((dressed.plain, dressed.look))),
+        Err(image) => add(app, image, copy_only, surfaces::source(), None),
+    }
 }
 
 /// Does what the settings want after a capture taken from `source`: a thumbnail on top of the stack, on
 /// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
 /// one closed, which the reopen shortcut brings back. `copy_only` (Ctrl held during the capture) only copies it.
-pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, String)) {
+pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) {
     let settings = settings::get(app);
     let name = next_name(app, source);
     let cursor = app.cursor_position().unwrap_or_default();
@@ -262,7 +271,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
     };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false };
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         if after.thumbnail {
             stack.anchor = (cursor.x, cursor.y);
@@ -487,6 +496,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 let thumb = stack.find(id)?;
                 thumb.image = Arc::new(turned);
                 thumb.rev += 1;
+                thumb.plain = None;
                 Ok::<_, String>((thumb.image.clone(), thumb.file(), thumb.saved.clone()))
             })?;
             refresh(app);
@@ -501,12 +511,16 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         Action::Preview => shell::open(&current_file(app, one()?)?.1)?,
         Action::Annotate => {
             let id = one()?;
-            let image = with(app, |stack| {
+            // A dressed capture opens plain, with its look: the look can still change, or go.
+            let (image, look) = with(app, |stack| {
                 let thumb = stack.find(id)?;
                 thumb.editing = true;
-                Ok::<_, String>(thumb.image.clone())
+                Ok::<_, String>(match &thumb.plain {
+                    Some((plain, look)) => (plain.clone(), look.clone()),
+                    None => (thumb.image.clone(), Default::default()),
+                })
             })?;
-            crate::editor::open(app, crate::editor::Image::Raw(image), Some(id), surfaces::source())?;
+            crate::editor::open(app, crate::editor::Image::Raw(image), Some(id), surfaces::source(), look)?;
         }
         Action::Menu => {
             let id = one()?;
@@ -550,6 +564,7 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         thumb.image = Arc::new(image);
         thumb.rev += 1;
         thumb.saved = None;
+        thumb.plain = None;
         thumb.editing = false;
         Some((thumb.image.clone(), thumb.file()))
     });
@@ -607,7 +622,7 @@ mod tests {
     use super::*;
 
     fn thumb(id: u64) -> Thumb {
-        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false }
+        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false, plain: None }
     }
 
     #[test]

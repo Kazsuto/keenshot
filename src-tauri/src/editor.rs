@@ -29,6 +29,16 @@ struct Doc {
     thumb: Option<u64>,
     /// Application and window title the capture was taken from, for the name of a saved file.
     source: (String, String),
+    look: Look,
+}
+
+/// The look the editor opens with: a preset's (by its id in the UI's store), or one already worn (JSON);
+/// and the scale of the capture's screen, which sizes the look as it was, or will be, on the capture.
+#[derive(Serialize, Default, Clone)]
+pub struct Look {
+    pub preset: Option<String>,
+    pub style: Option<String>,
+    pub scale: Option<f64>,
 }
 
 static DOCS: Mutex<Vec<Doc>> = Mutex::new(Vec::new());
@@ -39,7 +49,7 @@ const SMALLEST: (f64, f64) = (720.0, 480.0);
 
 /// Opens an editor window on `image`, centred on the screen under the pointer, as large as the image
 /// shows at 100 % within nine tenths of that screen.
-pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, String)) -> Result<(), String> {
+pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, String), look: Look) -> Result<(), String> {
     static OPENED: AtomicU64 = AtomicU64::new(0);
     let label = format!("editor-{}", OPENED.fetch_add(1, Ordering::SeqCst));
     let pixels = match &image {
@@ -50,7 +60,7 @@ pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, 
             .and_then(|reader| reader.into_dimensions().ok()),
     };
     crate::commands::trace(format_args!("editor_open {label} {pixels:?} thumb={thumb:?}"));
-    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source });
+    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source, look });
     build(app, &label, pixels.unwrap_or((1280, 800))).inspect_err(|_| forget(app, &label))
 }
 
@@ -113,10 +123,12 @@ fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
 pub struct Info {
     file: bool,
     thumb: bool,
+    #[serde(flatten)]
+    look: Look,
 }
 
 pub fn info(label: &str) -> Result<Info, String> {
-    with(label, |doc| Info { file: matches!(doc.image, Image::File(_)), thumb: doc.thumb.is_some() })
+    with(label, |doc| Info { file: matches!(doc.image, Image::File(_)), thumb: doc.thumb.is_some(), look: doc.look.clone() })
 }
 
 /// The editor's image: width and height as little-endian `u32` then the RGBA pixels, or the bytes of its file.
@@ -126,27 +138,26 @@ pub fn image(label: &str) -> Result<Vec<u8>, String> {
         Image::File(path) => Err(path.clone()),
     })?;
     match image {
-        Ok(image) => {
-            let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
-            bytes.extend(image.width().to_le_bytes());
-            bytes.extend(image.height().to_le_bytes());
-            bytes.extend(image.as_raw());
-            Ok(bytes)
-        }
+        Ok(image) => Ok(crate::style::raw(&image)),
         Err(path) => std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display())),
     }
 }
 
-/// The capture of an area, straight into an editor. Nothing is copied or saved.
-pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64) -> Result<(), String> {
-    let image = crate::output::finish(image, scale, &settings::get(app));
-    open(app, Image::Raw(Arc::new(image)), None, surfaces::source())
+/// The capture of an area, straight into an editor, wearing the preset of every capture unless Shift was
+/// held (`plain`). Nothing is copied or saved.
+pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64, plain: bool) -> Result<(), String> {
+    let settings = settings::get(app);
+    let image = crate::output::finish(image, scale, &settings);
+    let scale = if settings.downscale { scale.min(1.0) } else { scale };
+    let dressed = crate::style::Dress::of(&settings, plain, false) != crate::style::Dress::Plain;
+    let look = Look { preset: settings.style_preset.filter(|_| dressed), style: None, scale: Some(scale) };
+    open(app, Image::Raw(Arc::new(image)), None, surfaces::source(), look)
 }
 
 /// Asks for an image file and opens it.
 pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
     match shell::pick_image()? {
-        Some(path) => open(app, Image::File(path), None, Default::default()),
+        Some(path) => open(app, Image::File(path), None, Default::default(), Default::default()),
         None => Ok(()),
     }
 }
@@ -154,8 +165,8 @@ pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
 /// Opens the image on the clipboard, or says there is none.
 pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
     match shell::paste()? {
-        Some(shell::Pasted::Image(image)) => open(app, Image::Raw(Arc::new(image)), None, Default::default()),
-        Some(shell::Pasted::File(path)) => open(app, Image::File(path), None, Default::default()),
+        Some(shell::Pasted::Image(image)) => open(app, Image::Raw(Arc::new(image)), None, Default::default(), Default::default()),
+        Some(shell::Pasted::File(path)) => open(app, Image::File(path), None, Default::default(), Default::default()),
         None => {
             surfaces::toast(app, "noImage");
             Ok(())
@@ -172,7 +183,7 @@ pub fn from_args(app: &AppHandle, args: &[String]) {
     let (app, path) = (app.clone(), PathBuf::from(path));
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     thread::spawn(move || {
-        if let Err(error) = open(&app, Image::File(path), None, Default::default()) {
+        if let Err(error) = open(&app, Image::File(path), None, Default::default(), Default::default()) {
             eprintln!("edit: {error}");
         }
     });
@@ -217,7 +228,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, width: u3
         }
         Output::Done => {
             if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
-                thumbs::add(app, image, false, source);
+                thumbs::add(app, image, false, source, None);
             }
             window.destroy().map_err(|error| error.to_string())?;
             Ok(None)

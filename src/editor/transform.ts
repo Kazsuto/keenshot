@@ -16,7 +16,7 @@ const CONTRAST = 24;
 /** How many neighbours on each side a line must stand out from. */
 const NEAR = 6;
 
-const words = (pixels: ImageData) => new Uint32Array(pixels.data.buffer, pixels.data.byteOffset, pixels.width * pixels.height);
+export const words = (pixels: ImageData) => new Uint32Array(pixels.data.buffer, pixels.data.byteOffset, pixels.width * pixels.height);
 
 function sceneOf(scene: Scene, pixels: ImageData): Scene {
   const base = new OffscreenCanvas(pixels.width, pixels.height);

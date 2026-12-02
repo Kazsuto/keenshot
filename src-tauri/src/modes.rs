@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 
 use crate::capture::{self, Notice, Rect, Target, WHOLE};
 use crate::settings::{self, Settings};
+use crate::style::Dress;
 use crate::{shell, surfaces, thumbs};
 
 #[derive(Deserialize, Clone, Copy, Debug)]
@@ -52,7 +53,7 @@ pub fn init(app: &AppHandle) {
         // A shortcut another app already holds must not stop KeenShot from starting.
         let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
             if event.state() == ShortcutState::Pressed {
-                spawn(app, mode);
+                spawn(app, mode, false);
             }
         });
         if let Err(error) = registered {
@@ -62,22 +63,23 @@ pub fn init(app: &AppHandle) {
 }
 
 /// Runs a mode off the thread of a shortcut handler, which must not block and must not create windows.
-pub fn spawn(app: &AppHandle, mode: Mode) {
+/// `plain`: Shift was held, the capture leaves without the preset of every capture.
+pub fn spawn(app: &AppHandle, mode: Mode, plain: bool) {
     let app = app.clone();
     thread::spawn(move || {
-        if let Err(error) = run(&app, mode) {
+        if let Err(error) = run(&app, mode, plain) {
             eprintln!("{mode:?}: {error}");
         }
     });
 }
 
-fn run(app: &AppHandle, mode: Mode) -> Result<(), String> {
-    crate::commands::trace(format_args!("mode {mode:?}"));
+fn run(app: &AppHandle, mode: Mode, plain: bool) -> Result<(), String> {
+    crate::commands::trace(format_args!("mode {mode:?} plain={plain}"));
     match mode {
-        Mode::Fullscreen => fullscreen(app),
-        Mode::Previous => previous(app),
+        Mode::Fullscreen => fullscreen(app, plain),
+        Mode::Previous => previous(app, plain),
         Mode::Window => surfaces::open_windows(app).map_err(|error| error.to_string()),
-        Mode::Timer => timer(app),
+        Mode::Timer => timer(app, plain),
         Mode::Icons => {
             shell::show_icons(!shell::icons_shown());
             Ok(())
@@ -110,10 +112,10 @@ pub fn restore_icons() {
     }
 }
 
-/// A shot leaves here: debug copy, message about a black shot, then what the settings want after a capture,
-/// or only a copy to the clipboard when `copy_only` (Ctrl held).
-pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, notice: Option<Notice>) {
-    crate::commands::trace(format_args!("deliver {}x{} {notice:?} copy_only={copy_only}", image.width(), image.height()));
+/// A shot leaves here: debug copy, message about a black shot, then dressed as `how` says and what the
+/// settings want after a capture, or only a copy to the clipboard when `copy_only` (Ctrl held).
+pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, notice: Option<Notice>, how: Dress) {
+    crate::commands::trace(format_args!("deliver {}x{} {notice:?} copy_only={copy_only} {how:?}", image.width(), image.height()));
     // Debug builds only: KEENSHOT_DEV_SAVE=<folder> also writes the shot there, to look at it.
     if cfg!(debug_assertions) {
         if let Some(folder) = std::env::var_os("KEENSHOT_DEV_SAVE") {
@@ -123,7 +125,7 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, n
         }
     }
     tell(app, notice);
-    thumbs::push(app, image, scale, copy_only);
+    thumbs::push(app, image, scale, copy_only, how);
 }
 
 /// Says that a shot came out black.
@@ -136,8 +138,9 @@ fn tell(app: &AppHandle, notice: Option<Notice>) {
 }
 
 /// Captures the area traced on `overlay`, in physical pixels of its screen. `copy_only` (Ctrl held at
-/// the release) only copies the shot. With the screen frozen, the shot is cut from what the overlay showed.
-pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: bool) -> Result<(), String> {
+/// the release) only copies the shot; `plain` (Shift held) leaves it without the preset of every capture.
+/// With the screen frozen, the shot is cut from what the overlay showed.
+pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: bool, plain: bool) -> Result<(), String> {
     let (x, y, width, height) = (rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
     let frozen = surfaces::take_frozen(overlay.label());
     // The overlays are excluded from captures: no need to wait for them to hide.
@@ -164,14 +167,15 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     *LAST.lock().unwrap() = Some((monitor, rect, scale));
     if surfaces::to_editor() {
         tell(app, notice);
-        return crate::editor::open_capture(app, image, scale);
+        return crate::editor::open_capture(app, image, scale, plain);
     }
-    deliver(app, image, scale, copy_only, notice);
+    let how = Dress::of(&settings::get(app), plain, false);
+    deliver(app, image, scale, copy_only, notice, how);
     Ok(())
 }
 
 /// Captures the whole screen under the pointer, with the pointer if the settings want it.
-fn fullscreen(app: &AppHandle) -> Result<(), String> {
+fn fullscreen(app: &AppHandle, plain: bool) -> Result<(), String> {
     let settings = settings::get(app);
     let cursor = app.cursor_position().map_err(|error| error.to_string())?;
     let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
@@ -182,13 +186,13 @@ fn fullscreen(app: &AppHandle) -> Result<(), String> {
     let shot = capture::shot(Target::Monitor(monitor, WHOLE), settings.cursor, settings.method);
     restore_icons();
     let (image, notice) = shot?;
-    deliver(app, image, scale, false, notice);
+    deliver(app, image, scale, false, notice, Dress::of(&settings, plain, false));
     Ok(())
 }
 
 /// Captures the last area again, without a selection; says so when there is none yet.
 // ponytail: kept in memory only; write it to the settings if it should outlive a restart.
-fn previous(app: &AppHandle) -> Result<(), String> {
+fn previous(app: &AppHandle, plain: bool) -> Result<(), String> {
     let Some((monitor, rect, scale)) = *LAST.lock().unwrap() else {
         surfaces::toast(app, "noPrevious");
         return Ok(());
@@ -199,13 +203,13 @@ fn previous(app: &AppHandle) -> Result<(), String> {
     let shot = capture::shot(Target::Monitor(monitor, rect), false, settings.method);
     restore_icons();
     let (image, notice) = shot?;
-    deliver(app, image, scale, false, notice);
+    deliver(app, image, scale, false, notice, Dress::of(&settings, plain, false));
     Ok(())
 }
 
 /// Counts down the seconds of the settings on screen, then captures the screen under the pointer.
 /// Escape, a click on the countdown or the timer again cancels it.
-fn timer(app: &AppHandle) -> Result<(), String> {
+fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
     if cancel_timer(app) {
         return Ok(());
     }
@@ -235,7 +239,7 @@ fn timer(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     end_countdown(app);
-    fullscreen(app)
+    fullscreen(app, plain)
 }
 
 /// Stops the countdown running, if any; true when there was one.
