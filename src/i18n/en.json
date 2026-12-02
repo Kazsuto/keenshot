@@ -1,4 +1,7 @@
 {
+  "key.shift": "Shift",
+  "menu.captureArea": "Capture area",
+  "menu.quit": "Quit",
   "preferences.title": "Preferences",
   "preferences.about": "About",
   "preferences.version": "Version",

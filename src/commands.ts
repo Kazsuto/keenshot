@@ -8,6 +8,11 @@ export type AppInfo = { name: string; version: string };
 type Commands = {
   app_info: () => AppInfo;
   quit: () => void;
+  preferences_open: () => void;
+  /** Starts an area selection: dims every screen. */
+  selection_start: () => void;
+  /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels. */
+  selection_capture: (area: { x: number; y: number; width: number; height: number }) => void;
   /** The overlay page has loaded and listens: the core may warm its window up. */
   overlay_ready: () => void;
   /** Ends the selection on every screen. */
