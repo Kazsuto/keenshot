@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type AppInfo, type Crosshair, type Folder, type Format, type Method, type Settings, call } from "../commands";
 import { Glass } from "../components/Glass";
+import { DEFAULT_ID, loadSaved } from "../editor/style";
 import { type Key, t } from "../i18n";
 
 const FORMATS: [Format, string][] = [
@@ -225,6 +226,24 @@ export function Preferences() {
                   </Row>
                   <Row label={t("prefs.windowShadow")}>
                     <Switch label={t("prefs.windowShadow")} checked={settings.windowShadow} onChange={(windowShadow) => change({ windowShadow })} />
+                  </Row>
+                </Group>
+
+                <Group title={t("prefs.styling")}>
+                  <Row label={t("prefs.stylePreset")} hint={t("prefs.stylePresetHint")}>
+                    <Choice
+                      label={t("prefs.stylePreset")}
+                      options={[
+                        ["", t("prefs.styleNone")],
+                        [DEFAULT_ID, t("style.default")],
+                        ...loadSaved().presets.map((preset): [string, string] => [preset.id, preset.name]),
+                      ]}
+                      value={settings.stylePreset ?? ""}
+                      onChange={(id) => change({ stylePreset: id || null })}
+                    />
+                  </Row>
+                  <Row label={t("prefs.styleShuffle")} sub dim={!settings.stylePreset}>
+                    <Switch label={t("prefs.styleShuffle")} checked={settings.styleShuffle} onChange={(styleShuffle) => change({ styleShuffle })} />
                   </Row>
                 </Group>
 

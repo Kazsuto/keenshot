@@ -1,0 +1,394 @@
+// The look around a capture: a background, a margin, an inset band, corners, a shadow, a position and a
+// format. The editor's canvas and the captures a preset dresses are drawn by this same code.
+// The capture's own pixels are never changed: they are drawn as they are, inside the look.
+
+import { type StyleJob, call, styleResult } from "../commands";
+import { type Box, clamp, random } from "./annotations";
+import { borderColor, cssColor, words } from "./transform";
+
+export type Fill =
+  | { kind: "gradient"; index: number }
+  | { kind: "color"; color: string }
+  | { kind: "transparent" }
+  | { kind: "wallpaper" }
+  | { kind: "picture"; id: string };
+
+/** Lengths are logical pixels, multiplied by the scale of the capture's screen. */
+export type Style = {
+  fill: Fill;
+  /** Room between the edge of the image and the capture, 0 to 200. */
+  padding: number;
+  /** A plain band around the capture, 0 to 200, of the colour found on the capture's edges or of `insetColor`. */
+  inset: number;
+  insetColor: string | null;
+  /** Radius of the outer corners, 0 to 50; the capture keeps square corners inside an inset. */
+  radius: number;
+  shadow: "none" | "spread" | "hug";
+  /** 20 to 100. */
+  opacity: number;
+  /** What happens to the background, and how much, 1 to 10. */
+  effect: "none" | "blur" | "grain";
+  strength: number;
+  /** Where the capture sits when the format leaves room: 0 to 8, row by row, 4 in the middle. */
+  align: number;
+  /** Trims the capture's own plain border to the same width on every side. */
+  balance: boolean;
+  /** Width to height of the image, reached by adding background, never by cropping. */
+  format: Format;
+};
+
+export const FORMATS = ["auto", "16:9", "4:3", "1:1", "4:5", "9:16", "1.91:1"] as const;
+export type Format = (typeof FORMATS)[number];
+/** The corner buttons and the radius each one sets. */
+export const CORNERS = [0, 16, 40];
+
+type Gradient =
+  | { type: "linear"; angle: number; stops: string[] }
+  | { type: "radial"; at: [number, number]; stops: string[] }
+  | { type: "conic"; from: number; at: [number, number]; stops: string[] };
+
+export const GRADIENTS: Gradient[] = [
+  { type: "linear", angle: 135, stops: ["#8b5cf6", "#ff4f8b"] },
+  { type: "linear", angle: 135, stops: ["#0d44e8", "#42aef7"] },
+  { type: "linear", angle: 135, stops: ["#ff7a7a", "#ffe14d"] },
+  { type: "linear", angle: 135, stops: ["#30d158", "#42aef7"] },
+  { type: "linear", angle: 135, stops: ["#16161d", "#8b5cf6"] },
+  { type: "linear", angle: 135, stops: ["#f6d5c5", "#c9d8ff"] },
+  { type: "linear", angle: 160, stops: ["#1d2434", "#46618a"] },
+  { type: "linear", angle: 180, stops: ["#ffe9f1", "#ffffff"] },
+  { type: "linear", angle: 90, stops: ["#ff9500", "#ff3b6b", "#8b5cf6"] },
+  { type: "linear", angle: 45, stops: ["#e0e3ea", "#f7f8fa"] },
+  { type: "radial", at: [0.2, 0.15], stops: ["#42aef7", "#0d44e8", "#0a1a4d"] },
+  { type: "radial", at: [0.8, 0.9], stops: ["#ffe14d", "#ff7a7a", "#5b2a86"] },
+  { type: "conic", from: 200, at: [0.5, 0.5], stops: ["#0d44e8", "#d63bd6", "#ff7a7a", "#0d44e8"] },
+  { type: "conic", from: 30, at: [0.3, 0.7], stops: ["#30d158", "#42aef7", "#8b5cf6", "#30d158"] },
+];
+export const COLORS = [
+  "#ffffff", "#f4f6fb", "#e0e3ea", "#9aa0ad", "#4a4f5c", "#16161d", "#000000", "#f6d5c5",
+  "#ff3b30", "#ff9500", "#ffe14d", "#30d158", "#42aef7", "#0d44e8", "#8b5cf6", "#ff4f8b",
+];
+
+export const DEFAULT_STYLE: Style = {
+  fill: { kind: "gradient", index: 0 },
+  padding: 64,
+  inset: 0,
+  insetColor: null,
+  radius: 16,
+  shadow: "spread",
+  opacity: 25,
+  effect: "none",
+  strength: 5,
+  align: 4,
+  balance: false,
+  format: "auto",
+};
+
+const stopsOf = (g: CanvasGradient, stops: string[]) => stops.forEach((color, i) => g.addColorStop(i / (stops.length - 1), color));
+
+/** The gradient as CSS, for its swatch. */
+export function gradientCss(gradient: Gradient) {
+  const stops = gradient.stops.join(", ");
+  if (gradient.type === "linear") return `linear-gradient(${gradient.angle}deg, ${stops})`;
+  const at = `${gradient.at[0] * 100}% ${gradient.at[1] * 100}%`;
+  return gradient.type === "radial" ? `radial-gradient(circle farthest-corner at ${at}, ${stops})` : `conic-gradient(from ${gradient.from}deg at ${at}, ${stops})`;
+}
+
+/** The gradient over a `w` by `h` image, as CSS draws it. */
+function gradientOf(ctx: Context, gradient: Gradient, w: number, h: number) {
+  let g: CanvasGradient;
+  if (gradient.type === "linear") {
+    const angle = (gradient.angle * Math.PI) / 180;
+    const [dx, dy] = [Math.sin(angle), -Math.cos(angle)];
+    const half = (Math.abs(w * dx) + Math.abs(h * dy)) / 2;
+    g = ctx.createLinearGradient(w / 2 - dx * half, h / 2 - dy * half, w / 2 + dx * half, h / 2 + dy * half);
+  } else {
+    const [x, y] = [gradient.at[0] * w, gradient.at[1] * h];
+    g = gradient.type === "radial"
+      ? ctx.createRadialGradient(x, y, 0, x, y, Math.hypot(Math.max(x, w - x), Math.max(y, h - y)))
+      : ctx.createConicGradient(((gradient.from - 90) * Math.PI) / 180, x, y);
+  }
+  stopsOf(g, gradient.stops);
+  return g;
+}
+
+type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+/** Where everything goes: the image (`w` by `h`), the band around the capture (`frame`), the capture (`content`), and the part of the capture shown (`trim`). */
+export type Layout = { w: number; h: number; frame: Box; content: Box; trim: Box; radius: number };
+
+/** The capture of `width` by `height` pixels, of which `trim` shows, laid out by `style` on a screen of `scale`. */
+export function layout(width: number, height: number, style: Style, scale: number, trim: Box = { x: 0, y: 0, w: width, h: height }): Layout {
+  const [pad, inset] = [Math.round(style.padding * scale), Math.round(style.inset * scale)];
+  const frame = { w: trim.w + 2 * inset, h: trim.h + 2 * inset };
+  let [w, h] = [frame.w + 2 * pad, frame.h + 2 * pad];
+  if (style.format !== "auto") {
+    const [a, b] = style.format.split(":").map(Number);
+    if (w / h < a / b) w = Math.round(h * (a / b));
+    else h = Math.round(w / (a / b));
+  }
+  const [col, row] = [style.align % 3, Math.floor(style.align / 3)];
+  const x = Math.round(pad + ((w - frame.w - 2 * pad) * col) / 2);
+  const y = Math.round(pad + ((h - frame.h - 2 * pad) * row) / 2);
+  return {
+    w,
+    h,
+    frame: { x, y, ...frame },
+    content: { x: x + inset, y: y + inset, w: trim.w, h: trim.h },
+    trim,
+    radius: Math.min(style.radius * scale, frame.w / 2, frame.h / 2),
+  };
+}
+
+/** How far a pixel may differ from the border colour, per channel, and still be border. */
+const NEAR = 8;
+
+/**
+ * Balance: the capture's plain border, the colour most found on its edges, trimmed to the narrowest of its
+ * four sides, so the content has the same room all around. A capture without a plain border stays whole.
+ */
+export function balanced(pixels: ImageData): Box {
+  const { width: w, height: h } = pixels;
+  const all = words(pixels);
+  const bg = borderColor(pixels);
+  const near = (word: number) =>
+    Math.abs((word & 255) - (bg & 255)) <= NEAR &&
+    Math.abs(((word >>> 8) & 255) - ((bg >>> 8) & 255)) <= NEAR &&
+    Math.abs(((word >>> 16) & 255) - ((bg >>> 16) & 255)) <= NEAR &&
+    Math.abs((word >>> 24) - (bg >>> 24)) <= NEAR;
+  let [left, top, right, bottom] = [w, h, -1, -1];
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      if (all[row + x] === bg || near(all[row + x])) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < 0) return { x: 0, y: 0, w, h };
+  const gap = Math.min(left, top, w - 1 - right, h - 1 - bottom);
+  return { x: left - gap, y: top - gap, w: right - left + 1 + 2 * gap, h: bottom - top + 1 + 2 * gap };
+}
+
+/** The colour of the inset band: the one chosen, or the one found on the capture's edges. */
+export const insetColorOf = (style: Style, pixels: ImageData) => style.insetColor ?? cssColor(borderColor(pixels));
+
+const grains = new Map<number, OffscreenCanvas>();
+/** A tile of grey noise, the same at each draw so the canvas and the image sent out agree. */
+function grain(strength: number) {
+  let tile = grains.get(strength);
+  if (!tile) {
+    tile = new OffscreenCanvas(128, 128);
+    const pixels = new ImageData(128, 128);
+    const next = random(7);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const v = Math.round(next() * 255);
+      pixels.data.set([v, v, v, Math.round(strength * 7)], i);
+    }
+    tile.getContext("2d")!.putImageData(pixels, 0, 0);
+    grains.set(strength, tile);
+  }
+  return tile;
+}
+
+/**
+ * The background, the shadow and the inset band, everything under the capture. `picture` is the image of a
+ * wallpaper or picture fill; `shape`, when given, casts the shadow by its own outline (a window and its corners).
+ */
+export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, picture: ImageBitmap | null, shape?: CanvasImageSource) {
+  const { w, h, frame } = at;
+  ctx.clearRect(0, 0, w, h);
+  const fill = style.fill.kind === "wallpaper" || style.fill.kind === "picture" ? (picture ? style.fill : DEFAULT_STYLE.fill) : style.fill;
+  if (fill.kind !== "transparent") {
+    ctx.save();
+    // Blurred, the background is drawn four blur radii past the edges, so they stay as solid as the middle.
+    const blur = style.effect === "blur" ? style.strength * 3 * scale : 0;
+    const m = Math.ceil(4 * blur);
+    if (blur) ctx.filter = `blur(${blur}px)`;
+    if (fill.kind === "color") {
+      ctx.fillStyle = fill.color;
+      ctx.fillRect(-m, -m, w + 2 * m, h + 2 * m);
+    } else if (fill.kind === "gradient") {
+      ctx.translate(-m, -m);
+      ctx.fillStyle = gradientOf(ctx, GRADIENTS[fill.index] ?? GRADIENTS[0], w + 2 * m, h + 2 * m);
+      ctx.fillRect(0, 0, w + 2 * m, h + 2 * m);
+    } else if (picture) {
+      // Covers the whole image, centred, its edges cut if needed.
+      const cover = Math.max((w + 2 * m) / picture.width, (h + 2 * m) / picture.height);
+      const [pw, ph] = [picture.width * cover, picture.height * cover];
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(picture, (w - pw) / 2, (h - ph) / 2, pw, ph);
+    }
+    ctx.restore();
+    if (style.effect === "grain") {
+      ctx.save();
+      ctx.fillStyle = ctx.createPattern(grain(style.strength), "repeat")!;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+  }
+  if (style.shadow !== "none") {
+    // Only the shadow lands on the image: the shape that casts it is drawn far outside.
+    const away = 2 * (w + h);
+    const spread = style.shadow === "spread";
+    ctx.save();
+    ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, (style.opacity / 100) * (spread ? 1 : 1.5))})`;
+    ctx.shadowBlur = (spread ? 56 : 14) * scale;
+    ctx.shadowOffsetX = away;
+    ctx.shadowOffsetY = (spread ? 0 : 5) * scale;
+    if (shape) ctx.drawImage(shape, at.trim.x, at.trim.y, at.trim.w, at.trim.h, at.content.x - away, at.content.y, at.content.w, at.content.h);
+    else {
+      ctx.fillStyle = "#000";
+      ctx.beginPath();
+      ctx.roundRect(frame.x - away, frame.y, frame.w, frame.h, at.radius);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  if (frame.w > at.content.w) {
+    ctx.fillStyle = insetColor;
+    ctx.beginPath();
+    ctx.roundRect(frame.x, frame.y, frame.w, frame.h, at.radius);
+    ctx.fill();
+  }
+}
+
+/** The capture in its place, clipped to the rounded corners when there is no inset band. */
+export function paintCapture(ctx: Context, at: Layout, source: CanvasImageSource) {
+  const { content: c, trim } = at;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(c.x, c.y, c.w, c.h, at.frame.w > c.w ? 0 : at.radius);
+  ctx.clip();
+  ctx.drawImage(source, trim.x, trim.y, trim.w, trim.h, c.x, c.y, c.w, c.h);
+  ctx.restore();
+}
+
+/** The image of a wallpaper or picture fill. The wallpaper is read again when `fresh`: it may have changed. */
+const loaded = new Map<string, Promise<ImageBitmap | null>>();
+export function pictureOf(fill: Fill, fresh = false): Promise<ImageBitmap | null> {
+  if (fill.kind !== "wallpaper" && fill.kind !== "picture") return Promise.resolve(null);
+  const key = fill.kind === "wallpaper" ? "wallpaper" : fill.id;
+  if (fresh) loaded.delete(key);
+  if (!loaded.has(key)) {
+    const reading = fill.kind === "wallpaper"
+      ? call("wallpaper_image").then((bytes) => {
+          const head = new DataView(bytes, 0, 8);
+          const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
+          return createImageBitmap(new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height));
+        })
+      : pictures.get(fill.id).then((blob) => (blob ? createImageBitmap(blob) : null));
+    loaded.set(key, reading.catch((error) => (console.error("background:", error), null)));
+  }
+  return loaded.get(key)!;
+}
+
+/** A capture dressed, and the look it wears: a window keeps its own corners, so it gets no inset, no rounding and no trim. */
+export async function dress(source: CanvasImageSource, pixels: ImageData, style: Style, scale: number, window: boolean) {
+  const look = window ? { ...style, inset: 0, radius: 0, balance: false } : style;
+  const at = layout(pixels.width, pixels.height, look, scale, look.balance ? balanced(pixels) : undefined);
+  const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+  paintUnder(ctx, at, look, scale, insetColorOf(look, pixels), await pictureOf(look.fill, true), window ? source : undefined);
+  paintCapture(ctx, at, source);
+  return { ctx, look };
+}
+
+/** Dresses a capture the core sends with the preset of every capture, and sends it back; on any failure, says so and the capture leaves plain. */
+export async function dressJob(job: StyleJob) {
+  try {
+    const found = presetStyle(job.preset);
+    if (!found) return await styleResult(job.id);
+    const style = job.shuffle ? { ...found, fill: nextGradient() } : found;
+    const bytes = await call("style_source", { id: job.id });
+    const head = new DataView(bytes, 0, 8);
+    const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
+    const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height);
+    const bitmap = await createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    const { ctx, look } = await dress(bitmap, pixels, style, job.scale, job.window);
+    await styleResult(job.id, { image: ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height), style: JSON.stringify(look) });
+  } catch (error) {
+    console.error("style job:", error);
+    await styleResult(job.id).catch(console.error);
+  }
+}
+
+/** The pictures the user added for backgrounds, kept in the web view's own database. */
+export const pictures = {
+  open: () =>
+    new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("keenshot", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("pictures");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    }),
+  async run<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>) {
+    const db = await pictures.open();
+    return new Promise<T>((resolve, reject) => {
+      const request = act(db.transaction("pictures", mode).objectStore("pictures"));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  },
+  get: (id: string) => pictures.run<Blob | undefined>("readonly", (store) => store.get(id)),
+  async list() {
+    const [keys, blobs] = await Promise.all([
+      pictures.run<IDBValidKey[]>("readonly", (store) => store.getAllKeys()),
+      pictures.run<Blob[]>("readonly", (store) => store.getAll()),
+    ]);
+    return keys.map((key, i) => ({ id: String(key), blob: blobs[i] }));
+  },
+  /** Keeps a copy, at most `WIDEST` pixels across; the user's file is never touched. */
+  async add(file: File) {
+    const bitmap = await createImageBitmap(file);
+    const fit = Math.min(1, WIDEST / bitmap.width);
+    const canvas = new OffscreenCanvas(Math.round(bitmap.width * fit), Math.round(bitmap.height * fit));
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await canvas.convertToBlob({ type: "image/webp", quality: 0.9 });
+    const id = `p${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    await pictures.run("readwrite", (store) => store.put(blob, id));
+    return id;
+  },
+  remove: (id: string) => {
+    loaded.delete(id);
+    return pictures.run("readwrite", (store) => store.delete(id));
+  },
+};
+const WIDEST = 2560;
+
+/** A named look. The built-in one is always first and never changes. */
+export type Preset = { id: string; name: string; style: Style };
+export const DEFAULT_ID = "default";
+/** The presets, the last one applied, and the background turn of "a different background at each capture". */
+type Saved = { presets: Preset[]; last: string; turn: number };
+const SAVED = "keenshot.styles";
+export const NAME_LENGTH = 20;
+
+export function loadSaved(): Saved {
+  return { presets: [], last: DEFAULT_ID, turn: 0, ...JSON.parse(localStorage.getItem(SAVED) ?? "{}") };
+}
+export const storeSaved = (saved: Saved) => localStorage.setItem(SAVED, JSON.stringify(saved));
+/** The look of a preset, filled with today's fields; `null` when it is gone. */
+export function presetStyle(id: string): Style | null {
+  if (id === DEFAULT_ID) return DEFAULT_STYLE;
+  const found = loadSaved().presets.find((preset) => preset.id === id);
+  return found ? { ...DEFAULT_STYLE, ...found.style } : null;
+}
+
+/** "A different background at each capture": the next gradient, never the one of the capture before. */
+export function nextGradient(): Fill {
+  const saved = loadSaved();
+  storeSaved({ ...saved, turn: saved.turn + 1 });
+  return { kind: "gradient", index: saved.turn % GRADIENTS.length };
+}
+
+export const clampStyle = (style: Style): Style => ({
+  ...style,
+  padding: clamp(Math.round(style.padding), 0, 200),
+  inset: clamp(Math.round(style.inset), 0, 200),
+  radius: clamp(Math.round(style.radius), 0, 50),
+  opacity: clamp(Math.round(style.opacity), 20, 100),
+  strength: clamp(Math.round(style.strength), 1, 10),
+});

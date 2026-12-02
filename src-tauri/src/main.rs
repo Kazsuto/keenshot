@@ -11,6 +11,7 @@ mod output;
 mod pick;
 mod settings;
 mod shell;
+mod style;
 mod surfaces;
 mod thumbs;
 
@@ -72,6 +73,9 @@ fn main() {
             commands::name_preview,
             commands::folder_info,
             commands::folder_pick,
+            commands::style_source,
+            commands::style_result,
+            commands::wallpaper_image,
         ])
         .setup(|app| {
             app.manage(settings::load(app.handle()));
@@ -149,7 +153,7 @@ fn main() {
                             }
                             "wait" => pause(5),
                             _ => match serde_json::from_value(serde_json::Value::String(name.into())) {
-                                Ok(mode) => modes::spawn(&app, mode),
+                                Ok(mode) => modes::spawn(&app, mode, false),
                                 Err(_) => eprintln!("KEENSHOT_DEV_OPEN: unknown {name}"),
                             },
                         }

@@ -45,6 +45,10 @@ pub struct Settings {
     /// The desktop icons hide while a capture is taken.
     pub hide_icons: bool,
     pub method: Method,
+    /// The preset (its id in the UI's store) that dresses every capture; Shift held leaves a capture plain.
+    pub style_preset: Option<String>,
+    /// With that preset, each capture gets the next background instead of the preset's own.
+    pub style_shuffle: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -87,6 +91,8 @@ impl Default for Settings {
             window_shadow: true,
             hide_icons: true,
             method: Method::Auto,
+            style_preset: None,
+            style_shuffle: false,
         }
     }
 }

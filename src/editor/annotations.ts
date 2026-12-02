@@ -454,7 +454,7 @@ export function counterLabel(first: Item, index: number) {
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 /** A pseudo-random sequence from a seed: masks draw the same noise on screen and in every output. */
-function random(seed: number) {
+export function random(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

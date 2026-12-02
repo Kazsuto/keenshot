@@ -162,13 +162,14 @@ export function Overlay() {
     if (role === "bar" && area && !grip) kept = { area, ratio };
   }, [role, area, ratio, grip]);
 
-  /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held. */
-  const start = (copy: boolean) => {
+  /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held;
+   * `plain`: Shift was, the capture leaves without the preset of every capture. */
+  const start = (copy: boolean, plain: boolean) => {
     const chosen = MODES[mode].mode;
     if (chosen === "area") {
-      if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy }).catch(console.error);
+      if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain }).catch(console.error);
     } else if (chosen) {
-      call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen })).catch(console.error);
+      call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
     }
   };
 
@@ -185,7 +186,7 @@ export function Overlay() {
       if (event.key === "Enter" && !listing) {
         event.preventDefault(); // a focused button would also take Enter as a click
         if (typing) (event.target as HTMLElement).blur();
-        else start(event.ctrlKey);
+        else start(event.ctrlKey, event.shiftKey);
       }
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
@@ -232,7 +233,7 @@ export function Overlay() {
     // With the bar, a click or an area squashed flat gives back the area there was.
     if (role === "bar") empty && setArea(grip.before ?? grip.from);
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
-    else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey }).catch(console.error);
+    else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
     else setArea(undefined);
   };
 
@@ -326,7 +327,7 @@ export function Overlay() {
                 {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
               </button>
               <button
-                onClick={(event) => start(event.ctrlKey)}
+                onClick={(event) => start(event.ctrlKey, event.shiftKey)}
                 className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)"
               >
                 {t("bar.capture")}

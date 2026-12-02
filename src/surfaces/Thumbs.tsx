@@ -1,6 +1,7 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { type ThumbAction, type ThumbsState, call, on } from "../commands";
 import { iconMaker } from "../components/icon";
+import { dressJob } from "../editor/style";
 import { t } from "../i18n";
 
 /** A thumbnail left alone closes itself after this long. */
@@ -28,7 +29,12 @@ export function Thumbs() {
   useEffect(() => {
     const off = on("thumbs:state", setState);
     call("thumbs_state").then(setState);
-    return () => void off.then((stop) => stop());
+    // This window stays loaded: it dresses the captures a preset applies to, with the editor's own drawing.
+    const offJobs = on("style:job", dressJob);
+    return () => {
+      off.then((stop) => stop());
+      offJobs.then((stop) => stop());
+    };
   }, []);
 
   if (state.hidden)

@@ -11,6 +11,37 @@ use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
 use crate::{editor, glass, output, pick, surfaces};
 
+/// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
+#[tauri::command(async)]
+pub fn style_source(id: u64) -> Result<Response, String> {
+    crate::style::source(id).map(Response::new)
+}
+
+/// The dressed capture, raw RGBA in the body, `width` pixels across, and its look in the `style` header;
+/// an empty body when it could not be dressed. The `id` header names the capture.
+#[tauri::command(async)]
+pub fn style_result(request: Request) -> Result<(), String> {
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let id = header("id").parse().map_err(|_| "the capture has no id")?;
+    let result = match request.body() {
+        InvokeBody::Raw(rgba) if !rgba.is_empty() => {
+            let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
+            let height = rgba.len() as u32 / 4 / width.max(1);
+            let image = image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?;
+            Some((image, header("style").to_string()))
+        }
+        _ => None,
+    };
+    crate::style::answer(id, result);
+    Ok(())
+}
+
+/// The desktop's wallpaper, for a background: width and height as little-endian `u32`, then RGBA.
+#[tauri::command(async)]
+pub fn wallpaper_image() -> Response {
+    Response::new(crate::style::wallpaper())
+}
+
 /// Debug builds print each surface call, so a run can be checked from the terminal.
 pub fn trace(message: std::fmt::Arguments) {
     if cfg!(debug_assertions) {
@@ -88,8 +119,10 @@ pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) ->
 }
 
 /// Ends the selection and captures the rectangle traced on the calling overlay, given in physical
-/// pixels from the top left corner of its screen. `copy`: Ctrl was held at the release.
+/// pixels from the top left corner of its screen. `copy`: Ctrl was held at the release; `plain`: Shift was,
+/// and the preset of every capture is left out.
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn selection_capture(
     app: AppHandle,
     window: WebviewWindow,
@@ -98,8 +131,9 @@ pub fn selection_capture(
     width: u32,
     height: u32,
     copy: bool,
+    plain: bool,
 ) -> Result<(), String> {
-    modes::area(&app, &window, (x, y, x + width, y + height), copy)
+    modes::area(&app, &window, (x, y, x + width, y + height), copy, plain)
 }
 
 /// What the calling overlay shows behind the selection: width and height as little-endian `u32`, then RGBA.
@@ -119,9 +153,10 @@ pub fn cursor_nudge(dx: i32, dy: i32) {
 
 /// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
 /// Returns at once, so the menu closes before the shot and during the timer's countdown.
+/// `plain`: Shift was held, the capture leaves without the preset of every capture.
 #[tauri::command]
-pub fn capture_mode(app: AppHandle, mode: Mode) {
-    modes::spawn(&app, mode);
+pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool) {
+    modes::spawn(&app, mode, plain);
 }
 
 /// Cancels the countdown of the timer.
