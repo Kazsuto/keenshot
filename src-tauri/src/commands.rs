@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
-use tauri::ipc::Response;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, WebviewWindow};
 
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{glass, output, pick, surfaces};
+use crate::{editor, glass, output, pick, surfaces};
 
 /// Debug builds print each surface call, so a run can be checked from the terminal.
 pub fn trace(message: std::fmt::Arguments) {
@@ -40,10 +40,51 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
     surfaces::open_preferences(&app)
 }
 
-/// Starts an area selection: dims every screen. With `bar`, the all-in-one bar shows on the pointer's screen.
+/// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen.
 #[tauri::command]
-pub fn selection_start(app: AppHandle, bar: bool) -> tauri::Result<()> {
-    surfaces::show_overlays(&app, bar)
+pub fn selection_start(app: AppHandle, start: surfaces::Start) -> tauri::Result<()> {
+    surfaces::show_overlays(&app, start)
+}
+
+/// Opens the editor on an image file the user picks, or on the clipboard's image.
+#[tauri::command(async)]
+pub fn editor_open(app: AppHandle, from: String) -> Result<(), String> {
+    match from.as_str() {
+        "file" => editor::open_file_dialog(&app),
+        "clipboard" => editor::open_clipboard(&app),
+        _ => Err(format!("cannot open the editor from {from}")),
+    }
+}
+
+#[tauri::command]
+pub fn editor_info(window: WebviewWindow) -> Result<editor::Info, String> {
+    editor::info(window.label())
+}
+
+/// The calling editor's image: width and height as little-endian `u32` then RGBA, or the bytes of its file.
+#[tauri::command(async)]
+pub fn editor_image(window: WebviewWindow) -> Result<Response, String> {
+    editor::image(window.label()).map(Response::new)
+}
+
+/// The calling editor's flat image, as raw RGBA in the body, goes where the `action` header says;
+/// the `width` header gives its width. Returns the file written, if any.
+#[tauri::command(async)]
+pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) -> Result<Option<PathBuf>, String> {
+    let InvokeBody::Raw(rgba) = request.body() else {
+        return Err("the image is missing".into());
+    };
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let output = match header("action") {
+        "copy" => editor::Output::Copy,
+        "save" => editor::Output::Save,
+        "save_as" => editor::Output::SaveAs,
+        "done" => editor::Output::Done,
+        "drag" => editor::Output::Drag,
+        other => return Err(format!("unknown editor output {other}")),
+    };
+    let width = header("width").parse().map_err(|_| "the image has no width")?;
+    editor::output(&app, &window, output, width, rgba.clone())
 }
 
 /// Ends the selection and captures the rectangle traced on the calling overlay, given in physical

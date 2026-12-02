@@ -122,12 +122,17 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, n
             }
         }
     }
+    tell(app, notice);
+    thumbs::push(app, image, scale, copy_only);
+}
+
+/// Says that a shot came out black.
+fn tell(app: &AppHandle, notice: Option<Notice>) {
     match notice {
         Some(Notice::Retried) => surfaces::toast(app, "retried"),
         Some(Notice::Black) => surfaces::toast(app, "black"),
         None => {}
     }
-    thumbs::push(app, image, scale, copy_only);
 }
 
 /// Captures the area traced on `overlay`, in physical pixels of its screen. `copy_only` (Ctrl held at
@@ -157,6 +162,10 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
         start.elapsed().as_secs_f64() * 1000.0
     ));
     *LAST.lock().unwrap() = Some((monitor, rect, scale));
+    if surfaces::to_editor() {
+        tell(app, notice);
+        return crate::editor::open_capture(app, image, scale);
+    }
     deliver(app, image, scale, copy_only, notice);
     Ok(())
 }

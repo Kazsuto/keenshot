@@ -13,6 +13,7 @@ const MESSAGES = {
   noPrevious: ["toast.noPrevious", "toast.noPreviousDetail"],
   retried: ["toast.retried", "toast.retriedDetail"],
   black: ["toast.black", "toast.blackDetail"],
+  noImage: ["toast.noImage", "toast.noImageDetail"],
 } satisfies Record<string, [Key, Key]>;
 
 const warn = iconMaker(12, 2)(<path d="M6 2.5v4.5M6 9.2v.3" />);

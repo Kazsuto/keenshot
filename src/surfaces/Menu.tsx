@@ -14,6 +14,7 @@ const thumbGroups = (id: number): Entry[][] => {
   const all = (action: StackAction) => () => call("thumb_do", { action });
   return [
     [
+      { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
       { icon: icons.rotate, label: t("menu.rotate"), run: one("rotate") },
       { icon: icons.flip, label: t("menu.flip"), run: one("flip") },
     ],
@@ -39,13 +40,18 @@ export function Menu() {
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
   // ponytail: the shortcuts are written here until the preferences make them editable; the core will then send them.
   const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : [
-    [{ icon: icons.bar, label: t("menu.bar"), keys: `Ctrl ${shift} 5`, run: () => call("selection_start", { bar: true }) }],
+    [{ icon: icons.bar, label: t("menu.bar"), keys: `Ctrl ${shift} 5`, run: () => call("selection_start", { start: "bar" }) }],
     [
-      { icon: icons.area, label: t("menu.captureArea"), keys: `Ctrl ${shift} 1`, run: () => call("selection_start", { bar: false }) },
+      { icon: icons.area, label: t("menu.captureArea"), keys: `Ctrl ${shift} 1`, run: () => call("selection_start", { start: "area" }) },
+      { icon: icons.annotate, label: t("menu.editArea"), keys: `Ctrl ${shift} 2`, run: () => call("selection_start", { start: "editor" }) },
       { icon: icons.previous, label: t("menu.previous"), keys: `Ctrl ${alt} ${shift} 1`, run: mode("previous") },
       { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: `Ctrl ${shift} 3`, run: mode("fullscreen") },
       { icon: icons.window, label: t("menu.window"), keys: `Ctrl ${shift} 4`, run: mode("window") },
       { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: `Ctrl ${alt} ${shift} 3`, run: mode("timer") },
+    ],
+    [
+      { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
+      { icon: icons.paste, label: t("menu.openClipboard"), run: () => call("editor_open", { from: "clipboard" }) },
     ],
     [
       {

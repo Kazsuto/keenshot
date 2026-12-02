@@ -157,3 +157,31 @@ body {
     transition: none !important;
   }
 }
+
+/* Printing from the editor: the flat image alone, fitted to one page. */
+.gc-print {
+  display: none;
+}
+@media print {
+  /* No margin: the browser then prints no date or title around the image. */
+  @page {
+    margin: 0;
+  }
+  .gc-screen,
+  .gc-glass-backdrop,
+  .gc-glass-tint,
+  .gc-glass-edge {
+    display: none;
+  }
+  .gc-glass {
+    box-shadow: none;
+  }
+  .gc-print {
+    display: block;
+    width: 100%;
+    height: 100vh;
+    box-sizing: border-box;
+    padding: 12mm;
+    object-fit: contain;
+  }
+}

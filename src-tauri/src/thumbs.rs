@@ -24,8 +24,8 @@ const EDGE: f64 = 16.0;
 const TAB: f64 = 16.0;
 /// A new capture beyond this closes the oldest thumbnail.
 const MOST: usize = 3;
-/// Height of the right-click menu: 8 rows of 28, two separators of 11, 5 of padding above and below.
-const MENU_HEIGHT: f64 = 256.0;
+/// Height of the right-click menu: 9 rows of 28, two separators of 11, 5 of padding above and below.
+const MENU_HEIGHT: f64 = 284.0;
 
 /// Global shortcuts of the stack.
 // ponytail: fixed until the preferences let the user change them and report a conflict.
@@ -36,7 +36,7 @@ const GLOBAL_KEYS: [(&str, Action); 4] = [
     ("Ctrl+Shift+Digit0", Action::CloseAll),
 ];
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
-const HOVER_KEYS: [&str; 4] = ["Ctrl+KeyC", "Ctrl+KeyS", "Ctrl+KeyW", "Space"];
+const HOVER_KEYS: [&str; 5] = ["Ctrl+KeyC", "Ctrl+KeyS", "Ctrl+KeyW", "Ctrl+KeyE", "Space"];
 
 struct Thumb {
     id: u64,
@@ -46,6 +46,8 @@ struct Thumb {
     name: String,
     /// Where the user saved it, if they did.
     saved: Option<PathBuf>,
+    /// Open in an editor: it stays on screen until the editor closes.
+    editing: bool,
 }
 
 impl Thumb {
@@ -108,6 +110,7 @@ pub struct View {
 struct ThumbView {
     id: u64,
     rev: u32,
+    editing: bool,
 }
 
 /// An outcome the UI confirms on the thumbnail.
@@ -130,6 +133,7 @@ pub enum Action {
     Flip,
     Reveal,
     Preview,
+    Annotate,
     Menu,
     // On the stack.
     Hide,
@@ -138,7 +142,7 @@ pub enum Action {
     Reopen,
 }
 
-fn temp() -> PathBuf {
+pub(crate) fn temp() -> PathBuf {
     std::env::temp_dir().join("KeenShot")
 }
 
@@ -155,7 +159,7 @@ fn read(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf, Option<Pat
 }
 
 /// Writes the image to `file`, in the format its extension names, at the quality of the settings.
-fn write(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
+pub(crate) fn write(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
     let bytes = output::encode(image, Format::of(file), settings::get(app).quality)?;
     fs::create_dir_all(file.parent().ok_or("no folder")?).map_err(|error| error.to_string())?;
     let part = file.with_extension("part");
@@ -175,7 +179,7 @@ fn ensure(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String>
 }
 
 /// `name` in `folder`, or `name (2)`, `name (3)`... when it is taken: saving never overwrites.
-fn free_path(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, "png"));
     (1..)
         .map(|count| match count {
@@ -186,7 +190,7 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
-fn scaled(image: &RgbaImage, scale: f64) -> RgbaImage {
+pub(crate) fn scaled(image: &RgbaImage, scale: f64) -> RgbaImage {
     let side = |length: u32| ((length as f64 * scale.min(1.0)).round() as u32).max(1);
     imageops::thumbnail(image, side(image.width()), side(image.height()))
 }
@@ -226,21 +230,31 @@ fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
     });
 }
 
-/// Takes a capture shot on a screen of `scale` and does what the settings want after it: a thumbnail
-/// on top of the stack, on the screen under the pointer, then saved, then copied. A capture without
-/// a thumbnail becomes the last one closed, which the reopen shortcut brings back. `copy_only` (Ctrl held
-/// during the capture) only copies it.
-pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
+/// The file name of a new capture taken from `source` (application and window title), which uses up
+/// the counter when the template has one.
+pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
     let settings = settings::get(app);
-    let image = output::finish(image, scale, &settings);
     if settings.template.contains("{counter}") {
         if let Err(error) = settings::update(app, |settings| settings.counter += 1) {
             eprintln!("settings: {error}");
         }
     }
-    let (app_name, title) = surfaces::source();
-    let moment = shell::moment(app_name, title);
-    let name = output::name(&settings.template, &moment, settings.counter, settings.format);
+    let moment = shell::moment(source.0, source.1);
+    output::name(&settings.template, &moment, settings.counter, settings.format)
+}
+
+/// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), then `add`s it.
+pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
+    let image = output::finish(image, scale, &settings::get(app));
+    add(app, image, copy_only, surfaces::source());
+}
+
+/// Does what the settings want after a capture taken from `source`: a thumbnail on top of the stack, on
+/// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
+/// one closed, which the reopen shortcut brings back. `copy_only` (Ctrl held during the capture) only copies it.
+pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, String)) {
+    let settings = settings::get(app);
+    let name = next_name(app, source);
     let cursor = app.cursor_position().unwrap_or_default();
     let after = match copy_only {
         true => settings::After { thumbnail: false, copy: true, save: false },
@@ -248,7 +262,7 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
     };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None };
+        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         if after.thumbnail {
             stack.anchor = (cursor.x, cursor.y);
@@ -280,7 +294,12 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
 
 pub fn view(app: &AppHandle) -> View {
     with(app, |stack| View {
-        thumbs: stack.thumbs.iter().rev().map(|thumb| ThumbView { id: thumb.id, rev: thumb.rev }).collect(),
+        thumbs: stack
+            .thumbs
+            .iter()
+            .rev()
+            .map(|thumb| ThumbView { id: thumb.id, rev: thumb.rev, editing: thumb.editing })
+            .collect(),
         hidden: stack.hidden,
         menu: stack.menu,
     })
@@ -366,6 +385,8 @@ fn on_hover_key(app: &AppHandle, key: &Shortcut, event: ShortcutEvent) {
         Action::Save
     } else if key.matches(Modifiers::CONTROL, Code::KeyW) {
         Action::Close
+    } else if key.matches(Modifiers::CONTROL, Code::KeyE) {
+        Action::Annotate
     } else {
         Action::Preview
     };
@@ -406,7 +427,7 @@ fn current_file(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf), S
 /// Puts the image and its file on the clipboard.
 fn copy(app: &AppHandle, id: u64) -> Result<(), String> {
     let (image, file) = current_file(app, id)?;
-    shell::copy_image(&image, &file)
+    shell::copy_image(&image, Some(&file))
 }
 
 fn set_saved(app: &AppHandle, id: u64, path: &Path) {
@@ -478,6 +499,15 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::Reveal => shell::reveal(&save(app, one()?)?)?,
         Action::Preview => shell::open(&current_file(app, one()?)?.1)?,
+        Action::Annotate => {
+            let id = one()?;
+            let image = with(app, |stack| {
+                let thumb = stack.find(id)?;
+                thumb.editing = true;
+                Ok::<_, String>(thumb.image.clone())
+            })?;
+            crate::editor::open(app, crate::editor::Image::Raw(image), Some(id), surfaces::source())?;
+        }
         Action::Menu => {
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
@@ -506,6 +536,37 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
     }
     refresh(app);
     Ok(())
+}
+
+/// Puts the image an editor made into thumbnail `id`, which shows again if it was closed. The file saved
+/// before is left as it was: the thumbnail no longer stands for it. False when the thumbnail is gone.
+pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
+    let replaced = with(app, |stack| {
+        if stack.closed.as_ref().is_some_and(|thumb| thumb.id == id) {
+            let thumb = stack.closed.take().unwrap();
+            stack.push(thumb);
+        }
+        let thumb = stack.find(id).ok()?;
+        thumb.image = Arc::new(image);
+        thumb.rev += 1;
+        thumb.saved = None;
+        thumb.editing = false;
+        Some((thumb.image.clone(), thumb.file()))
+    });
+    let Some((image, file)) = replaced else {
+        return false;
+    };
+    refresh(app);
+    if let Err(error) = ensure(app, &image, &file) {
+        eprintln!("thumbnail file: {error}");
+    }
+    true
+}
+
+/// The editor of thumbnail `id` closed: the thumbnail may close itself again.
+pub fn edited(app: &AppHandle, id: u64) {
+    with(app, |stack| stack.find(id).map(|thumb| thumb.editing = false).ok());
+    refresh(app);
 }
 
 /// PNG of a thumbnail's image, shrunk to what its box shows on a dense screen.
@@ -546,7 +607,7 @@ mod tests {
     use super::*;
 
     fn thumb(id: u64) -> Thumb {
-        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None }
+        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false }
     }
 
     #[test]

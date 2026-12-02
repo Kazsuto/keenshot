@@ -18,6 +18,7 @@ const glyphs = {
   close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
   delete: glyph(<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3.2 3.5l.5 6.5h4.6l.5-6.5" />),
   show: glyph(<path d="M2.5 7.5L6 4l3.5 3.5" />),
+  annotate: glyph(<path d="M2 10l.6-2.4L8 2.2a1 1 0 0 1 1.4 0l.4.4a1 1 0 0 1 0 1.4L4.4 9.4zM7 3.2l1.8 1.8" />),
 };
 
 /** The stack of thumbnails, newest on top, in a window the core sizes to it. */
@@ -44,13 +45,13 @@ export function Thumbs() {
   return (
     <div className="flex h-full flex-col justify-end gap-2 p-8">
       {state.thumbs.map((thumb) => (
-        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id} />
+        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id || thumb.editing} />
       ))}
     </div>
   );
 }
 
-/** One capture: bare at rest, its buttons on hover. `held` while its right-click menu is open. */
+/** One capture: bare at rest, its buttons on hover. `held` while its right-click menu or an editor is open on it. */
 function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
   const [image, setImage] = useState<string>();
   const [hovered, setHovered] = useState(false);
@@ -153,6 +154,9 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
             </button>
             <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
               {glyphs.close}
+            </button>
+            <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>
+              {glyphs.annotate}
             </button>
             <button className={`${corner} right-[7px] bottom-[7px]`} aria-label={t("thumb.delete")} title={t("thumb.delete")} onClick={() => act("delete")}>
               {glyphs.delete}

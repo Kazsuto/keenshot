@@ -6,7 +6,8 @@ import { listen } from "@tauri-apps/api/event";
 export type AppInfo = { name: string; version: string };
 
 /** What the thumbnail window draws, newest first. `menu` is the thumbnail whose right-click menu is open. */
-export type ThumbsState = { thumbs: { id: number; rev: number }[]; hidden: boolean; menu: number | null };
+/** `editing` while an editor has it open: it does not close itself. */
+export type ThumbsState = { thumbs: { id: number; rev: number; editing: boolean }[]; hidden: boolean; menu: number | null };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
@@ -63,6 +64,7 @@ export type ThumbAction =
   | "rotate"
   | "flip"
   | "reveal"
+  | "annotate"
   | "menu";
 /** Actions on the whole stack the UI sends; the core also binds others to global shortcuts. `hide` hides it or shows it again. */
 export type StackAction = "hide" | "close_all";
@@ -71,8 +73,15 @@ type Commands = {
   app_info: () => AppInfo;
   quit: () => void;
   preferences_open: () => void;
-  /** Starts an area selection: dims every screen. With `bar`, the all-in-one bar shows on the pointer's screen. */
-  selection_start: (request: { bar: boolean }) => void;
+  /** Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen;
+   * for the editor, the area opens in an editor instead of a thumbnail. */
+  selection_start: (request: { start: "area" | "bar" | "editor" }) => void;
+  /** Opens the editor on an image file the user picks, or on the clipboard's image. */
+  editor_open: (request: { from: "file" | "clipboard" }) => void;
+  /** Whether the calling editor's image comes as a file to decode, and from a thumbnail. */
+  editor_info: () => { file: boolean; thumb: boolean };
+  /** The calling editor's image: width and height as little-endian u32 then RGBA pixels, or the bytes of its file. */
+  editor_image: () => ArrayBuffer;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
    * `copy`: Ctrl was held at the release, the shot is only copied. */
   selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean }) => void;
@@ -115,6 +124,16 @@ type Commands = {
 
 export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Commands[K]>) =>
   invoke<ReturnType<Commands[K]>>(name, (args as unknown[])[0] as InvokeArgs | undefined);
+
+/** Where the editor sends its flat image. `done` puts it back into its thumbnail, or makes it a new capture,
+ * and closes the editor; `drag` drags it out as a file until the mouse button is released. */
+export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
+
+/** Sends the editor's flat image, raw RGBA, where `action` says; resolves to the file written, if any. */
+export const editorOutput = (action: EditorOutput, image: ImageData) =>
+  invoke<string | null>("editor_output", new Uint8Array(image.data.buffer), {
+    headers: { action, width: String(image.width) },
+  });
 
 /** Events the core emits to the UI. */
 type Events = {
