@@ -3,6 +3,7 @@ import { type KeyboardEvent, type PointerEvent, type WheelEvent, useEffect, useR
 import { type PinAction, call, pinReady } from "../commands";
 import { iconMaker } from "../components/icon";
 import { t } from "../i18n";
+import { appSettings } from "../settings";
 
 /** How long a pin says "Copied" or "Saved", and that the captures folder refused its file. */
 const DONE_MS = 1200;
@@ -117,7 +118,7 @@ export function Pin() {
     <div
       tabIndex={-1}
       // Locked, the window only takes the pointer over the badge: the core lets it through elsewhere.
-      className="relative size-full cursor-grab overflow-hidden rounded-[11px] outline-none"
+      className={`relative size-full cursor-grab overflow-hidden outline-none ${appSettings().pinRound ? "rounded-[11px]" : ""}`}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       onPointerDown={onDown}
@@ -127,6 +128,7 @@ export function Pin() {
       ref={box}
     >
       <canvas ref={canvas} className="block size-full" style={{ opacity }} />
+      {appSettings().pinBorder && <span className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0_0_0_1px_rgba(255,255,255,.35),inset_0_0_0_2px_rgba(0,0,0,.25)]" />}
       {locked ? (
         <button className={`${corner} right-[7px]`} aria-label={t("pin.unlock")} title={t("pin.unlock")} onClick={() => act("unlock")}>
           {glyphs.locked}

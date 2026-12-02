@@ -593,11 +593,16 @@ function paintArrow(ctx: Context, item: Item, width: number, scale: number) {
   if (both) head({ x: item.x1, y: item.y1 }, c);
 }
 
-/** A smooth line through freehand points: each point bends the line towards it. */
-function smooth(ctx: Context, points: Point[]) {
+/** The pencil's strokes are smoothed (a preference); the highlighter's always are. */
+let smoothPencil = true;
+export const setSmoothPencil = (on: boolean) => void (smoothPencil = on);
+
+/** A smooth line through freehand points: each point bends the line towards it; `straight` joins them as they are. */
+function smooth(ctx: Context, points: Point[], straight = false) {
   ctx.beginPath();
   ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length - 1; i++) {
+  if (straight) points.slice(1).forEach((point) => ctx.lineTo(point.x, point.y));
+  else for (let i = 1; i < points.length - 1; i++) {
     const [p, q] = [points[i], points[i + 1]];
     ctx.quadraticCurveTo(p.x, p.y, (p.x + q.x) / 2, (p.y + q.y) / 2);
   }
@@ -720,7 +725,7 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
         ctx.globalAlpha = 0.42;
         ctx.lineCap = "butt";
       }
-      smooth(ctx, item.points.length === 1 ? [item.points[0], item.points[0]] : item.points);
+      smooth(ctx, item.points.length === 1 ? [item.points[0], item.points[0]] : item.points, item.kind === "pencil" && !smoothPencil);
       ctx.stroke();
       break;
     case "text":

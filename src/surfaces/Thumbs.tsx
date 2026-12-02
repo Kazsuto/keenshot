@@ -3,10 +3,11 @@ import { type ThumbAction, type ThumbsState, call, on } from "../commands";
 import { iconMaker } from "../components/icon";
 import { dressJob } from "../editor/style";
 import { t } from "../i18n";
+import { appSettings } from "../settings";
 
-/** A thumbnail left alone closes itself after this long. */
-// ponytail: fixed until the preferences offer the switch and the delays.
-const AUTO_CLOSE_MS = 5000;
+/** The factory thumbnail, in CSS pixels, and the five sizes as a share of it. Keep `SIZE` and `SIZES` in thumbs.rs equal. */
+const SIZE = [168, 120];
+const SIZES = [0.667, 0.833, 1, 1.25, 1.5];
 /** How long a thumbnail says "Copied" or "Saved", and that the captures folder refused its file. */
 const DONE_MS = 1200;
 // ponytail: an error that fades; it stays until closed once KeenShot has its messages.
@@ -38,19 +39,20 @@ export function Thumbs() {
     };
   }, []);
 
+  const top = appSettings().thumbCorner.startsWith("top");
   if (state.hidden)
     return (
       <button
         aria-label={t("thumb.show")}
         onClick={() => call("thumb_do", { action: "hide" })}
-        className="grid h-full w-full place-items-center rounded-t-lg bg-white/90 text-[#161618] shadow-[inset_0_0_0_1px_rgba(22,22,24,.2)] hover:bg-white"
+        className={`grid h-full w-full place-items-center ${top ? "rotate-180 rounded-t-lg" : "rounded-t-lg"} bg-white/90 text-[#161618] shadow-[inset_0_0_0_1px_rgba(22,22,24,.2)] hover:bg-white`}
       >
         {glyphs.show}
       </button>
     );
 
   return (
-    <div className="flex h-full flex-col justify-end gap-2 p-8">
+    <div className={`flex h-full flex-col gap-2 p-8 ${top ? "justify-start" : "justify-end"}`}>
       {state.thumbs.map((thumb) => (
         <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id || thumb.editing} />
       ))}
@@ -92,11 +94,13 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
 
   // The delay runs only while nothing holds the thumbnail, and starts again in full afterwards.
   const busy = hovered || held || dragging || done !== undefined;
+  const { thumbAutoClose, thumbDelay, thumbSize } = appSettings();
   useEffect(() => {
-    if (busy) return;
-    const timer = setTimeout(() => act("close"), AUTO_CLOSE_MS);
+    if (busy || !thumbAutoClose) return;
+    const timer = setTimeout(() => act("close"), thumbDelay * 1000);
     return () => clearTimeout(timer);
-  }, [busy]);
+  }, [busy, thumbAutoClose, thumbDelay]);
+  const k = SIZES[thumbSize - 1];
 
   // The pointer is over this thumbnail: the core gives it the hover keys.
   useEffect(() => {
@@ -130,7 +134,8 @@ function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
 
   return (
     <div
-      className={`gc-thumb relative h-[120px] w-[168px] shrink-0 cursor-grab overflow-hidden rounded-[11px] bg-gc-bg-2 ${dragging ? "opacity-45" : ""}`}
+      style={{ width: Math.round(SIZE[0] * k), height: Math.round(SIZE[1] * k) }}
+      className={`gc-thumb relative shrink-0 cursor-grab overflow-hidden rounded-[11px] bg-gc-bg-2 ${dragging ? "opacity-45" : ""}`}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={(event) => {
         setHovered(false);

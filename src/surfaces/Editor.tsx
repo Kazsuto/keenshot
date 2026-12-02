@@ -32,6 +32,7 @@ import {
   make,
   moved,
   render,
+  setSmoothPencil,
   textLayout,
   tiny,
 } from "../editor/annotations";
@@ -58,8 +59,9 @@ import {
   turnedLeft,
 } from "../editor/transform";
 import { type Key, t } from "../i18n";
+import { appSettings } from "../settings";
 
-type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
+export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
 type Gesture =
   | { kind: "pan"; x: number; y: number; left: number; top: number }
   | { kind: "marquee"; from: Point; add: boolean; base: number[] }
@@ -71,8 +73,8 @@ type Gesture =
 /** One state of the undo history: the annotations and the image under them. */
 type Step = { items: Item[]; scene: Scene };
 
-/** The 22 tools and their keys. The background opens with the task that builds it. */
-const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boolean }[] = [
+/** The 22 tools and their keys. */
+export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boolean }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
   { tool: "rectf", key: "F", label: "editor.rectf", icon: icons.rectf },
@@ -98,10 +100,10 @@ const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boo
 ];
 const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
 /** Tools that share one button, which shows the last one chosen. */
-const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line"] } satisfies Record<string, Tool[]>;
-type Family = keyof typeof FAMILIES;
+export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line"] } satisfies Record<string, Tool[]>;
+export type Family = keyof typeof FAMILIES;
 const familyOf = (tool: Tool) => (Object.keys(FAMILIES) as Family[]).find((family) => (FAMILIES[family] as Tool[]).includes(tool));
-const PINS = 4;
+export const PINS = 4;
 const TEXT_SIZES = [8, 10, 12, 14, 16, 18, 24, 32, 48, 64, 72];
 /** Zoom bounds, the menu's fixed levels, and the step of the keys and of the menu. */
 const ZOOM = { min: 0.25, max: 4, step: 0.1, levels: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] };
@@ -127,8 +129,9 @@ const REACH = 6;
 /** How close to a path's first point a click closes it, in CSS pixels. */
 const SNAP = 10;
 
-/** The colour shared by all tools, each tool's last settings, the toolbar's choices and the user's colours, kept between sessions. */
-type Prefs = {
+/** The colour shared by all tools, each tool's last settings, the toolbar's choices and the user's colours, kept between
+ * sessions. The preferences window changes some of them too: an open editor follows. */
+export type Prefs = {
   color: string;
   tools: Partial<Record<Kind, Settings>>;
   families: Record<Family, Tool>;
@@ -140,9 +143,14 @@ type Prefs = {
   magnet: boolean;
   /** What fills a crop past the image: the colour found on its border, or nothing. */
   fill: "color" | "none";
+  /** The pencil's strokes are smoothed. */
+  smooth: boolean;
+  /** The background panel opens again if it was open when the last editor closed (`panelOpen`). */
+  reopenPanel: boolean;
+  panelOpen: boolean;
 };
-const PREFS = "keenshot.editor";
-function loadPrefs(): Prefs {
+export const PREFS = "keenshot.editor";
+export function loadPrefs(): Prefs {
   // T06 kept one width per tool at the top level.
   const { arrow, rect, text, ...saved } = JSON.parse(localStorage.getItem(PREFS) ?? "{}");
   const older = Object.entries({ arrow, rect, text }).filter(([, size]) => size);
@@ -156,6 +164,9 @@ function loadPrefs(): Prefs {
     emojis: [],
     magnet: true,
     fill: "color",
+    smooth: true,
+    reopenPanel: false,
+    panelOpen: false,
     ...saved,
   };
 }
@@ -210,7 +221,7 @@ export function Editor() {
   const [band, setBand] = useState<Band | null>(null);
   /** The look around the capture, `null` for none; the background panel, open or not; the image of a wallpaper or picture background. */
   const [look, setLook] = useState<Style | null>(null);
-  const [panel, setPanel] = useState(false);
+  const [panel, setPanel] = useState(() => prefs.reopenPanel && prefs.panelOpen);
   const [picture, setPicture] = useState<ImageBitmap | null>(null);
 
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -410,6 +421,17 @@ export function Editor() {
     area.addEventListener("wheel", onWheel, { passive: false });
     return () => area.removeEventListener("wheel", onWheel);
   });
+
+  // The preferences window writes the same store: follow it.
+  useEffect(() => {
+    const follow = (event: StorageEvent) => event.key === PREFS && setPrefs(loadPrefs());
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, []);
+  setSmoothPencil(prefs.smooth);
+  useEffect(() => {
+    if (panel !== prefs.panelOpen) updatePrefs((now) => ({ ...now, panelOpen: panel }));
+  }, [panel]); // only when the panel opens or closes
 
   const updatePrefs = (change: (now: Prefs) => Prefs) =>
     setPrefs((now) => {
@@ -945,7 +967,10 @@ export function Editor() {
     if (action === "done") clean.current = { items, base: scene.base, look };
     try {
       const file = await editorOutput(action, image);
-      if (action === "copy") setStatus({ text: t("thumb.copied") });
+      if (action === "copy") {
+        setStatus({ text: t("thumb.copied") });
+        if (appSettings().editorHideAfterCopy) getCurrentWindow().minimize();
+      }
       if (action === "save" || action === "save_as") {
         if (!file) return; // the dialog was cancelled
         setStatus({ text: t("thumb.saved") });

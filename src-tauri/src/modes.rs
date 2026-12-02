@@ -29,17 +29,6 @@ pub enum Mode {
     Icons,
 }
 
-/// Global shortcuts of the modes. The area has its own in `main.rs`.
-// ponytail: fixed until the preferences let the user change them and report a conflict. Ctrl+Alt+Shift
-// keeps clear of the shortcuts of other applications; the preferences offer none for these by default.
-const SHORTCUTS: [(&str, Mode); 5] = [
-    ("Ctrl+Shift+Digit3", Mode::Fullscreen),
-    ("Ctrl+Shift+Digit4", Mode::Window),
-    ("Ctrl+Alt+Shift+Digit1", Mode::Previous),
-    ("Ctrl+Alt+Shift+Digit3", Mode::Timer),
-    ("Ctrl+Alt+Shift+KeyD", Mode::Icons),
-];
-
 /// The monitor, rectangle and scale of the last area captured.
 static LAST: Mutex<Option<(isize, Rect, f64)>> = Mutex::new(None);
 /// The countdown running, 0 when none.
@@ -47,20 +36,6 @@ static COUNTDOWN: AtomicU64 = AtomicU64::new(0);
 static COUNTDOWNS: AtomicU64 = AtomicU64::new(0);
 /// True while KeenShot hides the desktop icons for a capture.
 static ICONS_HIDDEN: AtomicBool = AtomicBool::new(false);
-
-pub fn init(app: &AppHandle) {
-    for (keys, mode) in SHORTCUTS {
-        // A shortcut another app already holds must not stop KeenShot from starting.
-        let registered = app.global_shortcut().on_shortcut(keys, move |app, _, event| {
-            if event.state() == ShortcutState::Pressed {
-                spawn(app, mode, false);
-            }
-        });
-        if let Err(error) = registered {
-            eprintln!("capture shortcut {keys}: {error}");
-        }
-    }
-}
 
 /// Runs a mode off the thread of a shortcut handler, which must not block and must not create windows.
 /// `plain`: Shift was held, the capture leaves without the preset of every capture.

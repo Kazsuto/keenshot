@@ -9,13 +9,10 @@ use std::time::Duration;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
 
 use crate::{editor, settings, shell, surfaces, thumbs};
 
-/// Shows or hides every pin.
-// ponytail: fixed until the preferences let the user change it and report a conflict.
-const HIDE_KEY: &str = "Ctrl+Shift+Digit7";
 /// Height of the right-click menu: 6 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 200.0;
 /// The lock badge of `Pin.tsx`, in logical pixels: its size and its distance to the top and right edges.
@@ -77,25 +74,13 @@ struct State {
     locked: bool,
 }
 
-/// Registers the shortcut that hides and shows the pins.
-pub fn init(app: &AppHandle) {
-    let registered = app.global_shortcut().on_shortcut(HIDE_KEY, |app, _, event| {
-        if event.state() == ShortcutState::Pressed {
-            toggle_hidden(app);
-        }
-    });
-    if let Err(error) = registered {
-        eprintln!("pin shortcut {HIDE_KEY}: {error}");
-    }
-}
-
 fn windows(app: &AppHandle) -> Vec<WebviewWindow> {
     let ids = with(|board| board.pins.iter().map(|pin| pin.id).collect::<Vec<_>>());
     ids.into_iter().filter_map(|id| app.get_webview_window(&label(id))).collect()
 }
 
-/// A hidden pin takes no click: it is not on screen.
-fn toggle_hidden(app: &AppHandle) {
+/// Shows or hides every pin. A hidden pin takes no click: it is not on screen.
+pub fn toggle_hidden(app: &AppHandle) {
     let hidden = with(|board| {
         board.hidden = !board.hidden;
         board.hidden

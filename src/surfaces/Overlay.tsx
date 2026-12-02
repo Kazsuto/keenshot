@@ -4,6 +4,7 @@ import { type Mode, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
+import { appSettings } from "../settings";
 
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
@@ -122,8 +123,10 @@ export function Overlay() {
         setRole(role);
         if (role === "bar") {
           const [width, height] = screenSize();
-          setArea(kept?.area ?? { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) });
-          setRatio(kept?.ratio ?? null);
+          // The last area comes back unless the preferences ask for a fresh one each time.
+          const last = appSettings().barRemember ? kept : undefined;
+          setArea(last?.area ?? { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) });
+          setRatio(last?.ratio ?? null);
           setMode(0);
         }
         const settings = await call("settings_get");

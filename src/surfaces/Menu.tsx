@@ -1,9 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { type HistoryAction, type Mode, type PinAction, type StackAction, type ThumbAction, call } from "../commands";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type Action, type HistoryAction, type Mode, type PinAction, type ShortcutsView, type StackAction, type ThumbAction, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
+import { keyNames } from "../shortcuts";
 
 
 /** `plain`: Shift was held at the pick, the capture leaves without the preset of every capture. */
@@ -67,18 +68,23 @@ export function Menu() {
   const route = new URLSearchParams(location.search);
   const [thumb, pin, history] = [route.get("thumb"), route.get("pin"), route.get("history")];
   const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
-  const [shift, alt] = [t("key.shift"), t("key.alt")];
+  // Each entry recalls the shortcut the preferences give its action, when it has one that is on.
+  const [shortcuts, setShortcuts] = useState<ShortcutsView>();
+  useEffect(() => void (thumb || pin || history || call("shortcuts_get").then(setShortcuts)), []);
+  const keysOf = (action: Action) => {
+    const row = shortcuts?.rows.find((one) => one.action === action);
+    return row?.on && row.keys ? keyNames(row.keys).join(" ") : undefined;
+  };
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
-  // ponytail: the shortcuts are written here until the preferences make them editable; the core will then send them.
   const groups: Entry[][] = thumb ? thumbGroups(Number(thumb)) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history)) : [
-    [{ icon: icons.bar, label: t("menu.bar"), keys: `Ctrl ${shift} 5`, run: () => call("selection_start", { start: "bar" }) }],
+    [{ icon: icons.bar, label: t("menu.bar"), keys: keysOf("bar"), run: () => call("selection_start", { start: "bar" }) }],
     [
-      { icon: icons.area, label: t("menu.captureArea"), keys: `Ctrl ${shift} 1`, run: () => call("selection_start", { start: "area" }) },
-      { icon: icons.annotate, label: t("menu.editArea"), keys: `Ctrl ${shift} 2`, run: () => call("selection_start", { start: "editor" }) },
-      { icon: icons.previous, label: t("menu.previous"), keys: `Ctrl ${alt} ${shift} 1`, run: mode("previous") },
-      { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: `Ctrl ${shift} 3`, run: mode("fullscreen") },
-      { icon: icons.window, label: t("menu.window"), keys: `Ctrl ${shift} 4`, run: mode("window") },
-      { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: `Ctrl ${alt} ${shift} 3`, run: mode("timer") },
+      { icon: icons.area, label: t("menu.captureArea"), keys: keysOf("area"), run: () => call("selection_start", { start: "area" }) },
+      { icon: icons.annotate, label: t("menu.editArea"), keys: keysOf("areaEditor"), run: () => call("selection_start", { start: "editor" }) },
+      { icon: icons.previous, label: t("menu.previous"), keys: keysOf("previous"), run: mode("previous") },
+      { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: keysOf("fullscreen"), run: mode("fullscreen") },
+      { icon: icons.window, label: t("menu.window"), keys: keysOf("window"), run: mode("window") },
+      { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: keysOf("timer"), run: mode("timer") },
     ],
     [
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
@@ -86,8 +92,7 @@ export function Menu() {
       { icon: icons.pin, label: t("menu.pinFile"), run: () => call("pin_open") },
     ],
     [
-      // ponytail: no shortcut while Ctrl Shift 7 hides the pins; the preferences (T12) settle it.
-      { icon: icons.clock, label: t("history.title"), run: () => call("history_open") },
+      { icon: icons.clock, label: t("history.title"), keys: keysOf("history"), run: () => call("history_open") },
       { icon: icons.folder, label: t("library.title"), run: () => call("library_open") },
     ],
     [
@@ -95,7 +100,7 @@ export function Menu() {
         icon: icons.hide,
         // Says what a click will do.
         label: t(route.get("icons") === "0" ? "menu.showIcons" : "menu.hideIcons"),
-        keys: `Ctrl ${alt} ${shift} D`,
+        keys: keysOf("icons"),
         run: mode("icons"),
       },
     ],
