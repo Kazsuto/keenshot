@@ -80,6 +80,47 @@ pub struct Settings {
     pub pin_border: bool,
     /// An editor goes down to the taskbar once its image is copied.
     pub editor_hide_after_copy: bool,
+    /// What follows a recording.
+    pub after_recording: After,
+    /// Recording: the control bar shows; a countdown of `rec_countdown_seconds` comes first; the rest of
+    /// the screens dims, or only of the recorded one; the start panel opens on its last area; the pointer shows.
+    pub rec_bar: bool,
+    pub rec_countdown: bool,
+    pub rec_countdown_seconds: u8,
+    pub rec_dim: bool,
+    pub rec_dim_only: bool,
+    pub rec_remember: bool,
+    pub rec_cursor: bool,
+    /// The switches of the start panel, kept for the next recording and for the shortcuts.
+    pub rec_mic: bool,
+    pub rec_system: bool,
+    pub rec_gif: bool,
+    /// The microphone's id; `None` is the one Windows uses by default.
+    pub rec_mic_device: Option<String>,
+    /// Video: frames per second (30 or 60), largest size, brought back to 100 % from a dense screen.
+    pub video_fps: u8,
+    pub video_max: VideoMax,
+    pub video_downscale: bool,
+    /// Sound: mono, and the microphone and the PC's sound on two tracks instead of mixed into one.
+    pub audio_mono: bool,
+    pub audio_separate: bool,
+    /// GIF: frames per second, width in pixels (0 keeps the recorded one), lighter by leaving unchanged
+    /// pixels transparent, care given to the colors (1 to 100); the recorded MP4 kept next to it.
+    pub gif_fps: u8,
+    pub gif_width: u16,
+    pub gif_optimize: bool,
+    pub gif_quality: u8,
+    pub gif_keep_mp4: bool,
+}
+
+/// Largest size of a recorded video.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoMax {
+    #[default]
+    Origin,
+    P1080,
+    P720,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -179,6 +220,28 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
+            after_recording: After { thumbnail: true, copy: false, save: true },
+            rec_bar: true,
+            rec_countdown: false,
+            rec_countdown_seconds: 3,
+            rec_dim: true,
+            rec_dim_only: false,
+            rec_remember: true,
+            rec_cursor: true,
+            rec_mic: false,
+            rec_system: false,
+            rec_gif: false,
+            rec_mic_device: None,
+            video_fps: 30,
+            video_max: VideoMax::Origin,
+            video_downscale: false,
+            audio_mono: false,
+            audio_separate: false,
+            gif_fps: 15,
+            gif_width: 800,
+            gif_optimize: true,
+            gif_quality: 80,
+            gif_keep_mp4: false,
         }
     }
 }
@@ -232,6 +295,12 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     settings.history_days = settings.history_days.min(30);
     settings.thumb_size = settings.thumb_size.clamp(1, 5);
     settings.thumb_delay = settings.thumb_delay.clamp(1, 60);
+    settings.rec_countdown_seconds = settings.rec_countdown_seconds.clamp(1, 10);
+    if settings.video_fps != 60 {
+        settings.video_fps = 30;
+    }
+    settings.gif_fps = settings.gif_fps.clamp(5, 30);
+    settings.gif_quality = settings.gif_quality.clamp(1, 100);
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }

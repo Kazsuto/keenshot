@@ -79,4 +79,13 @@ export const icons = {
   list: icon(<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" />),
   gif: icon(<path d="M3 2.5h10a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6.5 6.2v3.6L10 8z" />),
   picker: icon(<path d="M10 2.5l3.5 3.5-1.5 1.5-3.5-3.5zM9.5 5.5l-6 6V13h1.5l6-6M3.5 13l-1 1" />),
+  mic: icon(<path d="M8 1.5a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" />),
+  sound: icon(<path d="M2.5 6H5l3.5-3v10L5 10H2.5zM11 5.5a3.5 3.5 0 0 1 0 5" />),
+  click: icon(<path d="M8 2.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM8 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z" />),
+  sliders: icon(<path d="M2 5h7M12 5h2M2 11h2M7 11h7M10.5 3.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM5.5 9.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z" />),
+  expand: icon(<path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9 7M2.5 13.5L7 9" />),
+  pause: icon(<path d="M5.5 3.5v9M10.5 3.5v9" />),
+  play: icon(<path d="M5 3l8 5-8 5z" fill="currentColor" stroke="none" />),
+  restart: icon(<path d="M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3" />),
+  video: icon(<path d="M2.5 4h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM11.5 7l3-2v6l-3-2" />),
 };

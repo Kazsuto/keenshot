@@ -8,7 +8,20 @@ export type AppInfo = { name: string; version: string };
 
 /** What the thumbnail window draws, newest first. `menu` is the thumbnail whose right-click menu is open. */
 /** `editing` while an editor has it open: it does not close itself. */
-export type ThumbsState = { thumbs: { id: number; rev: number; editing: boolean }[]; hidden: boolean; menu: number | null };
+export type ThumbsState = {
+  thumbs: { id: number; rev: number; editing: boolean; recording: RecordingInfo | null }[];
+  hidden: boolean;
+  menu: number | null;
+};
+/** What a recording's thumbnail says: its length, its weight, and whether it is a GIF. */
+export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean };
+/** What the recording's control bar shows. `converting`: stopped, its file being made. */
+export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean };
+export type RecordAction = "stop" | "pause" | "restart" | "abandon";
+export type Microphone = { id: string; name: string; muted: boolean };
+export type VideoMax = "origin" | "p1080" | "p720";
+/** What follows a capture or a recording. */
+export type After = { thumbnail: boolean; copy: boolean; save: boolean };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
@@ -30,7 +43,7 @@ export type Settings = {
   downscale: boolean;
   border: boolean;
   /** What follows an image capture. */
-  after: { thumbnail: boolean; copy: boolean; save: boolean };
+  after: After;
   /** Area selection: a crosshair never, always, or while Alt is held, with a loupe if `loupe`. */
   crosshair: Crosshair;
   loupe: boolean;
@@ -78,9 +91,42 @@ export type Settings = {
   pinBorder: boolean;
   /** An editor goes down to the taskbar once its image is copied. */
   editorHideAfterCopy: boolean;
+  /** What follows a recording. */
+  afterRecording: After;
+  /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), last area kept, pointer shown. */
+  recBar: boolean;
+  recCountdown: boolean;
+  recCountdownSeconds: number;
+  recDim: boolean;
+  recDimOnly: boolean;
+  recRemember: boolean;
+  recCursor: boolean;
+  /** The switches of the start panel, kept for the next recording and the shortcuts. */
+  recMic: boolean;
+  recSystem: boolean;
+  recGif: boolean;
+  /** `null`: the microphone Windows uses by default. */
+  recMicDevice: string | null;
+  /** 30 or 60. */
+  videoFps: number;
+  videoMax: VideoMax;
+  videoDownscale: boolean;
+  audioMono: boolean;
+  /** The microphone and the PC's sound on two tracks instead of one. */
+  audioSeparate: boolean;
+  gifFps: number;
+  /** 0 keeps the recorded width. */
+  gifWidth: number;
+  gifOptimize: boolean;
+  /** 1 to 100. */
+  gifQuality: number;
+  /** The MP4 a GIF is made from is saved next to it. */
+  gifKeepMp4: boolean;
 };
 
 export type TrayClick = "editor" | "area" | "menu" | "nothing";
+/** What a selection is for. */
+export type Start = "area" | "bar" | "editor" | "record";
 export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
 /** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
 export type Action =
@@ -94,6 +140,9 @@ export type Action =
   | "fullscreen"
   | "window"
   | "timer"
+  | "recordScreen"
+  | "recordArea"
+  | "recordPause"
   | "thumbsHide"
   | "saveAll"
   | "closeAll"
@@ -109,7 +158,7 @@ export type ShortcutsView = {
 
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
-export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number };
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null };
 /** The history, newest first, and the folder of its copies. `enabled` is false when the settings keep none. */
 export type HistoryView = { folder: string; enabled: boolean; entries: HistoryEntry[] };
 export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "preview" | "delete" | "menu";
@@ -152,7 +201,21 @@ type Commands = {
   preferences_open: () => void;
   /** Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen;
    * for the editor, the area opens in an editor instead of a thumbnail. */
-  selection_start: (request: { start: "area" | "bar" | "editor" }) => void;
+  selection_start: (request: { start: Start }) => void;
+  /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
+  record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean }) => void;
+  record_do: (request: { action: RecordAction }) => void;
+  record_state: () => RecordState;
+  /** The microphones plugged in, and the id of Windows' default one. */
+  record_microphones: () => { list: Microphone[]; default: string | null };
+  /** Listens to a microphone (`null`: the default one) for the panel's level, or stops. */
+  record_meter: (request: { on: boolean; device: string | null }) => void;
+  /** The loudest sound heard since the last call, 0 to 1. */
+  record_level: () => number;
+  /** Recovers the recordings a crash interrupted (`keep`), or puts them in the recycle bin. */
+  record_recover: (request: { keep: boolean }) => void;
+  /** The windows of the calling overlay's screen, front to back: x, y, width, height in physical pixels. */
+  record_windows: () => [number, number, number, number][];
   /** Opens the editor on an image file the user picks, or on the clipboard's image. */
   editor_open: (request: { from: "file" | "clipboard" }) => void;
   /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
@@ -273,8 +336,11 @@ export type StyleJob = { id: number; preset: string; scale: number; window: bool
 
 /** Events the core emits to the UI. */
 type Events = {
-  /** The label of the overlay that shows the all-in-one bar, `null` for a plain selection. */
-  "overlay:show": string | null;
+  /** A selection starts; `host` is the overlay under the pointer, which shows the bar or the recording panel. */
+  "overlay:show": { start: Start; host: string | null };
+  /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
+  "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
+  "record:state": RecordState;
   "overlay:reset": null;
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */

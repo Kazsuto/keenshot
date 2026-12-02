@@ -1,0 +1,647 @@
+//! Screen recording: an area of a screen to an MP4 or a GIF, with the microphone and the PC's sound.
+//! The frames come from Windows Graphics Capture, which leaves out KeenShot's own surfaces (the control
+//! bar, the dimmed screens); `media.rs` writes them as they come, so a crash loses only the last seconds.
+
+use std::ffi::c_void;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
+    SecondaryWindowSettings, Settings as CaptureSettings,
+};
+
+use crate::audio::{self, Input, Source, CHANNELS};
+use crate::capture::Rect;
+use crate::media::{self, GifOptions, Writer, RATE, SECOND};
+use crate::settings::{self, Settings, VideoMax};
+use crate::{modes, shell, surfaces, thumbs};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// What the control bar, the tray menu and the shortcuts ask of a recording.
+#[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Stop,
+    /// Pauses, or resumes when paused.
+    Pause,
+    /// Throws away what was recorded and starts again.
+    Restart,
+    /// Stops and throws the recording away.
+    Abandon,
+}
+
+/// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
+#[derive(Clone, Copy, Debug)]
+pub struct Request {
+    pub monitor: isize,
+    pub rect: Rect,
+    pub scale: f64,
+    pub gif: bool,
+    pub mic: bool,
+    pub system: bool,
+}
+
+/// What the control bar shows.
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub recording: bool,
+    pub paused: bool,
+    /// Recorded time, pauses left out.
+    pub elapsed_ms: u64,
+    pub gif: bool,
+    /// The recording stopped and its file is being made (a GIF takes a while).
+    pub converting: bool,
+}
+
+/// Written next to a recording in progress: what a recovery needs to finish it.
+#[derive(Serialize, Deserialize, Clone)]
+struct Meta {
+    name: String,
+    gif: bool,
+}
+
+/// The recording in progress, `None` when there is none. Set from the panel's start to the file's delivery.
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+struct Live {
+    /// `None` during the countdown.
+    controls: Option<mpsc::Sender<Action>>,
+    state: State,
+}
+
+/// True from the start of a recording (its countdown included) until its file is delivered.
+pub fn busy() -> bool {
+    LIVE.lock().unwrap().is_some()
+}
+
+pub fn state() -> State {
+    LIVE.lock().unwrap().as_ref().map(|live| live.state.clone()).unwrap_or_default()
+}
+
+fn set_state(app: &AppHandle, change: impl FnOnce(&mut State)) {
+    let state = {
+        let mut live = LIVE.lock().unwrap();
+        let Some(live) = live.as_mut() else { return };
+        change(&mut live.state);
+        live.state.clone()
+    };
+    let _ = app.emit("record:state", state);
+}
+
+/// The recording leaves: the screens and the bar come back to normal, and the record shortcuts start a new one.
+fn end(app: &AppHandle) {
+    *LIVE.lock().unwrap() = None;
+    let _ = app.emit("record:state", State::default());
+    surfaces::end_recording(app);
+    modes::restore_icons();
+}
+
+/// Where recordings in progress are written, outside the temporary folder that each launch empties.
+fn work_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("recording"))
+}
+
+/// Runs an action of the bar, the tray menu or a shortcut on the recording in progress.
+pub fn act(app: &AppHandle, action: Action) {
+    crate::commands::trace(format_args!("record {action:?}"));
+    let controls = LIVE.lock().unwrap().as_ref().map(|live| live.controls.clone());
+    match controls {
+        Some(Some(controls)) => {
+            let _ = controls.send(action);
+        }
+        // During the countdown, every action but pause cancels it.
+        Some(None) if action != Action::Pause => {
+            modes::cancel_timer(app);
+        }
+        _ => {}
+    }
+}
+
+/// The shortcut "record the screen": stops the recording in progress, or records the whole screen under the
+/// pointer at once, with the switches of the last start panel.
+pub fn toggle_screen(app: &AppHandle) {
+    if busy() {
+        return act(app, Action::Stop);
+    }
+    let settings = settings::get(app);
+    let start = || -> Result<(), String> {
+        let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+        let point = windows::Win32::Foundation::POINT { x: cursor.x as i32, y: cursor.y as i32 };
+        let monitor = unsafe {
+            windows::Win32::Graphics::Gdi::MonitorFromPoint(point, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
+        }
+        .0 as isize;
+        let screen = crate::capture::monitor_rect(monitor)?;
+        let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
+        let rect = (0, 0, (screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
+        let request = Request { monitor, rect, scale, gif: settings.rec_gif, mic: settings.rec_mic, system: settings.rec_system };
+        start(app, request, None)
+    };
+    if let Err(error) = start() {
+        eprintln!("record screen: {error}");
+    }
+}
+
+/// The shortcut "record an area": stops the recording in progress, or opens the start panel.
+pub fn toggle_area(app: &AppHandle) {
+    if busy() {
+        return act(app, Action::Stop);
+    }
+    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Record) {
+        eprintln!("record area: {error}");
+    }
+}
+
+/// Starts a recording: the panel's switches are kept for the next one, the microphone is checked, the
+/// screens dim around the area (`overlay`: the label of the overlay it was chosen on), then the countdown
+/// if the settings want one, then the recording itself, on a thread of its own.
+pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Result<(), String> {
+    {
+        let mut live = LIVE.lock().unwrap();
+        if live.is_some() {
+            return Err("a recording is in progress".into());
+        }
+        *live = Some(Live { controls: None, state: State { gif: request.gif, ..Default::default() } });
+    }
+    crate::commands::trace(format_args!("record start {request:?}"));
+    let settings = settings::update(app, |settings| {
+        (settings.rec_gif, settings.rec_mic, settings.rec_system) = (request.gif, request.mic, request.system);
+    })?;
+    // A GIF is silent.
+    let mic = request.mic && !request.gif;
+    if mic {
+        match audio::microphones() {
+            Ok((all, default)) => {
+                let chosen = settings.rec_mic_device.clone().or(default);
+                match all.iter().find(|microphone| Some(&microphone.id) == chosen.as_ref()) {
+                    None => surfaces::toast(app, "micMissing"),
+                    Some(microphone) if microphone.muted => surfaces::toast(app, "micMuted"),
+                    Some(_) => {}
+                }
+            }
+            Err(error) => eprintln!("microphones: {error}"),
+        }
+    }
+    surfaces::start_recording(app, request.monitor, request.rect, overlay, &settings);
+    let app = app.clone();
+    thread::spawn(move || {
+        let counted = !settings.rec_countdown || modes::count_down(&app, settings.rec_countdown_seconds);
+        let result = match counted {
+            true => record(&app, request, mic, &settings),
+            false => Ok(()),
+        };
+        if let Err(error) = result {
+            eprintln!("recording: {error}");
+            surfaces::toast(&app, "recordFailed");
+        }
+        end(&app);
+    });
+    Ok(())
+}
+
+/// The size a recording of `width` by `height` pixels is encoded at: the settings' largest size and scale,
+/// even sides as H.264 needs, at most 4096 wide.
+pub fn output_size((width, height): (u32, u32), scale: f64, settings: &Settings) -> (u32, u32) {
+    let mut fit: f64 = 1.0;
+    if settings.video_downscale && scale > 1.0 {
+        fit = 1.0 / scale;
+    }
+    let (box_w, box_h) = match settings.video_max {
+        VideoMax::Origin => (4096.0, 4096.0),
+        VideoMax::P1080 => (1920.0, 1080.0),
+        VideoMax::P720 => (1280.0, 720.0),
+    };
+    // A tall area fits the box turned on its side.
+    let (box_w, box_h) = if height > width { (box_h, box_w) } else { (box_w, box_h) };
+    fit = fit.min(box_w / width as f64).min(box_h / height as f64);
+    let even = |length: u32| ((length as f64 * fit) as u32 & !1).max(2);
+    (even(width), even(height))
+}
+
+/// Keeps the newest frame of the area, cropped, as BGRA rows.
+struct Grab {
+    rect: Rect,
+    latest: Arc<Mutex<(u64, Vec<u8>)>>,
+    scratch: Vec<u8>,
+}
+
+impl GraphicsCaptureApiHandler for Grab {
+    type Flags = (Rect, Arc<Mutex<(u64, Vec<u8>)>>);
+    type Error = Error;
+
+    fn new(context: Context<Self::Flags>) -> Result<Self, Error> {
+        let (rect, latest) = context.flags;
+        Ok(Grab { rect, latest, scratch: Vec::new() })
+    }
+
+    fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<(), Error> {
+        let (left, top, right, bottom) = self.rect;
+        if right > frame.width() || bottom > frame.height() {
+            return Ok(()); // the screen changed size: keep the last frame
+        }
+        let buffer = frame.buffer_crop(left, top, right, bottom)?;
+        let rows = buffer.as_nopadding_buffer(&mut self.scratch);
+        let mut latest = self.latest.lock().unwrap();
+        latest.1.clear();
+        latest.1.extend_from_slice(rows);
+        latest.0 += 1;
+        Ok(())
+    }
+}
+
+/// Recorded time, pauses left out, in 100 ns units.
+struct Clock {
+    started: Instant,
+    paused_for: Duration,
+    paused_at: Option<Instant>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock { started: Instant::now(), paused_for: Duration::ZERO, paused_at: None }
+    }
+
+    fn active(&self) -> i64 {
+        let end = self.paused_at.unwrap_or_else(Instant::now);
+        let active = end.duration_since(self.started).saturating_sub(self.paused_for);
+        (active.as_nanos() / 100) as i64
+    }
+
+    fn pause(&mut self) {
+        self.paused_at.get_or_insert_with(Instant::now);
+    }
+
+    fn resume(&mut self) {
+        if let Some(at) = self.paused_at.take() {
+            self.paused_for += at.elapsed();
+        }
+    }
+}
+
+/// The sound of one source waiting to be written, interleaved stereo.
+struct Pending {
+    source: Source,
+    samples: Vec<i16>,
+}
+
+impl Pending {
+    /// Exactly `frames` frames: what came, then silence if the source gave less (the PC's sound gives
+    /// nothing while nothing plays). A source far ahead loses its oldest samples, to stay in sync.
+    fn give(&mut self, frames: usize) -> Vec<i16> {
+        let wanted = frames * CHANNELS;
+        let ahead = self.samples.len().saturating_sub(wanted + RATE as usize * CHANNELS / 2);
+        self.samples.drain(..ahead);
+        let taken = wanted.min(self.samples.len());
+        let mut out: Vec<i16> = self.samples.drain(..taken).collect();
+        out.resize(wanted, 0);
+        out
+    }
+}
+
+/// Mixes stereo tracks into one, in mono if `channels` is 1.
+fn mix(tracks: &[Vec<i16>], channels: u32) -> Vec<i16> {
+    let length = tracks.iter().map(Vec::len).max().unwrap_or(0);
+    let mixed: Vec<i16> = (0..length)
+        .map(|index| tracks.iter().map(|track| track.get(index).copied().unwrap_or(0) as i32).sum::<i32>())
+        .map(|sum| sum.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+        .collect();
+    match channels {
+        1 => mixed.as_chunks::<2>().0.iter().map(|[left, right]| ((*left as i32 + *right as i32) / 2) as i16).collect(),
+        _ => mixed,
+    }
+}
+
+/// How far the sound is written behind the picture, so that late packets still land in time.
+const SOUND_LAG: i64 = SECOND / 5;
+
+/// Records until stopped or abandoned, again from zero on each restart, then makes and delivers the file.
+fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> Result<(), String> {
+    let folder = work_folder(app)?;
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let (left, top, right, bottom) = request.rect;
+    // H.264 wants even sides: the area loses its last odd row or column.
+    let source = ((right - left) & !1, (bottom - top) & !1);
+    let rect = (left, top, left + source.0, top + source.1);
+    let size = output_size(source, request.scale, settings);
+    let fps = settings.video_fps as u32;
+    let name = thumbs::next_name(app, surfaces::source());
+    let meta = Meta { name, gif: request.gif };
+
+    // The screen stays awake while recording.
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+    let (controls, orders) = mpsc::channel();
+    if let Some(live) = LIVE.lock().unwrap().as_mut() {
+        live.controls = Some(controls);
+        live.state.recording = true;
+    }
+    let outcome = loop {
+        let id = crate::history::now_id();
+        let work = folder.join(format!("{id}.mp4"));
+        let note = work.with_extension("json");
+        fs::write(&note, serde_json::to_vec(&meta).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+        let ended = take(app, &request, mic, settings, rect, source, size, fps, &work, &orders);
+        match ended {
+            Ok(Action::Restart) => {
+                let _ = fs::remove_file(&work);
+                let _ = fs::remove_file(&note);
+            }
+            Ok(Action::Abandon) => {
+                let _ = fs::remove_file(&work);
+                let _ = fs::remove_file(&note);
+                break Ok(None);
+            }
+            Ok(_) => break Ok(Some(work)),
+            Err(error) => {
+                let _ = fs::remove_file(&note);
+                break Err(error);
+            }
+        }
+    };
+    unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    let Some(work) = outcome? else { return Ok(()) };
+    set_state(app, |state| (state.recording, state.converting) = (false, true));
+    surfaces::undim(app);
+    finish(app, &work, &meta, settings)
+}
+
+/// One take, from zero, until an order other than pause ends it. Returns that order.
+#[allow(clippy::too_many_arguments)]
+fn take(
+    app: &AppHandle,
+    request: &Request,
+    mic: bool,
+    settings: &Settings,
+    rect: Rect,
+    source: (u32, u32),
+    size: (u32, u32),
+    fps: u32,
+    work: &Path,
+    orders: &mpsc::Receiver<Action>,
+) -> Result<Action, String> {
+    let latest = Arc::new(Mutex::new((0u64, Vec::new())));
+    let cursor = if settings.rec_cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+    let capture = CaptureSettings::new(
+        Monitor::from_raw_hmonitor(request.monitor as *mut c_void),
+        cursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1000 / fps as u64)),
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        (rect, latest.clone()),
+    );
+    let grabbing = Grab::start_free_threaded(capture).map_err(|error| error.to_string())?;
+
+    let channels = if settings.audio_mono { 1 } else { 2 };
+    let mut sources = Vec::new();
+    if mic {
+        match Source::start(Input::Mic(settings.rec_mic_device.clone())) {
+            Ok(source) => sources.push(Pending { source, samples: Vec::new() }),
+            Err(error) => eprintln!("microphone: {error}"),
+        }
+    }
+    if request.system && !request.gif {
+        match Source::start(Input::System) {
+            Ok(source) => sources.push(Pending { source, samples: Vec::new() }),
+            Err(error) => eprintln!("PC sound: {error}"),
+        }
+    }
+    let separate = settings.audio_separate && sources.len() == 2;
+    let tracks: Vec<u32> = match (separate, sources.is_empty()) {
+        (true, _) => vec![channels, channels],
+        (false, false) => vec![channels],
+        (false, true) => vec![],
+    };
+    let mut writer = Writer::create(work, source, size, fps, &tracks)?;
+
+    // The first frame comes within a few frames; time starts with it.
+    let waited = Instant::now();
+    while latest.lock().unwrap().0 == 0 && waited.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    for pending in &mut sources {
+        pending.source.take();
+    }
+    let interval = SECOND / fps as i64;
+    let mut clock = Clock::new();
+    let (mut next, mut seen, mut frame) = (0i64, 0u64, Vec::new());
+    let mut sound_written = 0i64; // in frames of audio
+    let mut told = Instant::now();
+    set_state(app, |state| (state.paused, state.elapsed_ms) = (false, 0));
+    let order = loop {
+        let wait = (next * interval - clock.active()).clamp(0, SECOND / 20);
+        match orders.recv_timeout(Duration::from_nanos(wait as u64 * 100)) {
+            Ok(Action::Pause) => {
+                match clock.paused_at {
+                    Some(_) => clock.resume(),
+                    None => clock.pause(),
+                }
+                let paused = clock.paused_at.is_some();
+                set_state(app, |state| state.paused = paused);
+            }
+            Ok(order) => break order,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Action::Stop,
+        }
+        let now = clock.active();
+        if told.elapsed() >= Duration::from_millis(250) {
+            told = Instant::now();
+            set_state(app, |state| state.elapsed_ms = (now / 10_000) as u64);
+        }
+        for pending in &mut sources {
+            let taken = pending.source.take();
+            // What the sources hear during a pause is not recorded.
+            if clock.paused_at.is_none() {
+                pending.samples.extend(taken);
+            }
+        }
+        if clock.paused_at.is_some() {
+            continue;
+        }
+        if now >= next * interval {
+            {
+                let latest = latest.lock().unwrap();
+                if latest.0 != seen {
+                    seen = latest.0;
+                    frame.clone_from(&latest.1);
+                }
+            }
+            if !frame.is_empty() {
+                writer.video(&frame, next * interval)?;
+            }
+            // Behind by more than a frame: skip to now rather than catch up.
+            next = (next + 1).max(now / interval);
+        }
+        sound_written = write_sound(&mut writer, &mut sources, separate, channels, sound_written, now - SOUND_LAG)?;
+    };
+    let _ = grabbing.stop();
+    if order == Action::Stop {
+        write_sound(&mut writer, &mut sources, separate, channels, sound_written, clock.active())?;
+    }
+    drop(sources);
+    writer.finish()?;
+    Ok(order)
+}
+
+/// Writes the sound up to `until` (100 ns units); returns how many frames of sound are written now.
+fn write_sound(
+    writer: &mut Writer,
+    sources: &mut [Pending],
+    separate: bool,
+    channels: u32,
+    written: i64,
+    until: i64,
+) -> Result<i64, String> {
+    let target = until.max(0) * RATE as i64 / SECOND;
+    let frames = (target - written).max(0) as usize;
+    if sources.is_empty() || frames < RATE as usize / 100 {
+        return Ok(written);
+    }
+    let at = written * SECOND / RATE as i64;
+    let given: Vec<Vec<i16>> = sources.iter_mut().map(|pending| pending.give(frames)).collect();
+    if separate {
+        for (track, samples) in given.iter().enumerate() {
+            writer.audio(track, &mix(std::slice::from_ref(samples), channels), at)?;
+        }
+    } else {
+        writer.audio(0, &mix(&given, channels), at)?;
+    }
+    Ok(written + frames as i64)
+}
+
+/// Makes the file of a recording written at `work`: a plain MP4, or a GIF (with the MP4 kept beside it if
+/// the settings say so), then hands it to the stack of thumbnails and to the history.
+fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Result<(), String> {
+    let started = Instant::now();
+    let folder = thumbs::temp().join(format!("rec-{}", crate::history::now_id()));
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let stem = Path::new(&meta.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
+    let mp4 = folder.join(format!("{stem}.mp4"));
+    // The recording is the MP4 already, complete, or readable up to the crash that cut it short.
+    if fs::rename(work, &mp4).is_err() {
+        fs::copy(work, &mp4).map_err(|error| error.to_string())?;
+        let _ = fs::remove_file(work);
+    }
+    let (poster, duration) = media::probe(&mp4)?;
+    let file = match meta.gif {
+        true => {
+            let gif = folder.join(format!("{stem}.gif"));
+            let options = GifOptions {
+                fps: settings.gif_fps as u32,
+                width: settings.gif_width as u32,
+                optimize: settings.gif_optimize,
+                quality: settings.gif_quality,
+            };
+            media::gif(&mp4, &gif, options)?;
+            gif
+        }
+        false => mp4.clone(),
+    };
+    crate::commands::trace(format_args!(
+        "record finish {} {}x{} {duration} ms in {:.1} s",
+        file.display(),
+        poster.width(),
+        poster.height(),
+        started.elapsed().as_secs_f64()
+    ));
+    let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
+    thumbs::add_recording(app, file, raw, poster, duration, true);
+    let _ = fs::remove_file(work);
+    let _ = fs::remove_file(work.with_extension("json"));
+    Ok(())
+}
+
+/// Recordings a crash left behind, oldest first.
+fn leftovers(app: &AppHandle) -> Vec<PathBuf> {
+    let Ok(folder) = work_folder(app) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "mp4"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// At launch: a recording that a crash interrupted is offered for recovery.
+pub fn init(app: &AppHandle) {
+    if !leftovers(app).is_empty() {
+        surfaces::toast(app, "recovery");
+    }
+}
+
+/// Recovers the interrupted recordings (`keep`), or puts them in the recycle bin.
+pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
+    let settings = settings::get(app);
+    for work in leftovers(app) {
+        let note = work.with_extension("json");
+        let meta = fs::read(&note).ok().and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
+        let meta = meta.unwrap_or_else(|| Meta { name: thumbs::next_name(app, Default::default()), gif: false });
+        match keep {
+            true => finish(app, &work, &meta, &settings)?,
+            false => {
+                shell::recycle(&work)?;
+                let _ = fs::remove_file(&note);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The microphone heard by the start panel, for its level.
+static METER: Mutex<Option<Source>> = Mutex::new(None);
+
+/// Starts listening to a microphone (`None`: the default one) for the panel's level, or stops (`on` false).
+pub fn meter(on: bool, device: Option<String>) -> Result<(), String> {
+    let source = match on {
+        true => Some(Source::start(Input::Mic(device))?),
+        false => None,
+    };
+    *METER.lock().unwrap() = source;
+    Ok(())
+}
+
+/// The loudest sound the panel's microphone heard since the last call, 0 to 1.
+pub fn level() -> f32 {
+    METER.lock().unwrap().as_ref().map_or(0.0, Source::level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_size_follows_the_settings() {
+        let mut settings = Settings::default();
+        assert_eq!(output_size((3840, 2160), 1.5, &settings), (3840, 2160));
+        assert_eq!(output_size((801, 601), 1.0, &settings), (800, 600), "even sides");
+        settings.video_max = VideoMax::P1080;
+        assert_eq!(output_size((3840, 2160), 1.5, &settings), (1920, 1080));
+        assert_eq!(output_size((1000, 2000), 1.0, &settings), (960, 1920), "a tall area fits 1080 by 1920");
+        settings.video_max = VideoMax::Origin;
+        settings.video_downscale = true;
+        assert_eq!(output_size((1200, 900), 1.5, &settings), (800, 600));
+    }
+
+    #[test]
+    fn sound_is_mixed_padded_and_kept_in_sync() {
+        assert_eq!(mix(&[vec![1000, -1000], vec![500, 500]], 2), [1500, -500]);
+        assert_eq!(mix(&[vec![30000, 30000], vec![30000, 30000]], 2), [i16::MAX, i16::MAX], "no wrap around");
+        assert_eq!(mix(&[vec![100, 300, 10, 20]], 1), [200, 15]);
+    }
+}

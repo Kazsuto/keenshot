@@ -25,7 +25,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY,
     DROPEFFECT_NONE,
 };
 use windows::Win32::System::Registry::{
@@ -232,12 +232,26 @@ pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> 
     bitmap.extend(bgra(image, true, false));
     let mut formats = vec![(CF_DIB, global(&bitmap)?)];
     if let Some(file) = file {
-        // A list of wide paths, after the header that says where it starts.
-        let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
-        let mut files = raw(&list);
-        files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
-        formats.push((CF_HDROP, global(&files)?));
+        formats.push((CF_HDROP, global(&file_list(file))?));
     }
+    put(formats)
+}
+
+/// Puts a file alone on the clipboard, as File Explorer does: a video pastes as a video.
+pub fn copy_file(file: &Path) -> Result<(), String> {
+    put(vec![(CF_HDROP, global(&file_list(file))?)])
+}
+
+/// A list of wide paths, after the header that says where it starts.
+fn file_list(file: &Path) -> Vec<u8> {
+    let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+    let mut files = raw(&list);
+    files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
+    files
+}
+
+/// Empties the clipboard and gives it `formats`.
+fn put(formats: Vec<(CLIPBOARD_FORMAT, HGLOBAL)>) -> Result<(), String> {
     unsafe {
         let opened = OpenClipboard(None).map_err(text);
         if opened.is_ok() {
@@ -377,24 +391,33 @@ pub fn open(path: &Path) -> Result<(), String> {
 /// `None` when the user cancels.
 pub fn save_dialog(name: &str, format: Format) -> Option<PathBuf> {
     const FORMATS: [Format; 4] = [Format::Png, Format::Jpeg, Format::Webp, Format::Avif];
+    let extensions = FORMATS.map(Format::extension);
+    let index = FORMATS.iter().position(|each| *each == format).unwrap_or(0);
+    save_as(name, &extensions, index)
+}
+
+/// Asks where to save a file of one type, `extension` (a recording: `mp4`, `gif`).
+pub fn save_file_dialog(name: &str, extension: &str) -> Option<PathBuf> {
+    save_as(name, &[extension], 0)
+}
+
+/// The save dialog, offering `extensions` with the one at `index` chosen. `None` when the user cancels.
+fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
     let mut file = [0u16; 1024];
     for (slot, unit) in file.iter_mut().zip(name.encode_utf16().take(1000)) {
         *slot = unit;
     }
     // A label then a pattern for each type, the list ending with an empty pair.
-    let filters: Vec<u16> = FORMATS
+    let filters: Vec<u16> = extensions
         .iter()
-        .flat_map(|format| {
-            let extension = format.extension();
-            format!("{}\0*.{extension}\0", extension.to_uppercase()).encode_utf16().collect::<Vec<_>>()
-        })
+        .flat_map(|extension| format!("{}\0*.{extension}\0", extension.to_uppercase()).encode_utf16().collect::<Vec<_>>())
         .chain([0])
         .collect();
-    let extension = HSTRING::from(format.extension());
+    let extension = HSTRING::from(extensions[index]);
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         lpstrFilter: PCWSTR(filters.as_ptr()),
-        nFilterIndex: FORMATS.iter().position(|each| *each == format).unwrap_or(0) as u32 + 1,
+        nFilterIndex: index as u32 + 1,
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: file.len() as u32,
         // The dialog then adds the extension of the type the user picks.

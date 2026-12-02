@@ -32,6 +32,7 @@
   --gc-seg-ink: #161618;
   --gc-record: #ff3b30;
   --gc-warn: #ffb020;
+  --gc-success: #30d158;
   --gc-glow: rgba(66, 174, 247, 0.48);
   --gc-veil: rgba(13, 13, 17, 0.52);
 
@@ -61,6 +62,8 @@
   --color-gc-seg-ink: var(--gc-seg-ink);
   --color-gc-record: var(--gc-record);
   --color-gc-warn: var(--gc-warn);
+  --color-gc-success: var(--gc-success);
+  --color-gc-bg: var(--gc-bg);
   --shadow-gc-seg: var(--gc-sh-seg);
   --color-gc-veil: var(--gc-veil);
   --ease-gc: var(--gc-ease);

@@ -1,9 +1,9 @@
-//! The capture history: a private PNG copy of each capture, kept in KeenShot's data folder for the number
+//! The capture history: a private copy of each capture (PNG) and recording (its MP4 or GIF), kept in KeenShot's data folder for the number
 //! of days the settings say, apart from the captures folder. Restoring a copy brings the capture back as a
 //! thumbnail even when its saved file is gone. The band that shows it is `History.tsx`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,6 +17,8 @@ use crate::{editor, settings, shell, surfaces, thumbs};
 
 /// Height of an entry's right-click menu: 3 rows of 28, one separator of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 105.0;
+/// That of a recording, which has neither annotate nor pin: one row.
+const RECORDING_MENU_HEIGHT: f64 = 38.0;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -29,18 +31,26 @@ pub enum Kind {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Entry {
-    /// Milliseconds since 1970 when the capture was taken, unique: it also names the copy, `<id>.png`.
+    /// Milliseconds since 1970 when the capture was taken, unique: it also names the copy, `<id>.png` (`.mp4`, `.gif`).
     pub id: u64,
     /// The capture's file name.
     pub name: String,
     pub kind: Kind,
     /// Size of the copy on disk.
     pub bytes: u64,
+    /// A recording's length.
+    #[serde(default, rename = "durationMs")]
+    pub duration_ms: Option<u64>,
 }
 
 impl Entry {
     fn file(&self) -> String {
-        format!("{}.png", self.id)
+        let extension = match self.kind {
+            Kind::Image => "png",
+            Kind::Video => "mp4",
+            Kind::Gif => "gif",
+        };
+        format!("{}.{extension}", self.id)
     }
 }
 
@@ -76,6 +86,13 @@ fn folder(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
+}
+
+/// The time in milliseconds, never twice the same: two captures of the same millisecond get two ids.
+pub fn now_id() -> u64 {
+    let time = now();
+    let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(time.max(last + 1))).unwrap_or(0);
+    time.max(last + 1)
 }
 
 fn with<T>(run: impl FnOnce(&mut Vec<Entry>) -> T) -> T {
@@ -135,15 +152,33 @@ pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String) {
     if settings::get(app).history_days == 0 {
         return;
     }
+    keep(app, Kind::Image, name, None, move |app, path| thumbs::write(app, &image, path));
+}
+
+/// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.
+pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64) {
+    if settings::get(app).history_days == 0 {
+        return;
+    }
+    let kind = if file.extension().is_some_and(|extension| extension == "gif") { Kind::Gif } else { Kind::Video };
+    keep(app, kind, name, Some(duration_ms), move |_, path| fs::copy(&file, path).map(|_| ()).map_err(|error| error.to_string()));
+}
+
+/// Writes a copy with `write` on a thread of its own, then adds its entry.
+fn keep(
+    app: &AppHandle,
+    kind: Kind,
+    name: String,
+    duration_ms: Option<u64>,
+    write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
+) {
     let app = app.clone();
     thread::spawn(move || {
-        let time = now();
-        let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(time.max(last + 1))).unwrap_or(0);
-        let id = time.max(last + 1);
-        let entry = Entry { id, name, kind: Kind::Image, bytes: 0 };
+        let entry = Entry { id: now_id(), name, kind, bytes: 0, duration_ms };
         let written = folder(&app).and_then(|folder| {
             let path = folder.join(entry.file());
-            thumbs::write(&app, &image, &path)?;
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            write(&app, &path)?;
             Ok(fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0))
         });
         match written {
@@ -206,17 +241,35 @@ fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
 pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
     crate::commands::trace(format_args!("history {action:?} {id}"));
     let (path, entry) = find(app, id)?;
+    let recording = entry.kind != Kind::Image;
+    if recording && matches!(action, Action::Annotate | Action::Pin) {
+        return Err("not for a recording".into());
+    }
     match action {
         // A thumbnail again, as if the capture had just been taken; the band stays open for more.
+        Action::Restore if recording => {
+            // A copy of its own: the history may drop its copy while the thumbnail is still there.
+            let folder = thumbs::temp().join(format!("rec-{}", now_id()));
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            let file = folder.join(&entry.name);
+            fs::copy(&path, &file).map_err(|error| error.to_string())?;
+            let (poster, duration) = crate::media::probe(&file)?;
+            thumbs::add_recording(app, file, None, poster, duration, false);
+        }
         Action::Restore => thumbs::restore(app, decode(&path)?, entry.name),
         Action::Annotate => editor::open(app, editor::Image::File(path), None, Default::default(), Default::default())?,
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default())?,
+        Action::Copy if recording => shell::copy_file(&path)?,
         Action::Copy => shell::copy_image(&decode(&path)?, None)?,
         Action::Preview => shell::open(&path)?,
         Action::Delete => remove(app, &[id]),
         Action::Menu => {
             let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-            surfaces::open_menu(app, cursor, &format!("menu&history={id}"), MENU_HEIGHT).map_err(|error| error.to_string())?;
+            let (route, height) = match recording {
+                true => (format!("menu&history={id}&recording=1"), RECORDING_MENU_HEIGHT),
+                false => (format!("menu&history={id}"), MENU_HEIGHT),
+            };
+            surfaces::open_menu(app, cursor, &route, height).map_err(|error| error.to_string())?;
         }
     }
     Ok(())
@@ -227,7 +280,7 @@ mod tests {
     use super::*;
 
     fn entry(id: u64) -> Entry {
-        Entry { id, name: String::new(), kind: Kind::Image, bytes: 0 }
+        Entry { id, name: String::new(), kind: Kind::Image, bytes: 0, duration_ms: None }
     }
 
     #[test]

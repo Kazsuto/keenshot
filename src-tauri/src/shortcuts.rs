@@ -12,7 +12,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 use crate::modes::{self, Mode};
 use crate::surfaces::{self, Start};
-use crate::{pins, settings, shell, thumbs};
+use crate::{pins, record, settings, shell, thumbs};
 
 /// Everything a global shortcut can start, in the order of the preferences.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -28,13 +28,16 @@ pub enum Action {
     Fullscreen,
     Window,
     Timer,
+    RecordScreen,
+    RecordArea,
+    RecordPause,
     ThumbsHide,
     SaveAll,
     CloseAll,
     PinsHide,
 }
 
-pub const ALL: [Action; 14] = [
+pub const ALL: [Action; 17] = [
     Action::Bar,
     Action::History,
     Action::Reopen,
@@ -45,6 +48,9 @@ pub const ALL: [Action; 14] = [
     Action::Fullscreen,
     Action::Window,
     Action::Timer,
+    Action::RecordScreen,
+    Action::RecordArea,
+    Action::RecordPause,
     Action::ThumbsHide,
     Action::SaveAll,
     Action::CloseAll,
@@ -77,6 +83,9 @@ pub fn defaults() -> BTreeMap<Action, Binding> {
         Action::Fullscreen => "Ctrl+Shift+Digit3",
         Action::Window => "Ctrl+Shift+Digit4",
         Action::Timer => "Ctrl+Alt+Shift+Digit3",
+        Action::RecordScreen => "Ctrl+Alt+Shift+KeyS",
+        Action::RecordArea => "Ctrl+Alt+Shift+KeyR",
+        Action::RecordPause => "Ctrl+Alt+Shift+KeyP",
         Action::ThumbsHide => "Ctrl+Shift+Digit8",
         Action::SaveAll => "Ctrl+Shift+Digit9",
         Action::CloseAll => "Ctrl+Shift+Digit0",
@@ -238,6 +247,12 @@ fn run(app: &AppHandle, action: Action) {
         Action::Fullscreen => mode(Mode::Fullscreen),
         Action::Window => mode(Mode::Window),
         Action::Timer => mode(Mode::Timer),
+        Action::RecordScreen => {
+            let app = app.clone();
+            thread::spawn(move || record::toggle_screen(&app));
+        }
+        Action::RecordArea => record::toggle_area(app),
+        Action::RecordPause => record::act(app, record::Action::Pause),
         Action::PinsHide => pins::toggle_hidden(app),
     }
 }
