@@ -10,21 +10,21 @@ Screen capture, annotation and recording app for Windows 11. Open source, offlin
 
 ## Commands
 
-None yet (not scaffolded). Add build, dev and test commands with the scaffold.
+None yet (not scaffolded). Once scaffolded, list only commands that differ from the standard pnpm and cargo invocations.
 
 ## Universal Rules
 
 - This repository is public. Write code, comments, commit messages, `README.md`, this file and rule files in English.
-- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French.
+- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French. Briefs live in `docs/brief/<name>/` (`brief.md`, `tasks.md`), proposals in `docs/proposals/`.
 - **NEVER** run `git add -f` on anything under `docs/`, and never copy its content into a tracked file.
 - **NEVER** write an absolute local path, a personal name or a personal email address into a tracked file.
-- Commit spec progress (ticked checkboxes, trace rows) with `git -C docs`, never in this repository.
-- Do not delete a finished spec folder, and do not run a spec in a Git worktree: a worktree has no `docs/`.
-- Commit with the repository's local Git identity: never override `user.name` or `user.email`, never add `Co-Authored-By` or AI attribution. Before any push, `git ls-files docs` must print nothing and `git log --format="%an %ae"` must show only the handle and the GitHub `noreply` address.
-- **NEVER** create a remote, push or publish a release without the owner's explicit request.
-- Embed only permissively licensed dependencies (MIT, Apache-2.0, BSD). No GPL or AGPL code.
-- Original work only: no third-party product name, asset, text or UI copy in code, UI strings or public docs.
-- No network request except the update check, which the user can turn off.
+- Commit task progress (ticked checkboxes in `tasks.md`, rows in `trace.md`) with `git -C docs`, never in this repository.
+- Do not delete a finished brief folder, and do not work on a brief in a Git worktree: a worktree has no `docs/`.
+- Commit with the repository's local Git identity: never override `user.name` or `user.email`, never add `Co-Authored-By` or AI attribution.
+- **NEVER** create a remote, push or publish a release without the owner's explicit request; this overrides the workspace rule to push at the end of a task. Before any push, `git ls-files docs` must print nothing and `git log --format="%an %ae"` must show only the handle and the GitHub `noreply` address.
+- Ship only permissively licensed dependencies: MIT, Apache-2.0, BSD, ISC, 0BSD, Zlib, Unicode-3.0, CC0-1.0, BSL-1.0, and MPL-2.0 if unmodified. No GPL, LGPL or AGPL. Build-only tools are exempt.
+- Original work only: never reuse another product's assets, text or UI copy, and never name a competing app in code, UI strings or public docs. Naming dependencies and platforms is fine.
+- At runtime, the app makes no network request except the update check, which the user can turn off.
 - Every user-facing string exists in French and English. Never hardcode one.
 
 ## Rules
