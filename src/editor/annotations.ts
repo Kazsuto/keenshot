@@ -148,7 +148,8 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
 
 /** What a drawing reads besides the annotations. */
 export type Scene = {
-  base: ImageBitmap;
+  /** The image; a crop, a cut, a turn or a resize gives a new one. */
+  base: ImageBitmap | OffscreenCanvas;
   /** The image's own pixels, read by masks and by the colour picker. */
   pixels: ImageData;
   /** The scale of the screen the editor opened on. */
@@ -494,6 +495,8 @@ function pixelate(pixels: ImageData, area: Box, block: number, noise: number, se
 }
 
 const masks = new Map<string, OffscreenCanvas>();
+/** The pixels the cached masks were computed from: another image empties the cache. */
+let masked: ImageData | undefined;
 
 /**
  * What a mask puts over its area, computed from the image alone. Each mode adds noise or takes everything out,
@@ -505,6 +508,10 @@ function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: B
   const [w, h] = [Math.min(scene.pixels.width, Math.ceil(box.x + box.w)) - x, Math.min(scene.pixels.height, Math.ceil(box.y + box.h)) - y];
   if (w < 1 || h < 1) return null;
   const area = { x, y, w, h };
+  if (scene.pixels !== masked) {
+    masks.clear();
+    masked = scene.pixels;
+  }
   const key = `${item.id}|${item.style}|${item.value}|${x},${y},${w},${h}`;
   const cached = masks.get(key);
   if (cached) return { canvas: cached, area };

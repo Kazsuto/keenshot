@@ -24,6 +24,7 @@ export const icons = {
   quit: icon(<path d="M4 4l8 8M12 4l-8 8" />),
   rotate: icon(<path d="M3 3v3.5h3.5M3.4 6.5A5 5 0 1 1 3 9.5" />),
   flip: icon(<path d="M8 2v12M5.5 4.5L2 8l3.5 3.5zM10.5 4.5L14 8l-3.5 3.5z" />),
+  swap: icon(<path d="M2.5 5.5h11M11 3l2.5 2.5L11 8M13.5 10.5h-11M5 8l-2.5 2.5L5 13" />),
   copy: icon(<path d="M5.5 5.5v-2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M3.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" />),
   save: icon(<path d="M8 2.5v7.5M5 7l3 3 3-3M3 13.5h10" />),
   folder: icon(<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />),
