@@ -3,10 +3,10 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc;
-use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
+use image::RgbaImage;
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
@@ -16,21 +16,10 @@ use windows_capture::settings::{
     SecondaryWindowSettings, Settings,
 };
 
-/// An image held in memory: `width * height` pixels, four bytes each (blue, green, red, alpha), no row padding.
-pub struct Shot {
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Vec<u8>,
-}
-
-/// The most recent capture, kept by the core until something consumes it.
-#[derive(Default)]
-pub struct LastShot(pub Mutex<Option<Shot>>);
-
 type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Left, top, right, bottom in physical pixels of the monitor.
 type Rect = (u32, u32, u32, u32);
-type Job = (Rect, mpsc::Sender<Result<Shot, String>>);
+type Job = (Rect, mpsc::Sender<Result<RgbaImage, String>>);
 
 /// Takes the first frame of a capture session, crops it, and stops the session.
 struct FirstFrame(Option<Job>);
@@ -48,10 +37,10 @@ impl GraphicsCaptureApiHandler for FirstFrame {
             return Ok(());
         };
         let (right, bottom) = (right.min(frame.width()), bottom.min(frame.height()));
-        let shot = frame.buffer_crop(left, top, right, bottom).map_err(|error| error.to_string()).map(|buffer| {
+        let shot = frame.buffer_crop(left, top, right, bottom).map_err(|error| error.to_string()).and_then(|buffer| {
             let mut scratch = Vec::new();
-            let bgra = buffer.as_nopadding_buffer(&mut scratch).to_vec();
-            Shot { width: buffer.width(), height: buffer.height(), bgra }
+            let rgba = buffer.as_nopadding_buffer(&mut scratch).to_vec();
+            RgbaImage::from_raw(buffer.width(), buffer.height(), rgba).ok_or("the frame is truncated".to_string())
         });
         let _ = reply.send(shot);
         control.stop();
@@ -61,7 +50,7 @@ impl GraphicsCaptureApiHandler for FirstFrame {
 
 /// Captures a rectangle of a monitor (`HMONITOR`), given in its physical pixels and clamped to it.
 // ponytail: opens a capture session per shot, about 200 ms. Keep one session open per monitor if that delay shows.
-pub fn area(monitor: *mut c_void, left: u32, top: u32, width: u32, height: u32) -> Result<Shot, String> {
+pub fn area(monitor: *mut c_void, left: u32, top: u32, width: u32, height: u32) -> Result<RgbaImage, String> {
     let (reply, shot) = mpsc::channel();
     let settings = Settings::new(
         Monitor::from_raw_hmonitor(monitor),
@@ -70,7 +59,7 @@ pub fn area(monitor: *mut c_void, left: u32, top: u32, width: u32, height: u32) 
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
+        ColorFormat::Rgba8,
         ((left, top, left + width, top + height), reply),
     );
     // `start` blocks until the session stops: run it aside and wait for the frame only.
@@ -92,8 +81,7 @@ mod tests {
         let start = std::time::Instant::now();
         let shot = area(monitor, 100, 50, 600, 450).unwrap();
         println!("area 600x450: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
-        assert_eq!((shot.width, shot.height), (600, 450));
-        assert_eq!(shot.bgra.len(), 600 * 450 * 4);
-        assert!(shot.bgra.chunks(4).any(|pixel| pixel[..3] != [0, 0, 0]), "the shot is all black");
+        assert_eq!(shot.dimensions(), (600, 450));
+        assert!(shot.pixels().any(|pixel| pixel.0[..3] != [0, 0, 0]), "the shot is all black");
     }
 }
