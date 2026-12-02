@@ -4,35 +4,55 @@
 //! capture nor in the backdrop of another surface's glass.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use image::RgbaImage;
 
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+
+use crate::capture::{self, Notice, Target, WHOLE};
+use crate::{modes, settings};
 
 /// Transparent ring around a glass window, for its shadow. Same value as `--gc-margin` in the UI.
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 28 + 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 5 × 28 + 11 (separator) + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 105.0;
+pub const TRAY_MENU: f64 = 256.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
-/// The application in front, and its window title, when the last selection started.
+/// The application in front, and its window title, when the last capture started.
 static SOURCE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+/// With the screen frozen, the shot of each overlay's screen taken before it showed, by overlay label.
+type Shot = (Arc<RgbaImage>, Option<Notice>);
+static FROZEN: Mutex<Vec<(String, Shot)>> = Mutex::new(Vec::new());
 
 pub fn selecting() -> bool {
     SELECTING.load(Ordering::SeqCst)
 }
 
-/// The application and window the last selection was started from, for `{app}` and `{title}`.
+/// The application and window the last capture was started from, for `{app}` and `{title}`.
 pub fn source() -> (String, String) {
     SOURCE.lock().unwrap().clone()
+}
+
+pub fn set_source(source: (String, String)) {
+    *SOURCE.lock().unwrap() = source;
+}
+
+/// The monitor (`HMONITOR`) a window is on.
+pub fn monitor_of(window: &WebviewWindow) -> Result<isize, String> {
+    let handle = window.hwnd().map_err(|error| error.to_string())?;
+    Ok(unsafe { MonitorFromWindow(HWND(handle.0), MONITOR_DEFAULTTONEAREST) }.0 as isize)
 }
 
 /// Debug builds only: KEENSHOT_DEV_CAPTURABLE lets screenshot tools see the surfaces.
@@ -84,10 +104,16 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_ignore_cursor_events(false)
 }
 
-/// Dims every screen and gives the keyboard to the overlay under the pointer.
+/// Dims every screen and gives the keyboard to the overlay under the pointer. To freeze the screen,
+/// each one is shot before any overlay shows, while a menu or a hover state is still there.
 pub fn show_overlays(app: &AppHandle) -> tauri::Result<()> {
     // Read before an overlay takes the focus.
-    *SOURCE.lock().unwrap() = crate::shell::foreground();
+    set_source(crate::shell::foreground());
+    let settings = settings::get(app);
+    modes::hide_icons(&settings, settings.freeze);
+    if settings.freeze {
+        freeze(app, settings.method);
+    }
     SELECTING.store(true, Ordering::SeqCst);
     crate::thumbs::refresh(app); // the stack steps aside for the selection
     let cursor = app.cursor_position()?;
@@ -102,9 +128,61 @@ pub fn show_overlays(app: &AppHandle) -> tauri::Result<()> {
     app.emit("overlay:show", ())
 }
 
+/// Shoots the screen of every overlay at once and keeps the shots for the selection.
+fn freeze(app: &AppHandle, method: capture::Method) {
+    let shooting: Vec<_> = overlays(app)
+        .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
+        .map(|(label, monitor)| {
+            thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
+        })
+        .collect();
+    let mut frozen = FROZEN.lock().unwrap();
+    frozen.clear();
+    for shooting in shooting {
+        match shooting.join() {
+            Ok((label, Ok((image, notice)))) => frozen.push((label, (Arc::new(image), notice))),
+            Ok((label, Err(error))) => eprintln!("freeze {label}: {error}"),
+            Err(_) => eprintln!("freeze: the shot panicked"),
+        }
+    }
+}
+
+/// The frozen shot of an overlay's screen, given away to the capture that ends the selection.
+pub fn take_frozen(label: &str) -> Option<Shot> {
+    let mut frozen = FROZEN.lock().unwrap();
+    let index = frozen.iter().position(|(frozen, _)| frozen == label)?;
+    Some(frozen.remove(index).1)
+}
+
+/// What an overlay shows behind the selection, for the loupe and the frozen screen: the frozen shot,
+/// or a shot taken now. Width and height as little-endian `u32`, then the RGBA pixels.
+pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, String> {
+    let stored = FROZEN.lock().unwrap().iter().find(|(label, _)| label == window.label()).map(|(_, shot)| shot.0.clone());
+    let image = match stored {
+        Some(image) => image,
+        None => {
+            let target = Target::Monitor(monitor_of(window)?, WHOLE);
+            Arc::new(capture::shot(target, false, settings::get(app).method)?.0)
+        }
+    };
+    let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
+    bytes.extend(image.width().to_le_bytes());
+    bytes.extend(image.height().to_le_bytes());
+    bytes.extend(image.as_raw());
+    Ok(bytes)
+}
+
 /// Asks every overlay page to empty itself; each one then hides its window (`hide_overlay`).
+/// The desktop icons come back, unlike with `end_selection`, which a capture follows.
 pub fn dismiss_overlays(app: &AppHandle) -> tauri::Result<()> {
+    end_selection(app)?;
+    modes::restore_icons();
+    Ok(())
+}
+
+pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
     SELECTING.store(false, Ordering::SeqCst);
+    FROZEN.lock().unwrap().clear();
     crate::thumbs::refresh(app);
     app.emit("overlay:reset", ())
 }
@@ -160,23 +238,100 @@ pub fn open_menu(app: &AppHandle, anchor: PhysicalPosition<f64>, route: &str, he
     // after these calls return, and a size given in physical pixels would come out wrong.
     window.set_position(PhysicalPosition::new(x - margin, y - margin))?;
     window.set_size(LogicalSize::new((width + 2.0 * margin) / scale, (height + 2.0 * margin) / scale))?;
-    let menu = window.clone();
+    let app = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
-            crate::thumbs::menu_closed(menu.app_handle());
+            crate::thumbs::menu_closed(&app);
         }
+    });
+    close_on_blur(&window);
+    window.show()?;
+    // Showing is not enough after a click on the taskbar, which keeps the focus: take it, or the menu never closes.
+    window.set_focus()
+}
+
+/// Closes `window` as soon as it loses the focus: a pick, a click elsewhere, another surface.
+fn close_on_blur(window: &WebviewWindow) {
+    let blurred = window.clone();
+    window.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
             // The focus bounces while the web view takes it at opening: close only if it stays lost.
-            let menu = menu.clone();
+            let window = blurred.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(100));
-                if !menu.is_focused().unwrap_or(false) {
-                    let _ = menu.close();
+                if !window.is_focused().unwrap_or(false) {
+                    let _ = window.close();
                 }
             });
         }
     });
+}
+
+/// Closes the floating surfaces of a kind (`floating`).
+pub fn close(app: &AppHandle, kind: &str) {
+    for (label, window) in app.webview_windows() {
+        if label.starts_with(&format!("{kind}-")) {
+            let _ = window.close();
+        }
+    }
+}
+
+/// Opens a glass surface of a `kind` (one at a time) of `size` logical pixels, its margin added, on the
+/// screen under the pointer: centered, or at the bottom when `bottom`. Only a `focus` surface takes the
+/// keyboard. Each one gets a label of its own: the one it replaces may still be closing.
+fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), bottom: bool, focus: bool) -> tauri::Result<()> {
+    static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    close(app, kind);
+    let label = format!("{kind}-{}", OPENED.fetch_add(1, Ordering::SeqCst));
+    let cursor = app.cursor_position()?;
+    let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
+        Some(monitor) => monitor,
+        None => app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound)?,
+    };
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let (width, height) = (size.0 + 2.0 * MARGIN, size.1 + 2.0 * MARGIN);
+    let (left, top) = (area.position.x as f64, area.position.y as f64);
+    let x = left + (area.size.width as f64 - width * scale) / 2.0;
+    let y = match bottom {
+        // The glass, not the window, sits 24 px above the bottom of the work area.
+        true => top + area.size.height as f64 - (height - MARGIN + 24.0) * scale,
+        false => top + (area.size.height as f64 - height * scale) / 2.0,
+    };
+    let window =
+        surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(focus).build()?;
+    // A logical size after the position: see `open_menu`.
+    window.set_position(PhysicalPosition::new(x, y))?;
+    window.set_size(LogicalSize::new(width, height))?;
+    if focus {
+        close_on_blur(&window);
+    }
     window.show()?;
-    // Showing is not enough after a click on the taskbar, which keeps the focus: take it, or the menu never closes.
-    window.set_focus()
+    if focus {
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
+/// The window picker (`Windows.tsx`): it takes the keyboard for Escape and closes when it loses it.
+/// Asked again while it is open, it only comes forward.
+pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
+    if let Some((_, open)) = app.webview_windows().into_iter().find(|(label, _)| label.starts_with("windows-")) {
+        return open.set_focus();
+    }
+    floating(app, "windows", "windows", (560.0, 452.0), false, true)
+}
+
+/// The countdown of the timer (`Countdown.tsx`), starting at `seconds`. It never takes the keyboard,
+/// so a menu opened during the countdown stays open for the capture.
+pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
+    floating(app, "countdown", &format!("countdown&n={seconds}"), (112.0, 112.0), false, false)
+}
+
+/// A short message at the bottom of the screen (`Toast.tsx`), named by its key in the UI's languages.
+/// It closes itself.
+// ponytail: one message at a time, the next replaces it; AC42 (T19) brings the full set of messages.
+pub fn toast(app: &AppHandle, key: &str) {
+    if let Err(error) = floating(app, "toast", &format!("toast&key={key}"), (340.0, 56.0), true, false) {
+        eprintln!("toast {key}: {error}");
+    }
 }

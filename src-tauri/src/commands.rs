@@ -5,12 +5,11 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, WebviewWindow};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 
+use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{capture, glass, output, surfaces};
+use crate::{glass, output, pick, surfaces};
 
 /// Debug builds print each surface call, so a run can be checked from the terminal.
 pub fn trace(message: std::fmt::Arguments) {
@@ -47,8 +46,8 @@ pub fn selection_start(app: AppHandle) -> tauri::Result<()> {
     surfaces::show_overlays(&app)
 }
 
-/// Ends the selection and captures the rectangle traced on the calling overlay,
-/// given in physical pixels from the top left corner of its screen. The image becomes a thumbnail.
+/// Ends the selection and captures the rectangle traced on the calling overlay, given in physical
+/// pixels from the top left corner of its screen. `copy`: Ctrl was held at the release.
 #[tauri::command(async)]
 pub fn selection_capture(
     app: AppHandle,
@@ -57,28 +56,56 @@ pub fn selection_capture(
     y: u32,
     width: u32,
     height: u32,
+    copy: bool,
 ) -> Result<(), String> {
-    // The overlays are excluded from captures: no need to wait for them to hide.
-    surfaces::dismiss_overlays(&app).map_err(|error| error.to_string())?;
-    let handle = window.hwnd().map_err(|error| error.to_string())?;
-    let monitor = unsafe { MonitorFromWindow(HWND(handle.0), MONITOR_DEFAULTTONEAREST) };
+    modes::area(&app, &window, (x, y, x + width, y + height), copy)
+}
+
+/// What the calling overlay shows behind the selection: width and height as little-endian `u32`, then RGBA.
+#[tauri::command(async)]
+pub fn overlay_shot(app: AppHandle, window: WebviewWindow) -> Result<Response, String> {
     let start = std::time::Instant::now();
-    let shot = capture::area(monitor.0, x, y, width, height)?;
-    trace(format_args!(
-        "selection_capture {} {}x{} {:.1} ms",
-        window.label(),
-        shot.width(),
-        shot.height(),
-        start.elapsed().as_secs_f64() * 1000.0
-    ));
-    // Debug builds only: KEENSHOT_DEV_SAVE=<folder> also writes the shot there, to look at it.
-    if cfg!(debug_assertions) {
-        if let Some(folder) = std::env::var_os("KEENSHOT_DEV_SAVE") {
-            shot.save(std::path::Path::new(&folder).join("capture.png")).map_err(|error| error.to_string())?;
-        }
-    }
-    thumbs::push(&app, shot, window.scale_factor().map_err(|error| error.to_string())?);
-    Ok(())
+    let bytes = surfaces::overlay_shot(&app, &window)?;
+    trace(format_args!("overlay_shot {} {:.1} ms", window.label(), start.elapsed().as_secs_f64() * 1000.0));
+    Ok(Response::new(bytes))
+}
+
+/// Moves the pointer by one physical pixel or more, for aiming with the arrow keys.
+#[tauri::command]
+pub fn cursor_nudge(dx: i32, dy: i32) {
+    crate::shell::nudge(dx, dy);
+}
+
+/// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
+/// Returns at once, so the menu closes before the shot and during the timer's countdown.
+#[tauri::command]
+pub fn capture_mode(app: AppHandle, mode: Mode) {
+    modes::spawn(&app, mode);
+}
+
+/// Cancels the countdown of the timer.
+#[tauri::command(async)]
+pub fn timer_cancel(app: AppHandle) {
+    modes::cancel_timer(&app);
+}
+
+#[tauri::command(async)]
+pub fn windows_list() -> Vec<pick::Listed> {
+    pick::list()
+}
+
+/// PNG of a window, for the picker's grid.
+#[tauri::command(async)]
+pub fn window_image(app: AppHandle, id: isize) -> Result<Response, String> {
+    pick::thumbnail(&app, id).map(Response::new)
+}
+
+/// Captures the window picked in the grid, with the modifier keys held at the click.
+#[tauri::command(async)]
+pub fn window_capture(app: AppHandle, id: isize, held: pick::Held) -> Result<(), String> {
+    let result = pick::capture(&app, id, held);
+    trace(format_args!("window_capture {id} {result:?}"));
+    result
 }
 
 #[tauri::command]

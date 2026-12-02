@@ -228,8 +228,9 @@ fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
 
 /// Takes a capture shot on a screen of `scale` and does what the settings want after it: a thumbnail
 /// on top of the stack, on the screen under the pointer, then saved, then copied. A capture without
-/// a thumbnail becomes the last one closed, which the reopen shortcut brings back.
-pub fn push(app: &AppHandle, image: RgbaImage, scale: f64) {
+/// a thumbnail becomes the last one closed, which the reopen shortcut brings back. `copy_only` (Ctrl held
+/// during the capture) only copies it.
+pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool) {
     let settings = settings::get(app);
     let image = output::finish(image, scale, &settings);
     if settings.template.contains("{counter}") {
@@ -241,7 +242,10 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64) {
     let moment = shell::moment(app_name, title);
     let name = output::name(&settings.template, &moment, settings.counter, settings.format);
     let cursor = app.cursor_position().unwrap_or_default();
-    let after = settings.after;
+    let after = match copy_only {
+        true => settings::After { thumbnail: false, copy: true, save: false },
+        false => settings.after,
+    };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
         let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None };

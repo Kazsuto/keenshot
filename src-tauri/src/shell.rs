@@ -1,5 +1,5 @@
-//! What KeenShot asks of Windows and its shell: clock, foreground window, clipboard, recycle bin,
-//! File Explorer, file and folder dialogs, drag and drop.
+//! What KeenShot asks of Windows and its shell: clock, foreground window, pointer, desktop
+//! icons and wallpaper, clipboard, recycle bin, File Explorer, file and folder dialogs, drag and drop.
 
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -7,16 +7,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use image::RgbaImage;
-use windows::core::{implement, w, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
+use windows::core::{implement, w, Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HGLOBAL, HWND,
     POINT, SIZE, S_OK,
 };
 use windows::Win32::Globalization::GetDateFormatEx;
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, BITMAPINFOHEADER};
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, GetSysColor, BITMAPINFOHEADER, COLOR_BACKGROUND};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, IServiceProvider, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
@@ -33,11 +35,15 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CLSID_DragDropHelper, FileOpenDialog, IDragSourceHelper, IFileOpenDialog, IShellItem,
+    BHID_DataObject, CLSID_DragDropHelper, IFolderView2, IShellBrowser, IShellWindows, ShellWindows, SID_STopLevelBrowser,
+    FOLDERFLAGS, FWF_NOICONS, SWC_DESKTOP, SWFO_NEEDDISPATCH, FileOpenDialog, IDragSourceHelper, IFileOpenDialog, IShellItem,
     SHCreateItemFromParsingName, SHFileOperationW, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
     FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    SetCursorPos, SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 use crate::output::{Format, Moment};
 
@@ -76,8 +82,13 @@ pub fn moment(app: String, title: String) -> Moment {
 
 /// The application in front, by the name of its program file, and the title of its window.
 pub fn foreground() -> (String, String) {
+    window_source(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
+/// The program file name of the application that owns `window` (`HWND`), and the window's title.
+pub fn window_source(window: isize) -> (String, String) {
     unsafe {
-        let window = GetForegroundWindow();
+        let window = HWND(window as *mut std::ffi::c_void);
         let mut title = [0u16; 512];
         let length = GetWindowTextW(window, &mut title).max(0) as usize;
         let mut process = 0;
@@ -98,6 +109,77 @@ pub fn foreground() -> (String, String) {
             .unwrap_or_default();
         (app, String::from_utf16_lossy(&title[..length]))
     }
+}
+
+
+/// Moves the pointer by `dx`, `dy` physical pixels.
+pub fn nudge(dx: i32, dy: i32) {
+    let mut point = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut point).is_ok() {
+            let _ = SetCursorPos(point.x + dx, point.y + dy);
+        }
+    }
+}
+
+/// The view of the desktop folder, which shows the desktop icons.
+fn desktop_view() -> Result<IFolderView2, String> {
+    unsafe {
+        // Any apartment will do: an error here only says the thread already has one.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(text)?;
+        let (desktop, none) = (VARIANT::from(0i32), VARIANT::default()); // CSIDL_DESKTOP
+        let mut window = 0;
+        let found = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH).map_err(text)?;
+        let provider: IServiceProvider = found.cast().map_err(text)?;
+        let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser).map_err(text)?;
+        browser.QueryActiveShellView().map_err(text)?.cast().map_err(text)
+    }
+}
+
+pub fn icons_shown() -> bool {
+    let flags = desktop_view().and_then(|view| unsafe { view.GetCurrentFolderFlags() }.map_err(text));
+    flags.is_ok_and(|flags| flags & FWF_NOICONS.0 as u32 == 0)
+}
+
+/// Shows or hides the desktop icons without moving them, as the desktop's "Show desktop icons" entry does.
+/// File Explorer remembers it: should KeenShot stop while they are hidden, that entry of the desktop's
+/// right-click menu (View) shows them again. Hiding the icons' window instead does not hold, desktop
+/// tools show it again within a second.
+pub fn show_icons(show: bool) {
+    let flags = if show { FOLDERFLAGS(0) } else { FWF_NOICONS };
+    if let Err(error) = desktop_view().and_then(|view| unsafe { view.SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32) }.map_err(text)) {
+        eprintln!("desktop icons: {error}");
+    }
+}
+
+/// The current desktop wallpaper, or `None` when it is a plain color or cannot be read.
+// ponytail: one wallpaper for every screen; ask IDesktopWallpaper per monitor if screens differ.
+pub fn wallpaper() -> Option<RgbaImage> {
+    let mut path = [0u16; 1024];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            path.len() as u32,
+            Some(path.as_mut_ptr() as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
+    let chosen = PathBuf::from(String::from_utf16_lossy(&path[..length]));
+    // Windows keeps its own copy, which outlives the file the user picked.
+    let copy = std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
+    [Some(chosen).filter(|path| !path.as_os_str().is_empty()), copy].into_iter().flatten().find_map(|path| {
+        let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        reader.decode().ok().map(|image| image.to_rgba8())
+    })
+}
+
+/// The plain color of the desktop.
+pub fn desktop_color() -> [u8; 3] {
+    let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
+    [color as u8, (color >> 8) as u8, (color >> 16) as u8]
 }
 
 /// Blue, green, red, alpha bytes of the image, rows from the bottom up when `bottom_up`.
