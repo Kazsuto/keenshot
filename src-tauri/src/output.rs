@@ -1,5 +1,5 @@
-//! What a capture becomes on disk: its pixels (scale, border), its file name (template of tokens)
-//! and its encoding (PNG, JPEG, WebP, AVIF).
+//! What a capture becomes on disk: its pixels (window background and shadow, scale, border), its file
+//! name (template of tokens) and its encoding (PNG, JPEG, WebP, AVIF).
 
 use std::path::Path;
 
@@ -96,6 +96,60 @@ pub fn finish(mut image: RgbaImage, scale: f64, settings: &Settings) -> RgbaImag
         image = framed;
     }
     image
+}
+
+/// How far a window's shadow reaches, in logical pixels: the margin a window on transparency keeps.
+const SHADOW_REACH: f64 = 48.0;
+
+/// A window capture made ready: on the wallpaper, `settings.window_margin` notches of 16 px from its edges,
+/// or on transparency; with a shadow under it or not. `scale` is that of the window's screen.
+pub fn frame_window(window: RgbaImage, scale: f64, settings: &Settings, transparent: bool, shadow: bool) -> RgbaImage {
+    let px = |logical: f64| (logical * scale).round() as u32;
+    let margin = match (transparent, shadow) {
+        (false, _) => px(16.0 * settings.window_margin as f64),
+        (true, true) => px(SHADOW_REACH),
+        (true, false) => return window,
+    };
+    let (width, height) = (window.width() + 2 * margin, window.height() + 2 * margin);
+    let mut canvas = match transparent {
+        true => RgbaImage::new(width, height),
+        false => wallpaper(width, height),
+    };
+    if shadow {
+        let reach = px(SHADOW_REACH);
+        let (x, y) = (margin as i64 - reach as i64, margin as i64 - reach as i64 + px(8.0) as i64);
+        imageops::overlay(&mut canvas, &shadow_of(&window, reach, scale), x, y);
+    }
+    imageops::overlay(&mut canvas, &window, margin as i64, margin as i64);
+    canvas
+}
+
+/// A soft dark shape of the window, `reach` pixels larger on every side.
+fn shadow_of(window: &RgbaImage, reach: u32, scale: f64) -> RgbaImage {
+    // Blurred at a quarter of the size: the same look for a sixteenth of the work.
+    const SHRINK: u32 = 4;
+    let (width, height) = (window.width() + 2 * reach, window.height() + 2 * reach);
+    let mut mask = RgbaImage::new((width / SHRINK).max(1), (height / SHRINK).max(1));
+    let small = imageops::thumbnail(window, (window.width() / SHRINK).max(1), (window.height() / SHRINK).max(1));
+    imageops::replace(&mut mask, &small, (reach / SHRINK) as i64, (reach / SHRINK) as i64);
+    for pixel in mask.pixels_mut() {
+        *pixel = Rgba([0, 0, 0, (pixel[3] as u16 * 115 / 255) as u8]); // 45 % black where the window is
+    }
+    let blurred = imageops::fast_blur(&mask, (16.0 * scale) as f32 / SHRINK as f32);
+    imageops::resize(&blurred, width, height, imageops::FilterType::Triangle)
+}
+
+/// The wallpaper cut to cover `width` by `height`, centered; the desktop color when there is none.
+fn wallpaper(width: u32, height: u32) -> RgbaImage {
+    let Some(image) = crate::shell::wallpaper() else {
+        let [r, g, b] = crate::shell::desktop_color();
+        return RgbaImage::from_pixel(width, height, Rgba([r, g, b, 255]));
+    };
+    let cover = (width as f64 / image.width() as f64).max(height as f64 / image.height() as f64);
+    let side = |length: u32| ((length as f64 * cover).ceil() as u32).max(1);
+    let (w, h) = (side(image.width()).max(width), side(image.height()).max(height));
+    let resized = imageops::resize(&image, w, h, imageops::FilterType::Triangle);
+    imageops::crop_imm(&resized, (w - width) / 2, (h - height) / 2, width, height).to_image()
 }
 
 /// What the tokens of a name are made of, read at the moment of the capture.
@@ -245,5 +299,24 @@ mod tests {
         assert_eq!(*framed.get_pixel(0, 0), BORDER);
         assert_eq!(*framed.get_pixel(1, 1), Rgba([0, 0, 0, 0]));
         assert_eq!(finish(RgbaImage::new(600, 450), 1.5, &Settings::default()).dimensions(), (600, 450));
+    }
+
+    #[test]
+    fn a_window_gets_its_margin_its_background_and_its_shadow() {
+        let window = RgbaImage::from_pixel(200, 100, Rgba([250, 250, 250, 255]));
+        let settings = Settings { window_margin: 3, ..Settings::default() };
+        assert_eq!(frame_window(window.clone(), 1.5, &settings, true, false), window, "nothing to add");
+
+        // On transparency, the margin is the reach of the shadow; under the window, the shadow shows.
+        let shadowed = frame_window(window.clone(), 1.0, &settings, true, true);
+        assert_eq!(shadowed.dimensions(), (200 + 96, 100 + 96));
+        assert_eq!(shadowed.get_pixel(0, 0)[3], 0, "the corner stays transparent");
+        assert!(shadowed.get_pixel(148, 48 + 100 + 6)[3] > 40, "a shadow under the window");
+        assert_eq!(*shadowed.get_pixel(100, 60), Rgba([250, 250, 250, 255]), "the window is on top");
+
+        // On the wallpaper, 3 notches of 16 px at 150 %, every pixel opaque.
+        let framed = frame_window(window, 1.5, &settings, false, false);
+        assert_eq!(framed.dimensions(), (200 + 144, 100 + 144));
+        assert!(framed.pixels().all(|pixel| pixel[3] == 255));
     }
 }

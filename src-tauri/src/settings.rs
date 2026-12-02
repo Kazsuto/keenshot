@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::capture::Method;
 use crate::output::Format;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -27,6 +28,32 @@ pub struct Settings {
     pub border: bool,
     /// What follows an image capture.
     pub after: After,
+    /// Area selection: a crosshair never, always, or while Alt is held, with a loupe if `loupe`.
+    pub crosshair: Crosshair,
+    pub loupe: bool,
+    /// The screen stands still while the area is traced, so an open menu or a hover state can be captured.
+    pub freeze: bool,
+    /// The pointer shows in full-screen and timer captures.
+    pub cursor: bool,
+    /// Seconds the timer counts down, 1 to 99.
+    pub timer: u8,
+    /// A window capture sits on the wallpaper, `window_margin` notches of 16 px from its edges (1 to 7),
+    /// or on transparency.
+    pub window_wallpaper: bool,
+    pub window_margin: u8,
+    pub window_shadow: bool,
+    /// The desktop icons hide while a capture is taken.
+    pub hide_icons: bool,
+    pub method: Method,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Crosshair {
+    #[default]
+    Off,
+    Always,
+    Alt,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
@@ -50,6 +77,16 @@ impl Default for Settings {
             downscale: false,
             border: false,
             after: After::default(),
+            crosshair: Crosshair::Off,
+            loupe: true,
+            freeze: false,
+            cursor: true,
+            timer: 5,
+            window_wallpaper: true,
+            window_margin: 3,
+            window_shadow: true,
+            hide_icons: true,
+            method: Method::Auto,
         }
     }
 }
@@ -91,6 +128,8 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     let mut settings = store.0.lock().unwrap();
     change(&mut settings);
     settings.quality = settings.quality.clamp(1, 100);
+    settings.timer = settings.timer.clamp(1, 99);
+    settings.window_margin = settings.window_margin.clamp(1, 7);
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }

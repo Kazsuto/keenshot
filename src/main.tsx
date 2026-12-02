@@ -1,17 +1,23 @@
 import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import "./style/tokens.css";
+import { Countdown } from "./surfaces/Countdown";
 import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Preferences } from "./surfaces/Preferences";
 import { Thumbs } from "./surfaces/Thumbs";
+import { Toast } from "./surfaces/Toast";
+import { Windows } from "./surfaces/Windows";
 
 // One route per surface: the core opens index.html?surface=<name> in each window.
 const surfaces: Record<string, ComponentType> = {
+  countdown: Countdown,
   menu: Menu,
   overlay: Overlay,
   preferences: Preferences,
   thumbs: Thumbs,
+  toast: Toast,
+  windows: Windows,
 };
 
 const name = new URLSearchParams(location.search).get("surface") ?? "";

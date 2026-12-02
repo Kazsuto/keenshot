@@ -5,7 +5,9 @@
 mod capture;
 mod commands;
 mod glass;
+mod modes;
 mod output;
+mod pick;
 mod settings;
 mod shell;
 mod surfaces;
@@ -40,6 +42,13 @@ fn main() {
             commands::preferences_open,
             commands::selection_start,
             commands::selection_capture,
+            commands::overlay_shot,
+            commands::cursor_nudge,
+            commands::capture_mode,
+            commands::timer_cancel,
+            commands::windows_list,
+            commands::window_image,
+            commands::window_capture,
             commands::overlay_ready,
             commands::overlay_dismiss,
             commands::overlay_hide,
@@ -73,7 +82,7 @@ fn main() {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
                             thread::spawn(move || {
-                                report("open menu", surfaces::open_menu(&app, position, "menu", surfaces::TRAY_MENU))
+                                report("open menu", surfaces::open_menu(&app, position, &modes::tray_route(&app), surfaces::TRAY_MENU))
                             });
                         }
                         _ => {}
@@ -82,6 +91,7 @@ fn main() {
                 .build(app)?;
             surfaces::init_overlays(app.handle())?;
             thumbs::init(app.handle())?;
+            modes::init(app.handle());
             // A shortcut another app already holds must not stop KeenShot from starting.
             let registered = app.global_shortcut().on_shortcut(AREA_SHORTCUT, |app, _, event| {
                 if event.state() == ShortcutState::Pressed {
@@ -92,25 +102,36 @@ fn main() {
                 eprintln!("area shortcut {AREA_SHORTCUT}: {error}");
             }
 
-            // Debug builds only: KEENSHOT_DEV_OPEN=preferences,overlay,menu opens surfaces at launch,
-            // so a change can be checked without clicking the tray icon.
-            // "overlay" dims the screens for three seconds, then dismisses the selection.
+            // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and
+            // starts capture modes at launch, in that order, so a change can be checked without the tray icon.
+            // "overlay" dims the screens for three seconds, then dismisses the selection; "select" leaves it
+            // open; "wait" pauses five seconds; any other name is a capture mode (`modes::Mode`).
             #[cfg(debug_assertions)]
             if let Ok(open) = std::env::var("KEENSHOT_DEV_OPEN") {
                 let app = app.handle().clone();
                 thread::spawn(move || {
-                    thread::sleep(std::time::Duration::from_secs(2));
-                    if open.contains("overlay") {
-                        report("show overlays", surfaces::show_overlays(&app));
-                        thread::sleep(std::time::Duration::from_secs(3));
-                        report("dismiss overlays", surfaces::dismiss_overlays(&app));
-                    }
-                    if open.contains("preferences") {
-                        report("open preferences", surfaces::open_preferences(&app));
-                    }
-                    if open.contains("menu") {
-                        let cursor = app.cursor_position().unwrap_or_default();
-                        report("open menu", surfaces::open_menu(&app, cursor, "menu", surfaces::TRAY_MENU));
+                    let pause = |seconds| thread::sleep(std::time::Duration::from_secs(seconds));
+                    pause(2);
+                    for name in open.split(',') {
+                        match name {
+                            "overlay" => {
+                                report("show overlays", surfaces::show_overlays(&app));
+                                pause(3);
+                                report("dismiss overlays", surfaces::dismiss_overlays(&app));
+                            }
+                            "select" => report("show overlays", surfaces::show_overlays(&app)),
+                            "preferences" => report("open preferences", surfaces::open_preferences(&app)),
+                            "menu" => {
+                                let cursor = app.cursor_position().unwrap_or_default();
+                                let route = modes::tray_route(&app);
+                                report("open menu", surfaces::open_menu(&app, cursor, &route, surfaces::TRAY_MENU));
+                            }
+                            "wait" => pause(5),
+                            _ => match serde_json::from_value(serde_json::Value::String(name.into())) {
+                                Ok(mode) => modes::spawn(&app, mode),
+                                Err(_) => eprintln!("KEENSHOT_DEV_OPEN: unknown {name}"),
+                            },
+                        }
                     }
                 });
             }
@@ -118,10 +139,10 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to start KeenShot")
-        .run(|_, event| {
+        .run(|_, event| match event {
             // KeenShot lives in the tray: closing the last visible window must not end it.
-            if let RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            RunEvent::Exit => modes::restore_icons(),
+            _ => {}
         });
 }

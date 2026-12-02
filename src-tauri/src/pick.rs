@@ -1,0 +1,110 @@
+//! The window picker: a grid of every open window, covered ones included; a click captures one.
+
+use std::ffi::c_void;
+
+use image::{imageops, ImageFormat};
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, IsIconic};
+use windows_capture::window::Window;
+
+use crate::capture::{self, Target};
+use crate::{modes, output, settings, shell, surfaces};
+
+/// Largest size of a picker thumbnail, twice what its box shows, for dense screens.
+const THUMB: (u32, u32) = (340, 220);
+
+#[derive(Serialize)]
+pub struct Listed {
+    /// The window's `HWND`.
+    id: isize,
+    title: String,
+}
+
+/// The windows a user can pick, front to back: visible, titled, not minimized, on this virtual desktop,
+/// not KeenShot's own and not the desktop.
+// ponytail: minimized windows are left out, Windows gives no picture of them.
+pub fn list() -> Vec<Listed> {
+    let own = std::process::id();
+    let windows = Window::enumerate().unwrap_or_default();
+    windows
+        .into_iter()
+        .filter_map(|window| {
+            let hwnd = HWND(window.as_raw_hwnd());
+            let title = window.title().ok().filter(|title| !title.trim().is_empty())?;
+            let mut cloaked = 0u32;
+            let mut class = [0u16; 64];
+            let skip = unsafe {
+                let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4);
+                let length = GetClassNameW(hwnd, &mut class).max(0) as usize;
+                IsIconic(hwnd).as_bool() || cloaked != 0 || String::from_utf16_lossy(&class[..length]) == "Progman"
+            };
+            (!skip && window.process_id().ok()? != own).then_some(Listed { id: hwnd.0 as isize, title })
+        })
+        .collect()
+}
+
+/// PNG of a window, shrunk for the grid.
+pub fn thumbnail(app: &AppHandle, id: isize) -> Result<Vec<u8>, String> {
+    let (image, _) = capture::shot(Target::Window(id), false, settings::get(app).method)?;
+    let fit = (THUMB.0 as f64 / image.width() as f64).min(THUMB.1 as f64 / image.height() as f64).min(1.0);
+    let side = |length: u32| ((length as f64 * fit).round() as u32).max(1);
+    let small = imageops::thumbnail(&image, side(image.width()), side(image.height()));
+    let mut bytes = Vec::new();
+    small.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+/// Modifier keys held at the click on a window, read by the UI from the click itself.
+#[derive(Deserialize, Clone, Copy, Default)]
+pub struct Held {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// Captures a window as the settings frame it. Held at the click: Shift puts it on transparency,
+/// Alt leaves its shadow out, Ctrl only copies it.
+pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
+    surfaces::close(app, "windows");
+    let settings = settings::get(app);
+    surfaces::set_source(shell::window_source(id));
+    let (image, notice) = capture::shot(Target::Window(id), false, settings.method)?;
+    let mut rect = RECT::default();
+    let _ = unsafe { GetWindowRect(HWND(id as *mut c_void), &mut rect) };
+    let (x, y) = (((rect.left + rect.right) / 2) as f64, ((rect.top + rect.bottom) / 2) as f64);
+    let scale = app.monitor_from_point(x, y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
+    let transparent = !settings.window_wallpaper || held.shift;
+    let shadow = settings.window_shadow && !held.alt;
+    let image = output::frame_window(image, scale, &settings, transparent, shadow);
+    modes::deliver(app, image, scale, held.ctrl, notice);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listed_windows_are_captured_by_both_methods() {
+        let listed = list();
+        assert!(!listed.is_empty(), "no window to pick");
+        for entry in listed.iter().take(3) {
+            for method in [capture::Method::Fast, capture::Method::Compatible] {
+                let start = std::time::Instant::now();
+                let (image, notice) = capture::shot(Target::Window(entry.id), false, method).unwrap();
+                let corner = image.get_pixel(0, 0);
+                println!(
+                    "{:?} {method:?} {}x{} {:.0} ms corner {:?} {notice:?}",
+                    entry.title,
+                    image.width(),
+                    image.height(),
+                    start.elapsed().as_secs_f64() * 1000.0,
+                    corner.0
+                );
+            }
+        }
+    }
+}

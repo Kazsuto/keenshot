@@ -9,6 +9,10 @@ export type AppInfo = { name: string; version: string };
 export type ThumbsState = { thumbs: { id: number; rev: number }[]; hidden: boolean; menu: number | null };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
+export type Crosshair = "off" | "always" | "alt";
+export type Method = "auto" | "fast" | "compatible";
+/** Capture modes the tray menu starts; `icons` shows or hides the desktop icons. */
+export type Mode = "fullscreen" | "previous" | "window" | "timer" | "icons";
 
 /** The user's settings, as `settings.rs` keeps them. */
 export type Settings = {
@@ -25,7 +29,26 @@ export type Settings = {
   border: boolean;
   /** What follows an image capture. */
   after: { thumbnail: boolean; copy: boolean; save: boolean };
+  /** Area selection: a crosshair never, always, or while Alt is held, with a loupe if `loupe`. */
+  crosshair: Crosshair;
+  loupe: boolean;
+  /** The screen stands still while the area is traced. */
+  freeze: boolean;
+  /** The pointer shows in full-screen and timer captures. */
+  cursor: boolean;
+  /** Seconds of the timer. */
+  timer: number;
+  /** A window capture on the wallpaper, `windowMargin` notches of 16 px (1 to 7), or on transparency. */
+  windowWallpaper: boolean;
+  windowMargin: number;
+  windowShadow: boolean;
+  /** The desktop icons hide while a capture is taken. */
+  hideIcons: boolean;
+  method: Method;
 };
+
+/** A window the picker offers; `id` is its handle. */
+export type Listed = { id: number; title: string };
 
 /** The captures folder, and whether KeenShot can write to it. */
 export type Folder = { path: string; usable: boolean };
@@ -50,8 +73,20 @@ type Commands = {
   preferences_open: () => void;
   /** Starts an area selection: dims every screen. */
   selection_start: () => void;
-  /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels. */
-  selection_capture: (area: { x: number; y: number; width: number; height: number }) => void;
+  /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
+   * `copy`: Ctrl was held at the release, the shot is only copied. */
+  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean }) => void;
+  /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
+  overlay_shot: () => ArrayBuffer;
+  /** Moves the pointer by physical pixels. */
+  cursor_nudge: (by: { dx: number; dy: number }) => void;
+  capture_mode: (request: { mode: Mode }) => void;
+  timer_cancel: () => void;
+  windows_list: () => Listed[];
+  /** PNG of a window, for the picker's grid. */
+  window_image: (window: { id: number }) => ArrayBuffer;
+  /** Captures a window; keys held at the click: Shift transparent, Alt no shadow, Ctrl copy only. */
+  window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean } }) => void;
   /** The overlay page has loaded and listens: the core may warm its window up. */
   overlay_ready: () => void;
   /** Ends the selection on every screen. */
@@ -88,6 +123,8 @@ type Events = {
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */
   "thumbs:done": { id: number; what: "copied" | "saved" | "unusable" };
+  /** Seconds left on the timer's countdown. */
+  "countdown:tick": number;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

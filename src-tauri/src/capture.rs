@@ -1,5 +1,6 @@
-//! Screen capture through Windows Graphics Capture. KeenShot's own surfaces are excluded
-//! from it (see `surfaces.rs`), so the selection overlay never shows in a shot.
+//! Screen and window capture. Two methods: the fast one, Windows Graphics Capture, and the
+//! compatible one, a plain GDI copy, slower and blind to some content but working where the
+//! fast one fails. KeenShot's own surfaces are excluded from both (see `surfaces.rs`).
 
 use std::ffi::c_void;
 use std::sync::mpsc;
@@ -7,19 +8,60 @@ use std::thread;
 use std::time::Duration;
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO, SRCCOPY,
+};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+};
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
-    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
-    SecondaryWindowSettings, Settings,
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, GraphicsCaptureItemType,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
+use windows_capture::window::Window;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-/// Left, top, right, bottom in physical pixels of the monitor.
-type Rect = (u32, u32, u32, u32);
+/// Left, top, right, bottom in physical pixels from the top left corner of a monitor, clamped to it.
+pub type Rect = (u32, u32, u32, u32);
+/// The whole monitor.
+pub const WHOLE: Rect = (0, 0, u32::MAX, u32::MAX);
 type Job = (Rect, mpsc::Sender<Result<RgbaImage, String>>);
+
+/// What to capture: a rectangle of a monitor (`HMONITOR`), or a window (`HWND`) even when covered.
+#[derive(Clone, Copy)]
+pub enum Target {
+    Monitor(isize, Rect),
+    Window(isize),
+}
+
+/// How to capture, from the preferences.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// The fast method, and the compatible one when its shot comes out black or fails.
+    #[default]
+    Auto,
+    Fast,
+    Compatible,
+}
+
+/// Something the user must hear about a shot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notice {
+    /// The fast method gave a black image or failed; the compatible one took the shot.
+    Retried,
+    /// The shot is black whatever the method: Windows blacks out content protected against capture.
+    Black,
+}
 
 /// Takes the first frame of a capture session, crops it, and stops the session.
 struct FirstFrame(Option<Job>);
@@ -48,19 +90,55 @@ impl GraphicsCaptureApiHandler for FirstFrame {
     }
 }
 
-/// Captures a rectangle of a monitor (`HMONITOR`), given in its physical pixels and clamped to it.
+/// Captures `target` with `method`, the pointer drawn in when `cursor` (monitors only).
+pub fn shot(target: Target, cursor: bool, method: Method) -> Result<(RgbaImage, Option<Notice>), String> {
+    let image = match method {
+        Method::Fast => fast(target, cursor)?,
+        Method::Compatible => compatible(target, cursor)?,
+        Method::Auto => match fast(target, cursor) {
+            Ok(image) if !black(&image) => return Ok((image, None)),
+            first => {
+                if let Err(error) = &first {
+                    eprintln!("fast capture: {error}");
+                }
+                let image = compatible(target, cursor)?;
+                let notice = if black(&image) { Notice::Black } else { Notice::Retried };
+                return Ok((image, Some(notice)));
+            }
+        },
+    };
+    let notice = black(&image).then_some(Notice::Black);
+    Ok((image, notice))
+}
+
+/// True when no visible pixel has any color.
+pub fn black(image: &RgbaImage) -> bool {
+    image.pixels().all(|pixel| pixel[3] == 0 || pixel[0] | pixel[1] | pixel[2] == 0)
+}
+
+fn fast(target: Target, cursor: bool) -> Result<RgbaImage, String> {
+    let cursor = if cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
+    match target {
+        Target::Monitor(monitor, rect) => graphics_capture(Monitor::from_raw_hmonitor(monitor as *mut c_void), cursor, rect),
+        Target::Window(window) => graphics_capture(Window::from_raw_hwnd(window as *mut c_void), cursor, WHOLE),
+    }
+}
+
 // ponytail: opens a capture session per shot, about 200 ms. Keep one session open per monitor if that delay shows.
-pub fn area(monitor: *mut c_void, left: u32, top: u32, width: u32, height: u32) -> Result<RgbaImage, String> {
+fn graphics_capture<T>(item: T, cursor: CursorCaptureSettings, rect: Rect) -> Result<RgbaImage, String>
+where
+    T: TryInto<GraphicsCaptureItemType> + Send + 'static,
+{
     let (reply, shot) = mpsc::channel();
     let settings = Settings::new(
-        Monitor::from_raw_hmonitor(monitor),
-        CursorCaptureSettings::WithoutCursor,
+        item,
+        cursor,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
-        ((left, top, left + width, top + height), reply),
+        (rect, reply),
     );
     // `start` blocks until the session stops: run it aside and wait for the frame only.
     thread::spawn(move || {
@@ -71,17 +149,141 @@ pub fn area(monitor: *mut c_void, left: u32, top: u32, width: u32, height: u32) 
     shot.recv_timeout(Duration::from_secs(3)).map_err(|_| "the screen capture did not answer".to_string())?
 }
 
+/// The rectangle of a monitor in virtual-screen coordinates.
+pub fn monitor_rect(monitor: isize) -> Result<RECT, String> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut c_void), &mut info) }
+        .ok()
+        .map_err(|_| "this screen is gone".to_string())?;
+    Ok(info.rcMonitor)
+}
+
+fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
+    match target {
+        Target::Monitor(monitor, (left, top, right, bottom)) => {
+            let screen = monitor_rect(monitor)?;
+            let (width, height) = ((screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
+            let (x, y) = (screen.left + left.min(width) as i32, screen.top + top.min(height) as i32);
+            let (w, h) = (right.min(width).saturating_sub(left) as i32, bottom.min(height).saturating_sub(top) as i32);
+            gdi(w, h, |memory| unsafe {
+                let desktop = GetDC(None);
+                let copied = BitBlt(memory, 0, 0, w, h, Some(desktop), x, y, SRCCOPY | CAPTUREBLT).is_ok();
+                ReleaseDC(None, desktop);
+                if copied && cursor {
+                    draw_cursor(memory, x, y);
+                }
+                copied
+            })
+        }
+        Target::Window(window) => {
+            let hwnd = HWND(window as *mut c_void);
+            let (mut outer, mut frame) = (RECT::default(), RECT::default());
+            unsafe {
+                GetWindowRect(hwnd, &mut outer).map_err(|error| error.to_string())?;
+                // The visible frame, without the invisible resize borders around it.
+                let _ = DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut frame as *mut RECT as *mut c_void,
+                    size_of::<RECT>() as u32,
+                );
+            }
+            if frame.right <= frame.left {
+                frame = outer;
+            }
+            let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
+            // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
+            let full = gdi(w, h, |memory| unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(2)).as_bool() })?;
+            let (x, y) = ((frame.left - outer.left).max(0) as u32, (frame.top - outer.top).max(0) as u32);
+            let (fw, fh) = ((frame.right - frame.left) as u32, (frame.bottom - frame.top) as u32);
+            Ok(image::imageops::crop_imm(&full, x, y, fw.min(full.width() - x), fh.min(full.height() - y)).to_image())
+        }
+    }
+}
+
+/// Draws the pointer onto `memory`, a copy of the screen whose top left corner is at `x`, `y`.
+unsafe fn draw_cursor(memory: HDC, x: i32, y: i32) {
+    let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    if GetCursorInfo(&mut info).is_err() || info.flags != CURSOR_SHOWING {
+        return;
+    }
+    let mut icon = ICONINFO::default();
+    if GetIconInfo(info.hCursor.into(), &mut icon).is_err() {
+        return;
+    }
+    let POINT { x: px, y: py } = info.ptScreenPos;
+    let (left, top) = (px - icon.xHotspot as i32 - x, py - icon.yHotspot as i32 - y);
+    let _ = DrawIconEx(memory, left, top, info.hCursor.into(), 0, 0, 0, None, DI_NORMAL);
+    let _ = DeleteObject(icon.hbmMask.into());
+    if !icon.hbmColor.is_invalid() {
+        let _ = DeleteObject(icon.hbmColor.into());
+    }
+}
+
+/// An opaque image of `width` by `height` that `draw` paints into a memory device context.
+fn gdi(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Result<RgbaImage, String> {
+    if width <= 0 || height <= 0 {
+        return Err("nothing to capture".into());
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: width,
+            biHeight: -height, // negative: rows run top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let memory = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let result = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            .map_err(|error| error.to_string())
+            .and_then(|bitmap| {
+                let previous = SelectObject(memory, bitmap.into());
+                let drawn = draw(memory);
+                let length = (width * height * 4) as usize;
+                let mut rgba = std::slice::from_raw_parts(bits as *const u8, length).to_vec();
+                for pixel in rgba.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                    pixel[3] = 255;
+                }
+                SelectObject(memory, previous);
+                let _ = DeleteObject(bitmap.into());
+                match drawn {
+                    true => RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or("the copy is truncated".into()),
+                    false => Err("the screen copy failed".into()),
+                }
+            });
+        let _ = DeleteDC(memory);
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn area_has_the_requested_size_and_is_not_black() {
-        let monitor = Monitor::primary().unwrap().as_raw_hmonitor();
-        let start = std::time::Instant::now();
-        let shot = area(monitor, 100, 50, 600, 450).unwrap();
-        println!("area 600x450: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
-        assert_eq!(shot.dimensions(), (600, 450));
-        assert!(shot.pixels().any(|pixel| pixel.0[..3] != [0, 0, 0]), "the shot is all black");
+    fn both_methods_give_the_requested_area() {
+        let monitor = Monitor::primary().unwrap().as_raw_hmonitor() as isize;
+        for method in [Method::Fast, Method::Compatible] {
+            let start = std::time::Instant::now();
+            let (shot, notice) = shot(Target::Monitor(monitor, (100, 50, 700, 500)), false, method).unwrap();
+            println!("{method:?} 600x450: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(shot.dimensions(), (600, 450));
+            assert_eq!(notice, None, "the shot is all black");
+        }
+    }
+
+    #[test]
+    fn a_black_image_is_told_apart() {
+        assert!(black(&RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))));
+        assert!(black(&RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 0]))), "transparent counts as black");
+        let mut image = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
+        image.put_pixel(3, 3, image::Rgba([1, 0, 0, 255]));
+        assert!(!black(&image));
     }
 }

@@ -1,8 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { type AppInfo, type Folder, type Format, type Settings, call } from "../commands";
+import { type AppInfo, type Crosshair, type Folder, type Format, type Method, type Settings, call } from "../commands";
 import { Glass } from "../components/Glass";
-import { t } from "../i18n";
+import { type Key, t } from "../i18n";
 
 const FORMATS: [Format, string][] = [
   ["png", "PNG"],
@@ -12,6 +12,17 @@ const FORMATS: [Format, string][] = [
 ];
 /** The `{token}`s of a file name template; `output::name` in the core replaces them. */
 const TOKENS = ["year", "month", "monthName", "day", "weekday", "hour", "minute", "second", "app", "title", "counter", "random"] as const;
+const CROSSHAIRS = [
+  ["off", "prefs.crosshairOff"],
+  ["always", "prefs.crosshairAlways"],
+  ["alt", "prefs.crosshairAlt"],
+] as const satisfies [Crosshair, Key][];
+const TIMERS = [3, 5, 10];
+const METHODS = [
+  ["auto", "prefs.methodAuto"],
+  ["fast", "prefs.methodFast"],
+  ["compatible", "prefs.methodCompatible"],
+] as const satisfies [Method, Key][];
 const AFTER = [
   ["thumbnail", "prefs.afterThumbnail"],
   ["copy", "prefs.afterCopy"],
@@ -128,19 +139,7 @@ export function Preferences() {
 
                 <Group title={t("prefs.file")}>
                   <Row label={t("prefs.format")}>
-                    <div role="radiogroup" aria-label={t("prefs.format")} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
-                      {FORMATS.map(([value, label]) => (
-                        <button
-                          key={value}
-                          role="radio"
-                          aria-checked={settings.format === value}
-                          onClick={() => change({ format: value })}
-                          className={`h-[26px] rounded-lg px-[11px] text-[12.5px] font-semibold ${settings.format === value ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+                    <Seg label={t("prefs.format")} options={FORMATS} value={settings.format} onChange={(format) => change({ format })} />
                   </Row>
                   <Row label={t("prefs.quality")} hint={t("prefs.qualityHint")} sub dim={lossless}>
                     <div className="flex w-[190px] items-center gap-2.5">
@@ -164,6 +163,85 @@ export function Preferences() {
                   </Row>
                   <Row label={t("prefs.border")}>
                     <Switch label={t("prefs.border")} checked={settings.border} onChange={(border) => change({ border })} />
+                  </Row>
+                </Group>
+
+                <Group title={t("prefs.selection")}>
+                  <Row label={t("prefs.crosshair")}>
+                    <Choice
+                      label={t("prefs.crosshair")}
+                      options={CROSSHAIRS.map(([value, key]) => [value, t(key)])}
+                      value={settings.crosshair}
+                      onChange={(crosshair) => change({ crosshair })}
+                    />
+                  </Row>
+                  <Row label={t("prefs.loupe")} hint={t("prefs.loupeHint")} sub dim={settings.crosshair === "off"}>
+                    <Switch label={t("prefs.loupe")} checked={settings.loupe} onChange={(loupe) => change({ loupe })} />
+                  </Row>
+                  <Row label={t("prefs.freeze")} hint={t("prefs.freezeHint")}>
+                    <Switch label={t("prefs.freeze")} checked={settings.freeze} onChange={(freeze) => change({ freeze })} />
+                  </Row>
+                  <Row label={t("prefs.cursor")} hint={t("prefs.cursorHint")}>
+                    <Switch label={t("prefs.cursor")} checked={settings.cursor} onChange={(cursor) => change({ cursor })} />
+                  </Row>
+                  <Row label={t("prefs.timer")}>
+                    <Choice
+                      label={t("prefs.timer")}
+                      options={TIMERS.map((seconds) => [seconds, `${seconds} s`])}
+                      value={settings.timer}
+                      onChange={(timer) => change({ timer })}
+                    />
+                  </Row>
+                </Group>
+
+                <Group title={t("prefs.windows")}>
+                  <Row label={t("prefs.windowBackground")}>
+                    <Seg
+                      label={t("prefs.windowBackground")}
+                      options={[
+                        ["wallpaper", t("windows.wallpaper")],
+                        ["transparent", t("windows.transparent")],
+                      ]}
+                      value={settings.windowWallpaper ? "wallpaper" : "transparent"}
+                      onChange={(background) => change({ windowWallpaper: background === "wallpaper" })}
+                    />
+                  </Row>
+                  <Row label={t("prefs.windowMargin")} sub dim={!settings.windowWallpaper}>
+                    <div className="flex w-[190px] items-center gap-2.5">
+                      <input
+                        type="range"
+                        min={1}
+                        max={7}
+                        value={settings.windowMargin}
+                        disabled={!settings.windowWallpaper}
+                        aria-label={t("prefs.windowMargin")}
+                        onChange={(event) => change({ windowMargin: Number(event.target.value) })}
+                        className="min-w-0 flex-1 accent-gc-primary"
+                      />
+                      <output className="min-w-[78px] text-right text-[12px] text-gc-primary-text tabular-nums">
+                        {t("prefs.windowMarginValue").replace("{n}", String(settings.windowMargin))}
+                      </output>
+                    </div>
+                  </Row>
+                  <Row label={t("prefs.windowShadow")}>
+                    <Switch label={t("prefs.windowShadow")} checked={settings.windowShadow} onChange={(windowShadow) => change({ windowShadow })} />
+                  </Row>
+                </Group>
+
+                <Group title={t("prefs.compatibility")}>
+                  <Row label={t("prefs.method")} hint={t("prefs.methodHint")}>
+                    <Choice
+                      label={t("prefs.method")}
+                      options={METHODS.map(([value, key]) => [value, t(key)])}
+                      value={settings.method}
+                      onChange={(method) => change({ method })}
+                    />
+                  </Row>
+                </Group>
+
+                <Group title={t("prefs.desktop")}>
+                  <Row label={t("prefs.hideIcons")}>
+                    <Switch label={t("prefs.hideIcons")} checked={settings.hideIcons} onChange={(hideIcons) => change({ hideIcons })} />
                   </Row>
                 </Group>
 
@@ -261,6 +339,43 @@ function Row({ label, hint, sub, dim, children }: { label: string; hint?: ReactN
       </div>
       {children}
     </div>
+  );
+}
+
+/** A segmented control: one choice among a few, all in sight. */
+function Seg<T extends string>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
+      {options.map(([option, text]) => (
+        <button
+          key={option}
+          role="radio"
+          aria-checked={value === option}
+          onClick={() => onChange(option)}
+          className={`h-[26px] rounded-lg px-[11px] text-[12.5px] font-semibold ${value === option ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A drop-down choice. */
+function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(options.find(([option]) => String(option) === event.target.value)![0])}
+      className="h-7 rounded-lg bg-gc-fill px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none hover:bg-gc-fill-h focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
+    >
+      {options.map(([option, text]) => (
+        <option key={option} value={option} className="bg-gc-bg-2 text-gc-ink">
+          {text}
+        </option>
+      ))}
+    </select>
   );
 }
 
