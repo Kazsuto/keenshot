@@ -10,7 +10,11 @@ Screen capture, annotation and recording app for Windows 11. Open source, offlin
 
 ## Commands
 
-None yet (not scaffolded). Once scaffolded, list only commands that differ from the standard pnpm and cargo invocations.
+Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `cargo test` in `src-tauri/`). What differs:
+
+- From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
+- Debug builds only: `KEENSHOT_DEV_OPEN=preferences,overlay` opens these surfaces at launch (`overlay` dims the screens for three seconds, then dismisses itself), and each surface command is printed to stderr. `KEENSHOT_DEV_CAPTURABLE=1` makes the surfaces visible to screenshot tools.
+- To check the built UI under the production CSP with those traces: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
 
 ## Universal Rules
 
