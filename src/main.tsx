@@ -4,12 +4,14 @@ import "./style/tokens.css";
 import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Preferences } from "./surfaces/Preferences";
+import { Thumbs } from "./surfaces/Thumbs";
 
 // One route per surface: the core opens index.html?surface=<name> in each window.
 const surfaces: Record<string, ComponentType> = {
   menu: Menu,
   overlay: Overlay,
   preferences: Preferences,
+  thumbs: Thumbs,
 };
 
 const name = new URLSearchParams(location.search).get("surface") ?? "";

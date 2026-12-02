@@ -1,0 +1,173 @@
+import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ThumbAction, type ThumbsState, call, on } from "../commands";
+import { t } from "../i18n";
+
+/** A thumbnail left alone closes itself after this long. */
+// ponytail: fixed until the preferences offer the switch and the delays.
+const AUTO_CLOSE_MS = 5000;
+/** How long a thumbnail says "Copied" or "Saved". */
+const DONE_MS = 1200;
+/** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
+const DRAG_START = 5;
+
+const glyph = (path: ReactNode) => (
+  <svg
+    width="12"
+    height="12"
+    viewBox="0 0 12 12"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    {path}
+  </svg>
+);
+const glyphs = {
+  close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
+  delete: glyph(<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3.2 3.5l.5 6.5h4.6l.5-6.5" />),
+  show: glyph(<path d="M2.5 7.5L6 4l3.5 3.5" />),
+};
+
+/** The stack of thumbnails, newest on top, in a window the core sizes to it. */
+export function Thumbs() {
+  const [state, setState] = useState<ThumbsState>({ thumbs: [], hidden: false, menu: null });
+
+  useEffect(() => {
+    const off = on("thumbs:state", setState);
+    call("thumbs_state").then(setState);
+    return () => void off.then((stop) => stop());
+  }, []);
+
+  if (state.hidden)
+    return (
+      <button
+        aria-label={t("thumb.show")}
+        onClick={() => call("thumb_do", { action: "hide" })}
+        className="grid h-full w-full place-items-center rounded-t-lg bg-white/90 text-[#161618] shadow-[inset_0_0_0_1px_rgba(22,22,24,.2)] hover:bg-white"
+      >
+        {glyphs.show}
+      </button>
+    );
+
+  return (
+    <div className="flex h-full flex-col justify-end gap-2 p-8">
+      {state.thumbs.map((thumb) => (
+        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id} />
+      ))}
+    </div>
+  );
+}
+
+/** One capture: bare at rest, its buttons on hover. `held` while its right-click menu is open. */
+function Thumb({ id, rev, held }: { id: number; rev: number; held: boolean }) {
+  const [image, setImage] = useState<string>();
+  const [hovered, setHovered] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [done, setDone] = useState<"copied" | "saved">();
+  const press = useRef<{ x: number; y: number }>(undefined);
+
+  useEffect(() => {
+    let url: string | undefined;
+    call("thumb_image", { id })
+      .then((bytes) => {
+        url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        setImage(url);
+      })
+      .catch(console.error);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [id, rev]);
+
+  useEffect(() => {
+    const off = on("thumbs:done", (event) => event.id === id && setDone(event.what));
+    return () => void off.then((stop) => stop());
+  }, [id]);
+
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(() => setDone(undefined), DONE_MS);
+    return () => clearTimeout(timer);
+  }, [done]);
+
+  // The delay runs only while nothing holds the thumbnail, and starts again in full afterwards.
+  const busy = hovered || held || dragging || done !== undefined;
+  useEffect(() => {
+    if (busy) return;
+    const timer = setTimeout(() => act("close"), AUTO_CLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [busy]);
+
+  // The pointer is over this thumbnail: the core gives it the hover keys.
+  useEffect(() => {
+    if (!hovered) return;
+    call("thumb_hover", { id });
+    return () => void call("thumb_hover", { id: null });
+  }, [hovered, id]);
+
+  const act = (action: ThumbAction) => call("thumb_do", { action, id }).catch(console.error);
+
+  const onDown = (event: PointerEvent) => {
+    // The centre stays free to grab; a press on a button is a click.
+    if (event.button === 0 && !(event.target as Element).closest("button"))
+      press.current = { x: event.clientX, y: event.clientY };
+  };
+  const drag = () => {
+    press.current = undefined;
+    setDragging(true);
+    // Returns once the mouse button is released, wherever that is.
+    call("thumb_drag", { id })
+      .catch(console.error)
+      .finally(() => setDragging(false));
+  };
+  const onMove = (event: PointerEvent) => {
+    const from = press.current;
+    if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) >= DRAG_START) drag();
+  };
+
+  const pill = "h-6 rounded-full bg-white/92 px-3 text-[12px] leading-6 text-[#161618] hover:bg-white";
+  const corner = "absolute grid size-[22px] place-items-center rounded-full bg-white/92 text-[#161618] hover:bg-white";
+
+  return (
+    <div
+      className={`gc-thumb relative h-[120px] w-[168px] shrink-0 cursor-grab overflow-hidden rounded-[11px] bg-gc-bg-2 ${dragging ? "opacity-45" : ""}`}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={(event) => {
+        setHovered(false);
+        // A quick flick leaves the thumbnail before any move inside it: still a drag while the button is down.
+        if (press.current && event.buttons & 1) drag();
+        press.current = undefined;
+      }}
+      onPointerDown={onDown}
+      onPointerMove={onMove}
+      onPointerUp={() => (press.current = undefined)}
+      onContextMenu={() => act("menu")}
+    >
+      {image && <img src={image} alt="" draggable={false} className="size-full object-cover" />}
+      <div
+        className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[rgba(13,13,17,.46)] backdrop-blur-[6px] transition-opacity duration-[180ms] ease-gc ${hovered || done ? "opacity-100" : "pointer-events-none opacity-0"}`}
+      >
+        {done ? (
+          <span className={pill}>{t(`thumb.${done}`)}</span>
+        ) : (
+          <>
+            <button className={pill} onClick={() => act("copy")}>
+              {t("thumb.copy")}
+            </button>
+            <button className={pill} onClick={() => act("save")}>
+              {t("thumb.save")}
+            </button>
+            <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
+              {glyphs.close}
+            </button>
+            <button className={`${corner} right-[7px] bottom-[7px]`} aria-label={t("thumb.delete")} title={t("thumb.delete")} onClick={() => act("delete")}>
+              {glyphs.delete}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

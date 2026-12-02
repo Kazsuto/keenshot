@@ -149,6 +149,30 @@ body {
   box-shadow: inset 0 0 0 1px var(--gc-line-2);
 }
 
+/* Thumbnail: a hairline and a shadow. It arrives with a blue ring that fades. */
+.gc-thumb {
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.38),
+    0 0 0 1px rgba(255, 255, 255, 0.28);
+  animation:
+    gc-thumb-in 180ms var(--gc-ease),
+    gc-thumb-new 1.2s var(--gc-ease);
+}
+@keyframes gc-thumb-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+@keyframes gc-thumb-new {
+  from {
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.38),
+      0 0 0 2px var(--gc-primary-h),
+      0 0 0 5px var(--gc-glow);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

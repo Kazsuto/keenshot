@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-> **Status: early development.** KeenShot captures an area of the screen from its tray icon or from `Ctrl+Shift+1`, and keeps the image in memory. Nothing shows or saves the capture yet: that comes next.
+> **Status: early development.** KeenShot captures an area of the screen from its tray icon or from `Ctrl+Shift+1`, and keeps each capture at hand in a floating thumbnail to copy, save or drag into another app. The capture folder, file formats and preferences come next.
 
 ## How it is built
 
@@ -26,11 +26,18 @@ Run the core's checks with `cargo test` inside `src-tauri/`.
 
 The tray icon is the entry point: left click starts an area capture, right click opens the menu. `Ctrl+Shift+1` starts an area capture from any application. Drag to trace the area, release to capture it; Esc, or the shortcut again, cancels. Only one KeenShot runs at a time: a second launch exits at once.
 
+Each capture lands in a thumbnail in the bottom right corner of the screen under the pointer; up to three stack there, the newest on top. A thumbnail closes itself after five seconds unless the pointer is over it.
+
+- **Hover** shows its buttons: Copy, Save (a PNG in `Pictures\KeenShot`), close, delete. While the pointer is over it, `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes and `Space` opens the image in your default viewer, from any application.
+- **Drag** it into a folder, a document or a chat to drop the file there, saved or not. The thumbnail closes after the drop; hold `Alt` or `Ctrl` at the drop to keep it. File Explorer only accepts `Ctrl`: it reads `Alt` as "create a shortcut".
+- **Right click** opens its menu: rotate, flip, copy, save as, show in File Explorer, move to the Recycle Bin, hide for now, close all.
+- `Ctrl+Shift+8` hides or shows the thumbnails, `Ctrl+Shift+9` saves them all, `Ctrl+Shift+0` closes them all and `Ctrl+Shift+6` reopens the last one closed.
+
 Three environment variables help when checking a change in a development build:
 
 - `KEENSHOT_DEV_OPEN=preferences,overlay,menu` opens these surfaces at launch.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from every capture.
-- `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.bmp` in that folder, and each capture prints its size to stderr.
+- `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 
 All three are ignored by release builds.
 

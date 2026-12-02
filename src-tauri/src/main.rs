@@ -5,7 +5,9 @@
 mod capture;
 mod commands;
 mod glass;
+mod shell;
 mod surfaces;
+mod thumbs;
 
 use std::thread;
 
@@ -27,7 +29,7 @@ fn report(what: &str, result: tauri::Result<()>) {
 fn open_menu(app: &AppHandle, anchor: tauri::PhysicalPosition<f64>) {
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     let app = app.clone();
-    thread::spawn(move || report("open menu", surfaces::open_menu(&app, anchor)));
+    thread::spawn(move || report("open menu", surfaces::open_menu(&app, anchor, "menu", surfaces::TRAY_MENU)));
 }
 
 fn main() {
@@ -35,7 +37,7 @@ fn main() {
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .manage(capture::LastShot::default())
+        .manage(thumbs::Thumbs::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::quit,
@@ -46,6 +48,11 @@ fn main() {
             commands::overlay_dismiss,
             commands::overlay_hide,
             commands::glass_backdrop,
+            commands::thumbs_state,
+            commands::thumb_image,
+            commands::thumb_do,
+            commands::thumb_hover,
+            commands::thumb_drag,
         ])
         .setup(|app| {
             let icon = app.default_window_icon().expect("bundled icon").clone();
@@ -66,6 +73,7 @@ fn main() {
                 })
                 .build(app)?;
             surfaces::init_overlays(app.handle())?;
+            thumbs::init(app.handle())?;
             // A shortcut another app already holds must not stop KeenShot from starting.
             let registered = app.global_shortcut().on_shortcut(AREA_SHORTCUT, |app, _, event| {
                 if event.state() == ShortcutState::Pressed {
@@ -94,7 +102,7 @@ fn main() {
                     }
                     if open.contains("menu") {
                         let cursor = app.cursor_position().unwrap_or_default();
-                        report("open menu", surfaces::open_menu(&app, cursor));
+                        report("open menu", surfaces::open_menu(&app, cursor, "menu", surfaces::TRAY_MENU));
                     }
                 });
             }
