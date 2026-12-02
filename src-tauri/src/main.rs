@@ -2,6 +2,7 @@
 // the UI renders and sends the typed commands of `commands.rs`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod commands;
 mod glass;
 mod surfaces;
@@ -10,6 +11,11 @@ use std::thread;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, RunEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+/// Global shortcut of the area capture.
+// ponytail: fixed until the preferences let the user change it and report a conflict.
+const AREA_SHORTCUT: &str = "Ctrl+Shift+Digit1";
 
 /// Reports a failed window operation. There is no log file yet: stderr shows in `pnpm tauri dev`.
 fn report(what: &str, result: tauri::Result<()>) {
@@ -18,17 +24,24 @@ fn report(what: &str, result: tauri::Result<()>) {
     }
 }
 
-fn open_preferences(app: &AppHandle) {
+fn open_menu(app: &AppHandle, anchor: tauri::PhysicalPosition<f64>) {
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     let app = app.clone();
-    thread::spawn(move || report("open preferences", surfaces::open_preferences(&app)));
+    thread::spawn(move || report("open menu", surfaces::open_menu(&app, anchor)));
 }
 
 fn main() {
     tauri::Builder::default()
+        // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
+        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(capture::LastShot::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::quit,
+            commands::preferences_open,
+            commands::selection_start,
+            commands::selection_capture,
             commands::overlay_ready,
             commands::overlay_dismiss,
             commands::overlay_hide,
@@ -40,20 +53,30 @@ fn main() {
                 .icon(icon)
                 .tooltip("KeenShot")
                 .on_tray_icon_event(|tray, event| {
-                    let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = event else {
+                    let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, position, .. } = event
+                    else {
                         return;
                     };
                     match button {
+                        // ponytail: always the area capture until the preferences offer the other left-click actions.
                         MouseButton::Left => report("show overlays", surfaces::show_overlays(tray.app_handle())),
-                        // Stands in for the tray menu, which is a KeenShot surface still to build.
-                        MouseButton::Right => open_preferences(tray.app_handle()),
+                        MouseButton::Right => open_menu(tray.app_handle(), position),
                         _ => {}
                     }
                 })
                 .build(app)?;
             surfaces::init_overlays(app.handle())?;
+            // A shortcut another app already holds must not stop KeenShot from starting.
+            let registered = app.global_shortcut().on_shortcut(AREA_SHORTCUT, |app, _, event| {
+                if event.state() == ShortcutState::Pressed {
+                    report("area shortcut", surfaces::toggle_overlays(app));
+                }
+            });
+            if let Err(error) = registered {
+                eprintln!("area shortcut {AREA_SHORTCUT}: {error}");
+            }
 
-            // Debug builds only: KEENSHOT_DEV_OPEN=preferences,overlay opens surfaces at launch,
+            // Debug builds only: KEENSHOT_DEV_OPEN=preferences,overlay,menu opens surfaces at launch,
             // so a change can be checked without clicking the tray icon.
             // "overlay" dims the screens for three seconds, then dismisses the selection.
             #[cfg(debug_assertions)]
@@ -68,6 +91,10 @@ fn main() {
                     }
                     if open.contains("preferences") {
                         report("open preferences", surfaces::open_preferences(&app));
+                    }
+                    if open.contains("menu") {
+                        let cursor = app.cursor_position().unwrap_or_default();
+                        report("open menu", surfaces::open_menu(&app, cursor));
                     }
                 });
             }

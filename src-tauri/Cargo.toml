@@ -11,4 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+windows-capture = "2.0.1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }

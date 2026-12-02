@@ -1,4 +1,7 @@
 {
+  "key.shift": "Maj",
+  "menu.captureArea": "Capturer une zone",
+  "menu.quit": "Quitter",
   "preferences.title": "Préférences",
   "preferences.about": "À propos",
   "preferences.version": "Version",

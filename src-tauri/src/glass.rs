@@ -37,7 +37,7 @@ pub fn backdrop(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, Stri
                 SetStretchBltMode(memory, HALFTONE);
                 let copied = StretchBlt(memory, 0, 0, w, h, Some(screen), x, y, width, height, SRCCOPY).as_bool();
                 let pixels = std::slice::from_raw_parts(bits as *const u8, (stride * h) as usize);
-                let file = copied.then(|| bmp(w, h, pixels));
+                let file = copied.then(|| bmp(w, h, 24, pixels));
                 SelectObject(memory, previous);
                 let _ = DeleteObject(bitmap.into());
                 file.ok_or_else(|| "the screen copy failed".to_string())
@@ -48,7 +48,8 @@ pub fn backdrop(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, Stri
     }
 }
 
-fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+/// BMP file from top-down rows of `bits` per pixel (24 or 32), each row padded to 4 bytes.
+pub fn bmp(width: i32, height: i32, bits: u16, pixels: &[u8]) -> Vec<u8> {
     let mut file = Vec::with_capacity(54 + pixels.len());
     file.extend(b"BM");
     file.extend((54 + pixels.len() as u32).to_le_bytes());
@@ -58,7 +59,7 @@ fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
     file.extend(width.to_le_bytes());
     file.extend((-height).to_le_bytes());
     file.extend(1u16.to_le_bytes());
-    file.extend(24u16.to_le_bytes());
+    file.extend(bits.to_le_bytes());
     file.extend([0; 24]);
     file.extend(pixels);
     file
