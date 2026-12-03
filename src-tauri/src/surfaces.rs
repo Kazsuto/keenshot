@@ -3,6 +3,7 @@
 //! Every surface is excluded from screen captures, so it shows neither in a
 //! capture nor in the backdrop of another surface's glass.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -107,9 +108,14 @@ fn capturable() -> bool {
     cfg!(debug_assertions) && std::env::var_os("KEENSHOT_DEV_CAPTURABLE").is_some()
 }
 
+/// The WebView2 switches of every surface: Tauri's own, and no component updates, which WebView2 would
+/// otherwise fetch from Microsoft a minute after launch. KeenShot's only request is the update check.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
+
 pub fn surface<'a>(app: &'a AppHandle, label: &str, route: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let url = WebviewUrl::App(format!("index.html?surface={route}").into());
     WebviewWindowBuilder::new(app, label, url)
+        .additional_browser_args(BROWSER_ARGS)
         .title("KeenShot")
         .transparent(true)
         .decorations(false)
@@ -554,12 +560,34 @@ pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
     floating(app, "countdown", &format!("countdown&n={seconds}"), (112.0, 112.0), false, false)
 }
 
+/// The file the last "saved" message shows in File Explorer.
+static SAVED: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// A short message at the bottom of the screen (`Toast.tsx`), named by its key in the UI's languages.
-/// It closes itself, except the offer to recover a recording, which waits for an answer.
-// ponytail: one message at a time, the next replaces it; AC42 (T19) brings the full set of messages.
+/// A confirmation closes itself; an error stays until it is closed. Never takes the keyboard.
+// ponytail: one message at a time, the next replaces it; a queue if two at once ever hide one another.
 pub fn toast(app: &AppHandle, key: &str) {
-    let width = if key == "recovery" { 460.0 } else { 340.0 };
+    let width = match key {
+        "recovery" => 460.0,
+        "saved" | "update" => 400.0,
+        _ => 360.0,
+    };
     if let Err(error) = floating(app, "toast", &format!("toast&key={key}"), (width, 56.0), true, false) {
         eprintln!("toast {key}: {error}");
+    }
+}
+
+/// Says that a capture was saved to `path`, with a button that shows the file.
+pub fn toast_saved(app: &AppHandle, path: PathBuf) {
+    *SAVED.lock().unwrap() = Some(path);
+    toast(app, "saved");
+}
+
+/// The button of a message: shows the saved file, or opens the page of the new version.
+pub fn toast_act(key: &str) -> Result<(), String> {
+    match key {
+        "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
+        "update" => crate::shell::open(std::path::Path::new(crate::updates::PAGE)),
+        _ => Err(format!("no action for {key}")),
     }
 }

@@ -25,6 +25,7 @@ mod shortcuts;
 mod style;
 mod surfaces;
 mod thumbs;
+mod updates;
 
 use std::thread;
 
@@ -64,6 +65,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::quit,
+            commands::toast_act,
+            commands::updates_check,
             commands::preferences_open,
             commands::selection_start,
             commands::editor_open,
@@ -180,6 +183,10 @@ fn main() {
                 links::open(app.handle(), link, true);
             }
             shortcuts::apply(app.handle());
+            if shortcuts::refused_any() {
+                surfaces::toast(app.handle(), "shortcutTaken");
+            }
+            updates::start(app.handle());
             if !settings::get(app.handle()).onboarded {
                 surfaces::open_welcome(app.handle())?;
             }

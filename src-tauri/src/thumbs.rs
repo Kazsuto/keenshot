@@ -319,16 +319,28 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
-    // Saved before the copy, so the file on the clipboard is the saved one.
-    if after.save {
-        if let Err(error) = save(app, id) {
-            eprintln!("save: {error}");
-            done(app, id, "unusable");
-        }
-    }
-    if after.copy {
-        if let Err(error) = copy(app, id) {
-            eprintln!("copy: {error}");
+    deliver(app, id, after);
+}
+
+/// Saves then copies a new thumbnail as `after` says, saved first so the file on the clipboard is the
+/// saved one. A capture without a thumbnail says what became of it in a message; a folder that refuses
+/// the file is said either way.
+fn deliver(app: &AppHandle, id: u64, after: settings::After) {
+    let saved = after.save.then(|| save(app, id)).and_then(|saved| {
+        saved
+            .inspect_err(|error| {
+                eprintln!("save: {error}");
+                done(app, id, "unusable");
+                surfaces::toast(app, "unusable");
+            })
+            .ok()
+    });
+    let copied = after.copy && copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok();
+    if !after.thumbnail {
+        match saved {
+            Some(path) => surfaces::toast_saved(app, path),
+            None if copied => surfaces::toast(app, "copied"),
+            None => {}
         }
     }
 }
@@ -413,17 +425,7 @@ pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poste
     if fresh {
         crate::history::record_file(app, file, name, duration_ms);
     }
-    if after.save {
-        if let Err(error) = save(app, id) {
-            eprintln!("save: {error}");
-            done(app, id, "unusable");
-        }
-    }
-    if after.copy {
-        if let Err(error) = copy(app, id) {
-            eprintln!("copy: {error}");
-        }
-    }
+    deliver(app, id, after);
     if after.retouch {
         spawn(app, Action::Annotate, Some(id));
     }
@@ -626,7 +628,10 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::Save => {
             let id = one()?;
-            save(app, id).inspect_err(|_| done(app, id, "unusable"))?;
+            save(app, id).inspect_err(|_| {
+                done(app, id, "unusable");
+                surfaces::toast(app, "unusable");
+            })?;
             done(app, id, "saved");
         }
         Action::SaveAs => {
@@ -735,7 +740,10 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }),
         Action::SaveAll => {
             for id in with(app, |stack| stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>()) {
-                save(app, id).inspect_err(|_| done(app, id, "unusable"))?;
+                save(app, id).inspect_err(|_| {
+                    done(app, id, "unusable");
+                    surfaces::toast(app, "unusable");
+                })?;
                 done(app, id, "saved");
             }
         }

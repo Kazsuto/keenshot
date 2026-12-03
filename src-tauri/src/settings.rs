@@ -65,6 +65,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// `keenshot://` links may start captures and open surfaces (`links.rs`).
     pub links: bool,
+    /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
+    pub updates: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
     pub shortcuts: BTreeMap<Action, Binding>,
     pub thumb_corner: Corner,
@@ -239,6 +241,7 @@ impl Default for Settings {
             tray_icon: true,
             onboarded: false,
             links: true,
+            updates: true,
             shortcuts: shortcuts::defaults(),
             thumb_corner: Corner::BottomRight,
             thumb_size: 3,

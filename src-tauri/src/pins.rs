@@ -215,7 +215,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
                 thumbs::write(app, &*image()?, &path)
             });
             done(app, id, if saved.is_ok() { "saved" } else { "unusable" });
-            saved?;
+            saved.inspect_err(|_| crate::surfaces::toast(app, "unusable"))?;
         }
         Action::Annotate => {
             let source = pin(id, |pin| pin.source.clone())?;

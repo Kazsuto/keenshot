@@ -10,10 +10,10 @@ import { clock } from "./RecordBar";
 /** The factory thumbnail, in CSS pixels, and the five sizes as a share of it. Keep `SIZE` and `SIZES` in thumbs.rs equal. */
 const SIZE = [168, 120];
 const SIZES = [0.667, 0.833, 1, 1.25, 1.5];
-/** How long a thumbnail says "Copied" or "Saved", and that the captures folder refused its file. */
+/** How long a thumbnail says "Copied", and "Saved" with its Show button or that the captures folder
+ *  refused its file (a message at the bottom of the screen keeps that error until it is closed). */
 const DONE_MS = 1200;
-// ponytail: an error that fades; it stays until closed once KeenShot has its messages.
-const ERROR_MS = 4000;
+const SAVED_MS = 3000;
 /** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
 const DRAG_START = 5;
 
@@ -91,7 +91,7 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
 
   useEffect(() => {
     if (!done) return;
-    const timer = setTimeout(() => setDone(undefined), done === "unusable" ? ERROR_MS : DONE_MS);
+    const timer = setTimeout(() => setDone(undefined), done === "copied" ? DONE_MS : SAVED_MS);
     return () => clearTimeout(timer);
   }, [done]);
 
@@ -162,9 +162,16 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
         className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[rgba(13,13,17,.46)] backdrop-blur-[6px] transition-opacity duration-[180ms] ease-gc ${hovered || done ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
         {done ? (
-          <span role="status" className={`${pill} ${done === "unusable" ? "text-gc-record!" : ""}`}>
-            {t(`thumb.${done}`)}
-          </span>
+          <>
+            <span role="status" className={`${pill} ${done === "unusable" ? "text-gc-record!" : ""}`}>
+              {t(`thumb.${done}`)}
+            </span>
+            {done === "saved" && (
+              <button className={pill} onClick={() => act("reveal")}>
+                {t("toast.savedShow")}
+              </button>
+            )}
+          </>
         ) : (
           <>
             <button className={pill} onClick={() => act("copy")}>
