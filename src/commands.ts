@@ -13,16 +13,24 @@ export type ThumbsState = {
   hidden: boolean;
   menu: number | null;
 };
-/** What a recording's thumbnail says: its length, its weight, and whether it is a GIF. */
-export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean };
+/** What a recording's thumbnail says: its length, its weight, whether it is a GIF, and whether the retouch opens it
+ * (an MP4, or a GIF whose MP4 is kept). */
+export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean; editable: boolean };
 /** What the recording's control bar shows. `converting`: stopped, its file being made. */
 export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean };
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 export type Microphone = { id: string; name: string; muted: boolean };
 export type VideoMax = "origin" | "p1080" | "p720";
 export type KeysPosition = "center" | "left" | "right";
-/** What follows a capture or a recording. */
-export type After = { thumbnail: boolean; copy: boolean; save: boolean };
+/** What follows a capture or a recording; `retouch`, for a recording only, opens the retouch on it. */
+export type After = { thumbnail: boolean; copy: boolean; save: boolean; retouch: boolean };
+
+/** What the retouch shows of its video. `thumb`: it came from a thumbnail, where the result goes back. */
+export type RetouchInfo = { path: string; name: string; bytes: number; width: number; height: number; fps: number; durationMs: number; sound: boolean; thumb: boolean };
+export type VideoQuality = "high" | "medium" | "low";
+export type VideoSound = "keep" | "mono" | "off";
+/** The retouch's settings: the part kept, the share of the size (at most 1), the quality, the sound and its volume (1 keeps it), MP4 or GIF. */
+export type RetouchRequest = { startMs: number; endMs: number; scale: number; quality: VideoQuality; sound: VideoSound; volume: number; gif: boolean };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
@@ -239,6 +247,11 @@ type Commands = {
   editor_image: () => ArrayBuffer;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
    * `copy`: Ctrl was held at the release, the shot is only copied; `plain`: Shift was, no preset dresses it. */
+  retouch_info: () => RetouchInfo;
+  /** The weight the result would have, in bytes: an MP4's follows its bit rates, a GIF's is a guess. */
+  retouch_estimate: (args: { request: RetouchRequest }) => number;
+  /** Makes the result, puts it in place of the video or next to it, shows its thumbnail and closes the window. */
+  retouch_output: (args: { request: RetouchRequest; place: "replace" | "beside" }) => string;
   selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean }) => void;
   /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
   overlay_shot: () => ArrayBuffer;

@@ -16,6 +16,7 @@ mod output;
 mod pick;
 mod pins;
 mod record;
+mod retouch;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -65,6 +66,9 @@ fn main() {
             commands::editor_info,
             commands::editor_image,
             commands::editor_output,
+            commands::retouch_info,
+            commands::retouch_estimate,
+            commands::retouch_output,
             commands::selection_capture,
             commands::record_start,
             commands::record_do,

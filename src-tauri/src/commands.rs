@@ -9,7 +9,7 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{audio, editor, glass, history, library, output, pick, pins, record, shortcuts, surfaces};
+use crate::{audio, editor, glass, history, library, output, pick, pins, record, retouch, shortcuts, surfaces};
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
@@ -184,6 +184,24 @@ pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) ->
     };
     let width = header("width").parse().map_err(|_| "the image has no width")?;
     editor::output(&app, &window, output, width, rgba.clone())
+}
+
+/// The calling retouch's video: where it is, its size, length and sound.
+#[tauri::command(async)]
+pub fn retouch_info(window: WebviewWindow) -> Result<retouch::Info, String> {
+    retouch::info(window.label())
+}
+
+/// The weight the calling retouch's result would have, in bytes.
+#[tauri::command(async)]
+pub fn retouch_estimate(app: AppHandle, window: WebviewWindow, request: retouch::Request) -> Result<u64, String> {
+    retouch::estimate(&app, window.label(), request)
+}
+
+/// Makes the calling retouch's result, puts it in place of its video or next to it, and closes the window.
+#[tauri::command(async)]
+pub fn retouch_output(app: AppHandle, window: WebviewWindow, request: retouch::Request, place: retouch::Place) -> Result<PathBuf, String> {
+    retouch::output(&app, &window, request, place)
 }
 
 /// Ends the selection and captures the rectangle traced on the calling overlay, given in physical

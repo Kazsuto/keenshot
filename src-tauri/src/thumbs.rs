@@ -67,6 +67,16 @@ pub struct Recording {
     duration_ms: u64,
 }
 
+impl Recording {
+    /// The video the retouch opens: the file, or the MP4 a GIF was made from.
+    fn video(&self) -> Option<PathBuf> {
+        match self.file.extension().is_some_and(|extension| extension == "gif") {
+            true => self.raw.clone(),
+            false => Some(self.file.clone()),
+        }
+    }
+}
+
 impl Thumb {
     /// The file behind a drag, a copy or a preview, in the format of `name`, written at the capture. It
     /// is the one saved to the captures folder. It outlives the thumbnail, because the
@@ -140,6 +150,8 @@ struct RecordingView {
     duration_ms: u64,
     bytes: u64,
     gif: bool,
+    /// The retouch opens it: an MP4, or a GIF whose MP4 is kept.
+    editable: bool,
 }
 
 /// An outcome the UI confirms on the thumbnail.
@@ -282,7 +294,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, 
     let name = next_name(app, source);
     let cursor = app.cursor_position().unwrap_or_default();
     let after = match copy_only {
-        true => settings::After { thumbnail: false, copy: true, save: false },
+        true => settings::After { thumbnail: false, copy: true, save: false, retouch: false },
         false => settings.after,
     };
     let (id, image, file) = with(app, |stack| {
@@ -338,11 +350,12 @@ pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
 
 /// A recording just made (`fresh`), or restored from the history: its file, the MP4 a GIF was made from if
 /// it is kept, its first frame and its length. A fresh one follows the settings for recordings, like `add`.
-pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poster: RgbaImage, duration_ms: u64, fresh: bool) {
+/// Returns the thumbnail's id.
+pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poster: RgbaImage, duration_ms: u64, fresh: bool) -> u64 {
     let settings = settings::get(app);
     let after = match fresh {
         true => settings.after_recording,
-        false => settings::After { thumbnail: true, copy: false, save: false },
+        false => settings::After { thumbnail: true, copy: false, save: false, retouch: false },
     };
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let cursor = app.cursor_position().unwrap_or_default();
@@ -385,6 +398,10 @@ pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poste
             eprintln!("copy: {error}");
         }
     }
+    if after.retouch {
+        spawn(app, Action::Annotate, Some(id));
+    }
+    id
 }
 
 pub fn view(app: &AppHandle) -> View {
@@ -401,6 +418,7 @@ pub fn view(app: &AppHandle) -> View {
                     duration_ms: recording.duration_ms,
                     bytes: fs::metadata(&recording.file).map_or(0, |meta| meta.len()),
                     gif: recording.file.extension().is_some_and(|extension| extension == "gif"),
+                    editable: recording.video().is_some(),
                 }),
             })
             .collect(),
@@ -556,7 +574,7 @@ fn is_recording(app: &AppHandle, id: u64) -> bool {
     with(app, |stack| stack.find(id).is_ok_and(|thumb| thumb.recording.is_some()))
 }
 
-fn set_saved(app: &AppHandle, id: u64, path: &Path) {
+pub(crate) fn set_saved(app: &AppHandle, id: u64, path: &Path) {
     with(app, |stack| {
         if let Ok(thumb) = stack.find(id) {
             thumb.saved = Some(path.to_path_buf());
@@ -572,7 +590,7 @@ fn done(app: &AppHandle, id: u64, what: &'static str) {
 pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), String> {
     crate::commands::trace(format_args!("thumb {action:?} {id:?}"));
     let one = || id.ok_or("this action needs a thumbnail");
-    if matches!(action, Action::Rotate | Action::Flip | Action::Annotate | Action::Pin) && is_recording(app, one()?) {
+    if matches!(action, Action::Rotate | Action::Flip | Action::Pin) && is_recording(app, one()?) {
         return Err("not for a recording".into());
     }
     match action {
@@ -638,6 +656,16 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::Reveal => shell::reveal(&save(app, one()?)?)?,
         Action::Preview => shell::open(&current_file(app, one()?)?.1)?,
+        Action::Annotate if is_recording(app, one()?) => {
+            let id = one()?;
+            let video = with(app, |stack| {
+                let thumb = stack.find(id)?;
+                let video = thumb.recording.as_ref().and_then(Recording::video).ok_or("a GIF without its MP4")?;
+                thumb.editing = true;
+                Ok::<_, String>(video)
+            })?;
+            crate::retouch::open(app, video, Some(id))?;
+        }
         Action::Annotate => {
             let id = one()?;
             // A dressed capture opens plain, with its look: the look can still change, or go.
@@ -662,9 +690,12 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
             let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-            let (route, height) = match is_recording(app, id) {
-                true => (format!("menu&thumb={id}&recording=1"), RECORDING_MENU_HEIGHT),
-                false => (format!("menu&thumb={id}"), MENU_HEIGHT),
+            let editable = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.video()).is_some());
+            let (route, height) = match (is_recording(app, id), editable) {
+                // The retouch adds a row and a separator.
+                (true, true) => (format!("menu&thumb={id}&recording=1&retouch=1"), RECORDING_MENU_HEIGHT + 28.0 + 11.0),
+                (true, false) => (format!("menu&thumb={id}&recording=1"), RECORDING_MENU_HEIGHT),
+                (false, _) => (format!("menu&thumb={id}"), MENU_HEIGHT),
             };
             surfaces::open_menu(app, cursor, &route, height)
                 .map_err(|error| error.to_string())?;
@@ -716,6 +747,31 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         eprintln!("thumbnail file: {error}");
     }
     true
+}
+
+/// Where the user saved thumbnail `id`, if they did.
+pub fn saved(app: &AppHandle, id: u64) -> Option<PathBuf> {
+    with(app, |stack| stack.find(id).ok()?.saved.clone())
+}
+
+/// Puts the retouched video `file` (saved there if `saved`) into thumbnail `id`, which shows again if it
+/// was closed. The MP4 a GIF came from no longer goes with it.
+pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, poster: RgbaImage, duration_ms: u64) {
+    with(app, |stack| {
+        if stack.closed.as_ref().is_some_and(|thumb| thumb.id == id) {
+            let thumb = stack.closed.take().unwrap();
+            stack.push(thumb);
+        }
+        if let Ok(thumb) = stack.find(id) {
+            thumb.name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            thumb.image = Arc::new(poster);
+            thumb.rev += 1;
+            thumb.saved = saved.then(|| file.clone());
+            thumb.editing = false;
+            thumb.recording = Some(Recording { file, raw: None, duration_ms });
+        }
+    });
+    refresh(app);
 }
 
 /// The editor of thumbnail `id` closed: the thumbnail may close itself again.

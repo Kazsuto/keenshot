@@ -200,6 +200,8 @@ pub struct After {
     pub thumbnail: bool,
     pub copy: bool,
     pub save: bool,
+    /// Recordings only: the retouch opens on it.
+    pub retouch: bool,
 }
 
 pub const TEMPLATE: &str = "KeenShot {year}-{month}-{day} {hour}.{minute}.{second}";
@@ -244,7 +246,7 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
-            after_recording: After { thumbnail: true, copy: false, save: true },
+            after_recording: After { thumbnail: true, copy: false, save: true, retouch: false },
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -282,7 +284,7 @@ impl Default for Settings {
 
 impl Default for After {
     fn default() -> Self {
-        After { thumbnail: true, copy: true, save: true }
+        After { thumbnail: true, copy: true, save: true, retouch: false }
     }
 }
 

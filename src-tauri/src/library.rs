@@ -98,6 +98,7 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
     crate::commands::trace(format_args!("library {action:?} {name}"));
     let path = path(app, name)?;
     match action {
+        Action::Annotate if kind(&path) == Some(Kind::Video) => crate::retouch::open(app, path, None),
         Action::Annotate => editor::open(app, editor::Image::File(path), None, Default::default(), Default::default()),
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default()),
         Action::Reveal => shell::reveal(&path),

@@ -434,12 +434,12 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
 /// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
 /// cancels.
 pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
-    pick(owner, Some(start))
+    pick(owner, Some(start), false)
 }
 
-/// Asks for an image file to open. `None` when the user cancels.
-pub fn pick_image() -> Result<Option<PathBuf>, String> {
-    pick(0, None)
+/// Asks for an image file to open, or a video too when `videos`. `None` when the user cancels.
+pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
+    pick(0, None, videos)
 }
 
 /// The image files KeenShot opens, by extension: those the editor's web view decodes.
@@ -447,14 +447,17 @@ pub const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "avif", "bmp", "gif
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
-fn pick(owner: isize, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
         let kind = if start.is_some() { FOS_PICKFOLDERS } else { FILEOPENDIALOGOPTIONS(0) };
         dialog.SetOptions(dialog.GetOptions().map_err(text)? | kind | FOS_FORCEFILESYSTEM).map_err(text)?;
         // Format names only: they read the same in every language.
-        let (name, spec) = (HSTRING::from("PNG, JPEG, WebP, AVIF, BMP, GIF"), HSTRING::from(IMAGES.map(|e| format!("*.{e}")).join(";")));
+        let videos: &[&str] = if videos { &crate::retouch::VIDEOS } else { &[] };
+        let extensions: Vec<&str> = IMAGES.iter().chain(videos).copied().collect();
+        let name = HSTRING::from(extensions.iter().filter(|e| **e != "jpg" && **e != "m4v").map(|e| e.to_uppercase()).collect::<Vec<_>>().join(", "));
+        let spec = HSTRING::from(extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
         if start.is_none() {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }]).map_err(text)?;
         }
