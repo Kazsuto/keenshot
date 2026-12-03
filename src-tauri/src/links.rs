@@ -38,6 +38,8 @@ enum Command {
     Window(Then),
     Timer { place: Place, seconds: Option<u8>, cursor: Option<bool>, then: Then },
     Record(Place),
+    /// `start`: at once, on the area given or the whole screen, without the selection; `auto`: scrolling by itself.
+    Scrolling { place: Place, start: bool, auto: bool, then: Then },
     Pin(Option<PathBuf>),
     Edit(Option<PathBuf>),
     Clipboard,
@@ -148,6 +150,13 @@ fn parse(link: &str) -> Result<Command, Problem> {
         "record" => {
             takes(&PLACE)?;
             Command::Record(place(&params)?)
+        }
+        "scrolling" => {
+            takes(&[&PLACE[..], &["start", "autoscroll", "action"]].concat())?;
+            let auto = switch(&params, "autoscroll")?.unwrap_or(false);
+            // Scrolling by itself starts at once.
+            let start = switch(&params, "start")?.unwrap_or(false) || auto;
+            Command::Scrolling { place: place(&params)?, start, auto, then: action(&params)? }
         }
         "pin" => {
             takes(&["file"])?;
@@ -313,6 +322,16 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
     match command {
         Command::Bar(place) => select(Start::Bar, place, Then::Settings),
         Command::Record(place) => select(Start::Record, place, Then::Settings),
+        Command::Scrolling { place, start: true, auto, then } => {
+            let on = screen(app, place.screen)?;
+            let rect = match rect(&on, place.area)? {
+                WHOLE => (0, 0, on.size.0, on.size.1),
+                rect => rect,
+            };
+            let request = crate::scroll::Request { monitor: on.monitor, rect, scale: on.scale, then, auto };
+            crate::scroll::start(app, request, Some(on.overlay)).or_else(failed)
+        }
+        Command::Scrolling { place, then, .. } => select(Start::Scroll, place, then),
         Command::Area(Place { screen: number, area: Some(area) }, then) => {
             let on = screen(app, number)?;
             let rect = rect(&on, Some(area))?;
@@ -381,6 +400,10 @@ mod tests {
         );
         assert_eq!(parse("keenshot://preferences?page=files"), Ok(Command::Preferences(Some("files".into()))));
         assert_eq!(parse("keenshot://icons?show=0"), Ok(Command::Icons(Some(false))));
+        assert_eq!(
+            parse("keenshot://scrolling?autoscroll=true&action=copy"),
+            Ok(Command::Scrolling { place: Place::default(), start: true, auto: true, then: Then::Copy })
+        );
         assert_eq!(parse("keenshot://scan"), Err(Problem::Unknown));
         assert_eq!(parse("keenshot://area/more"), Err(Problem::Unknown));
         let refused = [
@@ -392,6 +415,7 @@ mod tests {
             "keenshot://timer?seconds=100",
             "keenshot://fullscreen?cursor=maybe",
             "keenshot://window?screen=1", // a parameter the command does not take
+            "keenshot://scrolling?start=soon",
             "keenshot://preferences?page=cloud",
             "keenshot://thumbnail",
             "keenshot://edit?file=C:/no/such/file.png",

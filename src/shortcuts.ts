@@ -21,6 +21,7 @@ export const SHORTCUT_GROUPS: [Key, [Action, Key][]][] = [
       ["fullscreen", "action.fullscreen"],
       ["window", "action.window"],
       ["timer", "action.timer"],
+      ["scrolling", "action.scrolling"],
     ],
   ],
   [

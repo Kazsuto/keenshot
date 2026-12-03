@@ -232,8 +232,8 @@ pub fn output_size((width, height): (u32, u32), scale: f64, settings: &Settings)
     (even(width), even(height))
 }
 
-/// Keeps the newest frame of the area, cropped, as BGRA rows.
-struct Grab {
+/// Keeps the newest frame of the area, cropped, as BGRA rows, and counts them. The scrolling capture reads it too.
+pub(crate) struct Grab {
     rect: Rect,
     latest: Arc<Mutex<(u64, Vec<u8>)>>,
     scratch: Vec<u8>,

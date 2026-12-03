@@ -24,12 +24,14 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 6 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 7 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 524.0;
+pub const TRAY_MENU: f64 = 552.0;
 /// The recording's control bar, its glass in logical pixels, and its distance to the recorded area.
 const RECORD_BAR: (f64, f64) = (196.0, 40.0);
 const RECORD_BAR_GAP: f64 = 12.0;
+/// The scrolling capture's control bar, its glass in logical pixels.
+const SCROLL_BAR: (f64, f64) = (420.0, 40.0);
 /// The history band's glass, in logical pixels, and its distance to the top of the work area.
 const HISTORY: (f64, f64) = (968.0, 206.0);
 const HISTORY_TOP: f64 = 12.0;
@@ -39,8 +41,8 @@ static SELECTING: AtomicBool = AtomicBool::new(false);
 /// The selection in progress sends its capture to the editor.
 static TO_EDITOR: AtomicBool = AtomicBool::new(false);
 
-/// What a selection is for: an area capture, the all-in-one bar, an area for the editor, or the start
-/// panel of a recording.
+/// What a selection is for: an area capture, the all-in-one bar, an area for the editor, the start
+/// panel of a recording, or the area of a scrolling capture.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Start {
@@ -48,6 +50,7 @@ pub enum Start {
     Bar,
     Editor,
     Record,
+    Scroll,
 }
 
 /// What the overlays show: a selection, and which one has the bar or the recording panel.
@@ -158,8 +161,8 @@ pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
 /// `show_overlays` as a link asks: the keyboard, the bar or the recording panel on the overlay `screen`
 /// rather than the one under the pointer, opening with `area`; the capture of the selection does `then`.
 pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, area: Option<(u32, u32, u32, u32)>, then: modes::Then) -> tauri::Result<()> {
-    // A recording owns the screens until it ends.
-    if crate::record::busy() {
+    // A recording or a scrolling capture owns the screens until it ends.
+    if crate::record::busy() || crate::scroll::busy() {
         return Ok(());
     }
     modes::expect(then);
@@ -195,6 +198,20 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
 /// the area of `monitor` (or only frame it), and the control bar opens under the area. `overlay` is the one
 /// the area was chosen on, if any.
 pub fn start_recording(app: &AppHandle, monitor: isize, rect: capture::Rect, overlay: Option<String>, settings: &settings::Settings) {
+    let host = let_through(app, monitor, overlay);
+    let (x, y, right, bottom) = rect;
+    let showing = Recording { host, area: (x, y, right - x, bottom - y), dim: settings.rec_dim, only: settings.rec_dim_only };
+    let _ = app.emit("overlay:record", showing);
+    if settings.rec_bar {
+        if let Err(error) = open_bar_under(app, monitor, rect, "recbar", RECORD_BAR) {
+            eprintln!("record bar: {error}");
+        }
+    }
+}
+
+/// The selection ends and every overlay lets the pointer and the wheel through to the applications under it.
+/// Returns the overlay of `monitor`: `overlay` if given, the one the area was chosen on.
+fn let_through(app: &AppHandle, monitor: isize, overlay: Option<String>) -> Option<String> {
     SELECTING.store(false, Ordering::SeqCst);
     FROZEN.lock().unwrap().clear();
     crate::thumbs::refresh(app);
@@ -205,14 +222,25 @@ pub fn start_recording(app: &AppHandle, monitor: isize, rect: capture::Rect, ove
         let _ = window.set_ignore_cursor_events(true);
         let _ = window.show();
     }
+    host
+}
+
+/// The selection becomes a scrolling capture: the screens dim around the area of `monitor` and let the wheel
+/// through to it, its overlay shows the preview, and the control bar opens under the area.
+pub fn start_scrolling(app: &AppHandle, monitor: isize, rect: capture::Rect, overlay: Option<String>) {
+    let host = let_through(app, monitor, overlay);
     let (x, y, right, bottom) = rect;
-    let showing = Recording { host, area: (x, y, right - x, bottom - y), dim: settings.rec_dim, only: settings.rec_dim_only };
-    let _ = app.emit("overlay:record", showing);
-    if settings.rec_bar {
-        if let Err(error) = open_record_bar(app, monitor, rect) {
-            eprintln!("record bar: {error}");
-        }
+    let _ = app.emit("overlay:scroll", Recording { host, area: (x, y, right - x, bottom - y), dim: true, only: false });
+    if let Err(error) = open_bar_under(app, monitor, rect, "scrollbar", SCROLL_BAR) {
+        eprintln!("scroll bar: {error}");
     }
+}
+
+/// The scrolling capture is over: the screens come back and its control bar closes.
+pub fn end_scrolling(app: &AppHandle) {
+    undim(app);
+    close(app, "scrollbar");
+    modes::restore_icons();
 }
 
 /// The screens come back from a recording: the overlays empty themselves and hide.
@@ -229,9 +257,10 @@ pub fn end_recording(app: &AppHandle) {
     close(app, "recbar");
 }
 
-/// The control bar (`RecordBar.tsx`) under the recorded area, above it when the screen ends first, inside
-/// its bottom when neither fits. It never takes the keyboard from the application being recorded.
-fn open_record_bar(app: &AppHandle, monitor: isize, rect: capture::Rect) -> tauri::Result<()> {
+/// A control bar (`RecordBar.tsx`, `ScrollBar.tsx`: `route`, its glass `bar` in logical pixels) under the area,
+/// above it when the screen ends first, inside its bottom when neither fits. It never takes the keyboard from
+/// the application under the area.
+fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &str, bar: (f64, f64)) -> tauri::Result<()> {
     let screen = capture::monitor_rect(monitor).map_err(|_| tauri::Error::WindowNotFound)?;
     let (left, top) = (screen.left as f64 + rect.0 as f64, screen.top as f64 + rect.1 as f64);
     let (right, bottom) = (screen.left as f64 + rect.2 as f64, screen.top as f64 + rect.3 as f64);
@@ -242,7 +271,7 @@ fn open_record_bar(app: &AppHandle, monitor: isize, rect: capture::Rect) -> taur
     let (scale, area) = (found.scale_factor(), found.work_area());
     let (area_top, area_left) = (area.position.y as f64, area.position.x as f64);
     let (area_bottom, area_right) = (area_top + area.size.height as f64, area_left + area.size.width as f64);
-    let (glass_w, glass_h, gap, margin) = (RECORD_BAR.0 * scale, RECORD_BAR.1 * scale, RECORD_BAR_GAP * scale, MARGIN * scale);
+    let (glass_w, glass_h, gap, margin) = (bar.0 * scale, bar.1 * scale, RECORD_BAR_GAP * scale, MARGIN * scale);
     let glass_y = if bottom + gap + glass_h <= area_bottom {
         bottom + gap
     } else if top - gap - glass_h >= area_top {
@@ -251,12 +280,12 @@ fn open_record_bar(app: &AppHandle, monitor: isize, rect: capture::Rect) -> taur
         bottom.min(area_bottom) - 2.0 * gap - glass_h
     };
     let glass_x = (center.0 - glass_w / 2.0).clamp(area_left + gap, (area_right - glass_w - gap).max(area_left + gap));
-    let label = format!("recbar-{}", crate::history::now_id());
+    let label = format!("{route}-{}", crate::history::now_id());
     let window =
-        surface(app, &label, "recbar").skip_taskbar(true).always_on_top(true).visible(false).focusable(false).build()?;
+        surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(false).build()?;
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(glass_x - margin, glass_y - margin))?;
-    window.set_size(LogicalSize::new(RECORD_BAR.0 + 2.0 * MARGIN, RECORD_BAR.1 + 2.0 * MARGIN))?;
+    window.set_size(LogicalSize::new(bar.0 + 2.0 * MARGIN, bar.1 + 2.0 * MARGIN))?;
     window.show()
 }
 
@@ -322,7 +351,7 @@ pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
 
 /// The selection shortcuts: start a selection, or cancel the one in progress.
 pub fn toggle_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
-    if crate::record::busy() {
+    if crate::record::busy() || crate::scroll::busy() {
         return Ok(());
     }
     if SELECTING.load(Ordering::SeqCst) {

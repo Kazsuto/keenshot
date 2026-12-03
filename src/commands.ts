@@ -19,6 +19,11 @@ export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean; e
 /** What the recording's control bar shows. `converting`: stopped, its file being made. */
 export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean };
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
+/** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
+ * `long` past the length most applications take whole, `full` at the limit, where nothing more is added. */
+export type ScrollState = { running: boolean; width: number; height: number; auto: boolean; sideways: boolean; long: boolean; full: boolean };
+/** `auto` starts or stops the automatic scroll down, `auto_sideways` to the right. */
+export type ScrollOrder = "done" | "cancel" | "auto" | "auto_sideways";
 export type Microphone = { id: string; name: string; muted: boolean };
 export type VideoMax = "origin" | "p1080" | "p720";
 export type KeysPosition = "center" | "left" | "right";
@@ -149,7 +154,7 @@ export type Settings = {
 
 export type TrayClick = "editor" | "area" | "menu" | "nothing";
 /** What a selection is for. */
-export type Start = "area" | "bar" | "editor" | "record";
+export type Start = "area" | "bar" | "editor" | "record" | "scroll";
 export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
 /** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
 export type Action =
@@ -163,6 +168,7 @@ export type Action =
   | "fullscreen"
   | "window"
   | "timer"
+  | "scrolling"
   | "recordScreen"
   | "recordArea"
   | "recordPause"
@@ -229,6 +235,12 @@ type Commands = {
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean }) => void;
   record_do: (request: { action: RecordAction }) => void;
   record_state: () => RecordState;
+  /** Starts a scrolling capture of this rectangle of the calling overlay's screen, in physical pixels. */
+  scroll_start: (area: { x: number; y: number; width: number; height: number }) => void;
+  scroll_do: (request: { order: ScrollOrder }) => void;
+  scroll_state: () => ScrollState;
+  /** The image so far, fit to the preview: width and height as little-endian u32, then RGBA pixels. */
+  scroll_preview: () => ArrayBuffer;
   /** The microphones plugged in, and the id of Windows' default one. */
   record_microphones: () => { list: Microphone[]; default: string | null };
   /** Listens to a microphone (`null`: the default one) for the panel's level, or stops. */
@@ -378,6 +390,9 @@ type Events = {
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
   "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "record:state": RecordState;
+  /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
+  "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
+  "scroll:state": ScrollState;
   "overlay:reset": null;
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */

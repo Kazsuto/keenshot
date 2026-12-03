@@ -97,6 +97,37 @@ pub fn record_start(
     record::start(&app, request, Some(window.label().to_string()))
 }
 
+/// Starts a scrolling capture of the area chosen on the overlay `window`, in physical pixels of its screen.
+/// Its image does what the selection was opened for (a link's action), or what the settings want.
+#[tauri::command(async)]
+pub fn scroll_start(app: AppHandle, window: WebviewWindow, x: u32, y: u32, width: u32, height: u32) -> Result<(), String> {
+    if width < 2 || height < 2 {
+        return Err("the area is empty".into());
+    }
+    let monitor = surfaces::monitor_of(&window)?;
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let rect = (x, y, x + width, y + height);
+    let request = crate::scroll::Request { monitor, rect, scale, then: modes::then(false), auto: false };
+    crate::scroll::start(&app, request, Some(window.label().to_string()))
+}
+
+/// Ends, cancels, or starts and stops the automatic scroll of the scrolling capture in progress.
+#[tauri::command]
+pub fn scroll_do(order: crate::scroll::Order) {
+    crate::scroll::act(order);
+}
+
+#[tauri::command]
+pub fn scroll_state() -> crate::scroll::State {
+    crate::scroll::state()
+}
+
+/// The scrolling capture's image so far, fit to its preview: width and height as little-endian `u32`, then RGBA.
+#[tauri::command]
+pub fn scroll_preview() -> Response {
+    Response::new(crate::scroll::preview())
+}
+
 /// Stops, pauses or resumes, restarts or abandons the recording in progress.
 #[tauri::command]
 pub fn record_do(app: AppHandle, action: record::Action) {
