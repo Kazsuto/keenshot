@@ -198,7 +198,7 @@ export function Library() {
                   aria-label={t("library.sort")}
                   value={sort}
                   onChange={(event) => setSort(event.target.value as Sort)}
-                  className="h-[30px] rounded-lg bg-gc-fill px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none hover:bg-gc-fill-h"
+                  className="h-[30px] rounded-lg bg-gc-fill px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
                 >
                   {SORTS.map(([value, key]) => (
                     <option key={value} value={value} className="bg-gc-bg-2 text-gc-ink">
@@ -245,7 +245,7 @@ export function Library() {
                   tabIndex={0}
                   aria-label={t("library.title")}
                   onPointerMove={onMove}
-                  className={`min-h-0 flex-1 overflow-y-auto p-1 outline-none ${layout === "grid" ? "grid auto-rows-max grid-cols-[repeat(auto-fill,minmax(116px,1fr))] gap-x-3 gap-y-3.5" : "grid auto-rows-max gap-0.5"}`}
+                  className={`min-h-0 flex-1 overflow-y-auto p-1 ${layout === "grid" ? "grid auto-rows-max grid-cols-[repeat(auto-fill,minmax(116px,1fr))] gap-x-3 gap-y-3.5" : "grid auto-rows-max gap-0.5"}`}
                 >
                   {listing &&
                     shown.map((file) => {

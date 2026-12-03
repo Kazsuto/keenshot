@@ -162,6 +162,11 @@ pub fn apply(app: &AppHandle) {
     }
 }
 
+/// Whether another application held the keys of an action at the last `apply`.
+pub fn refused_any() -> bool {
+    !REFUSED.lock().unwrap().is_empty()
+}
+
 /// Gives every shortcut back, while the preferences listen for new keys.
 pub fn suspend(app: &AppHandle) {
     for shortcut in HELD.lock().unwrap().drain(..) {

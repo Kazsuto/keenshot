@@ -4,6 +4,24 @@ Screen capture, annotation and recording for Windows 11. Open source, offline, n
 
 > **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, joins other images to it, sets it on a background with presets, and saves it as a project to edit again later. Scripts and other tools start any of this with a `keenshot://` link. A history brings back the captures of the last days, and a library shows the whole captures folder. It records an area, a window or a screen as an MP4 or a GIF, with the microphone and the PC's sound, the clicks and the keys typed, behind a control bar that never shows in the video. A retouch shortens a video, makes it lighter or turns it into a GIF. Its preferences set every shortcut, the language (English or French) and the theme.
 
+## Install
+
+KeenShot runs on Windows 11 (x64). The WebView2 runtime it needs is part of Windows 11.
+
+1. Open the [latest release](https://github.com/Kazsuto/keenshot/releases/latest) and download `KeenShot_<version>_x64-setup.exe`. Until a release is published, build the installer yourself (see [Develop](#develop)).
+2. Run it. It installs for your account only, without administrator rights. The installer is not code-signed, so Windows SmartScreen may stop it: choose **More info**, then **Run anyway**.
+3. KeenShot starts in the notification area (next to the clock; it may be under the `^` arrow) and opens its first-launch window.
+
+To remove it, use **Settings › Apps › Installed apps › KeenShot › Uninstall**.
+
+## Your first capture
+
+1. In the first-launch window, pick the capture shortcut: `Print Screen` or `Ctrl+Shift+1`. Keep the proposed captures folder (`Pictures\KeenShot`), then take the trial capture it offers.
+2. Press the shortcut anywhere. The screen dims: drag over the part you want, then release the mouse button. `Esc` cancels.
+3. A thumbnail appears in the bottom-right corner. The capture is already saved in the captures folder and copied: paste it with `Ctrl+V` in a document or a chat. Hover the thumbnail to copy, save, annotate, pin or delete it.
+
+Left click on the tray icon also starts an area capture; right click opens the menu with every other kind of capture and the preferences.
+
 ## How it is built
 
 - **Shell:** [Tauri 2](https://tauri.app). The app uses the WebView2 runtime that ships with Windows 11, so the installer stays around 2 MB.
@@ -81,7 +99,7 @@ The tray menu opens the history and the library.
 - **History** is a band at the top of the screen; the rest of the screen stays usable. It shows the captures of the last week, newest on the left, filtered by kind. **Restore** (`Enter`) brings one back as a thumbnail, as if it had just been taken, even when its file was deleted; the band stays open. Double click annotates it, `Space` opens it in your default viewer, `Ctrl+C` copies it, `Delete` removes it, and its right-click menu annotates, pins or removes it. KeenShot keeps a private copy of each capture (PNG) and recording (MP4 or GIF) in `%APPDATA%\app.keenshot\history`, apart from the captures folder. The preferences keep the history from one day to one month, or turn it off, and clear it after a confirmation; saved files are never touched.
 - **Library** is a window over the captures folder (its top level only): filters by kind, search, sort by date, name or size, a grid or a list, and the chosen file's dimensions, size and date. Its actions copy the image and the file, open it in the editor, pin it, convert a copy to another format next to it, show it in File Explorer, or move it to the Recycle Bin; a file also drags out like a thumbnail. Arrows move the selection, `Space` or a double click shows it large, `Enter` opens it in the editor, `Ctrl+C` copies it, `Delete` sends it to the Recycle Bin.
 
-The preferences have nine pages: General (start with Windows, tray icon and its left click, theme, language, reduce transparency, desktop icons), Shortcuts (every action, searchable), After capture, Thumbnail, Captures, Recording (control bar, countdown, dimming, clicks, keys, video, sound, GIF), Editor (pencil smoothing, the background panel, starting tools, pinned tools, pins), Files and history, About. Each change applies at once, in every open window, and is kept.
+The preferences have nine pages: General (start with Windows, tray icon and its left click, theme, language, reduce transparency, desktop icons, update check), Shortcuts (every action, searchable), After capture, Thumbnail, Captures, Recording (control bar, countdown, dimming, clicks, keys, video, sound, GIF), Editor (pencil smoothing, the background panel, starting tools, pinned tools, pins), Files and history, About. Each change applies at once, in every open window, and is kept.
 
 Three environment variables help when checking a change in a development build:
 
@@ -124,7 +142,7 @@ A script or another tool starts KeenShot's features with a `keenshot://<command>
 
 ## Privacy
 
-At runtime KeenShot makes no network request. The only planned exception is an update check that can be turned off.
+KeenShot has no account, no key, no telemetry and no automatic error report. Its only network request is the update check: a minute after launch, then once a day, it asks GitHub for the latest published release through the `curl.exe` that ships with Windows, and shows a message when a newer version is out. **Preferences › General › Updates** turns it off; **Preferences › About › Check now** asks at once. KeenShot also turns off the component updates of the WebView2 runtime that draws its windows.
 
 ## License
 

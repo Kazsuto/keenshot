@@ -91,6 +91,8 @@ export type Settings = {
   onboarded: boolean;
   /** `keenshot://` links may start captures and open surfaces. */
   links: boolean;
+  /** Once a day, ask GitHub whether a newer version is published. */
+  updates: boolean;
   /** Changed through `shortcut_set` only. */
   shortcuts: Record<Action, Binding>;
   thumbCorner: Corner;
@@ -227,6 +229,8 @@ export type PinAction = "copy" | "save" | "annotate" | "lock" | "unlock" | "clos
 type Commands = {
   app_info: () => AppInfo;
   quit: () => void;
+  toast_act: (request: { key: string }) => void;
+  updates_check: () => void;
   preferences_open: () => void;
   /** Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen;
    * for the editor, the area opens in an editor instead of a thumbnail. */

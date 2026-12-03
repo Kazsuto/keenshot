@@ -66,6 +66,18 @@ pub fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// The button of a message (`Toast.tsx`).
+#[tauri::command]
+pub fn toast_act(key: String) -> Result<(), String> {
+    surfaces::toast_act(&key)
+}
+
+/// "Check now" in the preferences: a message says the outcome.
+#[tauri::command(async)]
+pub fn updates_check(app: AppHandle) {
+    crate::updates::check(&app, true);
+}
+
 #[tauri::command(async)]
 pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
     surfaces::open_preferences(&app)

@@ -224,6 +224,11 @@ function General({ settings, change }: PageProps) {
           <Switch label={t("prefs.hideIcons")} checked={settings.hideIcons} onChange={(hideIcons) => change({ hideIcons })} />
         </Row>
       </Group>
+      <Group title={t("prefs.updates")}>
+        <Row label={t("prefs.updatesAuto")} hint={t("prefs.updatesHint")}>
+          <Switch label={t("prefs.updatesAuto")} checked={settings.updates} onChange={(updates) => change({ updates })} />
+        </Row>
+      </Group>
     </>
   );
 }
@@ -863,6 +868,11 @@ function About() {
       <Group title={t("prefs.application")}>
         <Row label={t("preferences.version")}>
           <span className="font-mono text-[12px] text-gc-muted tabular-nums">{info ? `${info.name} ${info.version}` : ""}</span>
+        </Row>
+        <Row label={t("prefs.updates")}>
+          <button onClick={() => call("updates_check")} className={SECONDARY}>
+            {t("prefs.checkNow")}
+          </button>
         </Row>
       </Group>
       <button

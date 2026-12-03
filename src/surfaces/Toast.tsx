@@ -1,61 +1,99 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { call } from "../commands";
 import { Glass } from "../components/Glass";
 import { iconMaker } from "../components/icon";
 import { type Key, t } from "../i18n";
 
-/** How long a message stays. */
-// ponytail: every message fades; AC42 (T19) keeps errors until they are closed.
-const SHOWN_MS = 4000;
+/** How long a confirmation stays; the pointer over it holds it. */
+const SHOWN_MS = 3000;
 
-/** Messages the core may show, by the key it sends. Each has a title and a detail line. */
+/** How a message behaves: a confirmation (`ok`) or a notice fades, an error stays until it is closed,
+ *  the offer to recover a recording waits for an answer. */
+type Tone = "ok" | "notice" | "error" | "ask";
+
+/** Messages the core may show, by the key it sends: title, detail line, tone, and the label of its
+ *  button when it has one (`toast_act` runs it). */
 const MESSAGES = {
-  noPrevious: ["toast.noPrevious", "toast.noPreviousDetail"],
-  retried: ["toast.retried", "toast.retriedDetail"],
-  black: ["toast.black", "toast.blackDetail"],
-  noImage: ["toast.noImage", "toast.noImageDetail"],
-  micMuted: ["toast.micMuted", "toast.micMutedDetail"],
-  micMissing: ["toast.micMissing", "toast.micMissingDetail"],
-  recordFailed: ["toast.recordFailed", "toast.recordFailedDetail"],
-  scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail"],
-  recovery: ["toast.recovery", "toast.recoveryDetail"],
-  linksOff: ["toast.linksOff", "toast.linksOffDetail"],
-  linkUnknown: ["toast.linkUnknown", "toast.linkUnknownDetail"],
-  linkInvalid: ["toast.linkInvalid", "toast.linkInvalidDetail"],
-} satisfies Record<string, [Key, Key]>;
+  copied: ["toast.copied", "toast.copiedDetail", "ok"],
+  saved: ["toast.saved", "toast.savedDetail", "ok", "toast.savedShow"],
+  upToDate: ["toast.upToDate", "toast.upToDateDetail", "ok"],
+  retried: ["toast.retried", "toast.retriedDetail", "notice"],
+  update: ["toast.update", "toast.updateDetail", "error", "toast.updateGet"],
+  noPrevious: ["toast.noPrevious", "toast.noPreviousDetail", "error"],
+  black: ["toast.black", "toast.blackDetail", "error"],
+  noImage: ["toast.noImage", "toast.noImageDetail", "error"],
+  unusable: ["toast.unusable", "toast.unusableDetail", "error"],
+  shortcutTaken: ["toast.shortcutTaken", "toast.shortcutTakenDetail", "error"],
+  micMuted: ["toast.micMuted", "toast.micMutedDetail", "error"],
+  micMissing: ["toast.micMissing", "toast.micMissingDetail", "error"],
+  recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
+  scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],
+  updateFailed: ["toast.updateFailed", "toast.updateFailedDetail", "error"],
+  linksOff: ["toast.linksOff", "toast.linksOffDetail", "error"],
+  linkUnknown: ["toast.linkUnknown", "toast.linkUnknownDetail", "error"],
+  linkInvalid: ["toast.linkInvalid", "toast.linkInvalidDetail", "error"],
+  recovery: ["toast.recovery", "toast.recoveryDetail", "ask"],
+} satisfies Record<string, [Key, Key, Tone, Key?]>;
 
-const warn = iconMaker(12, 2)(<path d="M6 2.5v4.5M6 9.2v.3" />);
+const icon = iconMaker(12, 2);
+const glyphs = {
+  ok: icon(<path d="M3 6.2l2 2 4-4.4" />),
+  warn: icon(<path d="M6 2.5v4.5M6 9.2v.3" />),
+  close: iconMaker(12, 1.8)(<path d="M3 3l6 6M9 3l-6 6" />),
+};
 
-/** A short warning at the bottom of the screen, which closes itself. */
+const close = () => getCurrentWindow().close();
+
+/** A short message at the bottom of the screen. */
 export function Toast() {
   const key = new URLSearchParams(location.search).get("key") as keyof typeof MESSAGES;
-  const [title, detail] = MESSAGES[key] ?? MESSAGES.black;
+  const [title, detail, tone, action]: [Key, Key, Tone, Key?] = MESSAGES[key] ?? MESSAGES.black;
+  const [held, setHeld] = useState(false);
 
-  // The offer to recover a recording waits for an answer.
-  const asking = key === "recovery";
+  const fades = tone === "ok" || tone === "notice";
   useEffect(() => {
-    if (asking) return;
-    const timer = setTimeout(() => getCurrentWindow().close(), SHOWN_MS);
+    if (!fades || held) return;
+    const timer = setTimeout(close, SHOWN_MS);
     return () => clearTimeout(timer);
-  }, [asking]);
-  const answer = (keep: boolean) => call("record_recover", { keep }).catch(console.error).finally(() => getCurrentWindow().close());
+  }, [fades, held]);
+  const answer = (keep: boolean) => call("record_recover", { keep }).catch(console.error).finally(close);
+  const act = () => call("toast_act", { key }).catch(console.error).finally(close);
 
+  const button = "h-7 shrink-0 rounded-lg px-3 text-[13px]";
+  const secondary = `${button} bg-gc-fill shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h`;
   return (
-    <div className="h-full p-(--gc-margin)">
+    <div className="h-full p-(--gc-margin)" onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
       <Glass thickness="standard" className="h-full rounded-[13px]">
-        <div role="status" className="flex h-full items-center gap-2.5 py-2 pr-3.5 pl-3 text-[13px] leading-[18px] font-[550]">
-          <span className="grid size-[22px] flex-none place-items-center rounded-full bg-gc-warn text-[#161618]">{warn}</span>
+        <div role={tone === "error" ? "alert" : "status"} className="flex h-full items-center gap-2.5 py-2 pr-2.5 pl-3 text-[13px] leading-[18px] font-[550]">
+          <span className={`grid size-[22px] flex-none place-items-center rounded-full text-[#161618] ${tone === "ok" ? "bg-gc-success" : "bg-gc-warn"}`}>
+            {tone === "ok" ? glyphs.ok : glyphs.warn}
+          </span>
           <div className="min-w-0 flex-1">
             {t(title)}
-            <small className="block text-[12.5px] font-[450] text-gc-ink-2">{t(detail)}</small>
+            <small className="block truncate text-[12.5px] font-[450] text-gc-ink-2">{t(detail)}</small>
           </div>
-          {asking && (
+          {action && (
+            <button className={secondary} onClick={act}>
+              {t(action)}
+            </button>
+          )}
+          {tone === "error" && (
+            <button
+              className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
+              aria-label={t("window.close")}
+              title={t("window.close")}
+              onClick={close}
+            >
+              {glyphs.close}
+            </button>
+          )}
+          {tone === "ask" && (
             <>
-              <button className="h-7 shrink-0 rounded-lg bg-gc-fill px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h" onClick={() => answer(false)}>
+              <button className={secondary} onClick={() => answer(false)}>
                 {t("toast.recoveryTrash")}
               </button>
-              <button className="h-7 shrink-0 rounded-lg bg-gc-primary px-3 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)" onClick={() => answer(true)}>
+              <button className={`${button} bg-gc-primary font-semibold text-white hover:bg-(--gc-primary-h)`} onClick={() => answer(true)}>
                 {t("toast.recoveryKeep")}
               </button>
             </>
