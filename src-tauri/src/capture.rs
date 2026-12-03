@@ -1,7 +1,7 @@
 //! Screen and window capture. Two methods: the fast one, Windows Graphics Capture, and the
 //! compatible one, a plain GDI copy, slower and blind to some content but working where the
 //! fast one fails. KeenShot's own surfaces are excluded from both, except the windows a KeenShot
-//! capture lets in (`surfaces::with_surfaces_shown`).
+//! screen shot lets in while it is taken (`surfaces::with_surfaces_shown`).
 
 use std::ffi::c_void;
 use std::sync::mpsc;

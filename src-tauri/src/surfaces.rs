@@ -1,8 +1,8 @@
 //! KeenShot's windows ("surfaces"). Each one loads the UI route `index.html?surface=<name>`.
 //!
 //! Every surface is excluded from screen captures, so it shows neither in another tool's
-//! capture nor in the backdrop of a surface's glass. KeenShot's own captures let the menu
-//! and the application's windows in (`with_surfaces_shown`).
+//! capture nor in the backdrop of a surface's glass. KeenShot's screen shots let the menu and
+//! the application's windows in while they are taken, for every capture (`with_surfaces_shown`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
