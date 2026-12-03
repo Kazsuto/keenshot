@@ -13,13 +13,23 @@ Screen capture, annotation and recording app for Windows 11. Open source, offlin
 Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `cargo test` in `src-tauri/`). What differs:
 
 - From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
-- Debug builds only: `KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen` opens surfaces and starts capture modes at launch, in that order (`overlay` dims the screens for three seconds, then dismisses itself; `select` leaves the selection open; `bar` opens the capture bar; `editor` opens a selection for the editor; `clipboard` opens the clipboard's image in the editor; `menu` opens the tray menu; `record` opens the recording's start panel, `recordscreen` records the screen under the pointer, `stop` stops the recording; `scroll` opens the selection of a scrolling capture, `done` ends it; `history`, `library` and `welcome` (the first launch, also opened by any launch until it is finished) open them; `wait` pauses five seconds; a mode name of `modes::Mode` starts it), and each surface command is printed to stderr. `KEENSHOT_DEV_CAPTURABLE=1` makes the surfaces visible to screenshot tools. `KEENSHOT_DEV_SAVE=<folder>` writes each capture to `capture.png` there. `keenshot --edit <file>` opens a file in the editor (a video in the retouch), in the running KeenShot if there is one.
-- To check the built UI under the production CSP with those traces: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
+- Built UI under the production CSP, debug traces kept: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
+- `keenshot --edit <file>` opens a file in the editor (a video in the retouch), in the running KeenShot if there is one.
+- `keenshot://<command>` links drive any build; the list is in `README.md`, "Link commands".
+
+Debug builds only, to check a change without the tray icon (each surface command is printed to stderr):
+
+- `KEENSHOT_DEV_OPEN=a,b,…` runs these names at launch, in order. Source of truth: the `match` in `src-tauri/src/main.rs`.
+  - Surfaces: `select`, `bar`, `editor`, `clipboard`, `menu`, `preferences`, `history`, `library`, `welcome`.
+  - Flows: `overlay` (dims for 3 s, then dismisses), `record`, `recordscreen`, `stop`, `scroll`, `done`, `wait` (5 s), or any `modes::Mode` name.
+  - The welcome opens at every launch until the first launch is finished.
+- `KEENSHOT_DEV_CAPTURABLE=1` makes the surfaces visible to screenshot tools.
+- `KEENSHOT_DEV_SAVE=<folder>` writes each capture to `capture.png` there.
 
 ## Universal Rules
 
 - This repository is public. Write code, comments, commit messages, `README.md`, this file and rule files in English.
-- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French. Briefs live in `docs/brief/<name>/` (`brief.md`, `tasks.md`), proposals in `docs/proposals/`.
+- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French. Briefs live in `docs/brief/<name>/` (`brief.md`, `tasks.md`, `trace.md`), proposals in `docs/proposals/`.
 - **NEVER** run `git add -f` on anything under `docs/`, and never copy its content into a tracked file.
 - **NEVER** write an absolute local path, a personal name or a personal email address into a tracked file.
 - Commit task progress (ticked checkboxes in `tasks.md`, rows in `trace.md`) with `git -C docs`, never in this repository.
@@ -28,8 +38,9 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - **NEVER** create a remote, push or publish a release without the owner's explicit request; this overrides the workspace rule to push at the end of a task. Before any push, `git ls-files docs` must print nothing and `git log --format="%an %ae"` must show only the handle and the GitHub `noreply` address.
 - Ship only permissively licensed dependencies: MIT, Apache-2.0, BSD, ISC, 0BSD, Zlib, Unicode-3.0, CC0-1.0, BSL-1.0, and MPL-2.0 if unmodified. No GPL, LGPL or AGPL. Build-only tools are exempt.
 - Original work only: never reuse another product's assets, text or UI copy, and never name a competing app in code, UI strings or public docs. Naming dependencies and platforms is fine.
-- At runtime, the app makes no network request except the update check, which the user can turn off.
-- Every user-facing string exists in French and English. Never hardcode one.
+- At runtime, the app makes no network request except the daily update check (`updates.rs`), which the `updates` setting turns off. Never add another.
+- Every user-facing string exists in `src/i18n/en.json` and `src/i18n/fr.json`. Never hardcode one.
+- A change to a `keenshot://` command or the `.keenshot` project format updates `README.md` ("Link commands") or `FORMAT.md` in the same commit.
 
 ## Rules
 
