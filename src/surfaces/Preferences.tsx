@@ -55,8 +55,13 @@ const AFTER = [
   ["thumbnail", "prefs.afterThumbnail"],
   ["copy", "prefs.afterCopy"],
   ["save", "prefs.afterSave"],
+  ["editor", "prefs.afterEditor"],
+  ["pin", "prefs.afterPin"],
   ["retouch", "prefs.afterRetouch"],
 ] as const;
+/** Rows of one column only: the retouch is for videos, the editor and the pin for images. */
+const VIDEO_ONLY: string[] = ["retouch"];
+const IMAGE_ONLY: string[] = ["editor", "pin"];
 const CLICKS = [
   ["editor", "prefs.clickEditor"],
   ["area", "prefs.clickArea"],
@@ -391,8 +396,7 @@ function After({ settings, change }: PageProps) {
               <tr key={key} className="border-t border-gc-line">
                 <td className="py-2.5 font-medium">{t(label)}</td>
                 <td className="text-center">
-                  {/* The retouch is for videos only. */}
-                  {key === "retouch" ? (
+                  {VIDEO_ONLY.includes(key) ? (
                     <span className="text-gc-muted">–</span>
                   ) : (
                     <input
@@ -405,13 +409,17 @@ function After({ settings, change }: PageProps) {
                   )}
                 </td>
                 <td className="text-center">
-                  <input
-                    type="checkbox"
-                    aria-label={`${t(label)}, ${t("prefs.recordingColumn")}`}
-                    checked={settings.afterRecording[key]}
-                    onChange={(event) => change({ afterRecording: { ...settings.afterRecording, [key]: event.target.checked } })}
-                    className="size-[15px] accent-gc-primary"
-                  />
+                  {IMAGE_ONLY.includes(key) ? (
+                    <span className="text-gc-muted">–</span>
+                  ) : (
+                    <input
+                      type="checkbox"
+                      aria-label={`${t(label)}, ${t("prefs.recordingColumn")}`}
+                      checked={settings.afterRecording[key]}
+                      onChange={(event) => change({ afterRecording: { ...settings.afterRecording, [key]: event.target.checked } })}
+                      className="size-[15px] accent-gc-primary"
+                    />
+                  )}
                 </td>
               </tr>
             ))}

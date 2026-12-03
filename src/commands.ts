@@ -28,7 +28,7 @@ export type Microphone = { id: string; name: string; muted: boolean };
 export type VideoMax = "origin" | "p1080" | "p720";
 export type KeysPosition = "center" | "left" | "right";
 /** What follows a capture or a recording; `retouch`, for a recording only, opens the retouch on it. */
-export type After = { thumbnail: boolean; copy: boolean; save: boolean; retouch: boolean };
+export type After = { thumbnail: boolean; copy: boolean; save: boolean; retouch: boolean; editor: boolean; pin: boolean };
 
 /** What the retouch shows of its video. `thumb`: it came from a thumbnail, where the result goes back. */
 export type RetouchInfo = { path: string; name: string; bytes: number; width: number; height: number; fps: number; durationMs: number; sound: boolean; thumb: boolean };

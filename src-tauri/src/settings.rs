@@ -75,7 +75,7 @@ pub struct Settings {
     /// A thumbnail left alone closes itself after `thumb_delay` seconds.
     pub thumb_auto_close: bool,
     pub thumb_delay: u8,
-    /// A thumbnail dropped into another application closes; Ctrl held at the drop keeps it.
+    /// A thumbnail dropped into another application closes; Alt or Ctrl held at the drop keeps it.
     pub thumb_drop_close: bool,
     /// The all-in-one bar opens on the area it had last time on that screen.
     pub bar_remember: bool,
@@ -206,6 +206,9 @@ pub struct After {
     pub save: bool,
     /// Recordings only: the retouch opens on it.
     pub retouch: bool,
+    /// Images only: the editor opens on it, and it is pinned to the screen.
+    pub editor: bool,
+    pub pin: bool,
 }
 
 pub const TEMPLATE: &str = "KeenShot {year}-{month}-{day} {hour}.{minute}.{second}";
@@ -252,7 +255,7 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
-            after_recording: After { thumbnail: true, copy: false, save: true, retouch: false },
+            after_recording: After { thumbnail: true, copy: false, save: true, ..After::NONE },
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -288,9 +291,14 @@ impl Default for Settings {
     }
 }
 
+impl After {
+    /// Nothing at all, to start a literal from.
+    pub const NONE: After = After { thumbnail: false, copy: false, save: false, retouch: false, editor: false, pin: false };
+}
+
 impl Default for After {
     fn default() -> Self {
-        After { thumbnail: true, copy: true, save: true, retouch: false }
+        After { thumbnail: true, copy: true, save: true, ..After::NONE }
     }
 }
 

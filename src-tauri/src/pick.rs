@@ -115,25 +115,39 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
 
+    /// On a window of its own, so that no window of another application can make it fail.
     #[test]
-    fn listed_windows_are_captured_by_both_methods() {
-        let listed = list();
-        assert!(!listed.is_empty(), "no window to pick");
-        for entry in listed.iter().take(3) {
-            for method in [capture::Method::Fast, capture::Method::Compatible] {
-                let start = std::time::Instant::now();
-                let (image, notice) = capture::shot(Target::Window(entry.id), false, method).unwrap();
-                let corner = image.get_pixel(0, 0);
-                println!(
-                    "{:?} {method:?} {}x{} {:.0} ms corner {:?} {notice:?}",
-                    entry.title,
-                    image.width(),
-                    image.height(),
-                    start.elapsed().as_secs_f64() * 1000.0,
-                    corner.0
-                );
-            }
+    fn a_window_is_captured_by_both_methods() {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("KeenShot test window"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
         }
+        .unwrap();
+        assert!(list().iter().all(|listed| listed.id != window.0 as isize), "KeenShot's own windows are left out");
+        for method in [capture::Method::Fast, capture::Method::Compatible] {
+            let start = std::time::Instant::now();
+            let shot = capture::shot(Target::Window(window.0 as isize), false, method);
+            println!("{method:?} {:?} {:.0} ms", shot.as_ref().map(|(image, notice)| (image.dimensions(), *notice)), start.elapsed().as_secs_f64() * 1000.0);
+            let (image, _) = shot.unwrap();
+            assert!(image.width() > 0 && image.height() > 0);
+        }
+        unsafe { DestroyWindow(window) }.unwrap();
     }
 }

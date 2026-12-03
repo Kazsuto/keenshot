@@ -5,17 +5,19 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use image::RgbaImage;
 
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 
 use crate::capture::{self, Notice, Target, WHOLE};
@@ -128,21 +130,83 @@ fn overlays(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
     app.webview_windows().into_iter().filter(|(label, _)| label.starts_with("overlay-")).map(|(_, window)| window)
 }
 
-/// Creates one hidden selection overlay per monitor. Kept for the whole session:
-/// creating one on demand would cost far more than the 150 ms allowed before the selection shows.
-// ponytail: monitors are read once at launch; rebuild the overlays on a display change when that is needed.
-pub fn init_overlays(app: &AppHandle) -> tauri::Result<()> {
-    for (index, monitor) in app.available_monitors()?.iter().enumerate() {
-        let window = surface(app, &format!("overlay-{index}"), "overlay")
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .visible(false)
-            .focused(false)
-            .build()?;
-        window.set_position(*monitor.position())?;
-        window.set_size(*monitor.size())?;
+/// A screen as its overlay covers it: position and size in physical pixels, and scale.
+#[derive(PartialEq, Clone, Copy, Debug)]
+struct Screen {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+}
+
+/// The screens the overlays were placed on, in Windows' order: `overlay-<index>` covers the screen of that index.
+static SCREENS: Mutex<Vec<Screen>> = Mutex::new(Vec::new());
+
+/// The indexes of the screens of `now` whose overlay must be placed again, or made: a screen plugged in,
+/// or one whose position, resolution or scale changed since `made`.
+fn changed(made: &[Screen], now: &[Screen]) -> Vec<usize> {
+    (0..now.len()).filter(|&index| made.get(index) != Some(&now[index])).collect()
+}
+
+/// Gives each screen its hidden selection overlay, and closes the overlays of screens unplugged: at launch,
+/// and each time Windows says the screens changed. The overlays are kept between selections: creating
+/// one on demand would cost far more than the 150 ms allowed before the selection shows. Never call it
+/// from an event handler of the main thread, where creating a window deadlocks.
+// ponytail: a change of scale alone sends no WM_DISPLAYCHANGE; the overlays follow it at the next change of screens.
+pub fn sync_overlays(app: &AppHandle) -> tauri::Result<()> {
+    let now: Vec<Screen> = app
+        .available_monitors()?
+        .iter()
+        .map(|monitor| Screen { position: *monitor.position(), size: *monitor.size(), scale: monitor.scale_factor() })
+        .collect();
+    let mut made = SCREENS.lock().unwrap();
+    // An overlay closed by anything else than this function is made again.
+    let lost = |index: &usize| app.get_webview_window(&format!("overlay-{index}")).is_none();
+    let changed = changed(&made, &now);
+    let fix: Vec<usize> = (0..now.len()).filter(|index| changed.contains(index) || lost(index)).collect();
+    for &index in &fix {
+        let label = format!("overlay-{index}");
+        let window = match app.get_webview_window(&label) {
+            Some(window) => window,
+            None => surface(app, &label, "overlay").skip_taskbar(true).always_on_top(true).visible(false).focused(false).build()?,
+        };
+        window.set_position(now[index].position)?;
+        window.set_size(now[index].size)?;
     }
+    for index in now.len()..made.len() {
+        if let Some(window) = app.get_webview_window(&format!("overlay-{index}")) {
+            window.destroy()?;
+        }
+    }
+    if !fix.is_empty() || made.len() > now.len() {
+        crate::commands::trace(format_args!("overlays placed {fix:?} of {} screens, was {}", now.len(), made.len()));
+    }
+    *made = now;
     Ok(())
+}
+
+/// Places the overlays again each time Windows says the screens changed (plugged in, unplugged, another
+/// resolution), as told to `window`, a window kept for the whole session. Call it on the main thread.
+pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        if message == WM_DISPLAYCHANGE {
+            if let Some(app) = APP.get().cloned() {
+                // Off the main thread, which is in an event handler here.
+                thread::spawn(move || {
+                    if let Err(error) = sync_overlays(&app) {
+                        eprintln!("overlays: {error}");
+                    }
+                });
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+    let _ = APP.set(app.clone());
+    let handle = window.hwnd().map_err(|error| error.to_string())?;
+    match unsafe { SetWindowSubclass(HWND(handle.0), Some(on_message), 1, 0) }.as_bool() {
+        true => Ok(()),
+        false => Err("cannot watch the screens".into()),
+    }
 }
 
 /// Shows an overlay once while its page is empty: the first show of a window is several
@@ -589,5 +653,23 @@ pub fn toast_act(key: &str) -> Result<(), String> {
         "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
         "update" => crate::shell::open(std::path::Path::new(crate::updates::PAGE)),
         _ => Err(format!("no action for {key}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlays_follow_the_screens() {
+        let screen = |x, width, scale| Screen { position: PhysicalPosition::new(x, 0), size: PhysicalSize::new(width, 1080), scale };
+        let made = [screen(0, 1920, 1.0), screen(1920, 2880, 1.5)];
+        assert!(changed(&made, &made).is_empty(), "nothing changed");
+        assert_eq!(changed(&made, &[made[0], screen(1920, 2560, 1.5)]), [1], "another resolution");
+        assert_eq!(changed(&made, &[made[0], screen(1920, 2880, 1.25)]), [1], "another scale");
+        assert_eq!(changed(&made, &[made[0], made[1], screen(4800, 1920, 1.0)]), [2], "a screen plugged in");
+        assert!(changed(&made, &made[..1]).is_empty(), "a screen unplugged leaves the others in place");
+        assert_eq!(changed(&made, &[made[1]]), [0], "the main screen unplugged");
+        assert_eq!(changed(&[], &made), [0, 1], "at launch");
     }
 }

@@ -276,28 +276,42 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
 }
 
 /// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses
-/// it with the preset of every capture unless `how` says otherwise, then `add`s it.
+/// it with the preset of every capture unless `how` says otherwise, then `add`s it, and pins it or opens the
+/// editor on it when the settings want.
 pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dress) {
     let settings = settings::get(app);
     let image = output::finish(image, scale, &settings);
     let scale = if settings.downscale { scale.min(1.0) } else { scale };
-    match style::dress(app, image, scale, how, &settings) {
+    let id = match style::dress(app, image, scale, how, &settings) {
         Ok(dressed) => add(app, dressed.image, then, surfaces::source(), Some((dressed.plain, dressed.look))),
         Err(image) => add(app, image, then, surfaces::source(), None),
+    };
+    // The pin and the editor of the settings, for a capture only: not for a copy only or a link's file.
+    if then != Then::Settings {
+        return;
+    }
+    if settings.after.pin {
+        let pinned = read(app, id).and_then(|(image, ..)| crate::pins::open(app, crate::editor::Image::Raw(image), surfaces::source()));
+        if let Err(error) = pinned {
+            eprintln!("pin: {error}");
+        }
+    }
+    if settings.after.editor {
+        spawn(app, Action::Annotate, Some(id));
     }
 }
 
 /// Does what the settings want after a capture taken from `source`: a thumbnail on top of the stack, on
 /// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
 /// one closed, which the reopen shortcut brings back. `then` may ask for a copy only (Ctrl held during the
-/// capture) or a file only (a link's action).
-pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) {
+/// capture) or a file only (a link's action). Returns the thumbnail's id.
+pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) -> u64 {
     let settings = settings::get(app);
     let name = next_name(app, source);
     let cursor = app.cursor_position().unwrap_or_default();
     let after = match then {
-        Then::Copy => settings::After { thumbnail: false, copy: true, save: false, retouch: false },
-        Then::Save => settings::After { thumbnail: false, copy: false, save: true, retouch: false },
+        Then::Copy => settings::After { copy: true, ..settings::After::NONE },
+        Then::Save => settings::After { save: true, ..settings::After::NONE },
         _ => settings.after,
     };
     let (id, image, file) = with(app, |stack| {
@@ -320,6 +334,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
         eprintln!("thumbnail file: {error}");
     }
     deliver(app, id, after);
+    id
 }
 
 /// Saves then copies a new thumbnail as `after` says, saved first so the file on the clipboard is the
@@ -393,7 +408,7 @@ pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poste
     let settings = settings::get(app);
     let after = match fresh {
         true => settings.after_recording,
-        false => settings::After { thumbnail: true, copy: false, save: false, retouch: false },
+        false => settings::After { thumbnail: true, ..settings::After::NONE },
     };
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let cursor = app.cursor_position().unwrap_or_default();

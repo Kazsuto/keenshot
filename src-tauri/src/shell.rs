@@ -7,7 +7,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use image::RgbaImage;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use windows::core::{implement, w, Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HGLOBAL, HWND,
@@ -217,8 +218,9 @@ fn raw<T>(value: &T) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }.to_vec()
 }
 
-/// Puts the image on the clipboard as a device-independent bitmap every application pastes and,
-/// with it, the file if there is one, which File Explorer pastes as a copy of that file.
+/// Puts the image on the clipboard as a device-independent bitmap every application pastes, as a PNG,
+/// which browsers and office applications paste with its transparency, and the file if there is one,
+/// which File Explorer pastes as a copy of that file.
 pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> {
     let header = BITMAPINFOHEADER {
         biSize: 40,
@@ -230,7 +232,13 @@ pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> 
     };
     let mut bitmap = raw(&header);
     bitmap.extend(bgra(image, true, false));
-    let mut formats = vec![(CF_DIB, global(&bitmap)?)];
+    // Fast compression: the copy must not keep the user waiting for a few bytes less.
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)
+        .map_err(|error| error.to_string())?;
+    let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
+    let mut formats = vec![(CF_DIB, global(&bitmap)?), (png_format, global(&png)?)];
     if let Some(file) = file {
         formats.push((CF_HDROP, global(&file_list(file))?));
     }
