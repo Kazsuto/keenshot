@@ -194,6 +194,13 @@ pub fn with_surfaces_shown<T>(app: &AppHandle, monitors: &[isize], shoot: impl F
     shoot()
 }
 
+/// Hides the tray menu at once, so a capture picked in it never shows it. Its page closes it later.
+pub fn hide_menu(app: &AppHandle) {
+    if let Some(menu) = app.get_webview_window("menu") {
+        let _ = menu.hide();
+    }
+}
+
 /// Waits, a few seconds at most, until no surface is let into a capture: a glass shot taken meanwhile
 /// would show them, its own window among them.
 pub fn wait_all_shut_out() {

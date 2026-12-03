@@ -80,6 +80,7 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
 /// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen.
 #[tauri::command]
 pub fn selection_start(app: AppHandle, start: surfaces::Start) -> tauri::Result<()> {
+    surfaces::hide_menu(&app);
     surfaces::show_overlays(&app, start)
 }
 
@@ -288,10 +289,11 @@ pub fn cursor_nudge(dx: i32, dy: i32) {
 }
 
 /// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
-/// Returns at once, so the menu closes before the shot and during the timer's countdown.
+/// Hides the menu first, so the shot never shows it, and returns at once, so it closes during the timer's countdown.
 /// `plain`: Shift was held, the capture leaves without the preset of every capture.
 #[tauri::command]
 pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool) {
+    surfaces::hide_menu(&app);
     modes::spawn(&app, mode, plain);
 }
 
