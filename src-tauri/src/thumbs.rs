@@ -747,12 +747,16 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 .map_err(|error| error.to_string())?;
         }
         Action::Hide => with(app, |stack| stack.hidden = !stack.hidden),
-        Action::CloseAll => with(app, |stack| {
-            if let Some(newest) = stack.thumbs.pop() {
-                stack.closed = Some(newest);
-            }
-            stack.thumbs.clear();
-        }),
+        Action::CloseAll => {
+            with(app, |stack| {
+                if let Some(newest) = stack.thumbs.pop() {
+                    stack.closed = Some(newest);
+                }
+                stack.thumbs.clear();
+            });
+            // The message too: it never takes the keyboard, so the close-all shortcut is how the keyboard closes it.
+            surfaces::close(app, "toast");
+        }
         Action::SaveAll => {
             for id in with(app, |stack| stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>()) {
                 save(app, id).inspect_err(|_| {

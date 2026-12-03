@@ -27,6 +27,7 @@ const MESSAGES = {
   shortcutTaken: ["toast.shortcutTaken", "toast.shortcutTakenDetail", "error"],
   micMuted: ["toast.micMuted", "toast.micMutedDetail", "error"],
   micMissing: ["toast.micMissing", "toast.micMissingDetail", "error"],
+  micStopped: ["toast.micStopped", "toast.micStoppedDetail", "error"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
   scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],
   updateFailed: ["toast.updateFailed", "toast.updateFailedDetail", "error"],

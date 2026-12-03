@@ -244,10 +244,19 @@ pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-/// `--edit <file>` on the command line, as File Explorer's "Annotate with KeenShot" passes it, opens that
-/// file, a video in the retouch. A second launch hands its arguments to the running KeenShot, which comes here.
+/// The file the command line names: after `--edit`, as File Explorer's "Annotate with KeenShot" passes it, or
+/// alone, the way Windows opens a file with a program. A `keenshot://` link is no file and stays out.
+pub fn file_arg(args: &[String]) -> Option<&String> {
+    match args.iter().position(|arg| arg == "--edit") {
+        Some(at) => args.get(at + 1),
+        None => args.iter().skip(1).find(|arg| Path::new(arg).is_file()),
+    }
+}
+
+/// The file the command line names (`file_arg`) opens, a video in the retouch. A second launch hands its
+/// arguments to the running KeenShot, which comes here.
 pub fn from_args(app: &AppHandle, args: &[String]) {
-    let Some(path) = args.iter().position(|arg| arg == "--edit").and_then(|at| args.get(at + 1)) else {
+    let Some(path) = file_arg(args) else {
         return;
     };
     let (app, path) = (app.clone(), PathBuf::from(path));
@@ -329,4 +338,19 @@ fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
     })
     .map_err(|error| error.to_string())?;
     outcome.recv().map_err(|error| error.to_string())?.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_arg;
+
+    #[test]
+    fn finds_the_file_with_or_without_edit() {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let args = |rest: &[&str]| [String::from("keenshot.exe")].into_iter().chain(rest.iter().map(|arg| arg.to_string())).collect::<Vec<_>>();
+        assert_eq!(file_arg(&args(&["--edit", "a.png"])).map(String::as_str), Some("a.png"));
+        assert_eq!(file_arg(&args(&[&exe])), Some(&exe));
+        assert_eq!(file_arg(&args(&["keenshot://capture/region"])), None);
+        assert_eq!(file_arg(&args(&[])), None);
+    }
 }

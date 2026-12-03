@@ -1,6 +1,6 @@
 # KeenShot project format
 
-A KeenShot project (`.keenshot`) keeps an annotated image so that it opens again in the editor with every annotation still editable. The editor saves one with **Save the project** (`Ctrl+Alt+S`); **Open a file in the editor** in the tray menu and `keenshot --edit <file>` open it.
+A KeenShot project (`.keenshot`) keeps an annotated image so that it opens again in the editor with every annotation still editable. The editor saves one with **Save the project** (`Ctrl+Alt+S`); **Open a file in the editor** in the tray menu, a double-click on the file once KeenShot is installed, and `keenshot --edit <file>` open it.
 
 This document describes version 1, the only one KeenShot writes and reads.
 

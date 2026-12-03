@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
@@ -234,6 +234,16 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
     // A recording or a scrolling capture owns the screens until it ends.
     if crate::record::busy() || crate::scroll::busy() {
         return Ok(());
+    }
+    // An overlay closed by something else (a WM_CLOSE from another program) is made again for the next
+    // selection, off this thread as `sync_overlays` asks.
+    if overlays(app).count() < SCREENS.lock().unwrap().len() {
+        let app = app.clone();
+        thread::spawn(move || {
+            if let Err(error) = sync_overlays(&app) {
+                eprintln!("overlays: {error}");
+            }
+        });
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
@@ -631,6 +641,17 @@ static SAVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// A confirmation closes itself; an error stays until it is closed. Never takes the keyboard.
 // ponytail: one message at a time, the next replaces it; a queue if two at once ever hide one another.
 pub fn toast(app: &AppHandle, key: &str) {
+    // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
+    static ERROR_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut error_at = ERROR_AT.lock().unwrap();
+    if matches!(key, "copied" | "saved" | "upToDate" | "retried") {
+        if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+    } else {
+        *error_at = Some(Instant::now());
+    }
+    drop(error_at);
     let width = match key {
         "recovery" => 460.0,
         "saved" | "update" => 400.0,

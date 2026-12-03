@@ -427,13 +427,7 @@ impl Marks {
                 self.pill = sprite.map(|sprite| (keys, sprite));
             }
             if let Some((_, sprite)) = &self.pill {
-                let margin = (32.0 * self.look.keys_scale) as i64;
-                let x = match self.look.keys_position {
-                    KeysPosition::Center => (width as i64 - sprite.width as i64) / 2,
-                    KeysPosition::Left => margin,
-                    KeysPosition::Right => width as i64 - sprite.width as i64 - margin,
-                };
-                let y = height as i64 - sprite.height as i64 - margin;
+                let (x, y) = pill_at(self.look.keys_position, (width, height), (sprite.width, sprite.height), self.look.keys_scale);
                 stamp(out, width, height, sprite, x, y, opacity);
             }
         }
@@ -460,6 +454,17 @@ impl Marks {
         }
     }
 
+}
+
+/// The top left corner of a pill of `size` in a frame of `width` by `height`: at the bottom, where the settings say.
+fn pill_at(position: KeysPosition, (width, height): (usize, usize), size: (usize, usize), scale: f64) -> (i64, i64) {
+    let margin = (32.0 * scale) as i64;
+    let x = match position {
+        KeysPosition::Center => (width as i64 - size.0 as i64) / 2,
+        KeysPosition::Left => margin,
+        KeysPosition::Right => width as i64 - size.0 as i64 - margin,
+    };
+    (x, height as i64 - size.1 as i64 - margin)
 }
 
 /// A click's ring around `(cx, cy)`, `radius` outside, with its hairline.
@@ -686,6 +691,30 @@ mod tests {
         assert_eq!(keys.shown, ["Enter"]);
         keys.key("x".into(), true, later(3000), true, false);
         assert_eq!(keys.shown, ["x"], "a run starts again after a pause");
+    }
+
+    #[test]
+    fn keys_are_named_in_english_when_the_app_is() {
+        let now = Instant::now();
+        let mut keys = Keys::default();
+        keys.modifier(Modifier::Ctrl, true, now, false, false);
+        keys.modifier(Modifier::Shift, true, now, false, false);
+        keys.key("S".into(), false, now, false, false);
+        assert_eq!(keys.shown, ["Ctrl", "Shift", "S"]);
+        let named = |key, french| name(key, 0, &Keys::default(), french).map(|(text, _)| text);
+        assert_eq!(named(VK_RETURN, false).as_deref(), Some("Enter"));
+        assert_eq!(named(VK_ESCAPE, false).as_deref(), Some("Esc"));
+        assert_eq!(named(VK_SNAPSHOT, false).as_deref(), Some("PrtSc"));
+        assert_eq!(named(VK_RETURN, true).as_deref(), Some("Entrée"), "French when the app is");
+    }
+
+    #[test]
+    fn the_pill_sits_at_the_bottom_left_centre_or_right() {
+        let at = |position| pill_at(position, (1000, 600), (200, 56), 1.0);
+        assert_eq!(at(KeysPosition::Left), (32, 512));
+        assert_eq!(at(KeysPosition::Center), (400, 512));
+        assert_eq!(at(KeysPosition::Right), (768, 512), "32 px from the right and bottom edges");
+        assert_eq!(pill_at(KeysPosition::Right, (1000, 600), (200, 84), 1.5), (752, 468), "the margin grows with the scale");
     }
 
     #[test]
