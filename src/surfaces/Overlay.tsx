@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type Microphone, type Mode, type Settings, call, on } from "../commands";
+import { type Microphone, type Mode, type ScrollState, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
@@ -9,9 +9,10 @@ import { appSettings } from "../settings";
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
 type Aim = Pick<Settings, "crosshair" | "loupe" | "freeze">;
-/** A plain selection, the all-in-one bar's screen, the recording's start panel, another screen while the bar
- * or the panel is open, or a recording in progress (the area left clear, or framed). */
-type Role = "trace" | "bar" | "record" | "inert" | "recording";
+/** A plain selection, the all-in-one bar's screen, the recording's start panel, the area of a scrolling capture,
+ * another screen while the bar or a panel is open, a recording in progress (the area left clear, or framed), or a
+ * scrolling capture in progress (the area left clear, its preview beside it). */
+type Role = "trace" | "bar" | "record" | "scroll" | "inert" | "recording" | "scrolling";
 /**
  * A drag on the overlay, from the area `from`. A side stays where `fx` or `fy` says; a dimension without
  * one keeps its span. `move` drags the whole area from that point; `before` is the area a click restores.
@@ -27,13 +28,13 @@ const RATIOS: [string, number][] = [
   ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
   ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
 ];
-/** Modes of the bar, keys 1 to 6 in this order. Without `mode`, not available yet: scrolling comes with T18.
- * Video turns the bar into the recording's start panel, on the same area. */
-const MODES: { label: Key; icon: ReactNode; mode?: Mode | "area" | "record" }[] = [
+/** Modes of the bar, keys 1 to 6 in this order. Scrolling starts on the bar's area; video turns the bar into the
+ * recording's start panel, on the same area. */
+const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record" }[] = [
   { label: "bar.area", icon: icons.area, mode: "area" },
   { label: "bar.window", icon: icons.window, mode: "window" },
   { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen" },
-  { label: "bar.scrolling", icon: icons.scroll },
+  { label: "bar.scrolling", icon: icons.scroll, mode: "scroll" },
   { label: "bar.timer", icon: icons.timer, mode: "timer" },
   { label: "bar.video", icon: icons.record, mode: "record" },
 ];
@@ -44,8 +45,9 @@ const HANDLES: [string, string][] = [
 
 /** The last area and ratio of the bar on this screen: the overlay page lives as long as KeenShot. */
 let kept: { area: Area; ratio: number | null } | undefined;
-/** The last area recorded on this screen. */
+/** The last area recorded on this screen, and the last one scrolled. */
 let keptRecord: Area | undefined;
+let keptScroll: Area | undefined;
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 /** The screen's size in physical pixels. */
@@ -110,6 +112,9 @@ export function Overlay() {
   const [windows, setWindows] = useState<[number, number, number, number][]>([]);
   /** While recording: the screens dim around the area, or the area is only framed. */
   const [dim, setDim] = useState(true);
+  /** While scrolling: the image so far, and its preview. */
+  const [scrolled, setScrolled] = useState<ScrollState>();
+  const [preview, setPreview] = useState<ImageData>();
   const frozen = useRef<HTMLCanvasElement>(null);
   const keys = useRef<(event: KeyboardEvent) => void>(undefined);
 
@@ -124,11 +129,13 @@ export function Overlay() {
       setTyped({});
       setListing(false);
       setWindows([]);
+      setScrolled(undefined);
+      setPreview(undefined);
     };
     const listeners = Promise.all([
       on("overlay:show", async ({ start, host, area: given }) => {
         const here = host === getCurrentWindow().label;
-        const role = start === "bar" ? (here ? "bar" : "inert") : start === "record" ? (here ? "record" : "inert") : "trace";
+        const role = start === "area" || start === "editor" ? "trace" : here ? start : "inert";
         setRole(role);
         const [width, height] = screenSize();
         const half = { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
@@ -144,6 +151,10 @@ export function Overlay() {
           setArea(linked || (appSettings().recRemember && keptRecord) || half);
           setRatio(null);
           call("record_windows").then(setWindows).catch(console.error);
+        }
+        if (role === "scroll") {
+          setArea(linked || keptScroll || half);
+          setRatio(null);
         }
         const settings = await call("settings_get");
         setAim(settings);
@@ -162,6 +173,15 @@ export function Overlay() {
           requestAnimationFrame(() => requestAnimationFrame(() => call("overlay_hide")));
         }
       }),
+      on("overlay:scroll", ({ host, area }) => {
+        clear();
+        setDim(true);
+        if (host === getCurrentWindow().label) {
+          setRole("scrolling");
+          setArea({ x: area[0], y: area[1], width: area[2], height: area[3] });
+        } else setRole("recording");
+      }),
+      on("scroll:state", (state) => setScrolled(state.running ? state : undefined)),
       on("overlay:reset", () => {
         clear();
         setRole(undefined);
@@ -192,16 +212,26 @@ export function Overlay() {
   useEffect(() => {
     if (role === "bar" && area && !grip) kept = { area, ratio };
     if (role === "record" && area && !grip) keptRecord = area;
+    if (role === "scroll" && area && !grip) keptScroll = area;
   }, [role, area, ratio, grip]);
+
+  // The preview follows the image as it grows; the core keeps it at most a few times a second.
+  useEffect(() => {
+    if (role !== "scrolling" || !scrolled) return;
+    let live = true;
+    call("scroll_preview").then((buffer) => live && buffer.byteLength > 8 && setPreview(decode(buffer))).catch(console.error);
+    return () => void (live = false);
+  }, [role, scrolled?.width, scrolled?.height]);
 
   /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held;
    * `plain`: Shift was, the capture leaves without the preset of every capture. */
   const start = (copy: boolean, plain: boolean) => {
     const chosen = MODES[mode].mode;
     if (chosen === "record") setRole("record");
+    else if (chosen === "scroll") scroll();
     else if (chosen === "area") {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain }).catch(console.error);
-    } else if (chosen) {
+    } else {
       call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
     }
   };
@@ -215,6 +245,7 @@ export function Overlay() {
     }
     if (event.type !== "keydown") return;
     const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
+    if (role === "scroll" && event.key === "Enter") scroll();
     if (role === "record") {
       if (event.key === "Enter" && !listing) {
         event.preventDefault();
@@ -231,7 +262,7 @@ export function Overlay() {
       }
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
-      if (!typing && MODES[digit]?.mode) MODES[digit].mode === "record" ? setRole("record") : setMode(digit);
+      if (!typing && MODES[digit]) MODES[digit].mode === "record" ? setRole("record") : setMode(digit);
       if (typing) return;
     }
     const by = ARROWS[event.key];
@@ -239,6 +270,11 @@ export function Overlay() {
       event.preventDefault();
       call("cursor_nudge", { dx: by[0], dy: by[1] });
     }
+  };
+
+  /** Starts a scrolling capture of the area. */
+  const scroll = () => {
+    if (area && area.width >= 2 && area.height >= 2) call("scroll_start", area).catch(console.error);
   };
 
   /** Starts recording the area, as a GIF when `gif`, with the panel's switches. */
@@ -249,11 +285,12 @@ export function Overlay() {
   };
 
   if (!role) return null;
-  // The bar and the recording panel both hold an area with handles.
-  const framed = role === "bar" || role === "record";
+  // The bar, the recording panel and the scrolling capture's area all hold an area with handles.
+  const framed = role === "bar" || role === "record" || role === "scroll";
+  const passing = role === "inert" || role === "recording" || role === "scrolling";
 
   const onDown = (event: PointerEvent) => {
-    if (event.button !== 0 || role === "inert" || role === "recording") return;
+    if (event.button !== 0 || passing) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     const edges = framed && area ? (event.target as HTMLElement).dataset.grip : undefined;
@@ -298,7 +335,7 @@ export function Overlay() {
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
   const aiming = role === "trace" || (grip && !grip.move);
   const crosshair = aiming && pointer && (aim?.crosshair === "always" || (aim?.crosshair === "alt" && alt));
-  const sizing = MODES[mode].mode === "area" || role === "record";
+  const sizing = MODES[mode].mode === "area" || MODES[mode].mode === "scroll" || role === "record";
 
   const field = (side: "width" | "height") =>
     area && (
@@ -319,7 +356,7 @@ export function Overlay() {
 
   return (
     <div
-      className={`fixed inset-0 overflow-hidden ${role === "inert" || role === "recording" ? "cursor-default" : "cursor-crosshair"}`}
+      className={`fixed inset-0 overflow-hidden ${passing ? "cursor-default" : "cursor-crosshair"}`}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
@@ -329,13 +366,17 @@ export function Overlay() {
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />
       )}
       {!area && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
-      {area && role === "recording" && (
+      {area && (role === "recording" || role === "scrolling") && (
         <div
           className={`absolute ${dim ? "shadow-[0_0_0_1px_rgba(255,255,255,.7),0_0_0_9999px_var(--gc-veil)]" : "shadow-[0_0_0_2px_var(--gc-record)]"}`}
           style={{ left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height) }}
         />
       )}
-      {area && role !== "recording" && (
+      {area && role === "scrolling" && <Scrolled area={area} state={scrolled} preview={preview} />}
+      {area && role === "scroll" && (
+        <ScrollStart area={area} onStart={scroll} />
+      )}
+      {area && role !== "recording" && role !== "scrolling" && (
         <div
           data-grip={framed ? "move" : undefined}
           className={`absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)] ${framed ? "cursor-move" : ""}`}
@@ -375,11 +416,10 @@ export function Overlay() {
               {MODES.map((entry, index) => (
                 <button
                   key={entry.label}
-                  disabled={!entry.mode}
                   aria-pressed={index === mode}
-                  title={entry.mode ? `${t(entry.label)} · ${index + 1}` : t("bar.later")}
+                  title={`${t(entry.label)} · ${index + 1}`}
                   onClick={() => setMode(index)}
-                  className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold disabled:opacity-40 ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 enabled:hover:bg-gc-fill-h enabled:hover:text-gc-ink"}`}
+                  className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
                 >
                   {entry.icon}
                   {t(entry.label)}
@@ -403,7 +443,7 @@ export function Overlay() {
                 onClick={(event) => start(event.ctrlKey, event.shiftKey)}
                 className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)"
               >
-                {t("bar.capture")}
+                {t(MODES[mode].mode === "scroll" ? "scroll.start" : "bar.capture")}
               </button>
             </div>
           </Glass>
@@ -436,6 +476,65 @@ export function Overlay() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Under the area of a scrolling capture, or inside its bottom when the screen ends first: the start, and what to do then. */
+function ScrollStart({ area, onStart }: { area: Area; onStart: () => void }) {
+  const css = (value: number) => value / devicePixelRatio;
+  const width = 300;
+  const below = css(area.y + area.height) + 12;
+  const top = below + 92 <= innerHeight ? below : css(area.y + area.height) - 104;
+  const left = clamp(css(area.x + area.width / 2) - width / 2, 8, innerWidth - width - 8);
+  return (
+    <div className="absolute cursor-default" style={{ left, top, width }} onPointerDown={(event) => event.stopPropagation()}>
+      <Glass thickness="standard" className="rounded-[18px]">
+        <div className="grid justify-items-center gap-2 p-3 text-center">
+          <button autoFocus onClick={onStart} className="flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-primary px-4 text-[13px] font-semibold text-white outline-none hover:bg-(--gc-primary-h) focus-visible:shadow-[0_0_0_2px_var(--gc-primary-h)]">
+            {t("scroll.start")}
+            <span className="rounded-md bg-white/20 px-1.5 font-mono text-[11px] leading-5">↵</span>
+          </button>
+          <p className="text-[12.5px] leading-[18px] text-gc-ink-2">{t("scroll.hint")}</p>
+        </div>
+      </Glass>
+    </div>
+  );
+}
+
+/** A scrolling capture in progress: the image's size in the area, its preview beside the area (left, else right,
+ * else inside), bottom aligned, and a warning when it gets long. None of it shows in the image. */
+function Scrolled({ area, state, preview }: { area: Area; state?: ScrollState; preview?: ImageData }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const css = (value: number) => value / devicePixelRatio;
+  useEffect(() => {
+    if (preview) canvas.current?.getContext("2d")?.putImageData(preview, 0, 0);
+  }, [preview]);
+  const [w, h] = preview ? [css(preview.width), css(preview.height)] : [0, 0];
+  const gap = 16;
+  const left = css(area.x) - gap - w >= 8 ? css(area.x) - gap - w : css(area.x + area.width) + gap + w <= innerWidth - 8 ? css(area.x + area.width) + gap : css(area.x) + 8;
+  const bottom = innerHeight - css(area.y + area.height);
+  const size = state && t(state.sideways ? "scroll.wide" : "scroll.tall").replace("{n}", (state.sideways ? state.width : state.height).toLocaleString());
+  const warning = state?.full ? t("scroll.full") : state?.long ? t("scroll.long") : undefined;
+  return (
+    <>
+      <span
+        className="pointer-events-none absolute grid gap-0.5 rounded-md bg-[rgba(13,13,17,.72)] px-[7px] py-px font-mono text-[11px] leading-[18px] font-medium text-white tabular-nums"
+        style={{ left: css(area.x) + 8, top: css(area.y) + 8, maxWidth: Math.max(css(area.width) - 16, 120) }}
+      >
+        {size}
+        {warning && <span role="alert" className="font-sans font-semibold text-gc-warn">{warning}</span>}
+      </span>
+      {preview && (
+        <canvas
+          ref={canvas}
+          width={preview.width}
+          height={preview.height}
+          aria-label={t("scroll.preview")}
+          className="pointer-events-none absolute rounded-[7px] shadow-[0_8px_22px_rgba(0,0,0,.4),0_0_0_1px_rgba(255,255,255,.5)]"
+          style={{ left, bottom, width: w, height: h }}
+        />
+      )}
+    </>
   );
 }
 

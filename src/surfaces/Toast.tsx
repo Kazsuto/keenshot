@@ -18,6 +18,7 @@ const MESSAGES = {
   micMuted: ["toast.micMuted", "toast.micMutedDetail"],
   micMissing: ["toast.micMissing", "toast.micMissingDetail"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail"],
+  scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail"],
   recovery: ["toast.recovery", "toast.recoveryDetail"],
   linksOff: ["toast.linksOff", "toast.linksOffDetail"],
   linkUnknown: ["toast.linkUnknown", "toast.linkUnknownDetail"],

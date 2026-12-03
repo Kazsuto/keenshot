@@ -12,6 +12,7 @@ import { Pin } from "./surfaces/Pin";
 import { Preferences } from "./surfaces/Preferences";
 import { RecordBar } from "./surfaces/RecordBar";
 import { Retouch } from "./surfaces/Retouch";
+import { ScrollBar } from "./surfaces/ScrollBar";
 import { Thumbs } from "./surfaces/Thumbs";
 import { Toast } from "./surfaces/Toast";
 import { Welcome } from "./surfaces/Welcome";
@@ -29,6 +30,7 @@ const surfaces: Record<string, ComponentType> = {
   preferences: Preferences,
   recbar: RecordBar,
   retouch: Retouch,
+  scrollbar: ScrollBar,
   thumbs: Thumbs,
   toast: Toast,
   welcome: Welcome,

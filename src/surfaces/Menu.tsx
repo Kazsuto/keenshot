@@ -89,6 +89,7 @@ export function Menu() {
       { icon: icons.previous, label: t("menu.previous"), keys: keysOf("previous"), run: mode("previous") },
       { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: keysOf("fullscreen"), run: mode("fullscreen") },
       { icon: icons.window, label: t("menu.window"), keys: keysOf("window"), run: mode("window") },
+      { icon: icons.scroll, label: t("menu.scrolling"), keys: keysOf("scrolling"), run: () => call("selection_start", { start: "scroll" }) },
       { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: keysOf("timer"), run: mode("timer") },
     ],
     [

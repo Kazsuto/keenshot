@@ -18,6 +18,7 @@ mod pick;
 mod pins;
 mod record;
 mod retouch;
+mod scroll;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -84,6 +85,10 @@ fn main() {
             commands::record_level,
             commands::record_recover,
             commands::record_windows,
+            commands::scroll_start,
+            commands::scroll_do,
+            commands::scroll_state,
+            commands::scroll_preview,
             commands::overlay_shot,
             commands::cursor_nudge,
             commands::capture_mode,
@@ -203,6 +208,8 @@ fn main() {
                             "editor" => report("show overlays", surfaces::show_overlays(&app, Start::Editor)),
                             "record" => report("show overlays", surfaces::show_overlays(&app, Start::Record)),
                             "recordscreen" => record::toggle_screen(&app),
+                            "scroll" => report("show overlays", surfaces::show_overlays(&app, Start::Scroll)),
+                            "done" => scroll::act(scroll::Order::Done),
                             "stop" => record::act(&app, record::Action::Stop),
                             "clipboard" => {
                                 if let Err(error) = editor::open_clipboard(&app) {

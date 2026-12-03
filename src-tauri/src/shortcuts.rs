@@ -28,6 +28,7 @@ pub enum Action {
     Fullscreen,
     Window,
     Timer,
+    Scrolling,
     RecordScreen,
     RecordArea,
     RecordPause,
@@ -37,7 +38,7 @@ pub enum Action {
     PinsHide,
 }
 
-pub const ALL: [Action; 17] = [
+pub const ALL: [Action; 18] = [
     Action::Bar,
     Action::History,
     Action::Reopen,
@@ -48,6 +49,7 @@ pub const ALL: [Action; 17] = [
     Action::Fullscreen,
     Action::Window,
     Action::Timer,
+    Action::Scrolling,
     Action::RecordScreen,
     Action::RecordArea,
     Action::RecordPause,
@@ -83,6 +85,7 @@ pub fn defaults() -> BTreeMap<Action, Binding> {
         Action::Fullscreen => "Ctrl+Shift+Digit3",
         Action::Window => "Ctrl+Shift+Digit4",
         Action::Timer => "Ctrl+Alt+Shift+Digit3",
+        Action::Scrolling => "Ctrl+Alt+Shift+Digit4",
         Action::RecordScreen => "Ctrl+Alt+Shift+KeyS",
         Action::RecordArea => "Ctrl+Alt+Shift+KeyR",
         Action::RecordPause => "Ctrl+Alt+Shift+KeyP",
@@ -247,6 +250,7 @@ fn run(app: &AppHandle, action: Action) {
         Action::Fullscreen => mode(Mode::Fullscreen),
         Action::Window => mode(Mode::Window),
         Action::Timer => mode(Mode::Timer),
+        Action::Scrolling => crate::scroll::toggle(app),
         Action::RecordScreen => {
             let app = app.clone();
             thread::spawn(move || record::toggle_screen(&app));
