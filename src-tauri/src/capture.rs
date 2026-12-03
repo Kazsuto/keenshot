@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
 };
@@ -176,29 +177,44 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
             })
         }
         Target::Window(window) => {
-            let hwnd = HWND(window as *mut c_void);
-            let (mut outer, mut frame) = (RECT::default(), RECT::default());
-            unsafe {
-                GetWindowRect(hwnd, &mut outer).map_err(|error| error.to_string())?;
-                // The visible frame, without the invisible resize borders around it.
-                let _ = DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_EXTENDED_FRAME_BOUNDS,
-                    &mut frame as *mut RECT as *mut c_void,
-                    size_of::<RECT>() as u32,
-                );
-            }
-            if frame.right <= frame.left {
-                frame = outer;
-            }
-            let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
-            // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
-            let full = gdi(w, h, |memory| unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(2)).as_bool() })?;
-            let (x, y) = ((frame.left - outer.left).max(0) as u32, (frame.top - outer.top).max(0) as u32);
-            let (fw, fh) = ((frame.right - frame.left) as u32, (frame.bottom - frame.top) as u32);
-            Ok(image::imageops::crop_imm(&full, x, y, fw.min(full.width() - x), fh.min(full.height() - y)).to_image())
+            // DWM gives the frame in physical pixels; a thread that is not DPI aware would get the window's
+            // rectangle and picture scaled down, and the two would not line up.
+            let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            let shot = print_window(HWND(window as *mut c_void));
+            unsafe { SetThreadDpiAwarenessContext(previous) };
+            shot
         }
     }
+}
+
+fn print_window(hwnd: HWND) -> Result<RgbaImage, String> {
+    let (mut outer, mut frame) = (RECT::default(), RECT::default());
+    unsafe {
+        GetWindowRect(hwnd, &mut outer).map_err(|error| error.to_string())?;
+        // The visible frame, without the invisible resize borders around it.
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        );
+    }
+    let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
+    // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
+    let full = gdi(w, h, |memory| unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(2)).as_bool() })?;
+    let (x, y, fw, fh) = frame_crop(outer, frame, full.width(), full.height());
+    Ok(image::imageops::crop_imm(&full, x, y, fw, fh).to_image())
+}
+
+/// Where `frame` lies in a `width` by `height` picture of the window rectangle `outer`, cut to the picture:
+/// `x`, `y`, width, height. The whole picture when the frame misses it, or when DWM gave none.
+fn frame_crop(outer: RECT, frame: RECT, width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let (left, top) = ((frame.left - outer.left).max(0), (frame.top - outer.top).max(0));
+    let (right, bottom) = ((frame.right - outer.left).min(width as i32), (frame.bottom - outer.top).min(height as i32));
+    if right <= left || bottom <= top {
+        return (0, 0, width, height);
+    }
+    (left as u32, top as u32, (right - left) as u32, (bottom - top) as u32)
 }
 
 /// Draws the pointer onto `memory`, a copy of the screen whose top left corner is at `x`, `y`.
@@ -276,6 +292,17 @@ mod tests {
             assert_eq!(shot.dimensions(), (600, 450));
             assert_eq!(notice, None, "the shot is all black");
         }
+    }
+
+    #[test]
+    fn the_frame_crop_stays_inside_the_picture() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // Invisible resize borders around the visible frame.
+        assert_eq!(frame_crop(rect(10, 20, 130, 110), rect(17, 20, 123, 103), 120, 90), (7, 0, 106, 83));
+        // No frame from DWM.
+        assert_eq!(frame_crop(rect(10, 20, 130, 110), RECT::default(), 120, 90), (0, 0, 120, 90));
+        // A frame in physical pixels against a rectangle and a picture scaled to 150 %, met on a window.
+        assert_eq!(frame_crop(rect(609, -474, 834, 498), rect(913, -711, 1251, 747), 225, 972), (0, 0, 225, 972));
     }
 
     #[test]
