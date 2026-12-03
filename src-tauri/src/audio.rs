@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::core::{HSTRING, PWSTR};
@@ -51,7 +51,11 @@ unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
     let id = take(device.GetId()?);
     let store = device.OpenPropertyStore(STGM_READ)?;
     let name = take(PropVariantToStringAlloc(&store.GetValue(&PKEY_Device_FriendlyName)?)?);
-    let muted = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).and_then(|volume| volume.GetMute()).is_ok_and(|muted| muted.as_bool());
+    let muted = device
+        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        .and_then(|volume| volume.GetMute())
+        .inspect_err(|error| eprintln!("microphone {name}: mute state: {error}"))
+        .is_ok_and(|muted| muted.as_bool());
     Ok(Microphone { id, name, muted })
 }
 
@@ -79,6 +83,8 @@ pub struct Source {
     /// The loudest sample since the last `level`.
     peak: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
+    /// The capture stopped on an error after it started, as when the device is unplugged.
+    lost: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -88,16 +94,23 @@ impl Source {
         let samples = Arc::new(Mutex::new(Vec::new()));
         let peak = Arc::new(AtomicU16::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(AtomicBool::new(false));
         let (ready, started) = mpsc::channel();
-        let (into, high, halt) = (samples.clone(), peak.clone(), stop.clone());
+        let (into, high, halt, failed) = (samples.clone(), peak.clone(), stop.clone(), lost.clone());
         let thread = thread::spawn(move || {
             if let Err(error) = capture(input, &into, &high, &halt, &ready) {
                 eprintln!("sound: {error}");
+                failed.store(true, Ordering::SeqCst);
                 let _ = ready.send(Err(error));
             }
         });
         started.recv().map_err(|_| "the sound did not start".to_string())??;
-        Ok(Source { samples, peak, stop, thread: Some(thread) })
+        Ok(Source { samples, peak, stop, lost, thread: Some(thread) })
+    }
+
+    /// True once, at the first call after the capture stopped on an error.
+    pub fn lost(&self) -> bool {
+        self.lost.swap(false, Ordering::SeqCst)
     }
 
     /// The samples captured since the last call, interleaved stereo.
@@ -156,8 +169,18 @@ fn capture(
         let reader: IAudioCaptureClient = client.GetService().map_err(text)?;
         client.Start().map_err(text)?;
         let _ = ready.send(Ok(()));
+        // Debug builds only: KEENSHOT_DEV_MIC_STOP=<seconds> fails a microphone that long after it starts,
+        // as an unplugged one does (`AUDCLNT_E_DEVICE_INVALIDATED`).
+        let fail_at = std::env::var("KEENSHOT_DEV_MIC_STOP")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .filter(|_| cfg!(debug_assertions) && matches!(input, Input::Mic(_)))
+            .map(|seconds| Instant::now() + Duration::from_secs(seconds));
         while !stop.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(10));
+            if fail_at.is_some_and(|at| Instant::now() >= at) {
+                return Err("stopped (KEENSHOT_DEV_MIC_STOP)".into());
+            }
             while reader.GetNextPacketSize().map_err(text)? > 0 {
                 let (mut data, mut frames, mut state) = (std::ptr::null_mut(), 0, 0);
                 reader.GetBuffer(&mut data, &mut frames, &mut state, None, None).map_err(text)?;

@@ -187,10 +187,8 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         match audio::microphones() {
             Ok((all, default)) => {
                 let chosen = settings.rec_mic_device.clone().or(default);
-                match all.iter().find(|microphone| Some(&microphone.id) == chosen.as_ref()) {
-                    None => surfaces::toast(app, "micMissing"),
-                    Some(microphone) if microphone.muted => surfaces::toast(app, "micMuted"),
-                    Some(_) => {}
+                if let Some(key) = mic_warning(&all, chosen.as_deref()) {
+                    surfaces::toast(app, key);
                 }
             }
             Err(error) => eprintln!("microphones: {error}"),
@@ -211,6 +209,16 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         end(&app);
     });
     Ok(())
+}
+
+/// The message a recording with the microphone starts with, for the microphone `chosen` among `all`:
+/// none when it is there and on.
+fn mic_warning(all: &[audio::Microphone], chosen: Option<&str>) -> Option<&'static str> {
+    match all.iter().find(|microphone| Some(microphone.id.as_str()) == chosen) {
+        None => Some("micMissing"),
+        Some(microphone) if microphone.muted => Some("micMuted"),
+        Some(_) => None,
+    }
 }
 
 /// The size a recording of `width` by `height` pixels is encoded at: the settings' largest size and scale,
@@ -295,6 +303,8 @@ impl Clock {
 /// The sound of one source waiting to be written, interleaved stereo.
 struct Pending {
     source: Source,
+    /// The microphone, which says when it stops.
+    mic: bool,
     samples: Vec<i16>,
 }
 
@@ -374,7 +384,9 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
             }
         }
     };
-    unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    // What this thread held until now: the proof the screen stayed awake (`powercfg /requests` needs an administrator).
+    let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    crate::commands::trace(format_args!("record awake held {:#x}", held.0));
     let Some(work) = outcome? else { return Ok(()) };
     set_state(app, |state| (state.recording, state.converting) = (false, true));
     surfaces::undim(app);
@@ -414,13 +426,13 @@ fn take(
     let mut sources = Vec::new();
     if mic {
         match Source::start(Input::Mic(settings.rec_mic_device.clone())) {
-            Ok(source) => sources.push(Pending { source, samples: Vec::new() }),
+            Ok(source) => sources.push(Pending { source, mic: true, samples: Vec::new() }),
             Err(error) => eprintln!("microphone: {error}"),
         }
     }
     if request.system && !request.gif {
         match Source::start(Input::System) {
-            Ok(source) => sources.push(Pending { source, samples: Vec::new() }),
+            Ok(source) => sources.push(Pending { source, mic: false, samples: Vec::new() }),
             Err(error) => eprintln!("PC sound: {error}"),
         }
     }
@@ -467,6 +479,10 @@ fn take(
             set_state(app, |state| state.elapsed_ms = (now / 10_000) as u64);
         }
         for pending in &mut sources {
+            // An unplugged microphone: the picture goes on, without the voice.
+            if pending.mic && pending.source.lost() {
+                surfaces::toast(app, "micStopped");
+            }
             let taken = pending.source.take();
             // What the sources hear during a pause is not recorded.
             if clock.paused_at.is_none() {
@@ -642,6 +658,17 @@ mod tests {
         settings.video_max = VideoMax::Origin;
         settings.video_downscale = true;
         assert_eq!(output_size((1200, 900), 1.5, &settings), (800, 600));
+    }
+
+    #[test]
+    fn the_microphone_warning_says_missing_muted_or_nothing() {
+        let microphone = |id: &str, muted| audio::Microphone { id: id.into(), name: id.into(), muted };
+        let all = [microphone("on", false), microphone("off", true)];
+        assert_eq!(mic_warning(&all, Some("on")), None);
+        assert_eq!(mic_warning(&all, Some("off")), Some("micMuted"));
+        assert_eq!(mic_warning(&all, Some("gone")), Some("micMissing"));
+        assert_eq!(mic_warning(&all, None), Some("micMissing"), "no default microphone");
+        assert_eq!(mic_warning(&[], None), Some("micMissing"));
     }
 
     #[test]

@@ -586,6 +586,8 @@
   "toast.micMissingDetail": "L'enregistrement n'aura pas de voix.",
   "toast.micMuted": "Le micro est coupé",
   "toast.micMutedDetail": "L'enregistrement n'aura pas de voix.",
+  "toast.micStopped": "Le micro s'est arrêté",
+  "toast.micStoppedDetail": "La suite de l'enregistrement n'aura pas de voix.",
   "toast.noImage": "Aucune image à ouvrir",
   "toast.noImageDetail": "Le presse-papiers ne contient pas d'image.",
   "toast.noPrevious": "Aucune zone précédente",

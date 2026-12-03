@@ -115,7 +115,9 @@ pub struct Info {
 
 pub fn info(label: &str) -> Result<Info, String> {
     let (file, thumb) = with(label, |doc| (doc.file.clone(), doc.thumb.is_some()))?;
-    let frames = media::Frames::open(&file, None)?;
+    let mut frames = media::Frames::open(&file, None)?;
+    // A file whose pictures do not decode (VP9 WebM files, on some PCs) says so now, not after the work.
+    frames.next_bgra(0)?.ok_or("the video has no picture")?;
     let duration = match frames.duration() {
         Some(duration) => duration,
         None => media::last_frame(&file)?,

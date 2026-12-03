@@ -586,6 +586,8 @@
   "toast.micMissingDetail": "The recording will have no voice.",
   "toast.micMuted": "The microphone is muted",
   "toast.micMutedDetail": "The recording will have no voice.",
+  "toast.micStopped": "The microphone stopped",
+  "toast.micStoppedDetail": "The rest of the recording will have no voice.",
   "toast.noImage": "No image to open",
   "toast.noImageDetail": "The clipboard holds no image.",
   "toast.noPrevious": "No previous area",

@@ -24,7 +24,7 @@ Debug builds only, to check a change without the tray icon (each surface command
   - Flows: `overlay` (dims for 3 s, then dismisses), `record`, `recordscreen`, `stop`, `scroll`, `done`, `wait` (5 s), or any `modes::Mode` name.
   - The welcome opens at every launch until the first launch is finished.
 - `KEENSHOT_DEV_CAPTURABLE=1` makes the surfaces visible to screenshot tools.
-- `KEENSHOT_DEV_SAVE=<folder>` writes each capture to `capture.png` there.
+- `KEENSHOT_DEV_SAVE=<folder>` writes each capture to `capture.png` there. `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts, as an unplugged one does.
 
 ## Universal Rules
 
