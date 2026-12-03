@@ -1,7 +1,8 @@
 //! KeenShot's windows ("surfaces"). Each one loads the UI route `index.html?surface=<name>`.
 //!
-//! Every surface is excluded from screen captures, so it shows neither in a
-//! capture nor in the backdrop of another surface's glass.
+//! Every surface is excluded from screen captures, so it shows neither in another tool's
+//! capture nor in the backdrop of a surface's glass. KeenShot's own captures let the menu
+//! and the application's windows in (`with_surfaces_shown`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,6 +109,35 @@ pub fn monitor_of(window: &WebviewWindow) -> Result<isize, String> {
 /// Debug builds only: KEENSHOT_DEV_CAPTURABLE lets screenshot tools see the surfaces.
 fn capturable() -> bool {
     cfg!(debug_assertions) && std::env::var_os("KEENSHOT_DEV_CAPTURABLE").is_some()
+}
+
+/// The surfaces a KeenShot capture shows, when open: the menu and the windows of the application. The
+/// selection, the messages, the bars, the countdown, the thumbnails and the pins stay out of every capture.
+fn shown_in_captures(label: &str) -> bool {
+    matches!(label, "menu" | "preferences" | "library" | "history" | "welcome")
+        || label.starts_with("editor-")
+        || label.starts_with("retouch-")
+}
+
+/// Runs `shoot` with the open surfaces of `shown_in_captures` let into captures, and excluded again after,
+/// so KeenShot captures its own windows while other tools still see none, and no glass sees itself.
+pub fn with_surfaces_shown<T>(app: &AppHandle, shoot: impl FnOnce() -> T) -> T {
+    let shown: Vec<WebviewWindow> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, window)| shown_in_captures(label) && window.is_visible().unwrap_or(false))
+        .map(|(_, window)| window)
+        .filter(|window| window.set_content_protected(false).is_ok())
+        .collect();
+    if !shown.is_empty() {
+        // ponytail: a fixed wait for the main thread and DWM to apply it; poll the affinity if a shot still misses a window.
+        thread::sleep(Duration::from_millis(60));
+    }
+    let shot = shoot();
+    for window in shown {
+        let _ = window.set_content_protected(!capturable());
+    }
+    shot
 }
 
 /// The WebView2 switches of every surface: Tauri's own, and no component updates, which WebView2 would
@@ -421,16 +451,19 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
 fn freeze(app: &AppHandle, method: capture::Method) {
-    let shooting: Vec<_> = overlays(app)
-        .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
-        .map(|(label, monitor)| {
-            thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
-        })
-        .collect();
+    let shots = with_surfaces_shown(app, || {
+        let shooting: Vec<_> = overlays(app)
+            .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
+            .map(|(label, monitor)| {
+                thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
+            })
+            .collect();
+        shooting.into_iter().map(|shooting| shooting.join()).collect::<Vec<_>>()
+    });
     let mut frozen = FROZEN.lock().unwrap();
     frozen.clear();
-    for shooting in shooting {
-        match shooting.join() {
+    for shot in shots {
+        match shot {
             Ok((label, Ok((image, notice)))) => frozen.push((label, (Arc::new(image), notice))),
             Ok((label, Err(error))) => eprintln!("freeze {label}: {error}"),
             Err(_) => eprintln!("freeze: the shot panicked"),
@@ -714,6 +747,16 @@ pub fn toast_act(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_menu_and_the_application_windows_enter_captures() {
+        for label in ["menu", "preferences", "library", "history", "welcome", "editor-0", "retouch-3"] {
+            assert!(shown_in_captures(label), "{label}");
+        }
+        for label in ["overlay-0", "toast-1", "countdown-0", "recbar-1", "scrollbar-1", "windows-0", "thumbs", "pin-2"] {
+            assert!(!shown_in_captures(label), "{label}");
+        }
+    }
 
     #[test]
     fn overlays_follow_the_screens() {
