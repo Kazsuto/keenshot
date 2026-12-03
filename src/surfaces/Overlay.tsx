@@ -603,10 +603,15 @@ function RecordPanel({
           <button className={`${cell} border-l border-gc-line ${settings.recSystem ? on : ""}`} aria-pressed={settings.recSystem} title={t("record.system")} onClick={() => set({ recSystem: !settings.recSystem })}>
             {icons.sound}
           </button>
-          <button className={`${cell} border-l border-gc-line`} disabled title={`${t("record.clicks")} · ${t("bar.later")}`}>
+          <button className={`${cell} border-l border-gc-line ${settings.recClicks ? on : ""}`} aria-pressed={settings.recClicks} title={t("record.clicks")} onClick={() => set({ recClicks: !settings.recClicks })}>
             {icons.click}
           </button>
-          <button className={`${cell} border-l border-gc-line`} disabled title={`${t("record.keys")} · ${t("bar.later")}`}>
+          <button
+            className={`${cell} border-l border-gc-line ${settings.recKeys ? on : ""}`}
+            aria-pressed={settings.recKeys}
+            title={`${t("record.keys")} · ${t("prefs.recKeysHint")}`}
+            onClick={() => set({ recKeys: !settings.recKeys })}
+          >
             {icons.keys}
           </button>
         </div>

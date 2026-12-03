@@ -9,6 +9,7 @@ mod editor;
 mod glass;
 mod history;
 mod library;
+mod marks;
 mod media;
 mod modes;
 mod output;

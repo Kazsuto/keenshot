@@ -25,6 +25,7 @@ use crate::audio::{self, Input, Source, CHANNELS};
 use crate::capture::Rect;
 use crate::media::{self, GifOptions, Writer, RATE, SECOND};
 use crate::settings::{self, Settings, VideoMax};
+use crate::marks::Marks;
 use crate::{modes, shell, surfaces, thumbs};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -339,6 +340,9 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
     let fps = settings.video_fps as u32;
     let name = thumbs::next_name(app, surfaces::source());
     let meta = Meta { name, gif: request.gif };
+    // Clicks and keys are noted from here to the end, takes and pauses included.
+    let screen = crate::capture::monitor_rect(request.monitor)?;
+    let mut marks = Marks::start(settings, (screen.left + left as i32, screen.top + top as i32), request.scale);
 
     // The screen stays awake while recording.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
@@ -352,7 +356,7 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
         let work = folder.join(format!("{id}.mp4"));
         let note = work.with_extension("json");
         fs::write(&note, serde_json::to_vec(&meta).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-        let ended = take(app, &request, mic, settings, rect, source, size, fps, &work, &orders);
+        let ended = take(app, &request, mic, settings, rect, source, size, fps, &work, &orders, &mut marks);
         match ended {
             Ok(Action::Restart) => {
                 let _ = fs::remove_file(&work);
@@ -390,6 +394,7 @@ fn take(
     fps: u32,
     work: &Path,
     orders: &mpsc::Receiver<Action>,
+    marks: &mut Option<Marks>,
 ) -> Result<Action, String> {
     let latest = Arc::new(Mutex::new((0u64, Vec::new())));
     let cursor = if settings.rec_cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
@@ -437,7 +442,7 @@ fn take(
     }
     let interval = SECOND / fps as i64;
     let mut clock = Clock::new();
-    let (mut next, mut seen, mut frame) = (0i64, 0u64, Vec::new());
+    let (mut next, mut seen, mut frame, mut marked) = (0i64, 0u64, Vec::new(), Vec::new());
     let mut sound_written = 0i64; // in frames of audio
     let mut told = Instant::now();
     set_state(app, |state| (state.paused, state.elapsed_ms) = (false, 0));
@@ -480,7 +485,8 @@ fn take(
                 }
             }
             if !frame.is_empty() {
-                writer.video(&frame, next * interval)?;
+                let drawn = marks.as_mut().is_some_and(|marks| marks.draw(&frame, &mut marked, source, Instant::now()));
+                writer.video(if drawn { &marked } else { &frame }, next * interval)?;
             }
             // Behind by more than a frame: skip to now rather than catch up.
             next = (next + 1).max(now / interval);
