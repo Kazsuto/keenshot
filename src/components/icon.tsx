@@ -87,5 +87,7 @@ export const icons = {
   pause: icon(<path d="M5.5 3.5v9M10.5 3.5v9" />),
   play: icon(<path d="M5 3l8 5-8 5z" fill="currentColor" stroke="none" />),
   restart: icon(<path d="M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3" />),
+  addCapture: icon(<path d="M2 5.5V3a1 1 0 0 1 1-1h2.5M10.5 2H13a1 1 0 0 1 1 1v2.5M14 10.5V13a1 1 0 0 1-1 1h-2.5M5.5 14H3a1 1 0 0 1-1-1v-2.5M8 5.5v5M5.5 8h5" />),
+  project: icon(<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />),
   video: icon(<path d="M2.5 4h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM11.5 7l3-2v6l-3-2" />),
 };

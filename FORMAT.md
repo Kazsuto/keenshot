@@ -1,0 +1,88 @@
+# KeenShot project format
+
+A KeenShot project (`.keenshot`) keeps an annotated image so that it opens again in the editor with every annotation still editable. The editor saves one with **Save the project** (`Ctrl+Alt+S`); **Open a file in the editor** in the tray menu and `keenshot --edit <file>` open it.
+
+This document describes version 1, the only one KeenShot writes and reads.
+
+## File
+
+A project is one UTF-8 JSON object. Images inside it are PNG files written as `data:image/png;base64,…` URLs. Positions and sizes of the image are in pixels of the image, origin at its top-left corner, x to the right and y down.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `keenshot` | number | Format version: `1`. A file with another value is refused. |
+| `width`, `height` | number | Size of the image, in pixels. Informative: the size read from `image` wins. |
+| `image` | string | The image under the annotations, as a PNG data URL. A crop, a cut, a turn, a resize or a joined image is already part of it. |
+| `scale` | number | The screen scale the annotations' sizes are drawn at (`1` for 100 %, `1.5` for 150 %). A stroke `size` of 4 is drawn 4 × `scale` image pixels wide. |
+| `items` | array | The annotations, bottom to top. See below. |
+| `pictures` | object | The pictures of `image` annotations, as PNG data URLs, keyed by their `src` number. |
+| `look` | object or `null` | The background around the image (see "Look"), or `null` for none. |
+| `lookScale` | number | The scale the look's lengths are drawn at. |
+
+## Annotations
+
+Each entry of `items` has every field below. A field a kind does not use keeps its default and is ignored. When KeenShot reads a project, a missing field takes its default and an entry of an unknown `kind` is left out, so a file written by hand needs only the fields it sets.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier) or `image`. |
+| `id` | number | Unique in the project. |
+| `color` | string | CSS colour, `#rrggbb` or `#rrggbbaa`. |
+| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. |
+| `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
+| `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier. |
+| `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
+| `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`) or redaction mode (`pixels`, `blur`, `safe`, `black`). |
+| `corner` | number | Corners of a rectangle or a callout: `0` sharp, `1` rounded, `2` round. |
+| `bend` | number | How far the middle of an arrow is pushed sideways, in pixels. |
+| `tx`, `ty` | number | Where a callout points. |
+| `points` | array | The points `{ "x": …, "y": … }` of a path, a pencil line or a highlighter line. |
+| `text` | string | The text of a text, a callout or the emoji itself. |
+| `closed` | boolean | A path joins its last point to its first. |
+| `fill` | boolean | A path is filled. |
+| `letters` | boolean | A counter shows letters instead of numbers. |
+| `src` | number | The picture of an `image` annotation: a key of `pictures`. |
+
+Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
+
+## Look
+
+`look` is the background panel's setting, `null` when the image has none.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "color", "color": "#rrggbb" }`, `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
+| `padding` | number | Room between the edge of the image and the capture, 0 to 200. |
+| `inset` | number | A plain band around the capture, 0 to 200. |
+| `insetColor` | string or `null` | Its colour; `null` takes the colour found on the capture's edges. |
+| `radius` | number | Radius of the outer corners, 0 to 50. |
+| `shadow` | string | `none`, `spread` or `hug`. |
+| `opacity` | number | Shadow opacity, 20 to 100. |
+| `effect` | string | `none`, `blur` or `grain`, on the background. |
+| `strength` | number | Strength of the effect, 1 to 10. |
+| `align` | number | Where the capture sits when the format leaves room: 0 to 8, row by row, 4 in the middle. |
+| `balance` | boolean | Trims the capture's own plain border to the same width on every side. |
+| `format` | string | Width to height of the result: `auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` or `1.91:1`. |
+
+Lengths are logical pixels, multiplied by `lookScale`.
+
+## Example
+
+```json
+{
+  "keenshot": 1,
+  "width": 640,
+  "height": 400,
+  "image": "data:image/png;base64,iVBORw0KGgo…",
+  "scale": 1.5,
+  "items": [
+    { "kind": "arrow", "id": 1, "color": "#ff4f8b", "x1": 80, "y1": 60, "x2": 300, "y2": 180, "rot": 0, "size": 4, "value": 0, "style": "straight", "corner": 0, "bend": 0, "tx": 80, "ty": 60, "points": [], "text": "", "closed": false, "fill": false, "letters": false, "src": 0 },
+    { "kind": "text", "id": 2, "color": "#ff4f8b", "x1": 320, "y1": 190, "x2": 320, "y2": 190, "size": 32, "style": "standard", "text": "Here" }
+  ],
+  "pictures": {},
+  "look": null,
+  "lookScale": 1.5
+}
+```
+
+The second annotation leaves out the fields it does not need; they take their defaults when the project opens.

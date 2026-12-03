@@ -437,7 +437,7 @@ pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, Stri
     pick(owner, Some(start), false)
 }
 
-/// Asks for an image file to open, or a video too when `videos`. `None` when the user cancels.
+/// Asks for an image file to open, or a video and a KeenShot project too when `videos`. `None` when the user cancels.
 pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
     pick(0, None, videos)
 }
@@ -455,7 +455,9 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
         dialog.SetOptions(dialog.GetOptions().map_err(text)? | kind | FOS_FORCEFILESYSTEM).map_err(text)?;
         // Format names only: they read the same in every language.
         let videos: &[&str] = if videos { &crate::retouch::VIDEOS } else { &[] };
-        let extensions: Vec<&str> = IMAGES.iter().chain(videos).copied().collect();
+        // The editor's opener (the one that takes videos) takes projects too.
+        let projects: &[&str] = if videos.is_empty() { &[] } else { &[crate::editor::PROJECT] };
+        let extensions: Vec<&str> = IMAGES.iter().chain(videos).chain(projects).copied().collect();
         let name = HSTRING::from(extensions.iter().filter(|e| **e != "jpg" && **e != "m4v").map(|e| e.to_uppercase()).collect::<Vec<_>>().join(", "));
         let spec = HSTRING::from(extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
         if start.is_none() {

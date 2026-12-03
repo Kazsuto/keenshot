@@ -131,7 +131,8 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
         None => capture::shot(Target::Monitor(monitor, rect), false, settings::get(app).method),
     };
     restore_icons();
-    let (image, notice) = shot?;
+    // An editor that asked for this capture shows again, even without it.
+    let (image, notice) = shot.inspect_err(|_| crate::editor::selection_over(app))?;
     crate::commands::trace(format_args!(
         "selection_capture {} {}x{} {:.1} ms",
         overlay.label(),
@@ -142,6 +143,9 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     *LAST.lock().unwrap() = Some((monitor, rect, scale));
     if surfaces::to_editor() {
         tell(app, notice);
+        if let Some(label) = crate::editor::take_target() {
+            return crate::editor::add_capture(app, &label, image, scale);
+        }
         return crate::editor::open_capture(app, image, scale, plain);
     }
     let how = Dress::of(&settings::get(app), plain, false);
