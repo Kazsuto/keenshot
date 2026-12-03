@@ -55,6 +55,7 @@ const AFTER = [
   ["thumbnail", "prefs.afterThumbnail"],
   ["copy", "prefs.afterCopy"],
   ["save", "prefs.afterSave"],
+  ["retouch", "prefs.afterRetouch"],
 ] as const;
 const CLICKS = [
   ["editor", "prefs.clickEditor"],
@@ -382,13 +383,18 @@ function After({ settings, change }: PageProps) {
               <tr key={key} className="border-t border-gc-line">
                 <td className="py-2.5 font-medium">{t(label)}</td>
                 <td className="text-center">
-                  <input
-                    type="checkbox"
-                    aria-label={`${t(label)}, ${t("prefs.image")}`}
-                    checked={settings.after[key]}
-                    onChange={(event) => change({ after: { ...settings.after, [key]: event.target.checked } })}
-                    className="size-[15px] accent-gc-primary"
-                  />
+                  {/* The retouch is for videos only. */}
+                  {key === "retouch" ? (
+                    <span className="text-gc-muted">–</span>
+                  ) : (
+                    <input
+                      type="checkbox"
+                      aria-label={`${t(label)}, ${t("prefs.image")}`}
+                      checked={settings.after[key]}
+                      onChange={(event) => change({ after: { ...settings.after, [key]: event.target.checked } })}
+                      className="size-[15px] accent-gc-primary"
+                    />
+                  )}
                 </td>
                 <td className="text-center">
                   <input
@@ -886,7 +892,7 @@ export function Row({ label, hint, sub, dim, children }: { label: string; hint?:
 }
 
 /** A segmented control: one choice among a few, all in sight. */
-function Seg<T extends string>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+export function Seg<T extends string>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
   return (
     <div role="radiogroup" aria-label={label} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
       {options.map(([option, text]) => (
@@ -905,7 +911,7 @@ function Seg<T extends string>({ label, options, value, onChange }: { label: str
 }
 
 /** A drop-down choice. */
-function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+export function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
   return (
     <select
       aria-label={label}
@@ -922,7 +928,7 @@ function Choice<T extends string | number>({ label, options, value, onChange }: 
   );
 }
 
-function Range({ label, min, max, value, text, disabled, onChange }: { label: string; min: number; max: number; value: number; text: string; disabled?: boolean; onChange: (value: number) => void }) {
+export function Range({ label, min, max, value, text, disabled, onChange }: { label: string; min: number; max: number; value: number; text: string; disabled?: boolean; onChange: (value: number) => void }) {
   return (
     <div className="flex w-[220px] items-center gap-2.5">
       <input

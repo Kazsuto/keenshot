@@ -154,9 +154,10 @@ pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64, plain: bool) 
     open(app, Image::Raw(Arc::new(image)), None, surfaces::source(), look)
 }
 
-/// Asks for an image file and opens it.
+/// Asks for an image or a video file and opens it, a video in the retouch.
 pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
-    match shell::pick_image()? {
+    match shell::pick_image(true)? {
+        Some(path) if crate::retouch::is_video(&path) => crate::retouch::open(app, path, None),
         Some(path) => open(app, Image::File(path), None, Default::default(), Default::default()),
         None => Ok(()),
     }
@@ -175,7 +176,7 @@ pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
 }
 
 /// `--edit <file>` on the command line, as File Explorer's "Annotate with KeenShot" passes it, opens that
-/// file. A second launch hands its arguments to the running KeenShot, which comes here.
+/// file, a video in the retouch. A second launch hands its arguments to the running KeenShot, which comes here.
 pub fn from_args(app: &AppHandle, args: &[String]) {
     let Some(path) = args.iter().position(|arg| arg == "--edit").and_then(|at| args.get(at + 1)) else {
         return;
@@ -183,7 +184,11 @@ pub fn from_args(app: &AppHandle, args: &[String]) {
     let (app, path) = (app.clone(), PathBuf::from(path));
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     thread::spawn(move || {
-        if let Err(error) = open(&app, Image::File(path), None, Default::default(), Default::default()) {
+        let opened = match crate::retouch::is_video(&path) {
+            true => crate::retouch::open(&app, path, None),
+            false => open(&app, Image::File(path), None, Default::default(), Default::default()),
+        };
+        if let Err(error) = opened {
             eprintln!("edit: {error}");
         }
     });

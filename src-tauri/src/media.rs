@@ -17,9 +17,23 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 pub const RATE: u32 = 48_000;
 /// Media Foundation counts time in 100 ns units.
 pub const SECOND: i64 = 10_000_000;
+/// Bits per pixel and frame of a screen recording.
+pub const SCREEN_BPP: f64 = 0.12;
 
 const VIDEO_STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL_STREAMS: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
+const ANY_STREAM: u32 = MF_SOURCE_READER_ANY_STREAM.0 as u32;
+
+/// The H.264 bit rate of a video of `size` at `fps`: `bpp` bits per pixel and frame, and never under the
+/// share of 2 Mbit/s that `bpp` is of a screen recording's.
+pub fn bitrate((width, height): (u32, u32), fps: u32, bpp: f64) -> u32 {
+    (width as f64 * height as f64 * fps as f64 * bpp).max(2_000_000.0 * bpp / SCREEN_BPP) as u32
+}
+
+/// Bytes per second of an AAC track of `channels`.
+pub fn aac_bytes(channels: u32) -> u32 {
+    if channels == 1 { 16_000 } else { 24_000 }
+}
 
 fn text(error: windows::core::Error) -> String {
     error.message()
@@ -99,8 +113,8 @@ pub struct Writer {
 unsafe impl Send for Writer {}
 
 impl Writer {
-    /// `tracks` gives the channels (1 or 2) of each audio track.
-    pub fn create(path: &Path, source: (u32, u32), size: (u32, u32), fps: u32, tracks: &[u32]) -> Result<Writer, String> {
+    /// `tracks` gives the channels (1 or 2) of each audio track; `bpp` the video's bits per pixel and frame.
+    pub fn create(path: &Path, source: (u32, u32), size: (u32, u32), fps: u32, tracks: &[u32], bpp: f64) -> Result<Writer, String> {
         init_thread();
         unsafe {
             let mut attributes = None;
@@ -110,8 +124,7 @@ impl Writer {
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(text)?;
             let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes).map_err(text)?;
 
-            // Screen content: about 0.12 bit per pixel and frame, at least 2 Mbit/s.
-            let bitrate = ((size.0 as f64 * size.1 as f64 * fps as f64 * 0.12) as u32).max(2_000_000);
+            let bitrate = bitrate(size, fps, bpp);
             let output = video_type(&MFVideoFormat_H264, size, fps).map_err(text)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(text)?;
             let video = sink.AddStream(&output).map_err(text)?;
@@ -122,7 +135,7 @@ impl Writer {
 
             let mut audio = Vec::new();
             for &channels in tracks {
-                let output = audio_type(&MFAudioFormat_AAC, channels, if channels == 1 { 16_000 } else { 24_000 }).map_err(text)?;
+                let output = audio_type(&MFAudioFormat_AAC, channels, aac_bytes(channels)).map_err(text)?;
                 let stream = sink.AddStream(&output).map_err(text)?;
                 let input = audio_type(&MFAudioFormat_PCM, channels, RATE * channels * 2).map_err(text)?;
                 sink.SetInputMediaType(stream, &input, None).map_err(text)?;
@@ -174,12 +187,15 @@ pub struct Frames {
     reader: IMFSourceReader,
     pub width: u32,
     pub height: u32,
+    /// Frames per second the file announces, 30 when it does not.
+    pub fps: f64,
     /// Bytes from one row to the next, negative when they run bottom-up.
     stride: i32,
 }
 
 impl Frames {
-    /// The frames at the video's size, or `width` pixels wide (never wider than the video), the height following.
+    /// The frames at the video's size, or `width` pixels wide (never wider than the video), the height following,
+    /// made even as H.264 needs.
     pub fn open(path: &Path, width: Option<u32>) -> Result<Frames, String> {
         init_thread();
         unsafe {
@@ -192,7 +208,7 @@ impl Frames {
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(text)?;
             kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(text)?;
             if let Some(width) = width.filter(|&width| width > 0 && width < full_width) {
-                let height = ((full_height as u64 * width as u64 / full_width as u64) as u32).max(1);
+                let height = ((full_height as u64 * width as u64 / full_width as u64) as u32 & !1).max(2);
                 kind.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(text)?;
             }
             reader.SetCurrentMediaType(VIDEO_STREAM, None, &kind).map_err(text)?;
@@ -200,7 +216,11 @@ impl Frames {
             let (width, height) = unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?);
             // Without the attribute, RGB runs bottom-up.
             let stride = current.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(-(width as i32) * 4, |stride| stride as i32);
-            Ok(Frames { reader, width, height, stride })
+            let fps = match native.GetUINT64(&MF_MT_FRAME_RATE).map(unpack) {
+                Ok((count, per)) if count > 0 && per > 0 => count as f64 / per as f64,
+                _ => 30.0,
+            };
+            Ok(Frames { reader, width, height, fps, stride })
         }
     }
 
@@ -219,6 +239,17 @@ impl Frames {
 
     /// The next frame that shows at `from` or later; earlier ones are passed without being converted.
     pub fn next_from(&mut self, from: i64) -> Result<Option<(i64, RgbaImage)>, String> {
+        let Some((time, mut pixels)) = self.next_bgra(from)? else { return Ok(None) };
+        for [b, _, r, a] in pixels.as_chunks_mut::<4>().0 {
+            std::mem::swap(b, r);
+            *a = 255;
+        }
+        let image = RgbaImage::from_raw(self.width, self.height, pixels).ok_or("the frame is truncated")?;
+        Ok(Some((time, image)))
+    }
+
+    /// Like `next_from`, the frame left as top-down BGRA rows, which the writer takes.
+    pub fn next_bgra(&mut self, from: i64) -> Result<Option<(i64, Vec<u8>)>, String> {
         unsafe {
             loop {
                 let (mut flags, mut time, mut read) = (0, 0, None);
@@ -247,18 +278,16 @@ impl Frames {
                         (first, self.stride as isize, Some(buffer))
                     }
                 };
-                let mut rgba = Vec::with_capacity((self.width * self.height * 4) as usize);
+                let mut bgra = Vec::with_capacity((self.width * self.height * 4) as usize);
                 for row in 0..self.height as isize {
-                    let line = std::slice::from_raw_parts(first.offset(row * pitch), self.width as usize * 4);
-                    rgba.extend(line.as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]));
+                    bgra.extend_from_slice(std::slice::from_raw_parts(first.offset(row * pitch), self.width as usize * 4));
                 }
                 match (flat, plain) {
                     (Some(flat), _) => flat.Unlock2D().map_err(text)?,
                     (_, Some(plain)) => plain.Unlock().map_err(text)?,
                     _ => {}
                 }
-                let image = RgbaImage::from_raw(self.width, self.height, rgba).ok_or("the frame is truncated")?;
-                return Ok(Some((time, image)));
+                return Ok(Some((time, bgra)));
             }
         }
     }
@@ -277,7 +306,7 @@ pub fn probe(path: &Path) -> Result<(RgbaImage, u64), String> {
 }
 
 /// When the last frame shows, read without decoding: a file cut short by a crash does not tell its length.
-fn last_frame(path: &Path) -> Result<i64, String> {
+pub fn last_frame(path: &Path) -> Result<i64, String> {
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
         reader.SetStreamSelection(ALL_STREAMS, false).map_err(text)?;
@@ -293,6 +322,177 @@ fn last_frame(path: &Path) -> Result<i64, String> {
                 last = time;
             }
         }
+    }
+}
+
+/// The audio streams of a reader, by the reader's numbering, which is not the file's track order.
+unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
+    (0..)
+        .map_while(|index| Some((index, reader.GetNativeMediaType(index, 0).ok()?)))
+        .filter(|(_, kind)| kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|major| major == MFMediaType_Audio))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The video at `path` has a sound track.
+pub fn has_sound(path: &Path) -> bool {
+    init_thread();
+    unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).is_ok_and(|reader| !audio_streams(&reader).is_empty()) }
+}
+
+/// The sound of every audio track of the video at `path` from `start` to `end` (100 ns units), mixed into
+/// interleaved stereo at `RATE`, silent where no track plays. `None` when the video has no sound.
+// ponytail: the whole cut is held in memory (11 MB a minute); stream it if hour-long videos come to be retouched.
+pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, String> {
+    init_thread();
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
+        let streams = audio_streams(&reader);
+        if streams.is_empty() {
+            return Ok(None);
+        }
+        reader.SetStreamSelection(ALL_STREAMS, false).map_err(text)?;
+        // 16-bit samples at the track's own rate and channels, read back from what the decoder gives.
+        let mut formats = Vec::new();
+        for &stream in &streams {
+            reader.SetStreamSelection(stream, true).map_err(text)?;
+            let kind = MFCreateMediaType().map_err(text)?;
+            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(text)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).map_err(text)?;
+            kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(text)?;
+            reader.SetCurrentMediaType(stream, None, &kind).map_err(text)?;
+            let current = reader.GetCurrentMediaType(stream).map_err(text)?;
+            let rate = current.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(text)?.max(1);
+            let channels = current.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(text)?.max(1) as usize;
+            formats.push((rate, channels));
+        }
+        let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
+        let mut mixed = vec![0i32; length * 2];
+        let mut ended = vec![false; streams.len()];
+        while ended.contains(&false) {
+            let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
+            reader
+                .ReadSample(ANY_STREAM, 0, Some(&mut index), Some(&mut flags), Some(&mut time), Some(&mut read))
+                .map_err(text)?;
+            if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                return Err("the sound cannot be read".into());
+            }
+            let Some(at) = streams.iter().position(|&stream| stream == index) else { continue };
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= end {
+                // A track past the end is read no further.
+                if ended[at] {
+                    break;
+                }
+                ended[at] = true;
+                let _ = reader.SetStreamSelection(index, false);
+                continue;
+            }
+            let Some(read) = read else { continue };
+            let (rate, channels) = formats[at];
+            let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
+            let (mut data, mut size) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut data, None, Some(&mut size)).map_err(text)?;
+            let pcm = std::slice::from_raw_parts(data as *const i16, size as usize / 2).to_vec();
+            buffer.Unlock().map_err(text)?;
+            let frames = pcm.len() / channels;
+            if frames == 0 {
+                continue;
+            }
+            // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
+            let channel = |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
+            let step = RATE as f64 / rate as f64;
+            let first = (time - start) as f64 * RATE as f64 / SECOND as f64;
+            let begin = first.ceil().max(0.0) as usize;
+            let stop = ((first + frames as f64 * step).ceil().max(0.0) as usize).min(length);
+            for target in begin..stop {
+                let source = (target as f64 - first) / step;
+                let (before, weight) = ((source as usize).min(frames - 1), source.fract());
+                let after = (before + 1).min(frames - 1);
+                for side in 0..2 {
+                    let value = channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
+                    mixed[target * 2 + side] += value as i32;
+                }
+            }
+        }
+        Ok(Some(mixed.into_iter().map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16).collect()))
+    }
+}
+
+/// What the sound of a retouched video becomes.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Sound {
+    Keep,
+    Mono,
+    Off,
+}
+
+/// A part of a video written again: from `start` to `end` (100 ns units), `width` pixels wide (0 keeps the
+/// video's, never wider), its picture at `bpp` bits per pixel and frame, its tracks mixed into one at `volume`.
+pub struct Cut {
+    pub start: i64,
+    pub end: i64,
+    pub width: u32,
+    pub bpp: f64,
+    pub sound: Sound,
+    pub volume: f32,
+}
+
+/// Writes the part of the video at `from` that `cut` keeps, as an MP4 at `to`.
+pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
+    let mut frames = Frames::open(from, Some(cut.width))?;
+    let source = (frames.width, frames.height);
+    let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
+    let fps = (frames.fps.round() as u32).clamp(1, 120);
+    let channels = if cut.sound == Sound::Mono { 1 } else { 2 };
+    let pcm = match cut.sound {
+        Sound::Off => None,
+        _ => sound(from, cut.start, cut.end)?.map(|stereo| shape(stereo, channels, cut.volume)),
+    };
+    let tracks: &[u32] = if pcm.is_some() { &[channels] } else { &[] };
+    let mut writer = Writer::create(to, source, size, fps, tracks, cut.bpp)?;
+    let (mut first, mut written) = (true, 0);
+    // A frame due less than half a frame before the end belongs to what follows.
+    let edge = cut.end - SECOND / fps as i64 / 2;
+    while let Some((time, bgra)) = frames.next_bgra(cut.start)? {
+        if time >= edge {
+            break;
+        }
+        // The frame showing at the start opens the cut, even when it came a little before.
+        let at = if first { 0 } else { time - cut.start };
+        first = false;
+        writer.video(&bgra, at)?;
+        if let Some(pcm) = &pcm {
+            written = feed(&mut writer, pcm, channels, written, at + SECOND / fps as i64)?;
+        }
+    }
+    if first {
+        return Err("no frame between these two moments".into());
+    }
+    if let Some(pcm) = &pcm {
+        feed(&mut writer, pcm, channels, written, cut.end - cut.start)?;
+    }
+    writer.finish()
+}
+
+/// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms; returns the frames written.
+fn feed(writer: &mut Writer, pcm: &[i16], channels: u32, mut written: usize, until: i64) -> Result<usize, String> {
+    let channels = channels as usize;
+    let until = ((until.max(0) as i128 * RATE as i128 / SECOND as i128) as usize).min(pcm.len() / channels);
+    while written < until {
+        let next = (written + RATE as usize / 10).min(until);
+        writer.audio(0, &pcm[written * channels..next * channels], written as i64 * SECOND / RATE as i64)?;
+        written = next;
+    }
+    Ok(written)
+}
+
+/// Stereo samples made `channels` (1 averages the two sides) at `volume` (1 keeps it).
+fn shape(stereo: Vec<i16>, channels: u32, volume: f32) -> Vec<i16> {
+    let level = |value: f32| (value * volume).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    match channels {
+        1 => stereo.as_chunks::<2>().0.iter().map(|[left, right]| level((*left as f32 + *right as f32) / 2.0)).collect(),
+        _ => stereo.into_iter().map(|value| level(value as f32)).collect(),
     }
 }
 
@@ -360,7 +560,7 @@ mod tests {
     /// A 2 s test video: a white square crossing a dark frame, and a 440 Hz tone.
     fn record(path: &Path, size: (u32, u32), finish: bool) {
         let source = (640, 360);
-        let mut writer = Writer::create(path, source, size, 30, &[2]).unwrap();
+        let mut writer = Writer::create(path, source, size, 30, &[2], SCREEN_BPP).unwrap();
         for index in 0..60i64 {
             let mut frame = vec![40u8; (source.0 * source.1 * 4) as usize];
             for y in 100..200 {
@@ -427,6 +627,28 @@ mod tests {
         }
         assert!((19..=21).contains(&gif_frames), "{gif_frames} GIF frames");
         assert!((190..=210).contains(&centiseconds), "{centiseconds} cs");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_cut_keeps_its_part_smaller_and_lighter() {
+        let folder = std::env::temp_dir().join(format!("keenshot-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (raw, short) = (folder.join("raw.mp4"), folder.join("short.mp4"));
+        record(&raw, (640, 360), true);
+        let half = Cut { start: SECOND / 2, end: SECOND * 3 / 2, width: 320, bpp: SCREEN_BPP / 2.0, sound: Sound::Mono, volume: 0.5 };
+        cut(&raw, &short, &half).unwrap();
+        let (frames, size, last) = count(&short);
+        assert_eq!(size, (320, 180));
+        assert!((28..=31).contains(&frames), "{frames} frames");
+        assert!(last < SECOND, "last frame at {last}");
+        // The square had moved 15 frames of 8 pixels at the start, and the picture is half as wide.
+        let (first, _) = probe(&short).unwrap();
+        assert!(first.get_pixel(85, 75)[0] > 200 && first.get_pixel(40, 75)[0] < 80);
+        let sound = sound(&short, 0, SECOND).unwrap().expect("the sound is kept");
+        let loudest = sound.iter().map(|value| value.unsigned_abs()).max().unwrap();
+        assert!((3000..5000).contains(&loudest), "the tone at half its 8000: {loudest}");
+        assert!(std::fs::metadata(&short).unwrap().len() < std::fs::metadata(&raw).unwrap().len());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

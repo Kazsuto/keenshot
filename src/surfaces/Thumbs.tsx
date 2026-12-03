@@ -24,6 +24,7 @@ const glyphs = {
   show: glyph(<path d="M2.5 7.5L6 4l3.5 3.5" />),
   pin: glyph(<path d="M4.5 1.5h3l-.4 3.4L9 6.8H3l1.9-1.9zM6 6.8v3.7" />),
   annotate: glyph(<path d="M2 10l.6-2.4L8 2.2a1 1 0 0 1 1.4 0l.4.4a1 1 0 0 1 0 1.4L4.4 9.4zM7 3.2l1.8 1.8" />),
+  trim: glyph(<path d="M3.5 2v8M8.5 2v8M3.5 6h5M1.5 4l2-2 2 2M6.5 8l2 2 2-2" />),
 };
 
 /** The stack of thumbnails, newest on top, in a window the core sizes to it. */
@@ -175,6 +176,11 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
             <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
               {glyphs.close}
             </button>
+            {recording?.editable && (
+              <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.retouch")} title={`${t("menu.retouch")} · Ctrl E`} onClick={() => act("annotate")}>
+                {glyphs.trim}
+              </button>
+            )}
             {!recording && (
               <>
                 <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>

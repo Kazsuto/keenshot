@@ -11,6 +11,7 @@ import { Overlay } from "./surfaces/Overlay";
 import { Pin } from "./surfaces/Pin";
 import { Preferences } from "./surfaces/Preferences";
 import { RecordBar } from "./surfaces/RecordBar";
+import { Retouch } from "./surfaces/Retouch";
 import { Thumbs } from "./surfaces/Thumbs";
 import { Toast } from "./surfaces/Toast";
 import { Welcome } from "./surfaces/Welcome";
@@ -27,6 +28,7 @@ const surfaces: Record<string, ComponentType> = {
   pin: Pin,
   preferences: Preferences,
   recbar: RecordBar,
+  retouch: Retouch,
   thumbs: Thumbs,
   toast: Toast,
   welcome: Welcome,

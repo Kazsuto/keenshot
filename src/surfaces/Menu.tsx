@@ -10,12 +10,13 @@ import { keyNames } from "../shortcuts";
 /** `plain`: Shift was held at the pick, the capture leaves without the preset of every capture. */
 type Entry = { icon: ReactNode; label: string; keys?: string; run: (plain: boolean) => Promise<unknown> };
 
-/** Right-click menu of thumbnail `id`; a recording's has nothing that works on an image. Keep `MENU_HEIGHT` and
- * `RECORDING_MENU_HEIGHT` in thumbs.rs at the height of these rows. */
-const thumbGroups = (id: number, recording: boolean): Entry[][] => {
+/** Right-click menu of thumbnail `id`; a recording's has nothing that works on an image, and the retouch when it
+ * opens it (`retouch`). Keep `MENU_HEIGHT` and `RECORDING_MENU_HEIGHT` in thumbs.rs at the height of these rows. */
+const thumbGroups = (id: number, recording: boolean, retouch: boolean): Entry[][] => {
   const one = (action: ThumbAction) => () => call("thumb_do", { action, id });
   const all = (action: StackAction) => () => call("thumb_do", { action });
   return [
+    ...(retouch ? [[{ icon: icons.video, label: t("menu.retouch"), keys: "Ctrl E", run: one("annotate") }]] : []),
     ...(recording ? [] : [[
       { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
       { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
@@ -70,6 +71,7 @@ export function Menu() {
   const route = new URLSearchParams(location.search);
   const [thumb, pin, history] = [route.get("thumb"), route.get("pin"), route.get("history")];
   const recording = route.get("recording") === "1";
+  const retouch = route.get("retouch") === "1";
   const mode = (mode: Mode) => (plain: boolean) => call("capture_mode", { mode, plain });
   // Each entry recalls the shortcut the preferences give its action, when it has one that is on.
   const [shortcuts, setShortcuts] = useState<ShortcutsView>();
@@ -79,7 +81,7 @@ export function Menu() {
     return row?.on && row.keys ? keyNames(row.keys).join(" ") : undefined;
   };
   // Grouped by nature of action; each feature adds its entry to its group. Keep `TRAY_MENU` in surfaces.rs at this height.
-  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb), recording) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history), recording) : [
+  const groups: Entry[][] = thumb ? thumbGroups(Number(thumb), recording, retouch) : pin ? pinGroups(Number(pin)) : history ? historyGroups(Number(history), recording) : [
     [{ icon: icons.bar, label: t("menu.bar"), keys: keysOf("bar"), run: () => call("selection_start", { start: "bar" }) }],
     [
       { icon: icons.area, label: t("menu.captureArea"), keys: keysOf("area"), run: () => call("selection_start", { start: "area" }) },

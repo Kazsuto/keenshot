@@ -302,6 +302,12 @@ export function Library() {
               {current && listing && <Detail key={current.name} file={current} url={url(current.name)} />}
               {current && (
                 <div className="grid gap-1.5">
+                  {current.kind === "video" && (
+                    <button className={button} onClick={() => act("annotate")}>
+                      {icons.video}
+                      {t("menu.retouch")}
+                    </button>
+                  )}
                   {current.kind !== "video" && (
                     <>
                       <button className={button} onClick={run(copy)}>

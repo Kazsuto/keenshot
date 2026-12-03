@@ -132,7 +132,7 @@ fn forget(id: u64) {
 
 /// Asks for an image file and pins it.
 pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
-    match shell::pick_image()? {
+    match shell::pick_image(false)? {
         Some(path) => open(app, editor::Image::File(path), Default::default()),
         None => Ok(()),
     }

@@ -430,7 +430,7 @@ fn take(
         (false, false) => vec![channels],
         (false, true) => vec![],
     };
-    let mut writer = Writer::create(work, source, size, fps, &tracks)?;
+    let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
     // The first frame comes within a few frames; time starts with it.
     let waited = Instant::now();
