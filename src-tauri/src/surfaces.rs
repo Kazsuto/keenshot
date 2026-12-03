@@ -44,6 +44,9 @@ const HISTORY_TOP: f64 = 12.0;
 static SELECTING: AtomicBool = AtomicBool::new(false);
 /// The selection in progress sends its capture to the editor.
 static TO_EDITOR: AtomicBool = AtomicBool::new(false);
+/// The selection in progress ends in a picture, which shows KeenShot's windows (`with_surfaces_shown`).
+/// A recording or a scrolling capture never shows them, and neither does what their overlays show.
+static PICTURE: AtomicBool = AtomicBool::new(true);
 
 /// What a selection is for: an area capture, the all-in-one bar, an area for the editor, the start
 /// panel of a recording, or the area of a scrolling capture.
@@ -397,6 +400,7 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
+    PICTURE.store(!matches!(start, Start::Record | Start::Scroll), Ordering::SeqCst);
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
     let settings = settings::get(app);
@@ -523,7 +527,10 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
 fn freeze(app: &AppHandle, method: capture::Method) {
     let screens: Vec<(String, isize)> =
         overlays(app).filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?))).collect();
-    let monitors: Vec<isize> = screens.iter().map(|(_, monitor)| *monitor).collect();
+    let monitors: Vec<isize> = match PICTURE.load(Ordering::SeqCst) {
+        true => screens.iter().map(|(_, monitor)| *monitor).collect(),
+        false => Vec::new(),
+    };
     let shots = with_surfaces_shown(app, &monitors, || {
         let shooting: Vec<_> = screens
             .into_iter()
@@ -557,9 +564,12 @@ pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, 
     let stored = FROZEN.lock().unwrap().iter().find(|(label, _)| label == window.label()).map(|(_, shot)| shot.0.clone());
     let image = match stored {
         Some(image) => image,
+        // Shot as the capture of the selection will be, so the loupe shows what it will hold.
         None => {
-            let target = Target::Monitor(monitor_of(window)?, WHOLE);
-            Arc::new(capture::shot(target, false, settings::get(app).method)?.0)
+            let monitor = monitor_of(window)?;
+            let shown: &[isize] = if PICTURE.load(Ordering::SeqCst) { &[monitor] } else { &[] };
+            let method = settings::get(app).method;
+            Arc::new(with_surfaces_shown(app, shown, || capture::shot(Target::Monitor(monitor, WHOLE), false, method))?.0)
         }
     };
     Ok(crate::style::raw(&image))
