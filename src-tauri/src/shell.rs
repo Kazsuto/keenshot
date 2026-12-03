@@ -558,6 +558,21 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     result.ok().map_err(text)
 }
 
+/// Makes Windows hand `keenshot://` links to this executable, which passes them to the running KeenShot.
+/// Written at each launch, so the links follow the executable when it moves; the uninstaller removes it.
+pub fn register_links() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let set = |key: PCWSTR, name: PCWSTR, value: &str| {
+        let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
+        let bytes = (value.len() * 2) as u32;
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(value.as_ptr().cast()), bytes) }.ok().map_err(text)
+    };
+    set(w!(r"Software\Classes\keenshot"), PCWSTR::null(), "URL:KeenShot")?;
+    set(w!(r"Software\Classes\keenshot"), w!("URL Protocol"), "")?;
+    set(w!(r"Software\Classes\keenshot\DefaultIcon"), PCWSTR::null(), &format!("\"{}\",0", exe.display()))?;
+    set(w!(r"Software\Classes\keenshot\shell\open\command"), PCWSTR::null(), &format!("\"{}\" \"%1\"", exe.display()))
+}
+
 /// Windows opens its own capture tool on Print Screen (a setting of Windows, on unless the user turned it off).
 pub fn print_screen_reserved() -> bool {
     let mut value = 1u32;

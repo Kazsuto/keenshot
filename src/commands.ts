@@ -84,6 +84,8 @@ export type Settings = {
   trayIcon: boolean;
   /** The first-launch steps were gone through. */
   onboarded: boolean;
+  /** `keenshot://` links may start captures and open surfaces. */
+  links: boolean;
   /** Changed through `shortcut_set` only. */
   shortcuts: Record<Action, Binding>;
   thumbCorner: Corner;
@@ -370,8 +372,9 @@ export type StyleJob = { id: number; preset: string; scale: number; window: bool
 
 /** Events the core emits to the UI. */
 type Events = {
-  /** A selection starts; `host` is the overlay under the pointer, which shows the bar or the recording panel. */
-  "overlay:show": { start: Start; host: string | null };
+  /** A selection starts; `host` is the overlay under the pointer (or of the screen a link named), which shows the
+   * bar or the recording panel, opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
+  "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null };
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
   "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "record:state": RecordState;
@@ -388,6 +391,8 @@ type Events = {
   "pin:state": { locked: boolean };
   /** An entry entered or left the history. */
   "history:changed": null;
+  /** A link asks the open preferences for one of their pages. */
+  "preferences:page": string;
   /** The settings changed; every surface follows. */
   "settings:changed": Settings;
 };

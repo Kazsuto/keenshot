@@ -1,0 +1,403 @@
+//! Link commands, `keenshot://<command>?<name>=<value>&...`, which a script or another tool opens: Windows
+//! starts KeenShot with the link (`shell::register_links`), and a second launch hands it to the running one.
+//! Each command starts one capability; a switch of the preferences turns them all off. A command that is
+//! off, unknown or invalid does nothing and says so. Nothing goes back to the caller. `README.md` lists them.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use tauri::{AppHandle, Url};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+
+use crate::capture::{Rect, WHOLE};
+use crate::editor;
+use crate::modes::{self, Then};
+use crate::surfaces::{self, Start};
+use crate::{pins, settings, shell, thumbs};
+
+/// The pages of the preferences, as `PAGES` in `Preferences.tsx` names them.
+const PAGES: [&str; 9] = ["general", "shortcuts", "after", "thumb", "captures", "recording", "editor", "files", "about"];
+
+/// A screen, numbered from 1 (the main one), and an area on it (x, y, width, height in physical pixels
+/// from its top-left corner). Without a number, the screen under the pointer.
+#[derive(Debug, PartialEq, Default)]
+struct Place {
+    screen: Option<u32>,
+    area: Option<(u32, u32, u32, u32)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Bar(Place),
+    Area(Place, Then),
+    Previous(Then),
+    Fullscreen { screen: Option<u32>, cursor: Option<bool>, then: Then },
+    Window(Then),
+    Timer { place: Place, seconds: Option<u8>, cursor: Option<bool>, then: Then },
+    Record(Place),
+    Pin(Option<PathBuf>),
+    Edit(Option<PathBuf>),
+    Clipboard,
+    Thumbnail(PathBuf),
+    History,
+    Reopen,
+    Icons(Option<bool>),
+    Preferences(Option<String>),
+}
+
+#[derive(Debug, PartialEq)]
+enum Problem {
+    Unknown,
+    Invalid(String),
+}
+
+/// The link among the arguments of a launch, if any.
+pub fn find(args: &[String]) -> Option<&String> {
+    args.iter().skip(1).find(|arg| arg.get(..9).is_some_and(|scheme| scheme.eq_ignore_ascii_case("keenshot:")))
+}
+
+/// Runs a link on a thread of its own: windows cannot be built from an event handler. A link that started
+/// KeenShot waits for its pages to load first.
+// ponytail: a fixed wait, like KEENSHOT_DEV_OPEN's; wait for the overlays' `overlay_ready` if 2 s falls short.
+pub fn open(app: &AppHandle, link: &str, at_launch: bool) {
+    let (app, link) = (app.clone(), link.to_string());
+    thread::spawn(move || {
+        if at_launch {
+            thread::sleep(Duration::from_secs(2));
+        }
+        crate::commands::trace(format_args!("link {link}"));
+        if !settings::get(&app).links {
+            surfaces::toast(&app, "linksOff");
+            return;
+        }
+        let ran = parse(&link).and_then(|command| run(&app, command));
+        match ran {
+            Ok(()) => {}
+            Err(Problem::Unknown) => {
+                eprintln!("link {link}: unknown command");
+                surfaces::toast(&app, "linkUnknown");
+            }
+            Err(Problem::Invalid(why)) => {
+                eprintln!("link {link}: {why}");
+                surfaces::toast(&app, "linkInvalid");
+            }
+        }
+    });
+}
+
+fn invalid(why: impl Into<String>) -> Problem {
+    Problem::Invalid(why.into())
+}
+
+/// Reads a link into a command, its parameters checked; one this command does not take makes it invalid.
+fn parse(link: &str) -> Result<Command, Problem> {
+    let url = Url::parse(link).map_err(|error| invalid(error.to_string()))?;
+    if url.scheme() != "keenshot" {
+        return Err(Problem::Unknown);
+    }
+    // `keenshot://area` names it as the host, `keenshot:area` as the path; a browser may add a slash.
+    let name = match url.host_str().filter(|host| !host.is_empty()) {
+        Some(host) if url.path().trim_matches('/').is_empty() => host.to_ascii_lowercase(),
+        Some(_) => return Err(Problem::Unknown),
+        None => url.path().trim_matches('/').to_ascii_lowercase(),
+    };
+    let mut params = BTreeMap::new();
+    for (key, value) in url.query_pairs() {
+        if params.insert(key.to_string(), value.to_string()).is_some() {
+            return Err(invalid(format!("{key} given twice")));
+        }
+    }
+    let takes = |allowed: &[&str]| match params.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(invalid(format!("{name} takes no {key}"))),
+        None => Ok(()),
+    };
+    const PLACE: [&str; 5] = ["screen", "x", "y", "width", "height"];
+    let command = match name.as_str() {
+        "bar" => {
+            takes(&PLACE)?;
+            Command::Bar(place(&params)?)
+        }
+        "area" => {
+            takes(&[&PLACE[..], &["action"]].concat())?;
+            Command::Area(place(&params)?, action(&params)?)
+        }
+        "previous" => {
+            takes(&["action"])?;
+            Command::Previous(action(&params)?)
+        }
+        "fullscreen" => {
+            takes(&["screen", "cursor", "action"])?;
+            Command::Fullscreen { screen: number(&params, "screen", 1, 16)?, cursor: switch(&params, "cursor")?, then: action(&params)? }
+        }
+        "window" => {
+            takes(&["action"])?;
+            Command::Window(action(&params)?)
+        }
+        "timer" => {
+            takes(&[&PLACE[..], &["seconds", "cursor", "action"]].concat())?;
+            Command::Timer {
+                place: place(&params)?,
+                seconds: number(&params, "seconds", 1, 99)?.map(|seconds| seconds as u8),
+                cursor: switch(&params, "cursor")?,
+                then: action(&params)?,
+            }
+        }
+        "record" => {
+            takes(&PLACE)?;
+            Command::Record(place(&params)?)
+        }
+        "pin" => {
+            takes(&["file"])?;
+            Command::Pin(file(&params)?)
+        }
+        "edit" => {
+            takes(&["file"])?;
+            Command::Edit(file(&params)?)
+        }
+        "clipboard" => {
+            takes(&[])?;
+            Command::Clipboard
+        }
+        "thumbnail" => {
+            takes(&["file"])?;
+            Command::Thumbnail(file(&params)?.ok_or_else(|| invalid("thumbnail needs a file"))?)
+        }
+        "history" => {
+            takes(&[])?;
+            Command::History
+        }
+        "reopen" => {
+            takes(&[])?;
+            Command::Reopen
+        }
+        "icons" => {
+            takes(&["show"])?;
+            Command::Icons(switch(&params, "show")?)
+        }
+        "preferences" => {
+            takes(&["page"])?;
+            let page = params.get("page").map(|page| page.to_ascii_lowercase());
+            if page.as_deref().is_some_and(|page| !PAGES.contains(&page)) {
+                return Err(invalid("no such page"));
+            }
+            Command::Preferences(page)
+        }
+        _ => return Err(Problem::Unknown),
+    };
+    Ok(command)
+}
+
+fn number(params: &BTreeMap<String, String>, name: &str, low: u32, high: u32) -> Result<Option<u32>, Problem> {
+    let Some(text) = params.get(name) else {
+        return Ok(None);
+    };
+    match text.parse::<u32>() {
+        Ok(value) if (low..=high).contains(&value) => Ok(Some(value)),
+        _ => Err(invalid(format!("{name} must be a whole number from {low} to {high}"))),
+    }
+}
+
+fn switch(params: &BTreeMap<String, String>, name: &str) -> Result<Option<bool>, Problem> {
+    match params.get(name).map(|text| text.to_ascii_lowercase()).as_deref() {
+        None => Ok(None),
+        Some("1" | "true" | "yes" | "on") => Ok(Some(true)),
+        Some("0" | "false" | "no" | "off") => Ok(Some(false)),
+        Some(_) => Err(invalid(format!("{name} must be true or false"))),
+    }
+}
+
+/// The four sides of the area together, or none: half an area is invalid.
+fn place(params: &BTreeMap<String, String>) -> Result<Place, Problem> {
+    let screen = number(params, "screen", 1, 16)?;
+    let x = number(params, "x", 0, u32::MAX)?;
+    let y = number(params, "y", 0, u32::MAX)?;
+    let width = number(params, "width", 1, u32::MAX)?;
+    let height = number(params, "height", 1, u32::MAX)?;
+    let area = match (x, y, width, height) {
+        (Some(x), Some(y), Some(width), Some(height)) => Some((x, y, width, height)),
+        (None, None, None, None) => None,
+        _ => return Err(invalid("an area needs x, y, width and height")),
+    };
+    Ok(Place { screen, area })
+}
+
+fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
+    match params.get("action").map(|text| text.to_ascii_lowercase()).as_deref() {
+        None => Ok(Then::Settings),
+        Some("copy") => Ok(Then::Copy),
+        Some("save") => Ok(Then::Save),
+        Some("annotate") => Ok(Then::Annotate),
+        Some("pin") => Ok(Then::Pin),
+        Some(_) => Err(invalid("action must be copy, save, annotate or pin")),
+    }
+}
+
+/// A file that exists. Without one, the command asks for it.
+fn file(params: &BTreeMap<String, String>) -> Result<Option<PathBuf>, Problem> {
+    let Some(path) = params.get("file") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    match path.is_file() {
+        true => Ok(Some(path)),
+        false => Err(invalid(format!("no file {}", path.display()))),
+    }
+}
+
+/// A screen the way the core captures it: the overlay that covers it, its monitor (`HMONITOR`), scale and size.
+struct Screen {
+    overlay: String,
+    monitor: isize,
+    scale: f64,
+    size: (u32, u32),
+}
+
+/// Screen `number` (1 is the main one, then the others in Windows' order), or the one under the pointer.
+fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
+    let failed = |error: tauri::Error| invalid(error.to_string());
+    let monitors = app.available_monitors().map_err(failed)?;
+    // The overlays were made in this order: `overlay-<index>`.
+    let index = match number {
+        Some(number) => {
+            // The main screen is the one at the origin of the desktop.
+            let mut order: Vec<usize> = (0..monitors.len()).collect();
+            order.sort_by_key(|&index| *monitors[index].position() != tauri::PhysicalPosition::new(0, 0));
+            *order.get(number as usize - 1).ok_or_else(|| invalid(format!("no screen {number}")))?
+        }
+        None => {
+            let cursor = app.cursor_position().map_err(failed)?;
+            let under = app.monitor_from_point(cursor.x, cursor.y).map_err(failed)?.ok_or_else(|| invalid("no screen"))?;
+            monitors.iter().position(|monitor| monitor.position() == under.position()).ok_or_else(|| invalid("no screen"))?
+        }
+    };
+    let monitor = &monitors[index];
+    let corner = POINT { x: monitor.position().x, y: monitor.position().y };
+    Ok(Screen {
+        overlay: format!("overlay-{index}"),
+        monitor: unsafe { MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST) }.0 as isize,
+        scale: monitor.scale_factor(),
+        size: (monitor.size().width, monitor.size().height),
+    })
+}
+
+/// The area as the core captures it (left, top, right, bottom), all of the screen without one. An area
+/// that leaves the screen is invalid.
+fn rect(screen: &Screen, area: Option<(u32, u32, u32, u32)>) -> Result<Rect, Problem> {
+    let Some((x, y, width, height)) = area else {
+        return Ok(WHOLE);
+    };
+    let (right, bottom) = (x.checked_add(width), y.checked_add(height));
+    match (right, bottom) {
+        (Some(right), Some(bottom)) if right <= screen.size.0 && bottom <= screen.size.1 => Ok((x, y, right, bottom)),
+        _ => Err(invalid(format!("the area leaves the screen of {} x {}", screen.size.0, screen.size.1))),
+    }
+}
+
+fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
+    crate::commands::trace(format_args!("link {command:?}"));
+    let failed = |error: String| -> Result<(), Problem> {
+        eprintln!("link: {error}");
+        Ok(())
+    };
+    let window = |error: tauri::Error| failed(error.to_string());
+    let settings = settings::get(app);
+    // The overlays of a selection: on the screen named, with the area given checked against it.
+    let select = |start: Start, place: Place, then: Then| {
+        let on = screen(app, place.screen)?;
+        rect(&on, place.area)?;
+        surfaces::show_overlays_on(app, start, Some(&on.overlay), place.area, then).or_else(window)
+    };
+    match command {
+        Command::Bar(place) => select(Start::Bar, place, Then::Settings),
+        Command::Record(place) => select(Start::Record, place, Then::Settings),
+        Command::Area(Place { screen: number, area: Some(area) }, then) => {
+            let on = screen(app, number)?;
+            let rect = rect(&on, Some(area))?;
+            modes::shoot(app, (on.monitor, on.scale), rect, false, false, then).or_else(failed)
+        }
+        Command::Area(place, then) => select(Start::Area, place, then),
+        Command::Previous(then) => modes::previous(app, false, then).or_else(failed),
+        Command::Fullscreen { screen: number, cursor, then } => {
+            let on = screen(app, number)?;
+            modes::shoot(app, (on.monitor, on.scale), WHOLE, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
+        }
+        Command::Window(then) => {
+            modes::expect(then);
+            surfaces::open_windows(app).or_else(window)
+        }
+        Command::Timer { place, seconds, cursor, then } => {
+            // A screen named or an area is checked before the countdown; otherwise the screen under the
+            // pointer at its end, as the timer does.
+            let fixed = match place.screen.is_some() || place.area.is_some() {
+                true => Some(screen(app, place.screen)?),
+                false => None,
+            };
+            let rect = match &fixed {
+                Some(on) => rect(on, place.area)?,
+                None => WHOLE,
+            };
+            if !modes::count_down(app, seconds.unwrap_or(settings.timer)) {
+                return Ok(());
+            }
+            let on = match fixed {
+                Some(on) => on,
+                None => screen(app, None)?,
+            };
+            modes::shoot(app, (on.monitor, on.scale), rect, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
+        }
+        Command::Pin(Some(path)) if crate::retouch::is_video(&path) => Err(invalid("a video cannot be pinned")),
+        Command::Pin(Some(path)) => pins::open(app, editor::Image::File(path), Default::default()).or_else(failed),
+        Command::Pin(None) => pins::open_file_dialog(app).or_else(failed),
+        Command::Edit(Some(path)) => editor::open_path(app, path).or_else(failed),
+        Command::Edit(None) => editor::open_file_dialog(app).or_else(failed),
+        Command::Clipboard => editor::open_clipboard(app).or_else(failed),
+        Command::Thumbnail(path) => thumbs::add_file(app, &path).map_err(Problem::Invalid),
+        Command::History => surfaces::open_history(app).or_else(window),
+        Command::Reopen => thumbs::act(app, thumbs::Action::Reopen, None).or_else(failed),
+        Command::Icons(show) => {
+            shell::show_icons(show.unwrap_or(!shell::icons_shown()));
+            crate::commands::trace(format_args!("icons shown={}", shell::icons_shown()));
+            Ok(())
+        }
+        Command::Preferences(page) => surfaces::open_preferences_on(app, page.as_deref()).or_else(window),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_read_into_commands_or_say_why_not() {
+        let area = Place { screen: Some(2), area: Some((10, 20, 300, 200)) };
+        assert_eq!(parse("keenshot://area?x=10&y=20&width=300&height=200&screen=2&action=PIN"), Ok(Command::Area(area, Then::Pin)));
+        assert_eq!(parse("KEENSHOT:Area/"), Ok(Command::Area(Place::default(), Then::Settings)));
+        assert_eq!(
+            parse("keenshot://timer?seconds=3&cursor=false"),
+            Ok(Command::Timer { place: Place::default(), seconds: Some(3), cursor: Some(false), then: Then::Settings })
+        );
+        assert_eq!(parse("keenshot://preferences?page=files"), Ok(Command::Preferences(Some("files".into()))));
+        assert_eq!(parse("keenshot://icons?show=0"), Ok(Command::Icons(Some(false))));
+        assert_eq!(parse("keenshot://scan"), Err(Problem::Unknown));
+        assert_eq!(parse("keenshot://area/more"), Err(Problem::Unknown));
+        let refused = [
+            "keenshot://area?x=10&y=20",                // half an area
+            "keenshot://area?x=-1&y=0&width=5&height=5", // a negative side
+            "keenshot://area?x=0&y=0&width=0&height=5",  // an empty area
+            "keenshot://area?action=upload",
+            "keenshot://area?x=1&x=2&y=0&width=5&height=5",
+            "keenshot://timer?seconds=100",
+            "keenshot://fullscreen?cursor=maybe",
+            "keenshot://window?screen=1", // a parameter the command does not take
+            "keenshot://preferences?page=cloud",
+            "keenshot://thumbnail",
+            "keenshot://edit?file=C:/no/such/file.png",
+        ];
+        for link in refused {
+            assert!(matches!(parse(link), Err(Problem::Invalid(_))), "{link}");
+        }
+    }
+}

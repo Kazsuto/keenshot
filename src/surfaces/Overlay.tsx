@@ -126,21 +126,22 @@ export function Overlay() {
       setWindows([]);
     };
     const listeners = Promise.all([
-      on("overlay:show", async ({ start, host }) => {
+      on("overlay:show", async ({ start, host, area: given }) => {
         const here = host === getCurrentWindow().label;
         const role = start === "bar" ? (here ? "bar" : "inert") : start === "record" ? (here ? "record" : "inert") : "trace";
         setRole(role);
         const [width, height] = screenSize();
         const half = { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
+        const linked = given && { x: given[0], y: given[1], width: given[2], height: given[3] };
         if (role === "bar") {
           // The last area comes back unless the preferences ask for a fresh one each time.
           const last = appSettings().barRemember ? kept : undefined;
-          setArea(last?.area ?? half);
-          setRatio(last?.ratio ?? null);
+          setArea(linked || last?.area || half);
+          setRatio(linked ? null : (last?.ratio ?? null));
           setMode(0);
         }
         if (role === "record") {
-          setArea((appSettings().recRemember && keptRecord) || half);
+          setArea(linked || (appSettings().recRemember && keptRecord) || half);
           setRatio(null);
           call("record_windows").then(setWindows).catch(console.error);
         }

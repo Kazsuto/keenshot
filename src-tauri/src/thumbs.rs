@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 
+use crate::modes::Then;
 use crate::output::{self, Format};
 use crate::style::{self, Dress};
 use crate::settings::Corner;
@@ -276,26 +277,28 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
 
 /// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses
 /// it with the preset of every capture unless `how` says otherwise, then `add`s it.
-pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, how: Dress) {
+pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dress) {
     let settings = settings::get(app);
     let image = output::finish(image, scale, &settings);
     let scale = if settings.downscale { scale.min(1.0) } else { scale };
     match style::dress(app, image, scale, how, &settings) {
-        Ok(dressed) => add(app, dressed.image, copy_only, surfaces::source(), Some((dressed.plain, dressed.look))),
-        Err(image) => add(app, image, copy_only, surfaces::source(), None),
+        Ok(dressed) => add(app, dressed.image, then, surfaces::source(), Some((dressed.plain, dressed.look))),
+        Err(image) => add(app, image, then, surfaces::source(), None),
     }
 }
 
 /// Does what the settings want after a capture taken from `source`: a thumbnail on top of the stack, on
 /// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
-/// one closed, which the reopen shortcut brings back. `copy_only` (Ctrl held during the capture) only copies it.
-pub fn add(app: &AppHandle, image: RgbaImage, copy_only: bool, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) {
+/// one closed, which the reopen shortcut brings back. `then` may ask for a copy only (Ctrl held during the
+/// capture) or a file only (a link's action).
+pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) {
     let settings = settings::get(app);
     let name = next_name(app, source);
     let cursor = app.cursor_position().unwrap_or_default();
-    let after = match copy_only {
-        true => settings::After { thumbnail: false, copy: true, save: false, retouch: false },
-        false => settings.after,
+    let after = match then {
+        Then::Copy => settings::After { thumbnail: false, copy: true, save: false, retouch: false },
+        Then::Save => settings::After { thumbnail: false, copy: false, save: true, retouch: false },
+        _ => settings.after,
     };
     let (id, image, file) = with(app, |stack| {
         stack.next += 1;
@@ -345,6 +348,29 @@ pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
     refresh(app);
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
+    }
+}
+
+/// A video file on top of the stack, from a copy of its own: the original may go while the thumbnail stays.
+pub fn restore_recording(app: &AppHandle, path: &Path, name: &str) -> Result<(), String> {
+    let folder = temp().join(format!("rec-{}", crate::history::now_id()));
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let file = folder.join(name);
+    fs::copy(path, &file).map_err(|error| error.to_string())?;
+    let (poster, duration) = crate::media::probe(&file)?;
+    add_recording(app, file, None, poster, duration, false);
+    Ok(())
+}
+
+/// A thumbnail for an image or video file, as `restore` brings one back: neither saved nor copied.
+pub fn add_file(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match crate::retouch::is_video(path) {
+        true => restore_recording(app, path, &name),
+        false => {
+            restore(app, crate::history::decode(path)?, name);
+            Ok(())
+        }
     }
 }
 

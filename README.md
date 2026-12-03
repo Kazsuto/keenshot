@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, joins other images to it, sets it on a background with presets, and saves it as a project to edit again later. A history brings back the captures of the last days, and a library shows the whole captures folder. It records an area, a window or a screen as an MP4 or a GIF, with the microphone and the PC's sound, the clicks and the keys typed, behind a control bar that never shows in the video. A retouch shortens a video, makes it lighter or turns it into a GIF. Its preferences set every shortcut, the language (English or French) and the theme.
+> **Status: early development.** KeenShot captures an area, a screen or a window, and keeps each capture at hand in a floating thumbnail to copy, save, drag into another app or pin above every window, and annotates it with shapes, arrows, text, callouts, counters, emojis, freehand lines, redaction, spotlights and magnifiers, then crops, cuts out, turns, flips or resizes it, joins other images to it, sets it on a background with presets, and saves it as a project to edit again later. Scripts and other tools start any of this with a `keenshot://` link. A history brings back the captures of the last days, and a library shows the whole captures folder. It records an area, a window or a screen as an MP4 or a GIF, with the microphone and the PC's sound, the clicks and the keys typed, behind a control bar that never shows in the video. A retouch shortens a video, makes it lighter or turns it into a GIF. Its preferences set every shortcut, the language (English or French) and the theme.
 
 ## How it is built
 
@@ -87,6 +87,34 @@ Three environment variables help when checking a change in a development build:
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 
 All three are ignored by release builds.
+
+### Link commands
+
+A script or another tool starts KeenShot's features with a `keenshot://<command>?<parameter>=<value>&…` link, for example `start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy` in a Command Prompt, or `Start-Process "keenshot://fullscreen?screen=2"` in PowerShell. KeenShot registers the scheme for the current user at each launch, and starts if it is not running. The switch "Allow link commands" (Preferences, Files and history) turns every command off. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
+
+| Command | Parameters | What it does |
+|---|---|---|
+| `bar` | `screen`, `x`, `y`, `width`, `height` | Opens the capture bar, on that area if given |
+| `area` | `screen`, `x`, `y`, `width`, `height`, `action` | Captures the area at once if given, or opens the selection |
+| `previous` | `action` | Captures the previous area again |
+| `fullscreen` | `screen`, `cursor`, `action` | Captures a whole screen |
+| `window` | `action` | Opens the window picker |
+| `timer` | `screen`, `x`, `y`, `width`, `height`, `seconds` (1 to 99), `cursor`, `action` | Counts down, then captures the screen or the area |
+| `record` | `screen`, `x`, `y`, `width`, `height` | Opens the recording's start panel, on that area if given |
+| `pin` | `file` | Pins an image file, or asks for one |
+| `edit` | `file` | Opens an image, a project or a video, or asks for one |
+| `clipboard` | | Opens the clipboard's image in the editor |
+| `thumbnail` | `file` (required) | Adds a thumbnail for a PNG or JPEG image, or a video |
+| `history` | | Opens the history |
+| `reopen` | | Brings back the last thumbnail closed |
+| `icons` | `show` | Shows or hides the desktop icons; without `show`, switches them |
+| `preferences` | `page`: `general`, `shortcuts`, `after`, `thumb`, `captures`, `recording`, `editor`, `files`, `about` | Opens the preferences on that page |
+
+- `x`, `y`, `width` and `height` are physical pixels from the top-left corner of the screen, and go together. An area that leaves the screen is invalid.
+- `screen` is `1` for the main screen, then `2`, `3`… for the others. Without it, the screen under the pointer.
+- `action` is `copy`, `save`, `annotate` (opens the editor) or `pin`. Without it, the capture does what the "After capture" preferences say.
+- `cursor` and `show` take `true` or `false`; `cursor` defaults to the preference.
+- Encode the value of `file` as in any URL: a space is `%20`, a `+` is `%2B`.
 
 **No icon after launch?** KeenShot starts without a window. Windows 11 files every new tray icon under its hidden icons; if that menu is turned off, the icon is not reachable at all. Turn KeenShot on in Settings > Personalization > Taskbar > Other system tray icons.
 

@@ -102,10 +102,13 @@ const PAGES = [
   ["about", "prefs.pageAbout", "prefs.pageAboutLead", icons.info],
 ] as const satisfies [string, Key, Key, ReactNode][];
 type Page = (typeof PAGES)[number][0];
+const pageOf = (name: string | null) => PAGES.find(([page]) => page === name)?.[0] ?? "general";
 
 /** Preferences window: nine pages in a side list. Every change applies at once and is kept; nothing waits for a button. */
 export function Preferences() {
-  const [page, setPage] = useState<Page>("general");
+  // A link may open the preferences on a page, or turn the open ones to it.
+  const [page, setPage] = useState<Page>(() => pageOf(new URLSearchParams(location.search).get("page")));
+  useEffect(() => void on("preferences:page", (name) => setPage(pageOf(name))), []);
   const [settings, setSettings] = useState<Settings>(appSettings);
   useEffect(() => void on("settings:changed", setSettings), []);
 
@@ -816,6 +819,11 @@ function Files({ settings, change }: PageProps) {
           <button onClick={() => confirm(t("prefs.clearHistoryConfirm")) && call("history_clear").catch(console.error)} className={`${SECONDARY} text-gc-record`}>
             {t("prefs.clearHistoryButton")}
           </button>
+        </Row>
+      </Group>
+      <Group title={t("prefs.automation")}>
+        <Row label={t("prefs.links")} hint={t("prefs.linksHint")}>
+          <Switch label={t("prefs.links")} checked={settings.links} onChange={(links) => change({ links })} />
         </Row>
       </Group>
     </>
