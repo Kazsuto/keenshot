@@ -1175,9 +1175,10 @@ export function Editor() {
         return;
       }
       if (target.closest("input, select, [popover]")) return;
-      // Tab picks a colour, unless a control has the focus: then it moves on.
+      // Tab picks a colour, unless a control has the focus: then it moves on. Shift+Tab always moves on,
+      // the keyboard's way into the controls.
       if (key === "tab") {
-        if (target.closest("button")) return;
+        if (event.shiftKey || target.closest("button")) return;
         event.preventDefault();
         return togglePipette();
       }

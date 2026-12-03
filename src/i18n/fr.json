@@ -611,7 +611,7 @@
   "toast.unusableDetail": "Choisissez un autre dossier dans les préférences.",
   "toast.upToDate": "KeenShot est à jour",
   "toast.upToDateDetail": "Aucune version plus récente n'est publiée.",
-  "toast.update": "Une nouvelle version est disponible",
+  "toast.update": "Nouvelle version disponible",
   "toast.updateDetail": "Sa page s'ouvre dans le navigateur.",
   "toast.updateFailed": "Recherche de version impossible",
   "toast.updateFailedDetail": "GitHub ne répond pas. Réessayez plus tard.",
