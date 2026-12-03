@@ -170,8 +170,13 @@ fn main() {
                 })
                 .build(app)?
                 .set_visible(settings::get(app.handle()).tray_icon)?;
-            surfaces::init_overlays(app.handle())?;
+            surfaces::sync_overlays(app.handle())?;
             thumbs::init(app.handle())?;
+            if let Some(thumbs) = app.get_webview_window("thumbs") {
+                if let Err(error) = surfaces::watch_screens(app.handle(), &thumbs) {
+                    eprintln!("watch screens: {error}");
+                }
+            }
             history::init(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
