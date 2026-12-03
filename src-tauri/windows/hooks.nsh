@@ -13,4 +13,6 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   DeleteRegKey SHCTX "${KEENSHOT_ANNOTATE}"
+  ; KeenShot registers its keenshot:// links for the user at each launch (`shell::register_links`).
+  DeleteRegKey HKCU "Software\Classes\keenshot"
 !macroend

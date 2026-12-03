@@ -19,6 +19,9 @@ const MESSAGES = {
   micMissing: ["toast.micMissing", "toast.micMissingDetail"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail"],
   recovery: ["toast.recovery", "toast.recoveryDetail"],
+  linksOff: ["toast.linksOff", "toast.linksOffDetail"],
+  linkUnknown: ["toast.linkUnknown", "toast.linkUnknownDetail"],
+  linkInvalid: ["toast.linkInvalid", "toast.linkInvalidDetail"],
 } satisfies Record<string, [Key, Key]>;
 
 const warn = iconMaker(12, 2)(<path d="M6 2.5v4.5M6 9.2v.3" />);

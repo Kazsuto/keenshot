@@ -54,8 +54,10 @@ pub enum Start {
 #[derive(serde::Serialize, Clone)]
 struct Showing {
     start: Start,
-    /// The overlay under the pointer.
+    /// The overlay under the pointer, or of the screen a link named.
     host: Option<String>,
+    /// The area the bar or the recording panel opens with (x, y, width, height in physical pixels), from a link.
+    area: Option<(u32, u32, u32, u32)>,
 }
 
 /// An area being recorded, for the overlays: `host` dims around it, or only frames it when `dim` is off;
@@ -150,10 +152,17 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 /// each one is shot before any overlay shows, while a menu or a hover state is still there.
 /// For the bar, that overlay shows the all-in-one bar and the others stay inert.
 pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
+    show_overlays_on(app, start, None, None, modes::Then::Settings)
+}
+
+/// `show_overlays` as a link asks: the keyboard, the bar or the recording panel on the overlay `screen`
+/// rather than the one under the pointer, opening with `area`; the capture of the selection does `then`.
+pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, area: Option<(u32, u32, u32, u32)>, then: modes::Then) -> tauri::Result<()> {
     // A recording owns the screens until it ends.
     if crate::record::busy() {
         return Ok(());
     }
+    modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
@@ -170,12 +179,16 @@ pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
         window.show()?;
         let (origin, size) = (window.outer_position()?, window.outer_size()?);
         let (x, y) = (cursor.x - origin.x as f64, cursor.y - origin.y as f64);
-        if x >= 0.0 && y >= 0.0 && x < size.width as f64 && y < size.height as f64 {
+        let here = match screen {
+            Some(screen) => window.label() == screen,
+            None => x >= 0.0 && y >= 0.0 && x < size.width as f64 && y < size.height as f64,
+        };
+        if here {
             window.set_focus()?;
             host = Some(window.label().to_string());
         }
     }
-    app.emit("overlay:show", Showing { start, host })
+    app.emit("overlay:show", Showing { start, host, area })
 }
 
 /// The selection becomes the recording: the overlays let the pointer through and dim the screens around
@@ -328,10 +341,22 @@ pub fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 
 /// Opens the preferences window, or brings it forward. Destroyed when closed.
 pub fn open_preferences(app: &AppHandle) -> tauri::Result<()> {
+    open_preferences_on(app, None)
+}
+
+/// Opens the preferences, or brings them forward, on `page` (a name of `PAGES` in `Preferences.tsx`) if given.
+pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("preferences") {
+        if let Some(page) = page {
+            window.emit("preferences:page", page)?;
+        }
         return window.set_focus();
     }
-    let window = surface(app, "preferences", "preferences")
+    let route = match page {
+        Some(page) => format!("preferences&page={page}"),
+        None => "preferences".into(),
+    };
+    let window = surface(app, "preferences", &route)
         .inner_size(920.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
         .build()?;

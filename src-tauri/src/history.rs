@@ -234,7 +234,7 @@ fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
     Ok((folder(app)?.join(entry.file()), entry))
 }
 
-fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
+pub(crate) fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
     Ok(image::open(path).map_err(|error| format!("{}: {error}", path.display()))?.to_rgba8())
 }
 
@@ -247,15 +247,8 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
     }
     match action {
         // A thumbnail again, as if the capture had just been taken; the band stays open for more.
-        Action::Restore if recording => {
-            // A copy of its own: the history may drop its copy while the thumbnail is still there.
-            let folder = thumbs::temp().join(format!("rec-{}", now_id()));
-            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-            let file = folder.join(&entry.name);
-            fs::copy(&path, &file).map_err(|error| error.to_string())?;
-            let (poster, duration) = crate::media::probe(&file)?;
-            thumbs::add_recording(app, file, None, poster, duration, false);
-        }
+        // A copy of its own: the history may drop its copy while the thumbnail is still there.
+        Action::Restore if recording => thumbs::restore_recording(app, &path, &entry.name)?,
         Action::Restore => thumbs::restore(app, decode(&path)?, entry.name),
         Action::Annotate => editor::open(app, editor::Image::File(path), None, Default::default(), Default::default())?,
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default())?,

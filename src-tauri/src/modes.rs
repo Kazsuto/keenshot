@@ -29,6 +29,34 @@ pub enum Mode {
     Icons,
 }
 
+/// What a capture does once taken: what the settings want, or one action a link asked for (or Ctrl, a copy).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Then {
+    Settings,
+    Copy,
+    Save,
+    Annotate,
+    Pin,
+}
+
+/// What the next capture of a selection or of the window picker does, set when one opens.
+static THEN: Mutex<Then> = Mutex::new(Then::Settings);
+
+/// The selection or window picker about to open delivers its capture as `then` says.
+pub fn expect(then: Then) {
+    *THEN.lock().unwrap() = then;
+}
+
+/// What the capture of the selection or window picker does; Ctrl held at the capture only copies it.
+pub fn then(copy_only: bool) -> Then {
+    let expected = std::mem::replace(&mut *THEN.lock().unwrap(), Then::Settings);
+    if copy_only {
+        Then::Copy
+    } else {
+        expected
+    }
+}
+
 /// The monitor, rectangle and scale of the last area captured.
 static LAST: Mutex<Option<(isize, Rect, f64)>> = Mutex::new(None);
 /// The countdown running, 0 when none.
@@ -52,8 +80,11 @@ fn run(app: &AppHandle, mode: Mode, plain: bool) -> Result<(), String> {
     crate::commands::trace(format_args!("mode {mode:?} plain={plain}"));
     match mode {
         Mode::Fullscreen => fullscreen(app, plain),
-        Mode::Previous => previous(app, plain),
-        Mode::Window => surfaces::open_windows(app).map_err(|error| error.to_string()),
+        Mode::Previous => previous(app, plain, Then::Settings),
+        Mode::Window => {
+            expect(Then::Settings);
+            surfaces::open_windows(app).map_err(|error| error.to_string())
+        }
         Mode::Timer => timer(app, plain),
         Mode::Icons => {
             shell::show_icons(!shell::icons_shown());
@@ -88,9 +119,9 @@ pub fn restore_icons() {
 }
 
 /// A shot leaves here: debug copy, message about a black shot, then dressed as `how` says and what the
-/// settings want after a capture, or only a copy to the clipboard when `copy_only` (Ctrl held).
-pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, notice: Option<Notice>, how: Dress) {
-    crate::commands::trace(format_args!("deliver {}x{} {notice:?} copy_only={copy_only} {how:?}", image.width(), image.height()));
+/// settings want after a capture, or what `then` asks: only copied or saved, opened in the editor, pinned.
+pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice: Option<Notice>, how: Dress) {
+    crate::commands::trace(format_args!("deliver {}x{} {notice:?} {then:?} {how:?}", image.width(), image.height()));
     // Debug builds only: KEENSHOT_DEV_SAVE=<folder> also writes the shot there, to look at it.
     if cfg!(debug_assertions) {
         if let Some(folder) = std::env::var_os("KEENSHOT_DEV_SAVE") {
@@ -100,7 +131,20 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, copy_only: bool, n
         }
     }
     tell(app, notice);
-    thumbs::push(app, image, scale, copy_only, how);
+    let opened = match then {
+        Then::Annotate => crate::editor::open_capture(app, image, scale, how == Dress::Plain),
+        Then::Pin => {
+            let image = crate::output::finish(image, scale, &settings::get(app));
+            crate::pins::open(app, crate::editor::Image::Raw(std::sync::Arc::new(image)), surfaces::source())
+        }
+        _ => {
+            thumbs::push(app, image, scale, then, how);
+            Ok(())
+        }
+    };
+    if let Err(error) = opened {
+        eprintln!("deliver {then:?}: {error}");
+    }
 }
 
 /// Says that a shot came out black.
@@ -149,41 +193,48 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
         return crate::editor::open_capture(app, image, scale, plain);
     }
     let how = Dress::of(&settings::get(app), plain, false);
-    deliver(app, image, scale, copy_only, notice, how);
+    deliver(app, image, scale, then(copy_only), notice, how);
+    Ok(())
+}
+
+/// The screen under the pointer: its monitor (`HMONITOR`) and its scale.
+fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), String> {
+    let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+    let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
+    Ok((monitor, scale))
+}
+
+/// Captures `rect` (physical pixels, `WHOLE` for all of it) of a screen without a selection, with the
+/// pointer if `cursor`, and delivers it as `then` says. A part of the screen becomes the previous area.
+pub fn shoot(app: &AppHandle, (monitor, scale): (isize, f64), rect: Rect, cursor: bool, plain: bool, then: Then) -> Result<(), String> {
+    let settings = settings::get(app);
+    surfaces::set_source(shell::foreground());
+    hide_icons(&settings, true);
+    let shot = capture::shot(Target::Monitor(monitor, rect), cursor, settings.method);
+    restore_icons();
+    let (image, notice) = shot?;
+    if rect != WHOLE {
+        *LAST.lock().unwrap() = Some((monitor, rect, scale));
+    }
+    deliver(app, image, scale, then, notice, Dress::of(&settings, plain, false));
     Ok(())
 }
 
 /// Captures the whole screen under the pointer, with the pointer if the settings want it.
 fn fullscreen(app: &AppHandle, plain: bool) -> Result<(), String> {
-    let settings = settings::get(app);
-    let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-    let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
-    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;
-    let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
-    surfaces::set_source(shell::foreground());
-    hide_icons(&settings, true);
-    let shot = capture::shot(Target::Monitor(monitor, WHOLE), settings.cursor, settings.method);
-    restore_icons();
-    let (image, notice) = shot?;
-    deliver(app, image, scale, false, notice, Dress::of(&settings, plain, false));
-    Ok(())
+    shoot(app, screen_under_pointer(app)?, WHOLE, settings::get(app).cursor, plain, Then::Settings)
 }
 
 /// Captures the last area again, without a selection; says so when there is none yet.
 // ponytail: kept in memory only; write it to the settings if it should outlive a restart.
-fn previous(app: &AppHandle, plain: bool) -> Result<(), String> {
+pub fn previous(app: &AppHandle, plain: bool, then: Then) -> Result<(), String> {
     let Some((monitor, rect, scale)) = *LAST.lock().unwrap() else {
         surfaces::toast(app, "noPrevious");
         return Ok(());
     };
-    let settings = settings::get(app);
-    surfaces::set_source(shell::foreground());
-    hide_icons(&settings, true);
-    let shot = capture::shot(Target::Monitor(monitor, rect), false, settings.method);
-    restore_icons();
-    let (image, notice) = shot?;
-    deliver(app, image, scale, false, notice, Dress::of(&settings, plain, false));
-    Ok(())
+    shoot(app, (monitor, scale), rect, false, plain, then)
 }
 
 /// Counts down the seconds of the settings on screen, then captures the screen under the pointer.

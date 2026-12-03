@@ -63,6 +63,8 @@ pub struct Settings {
     pub tray_icon: bool,
     /// The first-launch steps were gone through.
     pub onboarded: bool,
+    /// `keenshot://` links may start captures and open surfaces (`links.rs`).
+    pub links: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
     pub shortcuts: BTreeMap<Action, Binding>,
     pub thumb_corner: Corner,
@@ -236,6 +238,7 @@ impl Default for Settings {
             tray_click: TrayClick::Area,
             tray_icon: true,
             onboarded: false,
+            links: true,
             shortcuts: shortcuts::defaults(),
             thumb_corner: Corner::BottomRight,
             thumb_size: 3,

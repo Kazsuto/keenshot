@@ -253,14 +253,18 @@ pub fn from_args(app: &AppHandle, args: &[String]) {
     let (app, path) = (app.clone(), PathBuf::from(path));
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     thread::spawn(move || {
-        let opened = match crate::retouch::is_video(&path) {
-            true => crate::retouch::open(&app, path, None),
-            false => open(&app, Image::File(path), None, Default::default(), Default::default()),
-        };
-        if let Err(error) = opened {
+        if let Err(error) = open_path(&app, path) {
             eprintln!("edit: {error}");
         }
     });
+}
+
+/// Opens a file: an image or a project in the editor, a video in the retouch.
+pub fn open_path(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    match crate::retouch::is_video(&path) {
+        true => crate::retouch::open(app, path, None),
+        false => open(app, Image::File(path), None, Default::default(), Default::default()),
+    }
 }
 
 /// What the user asks of the flat image the editor sends.
@@ -302,7 +306,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, width: u3
         }
         Output::Done => {
             if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
-                thumbs::add(app, image, false, source, None);
+                thumbs::add(app, image, crate::modes::Then::Settings, source, None);
             }
             window.destroy().map_err(|error| error.to_string())?;
             Ok(None)

@@ -9,6 +9,7 @@ mod editor;
 mod glass;
 mod history;
 mod library;
+mod links;
 mod marks;
 mod media;
 mod modes;
@@ -45,10 +46,12 @@ fn report(what: &str, result: tauri::Result<()>) {
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
-        // A second launch only hands over its arguments: `--edit <file>` opens that file in the editor;
-        // without one, the preferences open, the way back when the tray icon is hidden.
+        // A second launch only hands over its arguments: a `keenshot://` link runs its command, `--edit <file>`
+        // opens that file in the editor; without one, the preferences open, the way back when the tray icon is hidden.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if args.iter().any(|arg| arg == "--edit") {
+            if let Some(link) = links::find(&args) {
+                links::open(app, link, false);
+            } else if args.iter().any(|arg| arg == "--edit") {
                 editor::from_args(app, &args);
             } else {
                 let app = app.clone();
@@ -163,7 +166,14 @@ fn main() {
             thumbs::init(app.handle())?;
             history::init(app.handle());
             record::init(app.handle());
-            editor::from_args(app.handle(), &std::env::args().collect::<Vec<_>>());
+            let args: Vec<String> = std::env::args().collect();
+            editor::from_args(app.handle(), &args);
+            if let Err(error) = shell::register_links() {
+                eprintln!("register links: {error}");
+            }
+            if let Some(link) = links::find(&args) {
+                links::open(app.handle(), link, true);
+            }
             shortcuts::apply(app.handle());
             if !settings::get(app.handle()).onboarded {
                 surfaces::open_welcome(app.handle())?;
