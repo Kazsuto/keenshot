@@ -347,8 +347,9 @@ export function Overlay() {
     );
 
   return (
+    // A cross of its own: Windows' crosshair inverts what is under it and vanishes on the grey of the veil.
     <div
-      className={`fixed inset-0 overflow-hidden ${passing ? "cursor-default" : "cursor-crosshair"}`}
+      className={`fixed inset-0 overflow-hidden ${passing ? "cursor-default" : "cursor-[url(/cross.svg)_11_11,crosshair]"}`}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}

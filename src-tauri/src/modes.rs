@@ -172,7 +172,7 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
             let (w, h) = (width.min(image.width().saturating_sub(x)), height.min(image.height().saturating_sub(y)));
             Ok((image::imageops::crop_imm(&*image, x, y, w, h).to_image(), notice))
         }
-        None => capture::shot(Target::Monitor(monitor, rect), false, settings::get(app).method),
+        None => surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, rect), false, settings::get(app).method)),
     };
     restore_icons();
     // An editor that asked for this capture shows again, even without it.
@@ -212,7 +212,7 @@ pub fn shoot(app: &AppHandle, (monitor, scale): (isize, f64), rect: Rect, cursor
     let settings = settings::get(app);
     surfaces::set_source(shell::foreground());
     hide_icons(&settings, true);
-    let shot = capture::shot(Target::Monitor(monitor, rect), cursor, settings.method);
+    let shot = surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, rect), cursor, settings.method));
     restore_icons();
     let (image, notice) = shot?;
     if rect != WHOLE {

@@ -28,7 +28,7 @@ Left click on the tray icon also starts an area capture; right click opens the m
 - **Core** (`src-tauri/`): Rust. It owns the state and is the only layer that calls Windows APIs.
 - **UI** (`src/`): React 19, TypeScript, Vite and Tailwind CSS 4. One route per window; it renders and sends typed commands to the core (`src/commands.ts` ↔ `src-tauri/src/commands.rs`).
 
-KeenShot has no main window. It lives in the notification area and shows floating surfaces, each excluded from screen captures.
+KeenShot has no main window. It lives in the notification area and shows floating surfaces, each excluded from screen captures. A screen shot by KeenShot (area, full screen, previous area, timer) lets its menu and application windows on that screen in while it is taken, and any other capture running at that moment sees them too. Window mode, recordings and scrolling captures never show them.
 
 ## Develop
 
@@ -104,7 +104,7 @@ The preferences have nine pages: General (start with Windows, tray icon and its 
 Three environment variables help when checking a change in a development build:
 
 - `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `record` opens the recording's start panel, `recordscreen` records the screen under the pointer, `stop` stops the recording, `scroll` opens the selection of a scrolling capture, `done` ends the one in progress, `history`, `library` and `welcome` (the first launch) open them, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
-- `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from every capture.
+- `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from captures, but for the moments described above.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 
 All three are ignored by release builds.

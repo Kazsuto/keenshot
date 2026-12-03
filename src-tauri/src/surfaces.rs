@@ -1,7 +1,8 @@
 //! KeenShot's windows ("surfaces"). Each one loads the UI route `index.html?surface=<name>`.
 //!
-//! Every surface is excluded from screen captures, so it shows neither in a
-//! capture nor in the backdrop of another surface's glass.
+//! Every surface is excluded from screen captures, so it shows neither in another tool's
+//! capture nor in the backdrop of a surface's glass. KeenShot's screen shots let the menu and
+//! the application's windows in while they are taken, for every capture (`with_surfaces_shown`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
@@ -43,6 +44,9 @@ const HISTORY_TOP: f64 = 12.0;
 static SELECTING: AtomicBool = AtomicBool::new(false);
 /// The selection in progress sends its capture to the editor.
 static TO_EDITOR: AtomicBool = AtomicBool::new(false);
+/// The selection in progress ends in a picture, which shows KeenShot's windows (`with_surfaces_shown`).
+/// A recording or a scrolling capture never shows them, and neither does what their overlays show.
+static PICTURE: AtomicBool = AtomicBool::new(true);
 
 /// What a selection is for: an area capture, the all-in-one bar, an area for the editor, the start
 /// panel of a recording, or the area of a scrolling capture.
@@ -108,6 +112,105 @@ pub fn monitor_of(window: &WebviewWindow) -> Result<isize, String> {
 /// Debug builds only: KEENSHOT_DEV_CAPTURABLE lets screenshot tools see the surfaces.
 fn capturable() -> bool {
     cfg!(debug_assertions) && std::env::var_os("KEENSHOT_DEV_CAPTURABLE").is_some()
+}
+
+/// The surfaces a KeenShot capture shows, when open: the menu and the windows of the application. The
+/// selection, the messages, the bars, the countdown, the thumbnails and the pins stay out of every capture.
+fn shown_in_captures(label: &str) -> bool {
+    matches!(label, "menu" | "preferences" | "library" | "history" | "welcome")
+        || label.starts_with("editor-")
+        || label.starts_with("retouch-")
+}
+
+/// The labels of the surfaces let into captures, once per shot in progress that let them in.
+/// Only the main thread touches it, and it also applies the protection, so the end of one shot
+/// never shuts out a window that another shot still shows.
+static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Counts `label` in `SHOWN` (`shown`) or out of it, and tells whether it is still let in.
+fn count_shown(counted: &mut Vec<String>, label: &str, shown: bool) -> bool {
+    if shown {
+        counted.push(label.to_string());
+    } else if let Some(index) = counted.iter().position(|one| one == label) {
+        counted.swap_remove(index);
+    }
+    counted.iter().any(|one| one == label)
+}
+
+/// Lets `labels` into captures, or out again, on the main thread, and returns once it is applied: from
+/// another thread, a protection change is only a message to the event loop.
+fn let_in(app: &AppHandle, labels: Vec<String>, shown: bool) {
+    if labels.is_empty() {
+        return;
+    }
+    let (done, applied) = std::sync::mpsc::channel();
+    let windows = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        let mut counted = SHOWN.lock().unwrap();
+        for label in labels {
+            let still = count_shown(&mut counted, &label, shown);
+            if let Some(window) = windows.get_webview_window(&label) {
+                let _ = window.set_content_protected(!still && !capturable());
+            }
+        }
+        let _ = done.send(());
+    });
+    if queued.is_ok() {
+        let _ = applied.recv();
+    }
+}
+
+/// The surfaces in the way of a shot of `screens`: open, of `shown_in_captures`, and over one of them.
+/// A minimized window sits far outside every screen.
+fn in_the_shot(app: &AppHandle, screens: &[RECT]) -> Vec<String> {
+    let over = |window: &WebviewWindow| {
+        let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else { return false };
+        let (right, bottom) = (position.x + size.width as i32, position.y + size.height as i32);
+        screens.iter().any(|screen| position.x < screen.right && screen.left < right && position.y < screen.bottom && screen.top < bottom)
+    };
+    app.webview_windows()
+        .into_iter()
+        .filter(|(label, window)| shown_in_captures(label) && window.is_visible().unwrap_or(false) && over(window))
+        .map(|(label, _)| label)
+        .collect()
+}
+
+/// Runs `shoot` with the open surfaces of `shown_in_captures` over the `monitors` it shoots let into
+/// captures, and shut out again after, even if it panics. Meanwhile, any other capture running sees
+/// them too: the protection is the window's, not the capturer's.
+pub fn with_surfaces_shown<T>(app: &AppHandle, monitors: &[isize], shoot: impl FnOnce() -> T) -> T {
+    struct Shown<'a>(&'a AppHandle, Vec<String>);
+    impl Drop for Shown<'_> {
+        fn drop(&mut self) {
+            let_in(self.0, std::mem::take(&mut self.1), false);
+        }
+    }
+    let screens: Vec<RECT> = monitors.iter().filter_map(|&monitor| capture::monitor_rect(monitor).ok()).collect();
+    let labels = in_the_shot(app, &screens);
+    let lifted = !labels.is_empty();
+    let _shown = Shown(app, labels.clone());
+    if lifted {
+        let_in(app, labels, true);
+        // ponytail: a fixed wait for DWM to compose the windows let in; poll the affinity if a shot still misses one.
+        thread::sleep(Duration::from_millis(60));
+    }
+    shoot()
+}
+
+/// Hides the tray menu at once, so a capture picked in it never shows it. Its page closes it later.
+pub fn hide_menu(app: &AppHandle) {
+    if let Some(menu) = app.get_webview_window("menu") {
+        let _ = menu.hide();
+    }
+}
+
+/// Waits, a few seconds at most, until no surface is let into a capture: a glass shot taken meanwhile
+/// would show them, its own window among them.
+pub fn wait_all_shut_out() {
+    let start = Instant::now();
+    while !SHOWN.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The WebView2 switches of every surface: Tauri's own, and no component updates, which WebView2 would
@@ -297,6 +400,7 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
+    PICTURE.store(!matches!(start, Start::Record | Start::Scroll), Ordering::SeqCst);
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
     let settings = settings::get(app);
@@ -421,16 +525,25 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
 fn freeze(app: &AppHandle, method: capture::Method) {
-    let shooting: Vec<_> = overlays(app)
-        .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
-        .map(|(label, monitor)| {
-            thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
-        })
-        .collect();
+    let screens: Vec<(String, isize)> =
+        overlays(app).filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?))).collect();
+    let monitors: Vec<isize> = match PICTURE.load(Ordering::SeqCst) {
+        true => screens.iter().map(|(_, monitor)| *monitor).collect(),
+        false => Vec::new(),
+    };
+    let shots = with_surfaces_shown(app, &monitors, || {
+        let shooting: Vec<_> = screens
+            .into_iter()
+            .map(|(label, monitor)| {
+                thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
+            })
+            .collect();
+        shooting.into_iter().map(|shooting| shooting.join()).collect::<Vec<_>>()
+    });
     let mut frozen = FROZEN.lock().unwrap();
     frozen.clear();
-    for shooting in shooting {
-        match shooting.join() {
+    for shot in shots {
+        match shot {
             Ok((label, Ok((image, notice)))) => frozen.push((label, (Arc::new(image), notice))),
             Ok((label, Err(error))) => eprintln!("freeze {label}: {error}"),
             Err(_) => eprintln!("freeze: the shot panicked"),
@@ -451,9 +564,12 @@ pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, 
     let stored = FROZEN.lock().unwrap().iter().find(|(label, _)| label == window.label()).map(|(_, shot)| shot.0.clone());
     let image = match stored {
         Some(image) => image,
+        // Shot as the capture of the selection will be, so the loupe shows what it will hold.
         None => {
-            let target = Target::Monitor(monitor_of(window)?, WHOLE);
-            Arc::new(capture::shot(target, false, settings::get(app).method)?.0)
+            let monitor = monitor_of(window)?;
+            let shown: &[isize] = if PICTURE.load(Ordering::SeqCst) { &[monitor] } else { &[] };
+            let method = settings::get(app).method;
+            Arc::new(with_surfaces_shown(app, shown, || capture::shot(Target::Monitor(monitor, WHOLE), false, method))?.0)
         }
     };
     Ok(crate::style::raw(&image))
@@ -714,6 +830,29 @@ pub fn toast_act(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_menu_and_the_application_windows_enter_captures() {
+        for label in ["menu", "preferences", "library", "history", "welcome", "editor-0", "retouch-3"] {
+            assert!(shown_in_captures(label), "{label}");
+        }
+        for label in ["overlay-0", "toast-1", "countdown-0", "recbar-1", "scrollbar-1", "windows-0", "thumbs", "pin-2"] {
+            assert!(!shown_in_captures(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_window_stays_let_in_until_the_last_shot_that_showed_it_ends() {
+        let mut counted = Vec::new();
+        assert!(count_shown(&mut counted, "menu", true));
+        assert!(count_shown(&mut counted, "menu", true));
+        assert!(count_shown(&mut counted, "editor-1", true));
+        assert!(count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "editor-1", false));
+        assert!(counted.is_empty());
+    }
 
     #[test]
     fn overlays_follow_the_screens() {
