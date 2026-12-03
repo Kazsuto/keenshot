@@ -354,7 +354,7 @@ export function Editor() {
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
     if (ctx && scene) draw(ctx, scene, typing ?? undefined);
-  }, [scene, items, typing, backdrop, dressed]); // what `draw` reads
+  }, [scene, items, typing, backdrop, dressed, prefs.smooth]); // what `draw` reads, the pencil's smoothing included
 
   // The image of a wallpaper or picture background, read when the look asks for it.
   const fillKey = JSON.stringify(look?.fill ?? null);

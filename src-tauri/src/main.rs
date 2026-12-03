@@ -48,12 +48,12 @@ fn report(what: &str, result: tauri::Result<()>) {
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
-        // A second launch only hands over its arguments: a `keenshot://` link runs its command, `--edit <file>`
-        // opens that file in the editor; without one, the preferences open, the way back when the tray icon is hidden.
+        // A second launch only hands over its arguments: a `keenshot://` link runs its command, a file (alone or
+        // after `--edit`) opens in the editor; without one, the preferences open, the way back when the tray icon is hidden.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if let Some(link) = links::find(&args) {
                 links::open(app, link, false);
-            } else if args.iter().any(|arg| arg == "--edit") {
+            } else if editor::file_arg(&args).is_some() {
                 editor::from_args(app, &args);
             } else {
                 let app = app.clone();

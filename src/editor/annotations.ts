@@ -499,8 +499,8 @@ const masks = new Map<string, OffscreenCanvas>();
 let masked: ImageData | undefined;
 
 /**
- * What a mask puts over its area, computed from the image alone. Each mode adds noise or takes everything out,
- * so the masked content cannot be rebuilt from the image that leaves.
+ * What a mask puts over its area, computed from the image and the added pictures under it. Each mode adds noise
+ * or takes everything out, so the masked content cannot be rebuilt from the image that leaves.
  */
 function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: Box } | null {
   const box = frame(item, scene.scale);
@@ -759,7 +759,7 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
       break;
     }
     case "zoom": {
-      // The loupe shows the image as it was taken, whatever mask lies under it.
+      // The loupe shows the image and its pictures as they are, whatever mask lies under it.
       const c = centre(box);
       const r = box.w / 2;
       const seen = r / item.value;
@@ -787,16 +787,37 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
   ctx.restore();
 }
 
+/** The last image drawn with its added pictures, and what it was drawn from. */
+let composed: { key: string; from: Scene["base"]; pictures: Scene["pictures"]; scene: Scene } | undefined;
+
+/** The scene masks and loupes read: the image with its added pictures, so a mask hides a picture it covers. */
+function withPictures(scene: Scene, images: Item[]): Scene {
+  const key = JSON.stringify(images.map(({ id, x1, y1, x2, y2, rot, src }) => [id, x1, y1, x2, y2, rot, src, scene.pictures.has(src)]));
+  if (composed && composed.key === key && composed.from === scene.base && composed.pictures === scene.pictures) return composed.scene;
+  const base = new OffscreenCanvas(scene.base.width, scene.base.height);
+  const ctx = base.getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(scene.base, 0, 0);
+  for (const item of images) paint(ctx, item, scene, true);
+  composed = { key, from: scene.base, pictures: scene.pictures, scene: { ...scene, base, pixels: ctx.getImageData(0, 0, base.width, base.height) } };
+  return composed.scene;
+}
+
 /**
- * The image and its annotations, from the back: the image, its masks, the loupes (which show the image as
- * taken), the spotlight's veil, the other annotations in the order drawn, then the counters, always on top.
+ * The image and its annotations, from the back: the image, the added pictures, the masks (which hide both), the
+ * loupes (which show both as they are, unmasked), the spotlight's veil, the other annotations in the order drawn,
+ * then the counters, always on top.
  */
 export function render(ctx: Context, scene: Scene, items: Item[], typing?: number) {
   const { base } = scene;
   ctx.clearRect(0, 0, base.width, base.height);
   ctx.drawImage(base, 0, 0);
-  for (const item of items) if (item.kind === "mask") paint(ctx, item, scene, true);
-  for (const item of items) if (item.kind === "zoom") paint(ctx, item, scene, true);
+  const images = items.filter((item) => item.kind === "image");
+  for (const item of images) paint(ctx, item, scene, true);
+  // ponytail: every picture redraws the masks' source when one moves; only the pictures under a mask if dragging lags.
+  const reads = images.length && items.some((item) => item.kind === "mask" || item.kind === "zoom");
+  const under = reads ? withPictures(scene, images) : scene;
+  for (const item of items) if (item.kind === "mask") paint(ctx, item, under, true);
+  for (const item of items) if (item.kind === "zoom") paint(ctx, item, under, true);
   const spots = items.filter((item) => item.kind === "spot");
   if (spots.length) {
     // One veil for every spotlight: its areas stay clear, the rest darkens once.
@@ -813,7 +834,7 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   }
   const counters = items.filter((item) => item.kind === "count");
   for (const item of items) {
-    if (!["mask", "zoom", "spot", "count"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
+    if (!["image", "mask", "zoom", "spot", "count"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
   }
   counters.forEach((item, index) => paint(ctx, item, scene, true, counterLabel(counters[0], index)));
 }

@@ -1,18 +1,32 @@
 ; File Explorer's right-click menu on image files gets "Annotate with KeenShot", which opens the file in
 ; KeenShot's editor (`--edit <file>`). Windows 11 lists it under "Show more options".
 !define KEENSHOT_ANNOTATE "Software\Classes\SystemFileAssociations\image\shell\KeenShot.Annotate"
+; A KeenShot project (`.keenshot`) opens in the editor on a double-click.
+!define KEENSHOT_PROJECT "Software\Classes\KeenShot.Project"
+!define KEENSHOT_EXTENSION "Software\Classes\.keenshot"
 
 !macro NSIS_HOOK_POSTINSTALL
   StrCpy $0 "Annotate with KeenShot"
-  StrCmp $LANGUAGE 1036 0 +2
+  StrCpy $1 "KeenShot project"
+  StrCmp $LANGUAGE 1036 0 +3
     StrCpy $0 "Annoter avec KeenShot"
+    StrCpy $1 "Projet KeenShot"
   WriteRegStr SHCTX "${KEENSHOT_ANNOTATE}" "" "$0"
   WriteRegStr SHCTX "${KEENSHOT_ANNOTATE}" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe"
   WriteRegStr SHCTX "${KEENSHOT_ANNOTATE}\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" --edit "%1"'
+  WriteRegStr SHCTX "${KEENSHOT_PROJECT}" "" "$1"
+  WriteRegStr SHCTX "${KEENSHOT_PROJECT}\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
+  WriteRegStr SHCTX "${KEENSHOT_PROJECT}\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" --edit "%1"'
+  WriteRegStr SHCTX "${KEENSHOT_EXTENSION}" "" "KeenShot.Project"
+  ; SHCNE_ASSOCCHANGED: File Explorer shows the new icon and handler without a restart.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   DeleteRegKey SHCTX "${KEENSHOT_ANNOTATE}"
+  DeleteRegKey SHCTX "${KEENSHOT_PROJECT}"
+  DeleteRegKey SHCTX "${KEENSHOT_EXTENSION}"
   ; KeenShot registers its keenshot:// links for the user at each launch (`shell::register_links`).
   DeleteRegKey HKCU "Software\Classes\keenshot"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
