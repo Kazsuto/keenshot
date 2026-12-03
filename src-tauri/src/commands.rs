@@ -605,6 +605,7 @@ pub fn overlay_hide(window: WebviewWindow) -> tauri::Result<()> {
 pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
     let origin = window.outer_position().map_err(|error| error.to_string())?;
     let size = window.outer_size().map_err(|error| error.to_string())?;
+    surfaces::wait_all_shut_out();
     let start = std::time::Instant::now();
     let shot = glass::backdrop(origin.x, origin.y, size.width as i32, size.height as i32);
     trace(format_args!("glass_backdrop {} {:.1} ms", window.label(), start.elapsed().as_secs_f64() * 1000.0));

@@ -16,7 +16,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
@@ -119,25 +119,88 @@ fn shown_in_captures(label: &str) -> bool {
         || label.starts_with("retouch-")
 }
 
-/// Runs `shoot` with the open surfaces of `shown_in_captures` let into captures, and excluded again after,
-/// so KeenShot captures its own windows while other tools still see none, and no glass sees itself.
-pub fn with_surfaces_shown<T>(app: &AppHandle, shoot: impl FnOnce() -> T) -> T {
-    let shown: Vec<WebviewWindow> = app
-        .webview_windows()
+/// The labels of the surfaces let into captures, once per shot in progress that let them in.
+/// Only the main thread touches it, and it also applies the protection, so the end of one shot
+/// never shuts out a window that another shot still shows.
+static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Counts `label` in `SHOWN` (`shown`) or out of it, and tells whether it is still let in.
+fn count_shown(counted: &mut Vec<String>, label: &str, shown: bool) -> bool {
+    if shown {
+        counted.push(label.to_string());
+    } else if let Some(index) = counted.iter().position(|one| one == label) {
+        counted.swap_remove(index);
+    }
+    counted.iter().any(|one| one == label)
+}
+
+/// Lets `labels` into captures, or out again, on the main thread, and returns once it is applied: from
+/// another thread, a protection change is only a message to the event loop.
+fn let_in(app: &AppHandle, labels: Vec<String>, shown: bool) {
+    if labels.is_empty() {
+        return;
+    }
+    let (done, applied) = std::sync::mpsc::channel();
+    let windows = app.clone();
+    let queued = app.run_on_main_thread(move || {
+        let mut counted = SHOWN.lock().unwrap();
+        for label in labels {
+            let still = count_shown(&mut counted, &label, shown);
+            if let Some(window) = windows.get_webview_window(&label) {
+                let _ = window.set_content_protected(!still && !capturable());
+            }
+        }
+        let _ = done.send(());
+    });
+    if queued.is_ok() {
+        let _ = applied.recv();
+    }
+}
+
+/// The surfaces in the way of a shot of `screens`: open, of `shown_in_captures`, and over one of them.
+/// A minimized window sits far outside every screen.
+fn in_the_shot(app: &AppHandle, screens: &[RECT]) -> Vec<String> {
+    let over = |window: &WebviewWindow| {
+        let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else { return false };
+        let (right, bottom) = (position.x + size.width as i32, position.y + size.height as i32);
+        screens.iter().any(|screen| position.x < screen.right && screen.left < right && position.y < screen.bottom && screen.top < bottom)
+    };
+    app.webview_windows()
         .into_iter()
-        .filter(|(label, window)| shown_in_captures(label) && window.is_visible().unwrap_or(false))
-        .map(|(_, window)| window)
-        .filter(|window| window.set_content_protected(false).is_ok())
-        .collect();
-    if !shown.is_empty() {
-        // ponytail: a fixed wait for the main thread and DWM to apply it; poll the affinity if a shot still misses a window.
+        .filter(|(label, window)| shown_in_captures(label) && window.is_visible().unwrap_or(false) && over(window))
+        .map(|(label, _)| label)
+        .collect()
+}
+
+/// Runs `shoot` with the open surfaces of `shown_in_captures` over the `monitors` it shoots let into
+/// captures, and shut out again after, even if it panics. Meanwhile, any other capture running sees
+/// them too: the protection is the window's, not the capturer's.
+pub fn with_surfaces_shown<T>(app: &AppHandle, monitors: &[isize], shoot: impl FnOnce() -> T) -> T {
+    struct Shown<'a>(&'a AppHandle, Vec<String>);
+    impl Drop for Shown<'_> {
+        fn drop(&mut self) {
+            let_in(self.0, std::mem::take(&mut self.1), false);
+        }
+    }
+    let screens: Vec<RECT> = monitors.iter().filter_map(|&monitor| capture::monitor_rect(monitor).ok()).collect();
+    let labels = in_the_shot(app, &screens);
+    let lifted = !labels.is_empty();
+    let _shown = Shown(app, labels.clone());
+    if lifted {
+        let_in(app, labels, true);
+        // ponytail: a fixed wait for DWM to compose the windows let in; poll the affinity if a shot still misses one.
         thread::sleep(Duration::from_millis(60));
     }
-    let shot = shoot();
-    for window in shown {
-        let _ = window.set_content_protected(!capturable());
+    shoot()
+}
+
+/// Waits, a few seconds at most, until no surface is let into a capture: a glass shot taken meanwhile
+/// would show them, its own window among them.
+pub fn wait_all_shut_out() {
+    let start = Instant::now();
+    while !SHOWN.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(10));
     }
-    shot
 }
 
 /// The WebView2 switches of every surface: Tauri's own, and no component updates, which WebView2 would
@@ -451,9 +514,12 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
 fn freeze(app: &AppHandle, method: capture::Method) {
-    let shots = with_surfaces_shown(app, || {
-        let shooting: Vec<_> = overlays(app)
-            .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
+    let screens: Vec<(String, isize)> =
+        overlays(app).filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?))).collect();
+    let monitors: Vec<isize> = screens.iter().map(|(_, monitor)| *monitor).collect();
+    let shots = with_surfaces_shown(app, &monitors, || {
+        let shooting: Vec<_> = screens
+            .into_iter()
             .map(|(label, monitor)| {
                 thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
             })
@@ -756,6 +822,19 @@ mod tests {
         for label in ["overlay-0", "toast-1", "countdown-0", "recbar-1", "scrollbar-1", "windows-0", "thumbs", "pin-2"] {
             assert!(!shown_in_captures(label), "{label}");
         }
+    }
+
+    #[test]
+    fn a_window_stays_let_in_until_the_last_shot_that_showed_it_ends() {
+        let mut counted = Vec::new();
+        assert!(count_shown(&mut counted, "menu", true));
+        assert!(count_shown(&mut counted, "menu", true));
+        assert!(count_shown(&mut counted, "editor-1", true));
+        assert!(count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "menu", false));
+        assert!(!count_shown(&mut counted, "editor-1", false));
+        assert!(counted.is_empty());
     }
 
     #[test]
