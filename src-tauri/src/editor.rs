@@ -4,15 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use image::RgbaImage;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::output::Format;
-use crate::{settings, shell, surfaces, thumbs};
+use crate::{settings, shell, surfaces, text, thumbs};
 
 /// The image an editor opens.
 pub enum Image {
@@ -72,46 +72,15 @@ pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, 
     };
     crate::commands::trace(format_args!("editor_open {label} {pixels:?} thumb={thumb:?}"));
     DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source, look, added: None });
-    build(app, &label, pixels.unwrap_or((1280, 800))).inspect_err(|_| forget(app, &label))
-}
-
-fn build(app: &AppHandle, label: &str, (width, height): (u32, u32)) -> Result<(), String> {
-    let text = |error: tauri::Error| error.to_string();
-    let cursor = app.cursor_position().map_err(text)?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y).map_err(text)? {
-        Some(monitor) => monitor,
-        None => app.primary_monitor().map_err(text)?.ok_or("no screen")?,
+    let (width, height) = pixels.unwrap_or((1280, 800));
+    let size = |scale: f64, room: (f64, f64)| {
+        (
+            (width as f64 / scale + CHROME.0).clamp(SMALLEST.0, room.0.max(SMALLEST.0)),
+            (height as f64 / scale + CHROME.1).clamp(SMALLEST.1, room.1.max(SMALLEST.1)),
+        )
     };
-    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let room = (area.size.width as f64 / scale * 0.9, area.size.height as f64 / scale * 0.9);
-    let size = (
-        (width as f64 / scale + CHROME.0).clamp(SMALLEST.0, room.0.max(SMALLEST.0)),
-        (height as f64 / scale + CHROME.1).clamp(SMALLEST.1, room.1.max(SMALLEST.1)),
-    );
-    let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
-    let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
-    // A plain window with the system's shadow and rounded corners, which the user moves, resizes and maximizes.
-    let window = surfaces::surface(app, label, "editor")
-        .transparent(false)
-        .shadow(true)
-        .resizable(true)
-        .min_inner_size(SMALLEST.0, SMALLEST.1)
-        // Files dropped on the page reach it as HTML drops, with their contents: an image dropped on an edge joins the canvas.
-        .disable_drag_drop_handler()
-        .visible(false)
-        .build()
-        .map_err(text)?;
-    // A logical size after the position: see `surfaces::open_menu`.
-    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
-    window.set_size(LogicalSize::new(size.0, size.1)).map_err(text)?;
-    let (app_handle, closing) = (app.clone(), label.to_string());
-    window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            forget(&app_handle, &closing);
-        }
-    });
-    window.show().map_err(text)?;
-    window.set_focus().map_err(text)
+    // HTML drops: an image dropped on an edge joins the canvas.
+    surfaces::open_plain(app, &label, "editor", SMALLEST, true, size, forget).map_err(text).inspect_err(|_| forget(app, &label))
 }
 
 /// The editor `label` closed: its image goes, and its thumbnail may close itself again.
@@ -277,6 +246,8 @@ pub fn open_path(app: &AppHandle, path: PathBuf) -> Result<(), String> {
 }
 
 /// What the user asks of the flat image the editor sends.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Output {
     Copy,
     Save,
@@ -287,22 +258,13 @@ pub enum Output {
     Drag,
 }
 
-/// Sends the flat image of editor `window` (RGBA, `width` pixels across) where `output` says. Returns the
-/// file written, if any.
-pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, width: u32, rgba: Vec<u8>) -> Result<Option<PathBuf>, String> {
-    let height = rgba.len() as u32 / 4 / width.max(1);
-    let image = RgbaImage::from_raw(width, height, rgba).ok_or("the image does not match its size")?;
+/// Sends the flat image of editor `window` where `output` says. Returns the file written, if any.
+pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: RgbaImage) -> Result<Option<PathBuf>, String> {
     let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
     crate::commands::trace(format_args!("editor_output {} {}x{}", window.label(), image.width(), image.height()));
     match output {
         Output::Copy => shell::copy_image(&image, None).map(|_| None),
-        Output::Save => {
-            let folder = settings::folder(app, &settings::get(app))?;
-            std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-            let path = thumbs::free_path(&folder, &thumbs::next_name(app, source));
-            thumbs::write(app, &image, &path)?;
-            Ok(Some(path))
-        }
+        Output::Save => thumbs::save_new(app, &image, source).map(Some),
         Output::SaveAs => {
             let settings = settings::get(app);
             let moment = shell::moment(source.0, source.1);
@@ -329,15 +291,7 @@ fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
     let format = settings::get(app).format;
     let file = thumbs::temp().join(label).join(format!("KeenShot.{}", format.extension()));
     thumbs::write(app, &image, &file)?;
-    let fit = (168.0 / image.width() as f64).min(120.0 / image.height() as f64);
-    let small = thumbs::scaled(&image, fit);
-    let (reply, outcome) = mpsc::channel();
-    // Drag and drop belongs to the thread that owns the windows.
-    app.run_on_main_thread(move || {
-        let _ = reply.send(shell::drag_file(&file, Some(&small)));
-    })
-    .map_err(|error| error.to_string())?;
-    outcome.recv().map_err(|error| error.to_string())?.map(|_| ())
+    shell::drag_on_main(app, file, Some(thumbs::fitted(&image, thumbs::SIZE))).map(|_| ())
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { type ScrollOrder, type ScrollState, call, on } from "../commands";
+import { type ScrollOrder, type ScrollState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
+import { useOn } from "../hooks";
 import { t } from "../i18n";
 
 /**
@@ -11,11 +12,8 @@ import { t } from "../i18n";
 export function ScrollBar() {
   const [state, setState] = useState<ScrollState>();
 
-  useEffect(() => {
-    const off = on("scroll:state", setState);
-    call("scroll_state").then(setState);
-    return () => void off.then((stop) => stop());
-  }, []);
+  useOn("scroll:state", setState);
+  useEffect(() => void call("scroll_state").then(setState), []);
 
   const order = (order: ScrollOrder) => call("scroll_do", { order }).catch(console.error);
   const pill = "flex h-[30px] items-center whitespace-nowrap gap-1.5 rounded-full px-3 text-[13px] font-semibold";

@@ -5,8 +5,7 @@
 //! turned a quarter. The frames come from Windows Graphics Capture without the pointer, and KeenShot's own
 //! surfaces (the dimmed screens, the preview, the control bar) are left out of them.
 
-use std::ffi::c_void;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,12 +18,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-use windows_capture::capture::GraphicsCaptureApiHandler;
-use windows_capture::monitor::Monitor;
-use windows_capture::settings::{
-    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
-    SecondaryWindowSettings, Settings as CaptureSettings,
-};
 
 use crate::capture::Rect;
 use crate::modes::{self, Then};
@@ -190,18 +183,7 @@ fn set_state(app: &AppHandle, state: State, preview: Option<Vec<u8>>) {
 fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Result<Option<RgbaImage>, String> {
     let (left, top, right, bottom) = request.rect;
     let (width, height) = ((right - left) as usize, (bottom - top) as usize);
-    let latest = Arc::new(Mutex::new((0u64, Vec::new())));
-    let capture = CaptureSettings::new(
-        Monitor::from_raw_hmonitor(request.monitor as *mut c_void),
-        CursorCaptureSettings::WithoutCursor,
-        DrawBorderSettings::WithoutBorder,
-        SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Default,
-        DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
-        (request.rect, latest.clone()),
-    );
-    let grabbing = Grab::start_free_threaded(capture).map_err(|error| error.to_string())?;
+    let (grabbing, latest) = Grab::open(request.monitor, request.rect, false, None)?;
     let screen = crate::capture::monitor_rect(request.monitor)?;
     let area = (screen.left + left as i32, screen.top + top as i32, screen.left + right as i32, screen.top + bottom as i32);
     let preview_box = ((PREVIEW_WIDTH * request.scale) as u32, height as u32);
@@ -472,10 +454,7 @@ impl Stitch {
     /// The image: the body, then the footer, as RGBA.
     fn image(mut self) -> RgbaImage {
         self.body.append(&mut self.footer);
-        for pixel in self.body.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
+        crate::capture::opaque_rgba(&mut self.body);
         let rows = self.body.len() / (self.width * 4);
         RgbaImage::from_raw(self.width as u32, rows as u32, self.body).expect("whole rows")
     }

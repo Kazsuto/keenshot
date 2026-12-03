@@ -35,7 +35,7 @@ pub fn aac_bytes(channels: u32) -> u32 {
     if channels == 1 { 16_000 } else { 24_000 }
 }
 
-fn text(error: windows::core::Error) -> String {
+pub(crate) fn text(error: windows::core::Error) -> String {
     error.message()
 }
 
@@ -232,6 +232,11 @@ impl Frames {
         }
     }
 
+    /// Length of the video in 100 ns units: what the file tells, or when its last frame shows.
+    pub fn length(&self, path: &Path) -> Result<i64, String> {
+        self.duration().map_or_else(|| last_frame(path), Ok)
+    }
+
     /// The next frame and when it shows, `None` at the end.
     pub fn next(&mut self) -> Result<Option<(i64, RgbaImage)>, String> {
         self.next_from(i64::MIN)
@@ -240,10 +245,7 @@ impl Frames {
     /// The next frame that shows at `from` or later; earlier ones are passed without being converted.
     pub fn next_from(&mut self, from: i64) -> Result<Option<(i64, RgbaImage)>, String> {
         let Some((time, mut pixels)) = self.next_bgra(from)? else { return Ok(None) };
-        for [b, _, r, a] in pixels.as_chunks_mut::<4>().0 {
-            std::mem::swap(b, r);
-            *a = 255;
-        }
+        crate::capture::opaque_rgba(&mut pixels);
         let image = RgbaImage::from_raw(self.width, self.height, pixels).ok_or("the frame is truncated")?;
         Ok(Some((time, image)))
     }
@@ -296,12 +298,8 @@ impl Frames {
 /// The first frame of a video, and its length in milliseconds (read to the end when the file does not tell it).
 pub fn probe(path: &Path) -> Result<(RgbaImage, u64), String> {
     let mut frames = Frames::open(path, None)?;
-    let duration = frames.duration();
+    let duration = frames.length(path)?;
     let (_, first) = frames.next()?.ok_or("the video has no frame")?;
-    let duration = match duration {
-        Some(duration) => duration,
-        None => last_frame(path)?,
-    };
     Ok((first, (duration / 10_000) as u64))
 }
 

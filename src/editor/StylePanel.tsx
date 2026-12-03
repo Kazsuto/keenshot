@@ -2,6 +2,7 @@ import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 
 import { call } from "../commands";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
+import { Seg } from "../surfaces/Preferences";
 import { ColorPicker } from "./ColorPicker";
 import {
   COLORS,
@@ -139,20 +140,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
     ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline" }) as CSSProperties;
   const glass = "rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
   const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void, disabled = false) => (
-    <div role="radiogroup" aria-label={t(label)} className={`inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px] ${disabled ? "opacity-40" : ""}`}>
-      {options.map(([option, text]) => (
-        <button
-          key={option}
-          role="radio"
-          aria-checked={value === option}
-          disabled={disabled}
-          onClick={() => pick(option)}
-          className={`h-6 rounded-lg px-2 text-[12px] font-semibold whitespace-nowrap ${value === option ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 enabled:hover:bg-gc-fill-h"}`}
-        >
-          {text}
-        </button>
-      ))}
-    </div>
+    <Seg small label={t(label)} options={options} value={value} disabled={disabled} onChange={pick} />
   );
   /** A setting with its value in a field, typed or slid. */
   const slider = (label: Key, field: "padding" | "inset" | "radius" | "opacity" | "strength", min: number, max: number, aside?: ReactNode, disabled = false) => (

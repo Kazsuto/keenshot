@@ -2,6 +2,8 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type KeyboardEvent, type PointerEvent, type WheelEvent, useEffect, useRef, useState } from "react";
 import { type PinAction, call, pinReady } from "../commands";
 import { iconMaker } from "../components/icon";
+import { rawBitmap, rawPixels } from "../files";
+import { useAfter } from "../hooks";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
 
@@ -28,7 +30,6 @@ export function Pin() {
   const [width, setWidth] = useState(innerWidth * devicePixelRatio);
   const [opacity, setOpacity] = useState(1);
   const [locked, setLocked] = useState(false);
-  const [hovered, setHovered] = useState(false);
   const [done, setDone] = useState<"copied" | "saved" | "unusable">();
 
   useEffect(() => {
@@ -37,13 +38,7 @@ export function Pin() {
       const bytes = await call("pin_image");
       let bitmap: ImageBitmap;
       if (route.get("file") === "1") bitmap = await createImageBitmap(new Blob([bytes]));
-      else {
-        const head = new DataView(bytes, 0, 8);
-        const [w, h] = [head.getUint32(0, true), head.getUint32(4, true)];
-        const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, w * h * 4), w, h);
-        // Taken as they are: no colour conversion, so the pin shows the capture's own pixels.
-        bitmap = await createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-      }
+      else bitmap = await rawBitmap(rawPixels(bytes));
       const target = canvas.current!;
       [target.width, target.height] = [bitmap.width, bitmap.height];
       const context = target.getContext("2d")!;
@@ -66,11 +61,7 @@ export function Pin() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!done) return;
-    const timer = setTimeout(() => setDone(undefined), DONE_MS);
-    return () => clearTimeout(timer);
-  }, [done]);
+  useAfter(done, DONE_MS, () => setDone(undefined));
 
   const act = (action: PinAction) => call("pin_do", { action, id }).catch(console.error);
 
@@ -118,9 +109,7 @@ export function Pin() {
     <div
       tabIndex={-1}
       // Locked, the window only takes the pointer over the badge: the core lets it through elsewhere.
-      className={`relative size-full cursor-grab overflow-hidden outline-none ${appSettings().pinRound ? "rounded-[11px]" : ""}`}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
+      className={`group relative size-full cursor-grab overflow-hidden outline-none ${appSettings().pinRound ? "rounded-[11px]" : ""}`}
       onPointerDown={onDown}
       onWheel={onWheel}
       onKeyDown={onKey}
@@ -135,7 +124,7 @@ export function Pin() {
         </button>
       ) : (
         <div
-          className={`absolute inset-0 bg-[rgba(13,13,17,.14)] transition-opacity duration-[180ms] ease-gc ${hovered || done ? "opacity-100" : "pointer-events-none opacity-0"}`}
+          className={`absolute inset-0 bg-[rgba(13,13,17,.14)] transition-opacity duration-[180ms] ease-gc ${done ? "" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"}`}
         >
           <button className={`${corner} left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
             {glyphs.close}

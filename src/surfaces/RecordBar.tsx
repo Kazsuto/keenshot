@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { type RecordAction, type RecordState, call, on } from "../commands";
+import { type RecordAction, type RecordState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
+import { useOn } from "../hooks";
 import { t } from "../i18n";
 
 /** Minutes and seconds of a duration. */
@@ -19,11 +20,8 @@ export function RecordBar() {
   const [state, setState] = useState<RecordState>();
   const [asking, setAsking] = useState<"restart" | "abandon">();
 
-  useEffect(() => {
-    const off = on("record:state", setState);
-    call("record_state").then(setState);
-    return () => void off.then((stop) => stop());
-  }, []);
+  useOn("record:state", setState);
+  useEffect(() => void call("record_state").then(setState), []);
 
   const act = (action: RecordAction) => {
     setAsking(undefined);

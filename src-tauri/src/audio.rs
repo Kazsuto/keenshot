@@ -14,14 +14,10 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 
-use crate::media::{init_thread, RATE};
+use crate::media::{init_thread, text, RATE};
 
 /// Every source gives stereo.
 pub const CHANNELS: usize = 2;
-
-fn text(error: windows::core::Error) -> String {
-    error.message()
-}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Microphone {

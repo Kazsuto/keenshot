@@ -1,35 +1,28 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getName, getVersion } from "@tauri-apps/api/app";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type Action,
-  type AppInfo,
   type Corner,
   type Crosshair,
   type Folder,
-  type Format,
   type Method,
   type Microphone,
   type Settings,
   type ShortcutsView,
   type TrayClick,
   call,
-  on,
 } from "../commands";
 import { Glass } from "../components/Glass";
-import { icons } from "../components/icon";
+import { CloseButton, icons } from "../components/icon";
 import { FIXED } from "../editor/ColorPicker";
 import { DEFAULT_ID, loadSaved } from "../editor/style";
 import { type Key, type Language, t } from "../i18n";
+import { FORMATS } from "../files";
+import { useOn } from "../hooks";
 import { appSettings } from "../settings";
 import { SHORTCUT_GROUPS, actionLabel, heldOf, keyNames, keysOf } from "../shortcuts";
 import { FAMILIES, type Family, PINS, PREFS, type Prefs, TOOLS, type Tool, loadPrefs } from "./Editor";
 
-const FORMATS: [Format, string][] = [
-  ["png", "PNG"],
-  ["jpeg", "JPEG"],
-  ["webp", "WebP"],
-  ["avif", "AVIF"],
-];
 /** The `{token}`s of a file name template; `output::name` in the core replaces them. */
 const TOKENS = ["year", "month", "monthName", "day", "weekday", "hour", "minute", "second", "app", "title", "counter", "random"] as const;
 const CROSSHAIRS = [
@@ -37,7 +30,6 @@ const CROSSHAIRS = [
   ["always", "prefs.crosshairAlways"],
   ["alt", "prefs.crosshairAlt"],
 ] as const satisfies [Crosshair, Key][];
-const TIMERS = [3, 5, 10];
 const METHODS = [
   ["auto", "prefs.methodAuto"],
   ["fast", "prefs.methodFast"],
@@ -62,6 +54,11 @@ const AFTER = [
 /** Rows of one column only: the retouch is for videos, the editor and the pin for images. */
 const VIDEO_ONLY: string[] = ["retouch"];
 const IMAGE_ONLY: string[] = ["editor", "pin"];
+/** The two columns of that table: the setting, the rows it leaves out, its title. */
+const COLUMNS = [
+  ["after", VIDEO_ONLY, "prefs.image"],
+  ["afterRecording", IMAGE_ONLY, "prefs.recordingColumn"],
+] as const;
 const CLICKS = [
   ["editor", "prefs.clickEditor"],
   ["area", "prefs.clickArea"],
@@ -83,7 +80,9 @@ const CORNERS = [
 ] as const satisfies [Corner, Key][];
 const SIZE_NAMES: Key[] = ["prefs.sizeXs", "prefs.sizeS", "prefs.sizeM", "prefs.sizeL", "prefs.sizeXl"];
 const DELAYS = [3, 5, 10, 30];
+/** The seconds of the timer and of the recording's countdown. */
 const COUNTDOWNS = [3, 5, 10];
+const seconds = (list: number[]) => list.map((each): [number, string] => [each, `${each} s`]);
 /** A 0 to 100 size, by name. */
 const sizeName = (size: number) => t(SIZE_NAMES[Math.min(4, Math.floor(size / 20))]);
 const VIDEO_MAX = [
@@ -113,9 +112,9 @@ const pageOf = (name: string | null) => PAGES.find(([page]) => page === name)?.[
 export function Preferences() {
   // A link may open the preferences on a page, or turn the open ones to it.
   const [page, setPage] = useState<Page>(() => pageOf(new URLSearchParams(location.search).get("page")));
-  useEffect(() => void on("preferences:page", (name) => setPage(pageOf(name))), []);
+  useOn("preferences:page", (name) => setPage(pageOf(name)));
   const [settings, setSettings] = useState<Settings>(appSettings);
-  useEffect(() => void on("settings:changed", setSettings), []);
+  useOn("settings:changed", setSettings);
 
   // Applied at once, without a button: the core writes the settings at each change and every surface follows.
   const change = (patch: Partial<Settings>) => {
@@ -133,15 +132,7 @@ export function Preferences() {
             <h1 data-tauri-drag-region className="flex-1 pl-2 text-[15px] leading-5 font-semibold">
               {t("preferences.title")}
             </h1>
-            <button
-              aria-label={t("window.close")}
-              onClick={() => getCurrentWindow().close()}
-              className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <path d="M1 1l8 8M9 1l-8 8" />
-              </svg>
-            </button>
+            <CloseButton />
           </header>
           <div className="grid min-h-0 flex-1 grid-cols-[200px_minmax(0,1fr)]">
             <nav aria-label={t("preferences.title")} className="grid content-start gap-0.5 border-r border-gc-line px-2 py-3">
@@ -178,8 +169,17 @@ export function Preferences() {
 }
 
 type PageProps = { settings: Settings; change: (patch: Partial<Settings>) => unknown };
+type Flag = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+
+/** The row of a switch on a setting that is on or off. */
+const toggler = (settings: Settings, change: PageProps["change"]) => (key: Flag, label: Key, hint?: Key, more: { sub?: boolean; dim?: boolean; disabled?: boolean } = {}) => (
+  <Row label={t(label)} hint={hint && t(hint)} sub={more.sub} dim={more.dim}>
+    <Switch label={t(label)} checked={settings[key]} disabled={more.disabled} onChange={(on) => change({ [key]: on })} />
+  </Row>
+);
 
 function General({ settings, change }: PageProps) {
+  const toggle = toggler(settings, change);
   const [autostart, setAutostart] = useState<boolean>();
   useEffect(() => void call("autostart_get").then(setAutostart), []);
   return (
@@ -192,9 +192,7 @@ function General({ settings, change }: PageProps) {
             onChange={(on) => call("autostart_set", { on }).then(setAutostart).catch(console.error)}
           />
         </Row>
-        <Row label={t("prefs.trayIcon")} hint={t("prefs.trayIconHint")}>
-          <Switch label={t("prefs.trayIcon")} checked={settings.trayIcon} onChange={(trayIcon) => change({ trayIcon })} />
-        </Row>
+        {toggle("trayIcon", "prefs.trayIcon", "prefs.trayIconHint")}
         <Row label={t("prefs.trayClick")}>
           <Choice label={t("prefs.trayClick")} options={CLICKS.map(([value, key]) => [value, t(key)])} value={settings.trayClick} onChange={(trayClick) => change({ trayClick })} />
         </Row>
@@ -220,19 +218,13 @@ function General({ settings, change }: PageProps) {
             onChange={(language) => change({ language })}
           />
         </Row>
-        <Row label={t("prefs.solid")} hint={t("prefs.solidHint")}>
-          <Switch label={t("prefs.solid")} checked={settings.solid} onChange={(solid) => change({ solid })} />
-        </Row>
+        {toggle("solid", "prefs.solid", "prefs.solidHint")}
       </Group>
       <Group title={t("prefs.desktop")}>
-        <Row label={t("prefs.hideIcons")}>
-          <Switch label={t("prefs.hideIcons")} checked={settings.hideIcons} onChange={(hideIcons) => change({ hideIcons })} />
-        </Row>
+        {toggle("hideIcons", "prefs.hideIcons")}
       </Group>
       <Group title={t("prefs.updates")}>
-        <Row label={t("prefs.updatesAuto")} hint={t("prefs.updatesHint")}>
-          <Switch label={t("prefs.updatesAuto")} checked={settings.updates} onChange={(updates) => change({ updates })} />
-        </Row>
+        {toggle("updates", "prefs.updatesAuto", "prefs.updatesHint")}
       </Group>
     </>
   );
@@ -344,7 +336,7 @@ function Shortcuts() {
 }
 
 /** Key caps of a shortcut; a click makes it listen for new keys. */
-export function KeyField({ label, keys, listening, off, clash, onClick }: { label: string; keys: string; listening: boolean; off?: boolean; clash?: boolean; onClick: () => void }) {
+function KeyField({ label, keys, listening, off, clash, onClick }: { label: string; keys: string; listening: boolean; off?: boolean; clash?: boolean; onClick: () => void }) {
   const names = keyNames(keys);
   const cap = `grid h-6 min-w-6 place-items-center rounded-md px-1.5 text-[12px] font-[550] ${listening ? "text-gc-primary-text shadow-[0_0_0_3px_var(--gc-glow),inset_0_0_0_1px_var(--gc-primary)]" : clash ? "shadow-[inset_0_0_0_1.5px_var(--gc-record)]" : "bg-gc-fill shadow-[inset_0_0_0_1px_var(--gc-line),0_1px_0_var(--gc-line)]"}`;
   return (
@@ -380,6 +372,7 @@ export function PrintScreenHelp({ windows, onRetry }: { windows: boolean; onRetr
 }
 
 function After({ settings, change }: PageProps) {
+  const toggle = toggler(settings, change);
   return (
     <>
       <Group title={t("prefs.after")}>
@@ -387,49 +380,37 @@ function After({ settings, change }: PageProps) {
           <thead>
             <tr>
               <th />
-              <th className="w-[110px] pt-2.5 pb-1.5 text-[12.5px] font-semibold text-gc-muted">{t("prefs.image")}</th>
-              <th className="w-[110px] pt-2.5 pb-1.5 text-[12.5px] font-semibold text-gc-muted">{t("prefs.recordingColumn")}</th>
+              {COLUMNS.map(([, , title]) => (
+                <th key={title} className="w-[110px] pt-2.5 pb-1.5 text-[12.5px] font-semibold text-gc-muted">{t(title)}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
             {AFTER.map(([key, label]) => (
               <tr key={key} className="border-t border-gc-line">
                 <td className="py-2.5 font-medium">{t(label)}</td>
-                <td className="text-center">
-                  {VIDEO_ONLY.includes(key) ? (
-                    <span className="text-gc-muted">–</span>
-                  ) : (
-                    <input
-                      type="checkbox"
-                      aria-label={`${t(label)}, ${t("prefs.image")}`}
-                      checked={settings.after[key]}
-                      onChange={(event) => change({ after: { ...settings.after, [key]: event.target.checked } })}
-                      className="size-[15px] accent-gc-primary"
-                    />
-                  )}
-                </td>
-                <td className="text-center">
-                  {IMAGE_ONLY.includes(key) ? (
-                    <span className="text-gc-muted">–</span>
-                  ) : (
-                    <input
-                      type="checkbox"
-                      aria-label={`${t(label)}, ${t("prefs.recordingColumn")}`}
-                      checked={settings.afterRecording[key]}
-                      onChange={(event) => change({ afterRecording: { ...settings.afterRecording, [key]: event.target.checked } })}
-                      className="size-[15px] accent-gc-primary"
-                    />
-                  )}
-                </td>
+                {COLUMNS.map(([when, never, title]) => (
+                  <td key={when} className="text-center">
+                    {never.includes(key) ? (
+                      <span className="text-gc-muted">–</span>
+                    ) : (
+                      <input
+                        type="checkbox"
+                        aria-label={`${t(label)}, ${t(title)}`}
+                        checked={settings[when][key]}
+                        onChange={(event) => change({ [when]: { ...settings[when], [key]: event.target.checked } })}
+                        className="size-[15px] accent-gc-primary"
+                      />
+                    )}
+                  </td>
+                ))}
               </tr>
             ))}
           </tbody>
         </table>
       </Group>
       <Group title={t("prefs.behaviour")}>
-        <Row label={t("prefs.hideEditor")}>
-          <Switch label={t("prefs.hideEditor")} checked={settings.editorHideAfterCopy} onChange={(editorHideAfterCopy) => change({ editorHideAfterCopy })} />
-        </Row>
+        {toggle("editorHideAfterCopy", "prefs.hideEditor")}
       </Group>
     </>
   );
@@ -439,35 +420,22 @@ function Recording({ settings, change }: PageProps) {
   const [mics, setMics] = useState<{ list: Microphone[]; default: string | null }>();
   useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
   const quality = settings.gifQuality >= 80 ? "prefs.gifHigh" : settings.gifQuality >= 50 ? "prefs.gifMedium" : "prefs.gifLow";
+  const toggle = toggler(settings, change);
   return (
     <>
       <Group title={t("prefs.during")}>
-        <Row label={t("prefs.recBar")} hint={t("prefs.recBarHint")}>
-          <Switch label={t("prefs.recBar")} checked={settings.recBar} onChange={(recBar) => change({ recBar })} />
-        </Row>
-        <Row label={t("prefs.recCountdown")}>
-          <Switch label={t("prefs.recCountdown")} checked={settings.recCountdown} onChange={(recCountdown) => change({ recCountdown })} />
-        </Row>
+        {toggle("recBar", "prefs.recBar", "prefs.recBarHint")}
+        {toggle("recCountdown", "prefs.recCountdown")}
         <Row label={t("prefs.recCountdownSeconds")} sub dim={!settings.recCountdown}>
-          <Choice label={t("prefs.recCountdownSeconds")} options={COUNTDOWNS.map((seconds) => [seconds, `${seconds} s`])} value={settings.recCountdownSeconds} onChange={(recCountdownSeconds) => change({ recCountdownSeconds })} />
+          <Choice label={t("prefs.recCountdownSeconds")} options={seconds(COUNTDOWNS)} value={settings.recCountdownSeconds} onChange={(recCountdownSeconds) => change({ recCountdownSeconds })} />
         </Row>
-        <Row label={t("prefs.recDim")} hint={t("prefs.recDimHint")}>
-          <Switch label={t("prefs.recDim")} checked={settings.recDim} onChange={(recDim) => change({ recDim })} />
-        </Row>
-        <Row label={t("prefs.recDimOnly")} sub dim={!settings.recDim}>
-          <Switch label={t("prefs.recDimOnly")} checked={settings.recDimOnly} disabled={!settings.recDim} onChange={(recDimOnly) => change({ recDimOnly })} />
-        </Row>
-        <Row label={t("prefs.recRemember")}>
-          <Switch label={t("prefs.recRemember")} checked={settings.recRemember} onChange={(recRemember) => change({ recRemember })} />
-        </Row>
-        <Row label={t("prefs.recCursor")}>
-          <Switch label={t("prefs.recCursor")} checked={settings.recCursor} onChange={(recCursor) => change({ recCursor })} />
-        </Row>
+        {toggle("recDim", "prefs.recDim", "prefs.recDimHint")}
+        {toggle("recDimOnly", "prefs.recDimOnly", undefined, { sub: true, dim: !settings.recDim, disabled: !settings.recDim })}
+        {toggle("recRemember", "prefs.recRemember")}
+        {toggle("recCursor", "prefs.recCursor")}
       </Group>
       <Group title={t("prefs.clicks")}>
-        <Row label={t("prefs.recClicks")}>
-          <Switch label={t("prefs.recClicks")} checked={settings.recClicks} onChange={(recClicks) => change({ recClicks })} />
-        </Row>
+        {toggle("recClicks", "prefs.recClicks")}
         <Row label={t("prefs.clickColor")} sub dim={!settings.recClicks}>
           <div role="radiogroup" aria-label={t("prefs.clickColor")} className="flex gap-1.5">
             {FIXED.map((color) => (
@@ -490,14 +458,10 @@ function Recording({ settings, change }: PageProps) {
         <Row label={t("prefs.clickStyle")} sub dim={!settings.recClicks}>
           <Seg label={t("prefs.clickStyle")} options={[["outline", t("prefs.clickOutline")], ["fill", t("prefs.clickFill")]]} value={settings.clickFill ? "fill" : "outline"} onChange={(style) => change({ clickFill: style === "fill" })} />
         </Row>
-        <Row label={t("prefs.clickAnimate")} hint={t("prefs.clickAnimateHint")} sub dim={!settings.recClicks}>
-          <Switch label={t("prefs.clickAnimate")} checked={settings.clickAnimate} onChange={(clickAnimate) => change({ clickAnimate })} />
-        </Row>
+        {toggle("clickAnimate", "prefs.clickAnimate", "prefs.clickAnimateHint", { sub: true, dim: !settings.recClicks })}
       </Group>
       <Group title={t("prefs.keys")}>
-        <Row label={t("prefs.recKeys")} hint={t("prefs.recKeysHint")}>
-          <Switch label={t("prefs.recKeys")} checked={settings.recKeys} onChange={(recKeys) => change({ recKeys })} />
-        </Row>
+        {toggle("recKeys", "prefs.recKeys", "prefs.recKeysHint")}
         <Row label={t("prefs.keysContent")} sub dim={!settings.recKeys}>
           <Seg label={t("prefs.keysContent")} options={[["combos", t("prefs.keysCombos")], ["all", t("prefs.keysAll")]]} value={settings.keysAll ? "all" : "combos"} onChange={(content) => change({ keysAll: content === "all" })} />
         </Row>
@@ -518,9 +482,7 @@ function Recording({ settings, change }: PageProps) {
         <Row label={t("prefs.videoMax")}>
           <Choice label={t("prefs.videoMax")} options={VIDEO_MAX.map(([value, key]) => [value, t(key)])} value={settings.videoMax} onChange={(videoMax) => change({ videoMax })} />
         </Row>
-        <Row label={t("prefs.downscale")} hint={t("prefs.downscaleHint")}>
-          <Switch label={t("prefs.downscale")} checked={settings.videoDownscale} onChange={(videoDownscale) => change({ videoDownscale })} />
-        </Row>
+        {toggle("videoDownscale", "prefs.downscale", "prefs.downscaleHint")}
       </Group>
       <Group title={t("prefs.sound")}>
         <Row label={t("prefs.mic")}>
@@ -531,9 +493,7 @@ function Recording({ settings, change }: PageProps) {
             onChange={(id) => change({ recMicDevice: id || null })}
           />
         </Row>
-        <Row label={t("prefs.audioMono")}>
-          <Switch label={t("prefs.audioMono")} checked={settings.audioMono} onChange={(audioMono) => change({ audioMono })} />
-        </Row>
+        {toggle("audioMono", "prefs.audioMono")}
         <Row label={t("prefs.audioTracks")} hint={t("prefs.audioTracksHint")}>
           <Seg label={t("prefs.audioTracks")} options={[["one", t("prefs.trackOne")], ["two", t("prefs.trackTwo")]]} value={settings.audioSeparate ? "two" : "one"} onChange={(tracks) => change({ audioSeparate: tracks === "two" })} />
         </Row>
@@ -545,21 +505,18 @@ function Recording({ settings, change }: PageProps) {
         <Row label={t("prefs.gifWidth")} hint={t("prefs.gifWidthHint")}>
           <Choice label={t("prefs.gifWidth")} options={GIF_WIDTHS.map((width) => [width, width ? `${width} px` : t("prefs.videoOrigin")])} value={settings.gifWidth} onChange={(gifWidth) => change({ gifWidth })} />
         </Row>
-        <Row label={t("prefs.gifOptimize")} hint={t("prefs.gifOptimizeHint")}>
-          <Switch label={t("prefs.gifOptimize")} checked={settings.gifOptimize} onChange={(gifOptimize) => change({ gifOptimize })} />
-        </Row>
+        {toggle("gifOptimize", "prefs.gifOptimize", "prefs.gifOptimizeHint")}
         <Row label={t("prefs.gifQuality")}>
           <Range label={t("prefs.gifQuality")} min={1} max={100} value={settings.gifQuality} text={t(quality)} onChange={(gifQuality) => change({ gifQuality })} />
         </Row>
-        <Row label={t("prefs.gifKeepMp4")} hint={t("prefs.gifKeepMp4Hint")}>
-          <Switch label={t("prefs.gifKeepMp4")} checked={settings.gifKeepMp4} onChange={(gifKeepMp4) => change({ gifKeepMp4 })} />
-        </Row>
+        {toggle("gifKeepMp4", "prefs.gifKeepMp4", "prefs.gifKeepMp4Hint")}
       </Group>
     </>
   );
 }
 
 function Thumb({ settings, change }: PageProps) {
+  const toggle = toggler(settings, change);
   return (
     <>
       <Group title={t("prefs.place")}>
@@ -583,15 +540,11 @@ function Thumb({ settings, change }: PageProps) {
         </Row>
       </Group>
       <Group title={t("prefs.closing")}>
-        <Row label={t("prefs.autoClose")}>
-          <Switch label={t("prefs.autoClose")} checked={settings.thumbAutoClose} onChange={(thumbAutoClose) => change({ thumbAutoClose })} />
-        </Row>
+        {toggle("thumbAutoClose", "prefs.autoClose")}
         <Row label={t("prefs.delay")} sub dim={!settings.thumbAutoClose}>
-          <Choice label={t("prefs.delay")} options={DELAYS.map((seconds) => [seconds, `${seconds} s`])} value={settings.thumbDelay} onChange={(thumbDelay) => change({ thumbDelay })} />
+          <Choice label={t("prefs.delay")} options={seconds(DELAYS)} value={settings.thumbDelay} onChange={(thumbDelay) => change({ thumbDelay })} />
         </Row>
-        <Row label={t("prefs.dropClose")} hint={t("prefs.dropCloseHint")}>
-          <Switch label={t("prefs.dropClose")} checked={settings.thumbDropClose} onChange={(thumbDropClose) => change({ thumbDropClose })} />
-        </Row>
+        {toggle("thumbDropClose", "prefs.dropClose", "prefs.dropCloseHint")}
       </Group>
     </>
   );
@@ -599,42 +552,31 @@ function Thumb({ settings, change }: PageProps) {
 
 function Captures({ settings, change }: PageProps) {
   const lossless = settings.format === "png";
+  const toggle = toggler(settings, change);
   return (
     <>
       <Group title={t("prefs.file")}>
         <Row label={t("prefs.format")}>
-          <Seg label={t("prefs.format")} options={FORMATS} value={settings.format} onChange={(format) => change({ format })} />
+          <Seg label={t("prefs.format")} options={FORMATS.map(([format, name]) => [format, name])} value={settings.format} onChange={(format) => change({ format })} />
         </Row>
         <Row label={t("prefs.quality")} hint={t("prefs.qualityHint")} sub dim={lossless}>
           <Range label={t("prefs.quality")} min={1} max={100} value={settings.quality} text={`${settings.quality} %`} disabled={lossless} onChange={(quality) => change({ quality })} />
         </Row>
-        <Row label={t("prefs.downscale")} hint={t("prefs.downscaleHint")}>
-          <Switch label={t("prefs.downscale")} checked={settings.downscale} onChange={(downscale) => change({ downscale })} />
-        </Row>
-        <Row label={t("prefs.border")}>
-          <Switch label={t("prefs.border")} checked={settings.border} onChange={(border) => change({ border })} />
-        </Row>
+        {toggle("downscale", "prefs.downscale", "prefs.downscaleHint")}
+        {toggle("border", "prefs.border")}
       </Group>
 
       <Group title={t("prefs.selection")}>
         <Row label={t("prefs.crosshair")}>
           <Choice label={t("prefs.crosshair")} options={CROSSHAIRS.map(([value, key]) => [value, t(key)])} value={settings.crosshair} onChange={(crosshair) => change({ crosshair })} />
         </Row>
-        <Row label={t("prefs.loupe")} hint={t("prefs.loupeHint")} sub dim={settings.crosshair === "off"}>
-          <Switch label={t("prefs.loupe")} checked={settings.loupe} onChange={(loupe) => change({ loupe })} />
-        </Row>
-        <Row label={t("prefs.freeze")} hint={t("prefs.freezeHint")}>
-          <Switch label={t("prefs.freeze")} checked={settings.freeze} onChange={(freeze) => change({ freeze })} />
-        </Row>
-        <Row label={t("prefs.cursor")} hint={t("prefs.cursorHint")}>
-          <Switch label={t("prefs.cursor")} checked={settings.cursor} onChange={(cursor) => change({ cursor })} />
-        </Row>
+        {toggle("loupe", "prefs.loupe", "prefs.loupeHint", { sub: true, dim: settings.crosshair === "off" })}
+        {toggle("freeze", "prefs.freeze", "prefs.freezeHint")}
+        {toggle("cursor", "prefs.cursor", "prefs.cursorHint")}
         <Row label={t("prefs.timer")}>
-          <Choice label={t("prefs.timer")} options={TIMERS.map((seconds) => [seconds, `${seconds} s`])} value={settings.timer} onChange={(timer) => change({ timer })} />
+          <Choice label={t("prefs.timer")} options={seconds(COUNTDOWNS)} value={settings.timer} onChange={(timer) => change({ timer })} />
         </Row>
-        <Row label={t("prefs.barRemember")}>
-          <Switch label={t("prefs.barRemember")} checked={settings.barRemember} onChange={(barRemember) => change({ barRemember })} />
-        </Row>
+        {toggle("barRemember", "prefs.barRemember")}
       </Group>
 
       <Group title={t("prefs.windows")}>
@@ -660,9 +602,7 @@ function Captures({ settings, change }: PageProps) {
             onChange={(windowMargin) => change({ windowMargin })}
           />
         </Row>
-        <Row label={t("prefs.windowShadow")}>
-          <Switch label={t("prefs.windowShadow")} checked={settings.windowShadow} onChange={(windowShadow) => change({ windowShadow })} />
-        </Row>
+        {toggle("windowShadow", "prefs.windowShadow")}
       </Group>
 
       <Group title={t("prefs.styling")}>
@@ -678,9 +618,7 @@ function Captures({ settings, change }: PageProps) {
             onChange={(id) => change({ stylePreset: id || null })}
           />
         </Row>
-        <Row label={t("prefs.styleShuffle")} sub dim={!settings.stylePreset}>
-          <Switch label={t("prefs.styleShuffle")} checked={settings.styleShuffle} onChange={(styleShuffle) => change({ styleShuffle })} />
-        </Row>
+        {toggle("styleShuffle", "prefs.styleShuffle", undefined, { sub: true, dim: !settings.stylePreset })}
       </Group>
 
       <Group title={t("prefs.compatibility")}>
@@ -695,6 +633,7 @@ function Captures({ settings, change }: PageProps) {
 /** The editor's own preferences live with its other choices in the web view's storage; an open editor follows them. */
 function EditorPage({ settings, change }: PageProps) {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  const toggle = toggler(settings, change);
   const update = (patch: Partial<Prefs>) => {
     const next = { ...loadPrefs(), ...patch };
     localStorage.setItem(PREFS, JSON.stringify(next));
@@ -747,26 +686,19 @@ function EditorPage({ settings, change }: PageProps) {
         </Row>
       </Group>
       <Group title={t("prefs.pins")}>
-        <Row label={t("prefs.pinRound")}>
-          <Switch label={t("prefs.pinRound")} checked={settings.pinRound} onChange={(pinRound) => change({ pinRound })} />
-        </Row>
-        <Row label={t("prefs.pinBorder")}>
-          <Switch label={t("prefs.pinBorder")} checked={settings.pinBorder} onChange={(pinBorder) => change({ pinBorder })} />
-        </Row>
+        {toggle("pinRound", "prefs.pinRound")}
+        {toggle("pinBorder", "prefs.pinBorder")}
       </Group>
     </>
   );
 }
 
 function Files({ settings, change }: PageProps) {
-  const [folder, setFolder] = useState<Folder>();
-  /** A folder just picked that KeenShot cannot write to. */
-  const [refused, setRefused] = useState(false);
   const [template, setTemplate] = useState(settings.template);
   const [preview, setPreview] = useState("");
   const field = useRef<HTMLInputElement>(null);
+  const toggle = toggler(settings, change);
 
-  useEffect(() => void call("folder_info").then(setFolder).catch(console.error), []);
   useEffect(() => void call("name_preview", { template }).then(setPreview), [template, settings.format]);
 
   // An empty template comes back as the factory one.
@@ -783,17 +715,11 @@ function Files({ settings, change }: PageProps) {
       input.setSelectionRange(caret, caret);
     });
   };
-  const pick = async () => {
-    const picked = await call("folder_pick").catch(console.error);
-    if (!picked) return;
-    setRefused(!picked.usable);
-    if (picked.usable) setFolder(picked);
-  };
 
   return (
     <>
       <Group title={t("prefs.folder")}>
-        <FolderRow folder={folder} refused={refused} onPick={pick} />
+        <FolderRow />
       </Group>
       <Group title={t("prefs.names")}>
         <div className="grid gap-2.5 py-3">
@@ -835,16 +761,24 @@ function Files({ settings, change }: PageProps) {
         </Row>
       </Group>
       <Group title={t("prefs.automation")}>
-        <Row label={t("prefs.links")} hint={t("prefs.linksHint")}>
-          <Switch label={t("prefs.links")} checked={settings.links} onChange={(links) => change({ links })} />
-        </Row>
+        {toggle("links", "prefs.links", "prefs.linksHint")}
       </Group>
     </>
   );
 }
 
-/** The captures folder, with a button to choose another; `refused` when the one just picked cannot be written to. */
-export function FolderRow({ folder, refused, onPick }: { folder?: Folder; refused: boolean; onPick: () => void }) {
+/** The captures folder, with a button to choose another. */
+export function FolderRow() {
+  const [folder, setFolder] = useState<Folder>();
+  /** A folder just picked that KeenShot cannot write to. */
+  const [refused, setRefused] = useState(false);
+  useEffect(() => void call("folder_info").then(setFolder).catch(console.error), []);
+  const pick = async () => {
+    const picked = await call("folder_pick").catch(console.error);
+    if (!picked) return;
+    setRefused(!picked.usable);
+    if (picked.usable) setFolder(picked);
+  };
   return (
     <Row
       label={t("prefs.folderLabel")}
@@ -861,7 +795,7 @@ export function FolderRow({ folder, refused, onPick }: { folder?: Folder; refuse
         </>
       }
     >
-      <button onClick={onPick} className={SECONDARY}>
+      <button onClick={pick} className={SECONDARY}>
         {t("prefs.choose")}
       </button>
     </Row>
@@ -869,13 +803,13 @@ export function FolderRow({ folder, refused, onPick }: { folder?: Folder; refuse
 }
 
 function About() {
-  const [info, setInfo] = useState<AppInfo>();
-  useEffect(() => void call("app_info").then(setInfo), []);
+  const [info, setInfo] = useState("");
+  useEffect(() => void Promise.all([getName(), getVersion()]).then((info) => setInfo(info.join(" "))), []);
   return (
     <>
       <Group title={t("prefs.application")}>
         <Row label={t("preferences.version")}>
-          <span className="font-mono text-[12px] text-gc-muted tabular-nums">{info ? `${info.name} ${info.version}` : ""}</span>
+          <span className="font-mono text-[12px] text-gc-muted tabular-nums">{info}</span>
         </Row>
         <Row label={t("prefs.updates")}>
           <button onClick={() => call("updates_check")} className={SECONDARY}>
@@ -918,16 +852,31 @@ export function Row({ label, hint, sub, dim, children }: { label: string; hint?:
 }
 
 /** A segmented control: one choice among a few, all in sight. */
-export function Seg<T extends string>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {
+export function Seg<T extends string | number>({
+  label,
+  options,
+  value,
+  small,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  options: [T, string][];
+  value: T | null;
+  small?: boolean;
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
+    <div role="radiogroup" aria-label={label} className={`inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px] ${disabled ? "opacity-40" : ""}`}>
       {options.map(([option, text]) => (
         <button
           key={option}
           role="radio"
           aria-checked={value === option}
+          disabled={disabled}
           onClick={() => onChange(option)}
-          className={`h-[26px] rounded-lg px-[11px] text-[12.5px] font-semibold ${value === option ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
+          className={`rounded-lg font-semibold whitespace-nowrap ${small ? "h-6 px-2 text-[12px]" : "h-[26px] px-[11px] text-[12.5px]"} ${value === option ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 enabled:hover:bg-gc-fill-h"}`}
         >
           {text}
         </button>

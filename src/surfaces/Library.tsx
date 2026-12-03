@@ -2,15 +2,17 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type Format, type Kind, type LibraryAction, type LibraryFile, type Listing, call, fileUrl, libraryImage } from "../commands";
 import { Glass } from "../components/Glass";
-import { icons } from "../components/icon";
-import { age, decode, weight, when } from "../files";
+import { CloseButton, icons } from "../components/icon";
+import { FORMATS, age, decode, weight, when } from "../files";
+import { useAfter } from "../hooks";
 import { type Key, locale, t } from "../i18n";
+import { Empty } from "./History";
 
 type Filter = "all" | Kind;
 type Sort = "new" | "old" | "name" | "size";
 type Layout = "grid" | "list";
 
-const FILTERS = [
+export const FILTERS = [
   ["all", "history.all", icons.folder],
   ["image", "history.images", icons.image],
   ["video", "history.videos", icons.record],
@@ -22,16 +24,10 @@ const SORTS = [
   ["name", "library.name"],
   ["size", "library.size"],
 ] as const satisfies [Sort, Key][];
-const FORMATS: [Format, string, string][] = [
-  ["png", "PNG", "png"],
-  ["jpeg", "JPEG", "jpg"],
-  ["webp", "WebP", "webp"],
-  ["avif", "AVIF", "avif"],
-];
 /** How long a button says what it did. */
 const DONE_MS = 1600;
 /** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
-const DRAG_START = 5;
+export const DRAG_START = 5;
 const STORE = "keenshot.library";
 
 const byName = new Intl.Collator(locale, { numeric: true }).compare;
@@ -69,11 +65,7 @@ export function Library() {
     return () => void off.then((stop) => stop());
   }, []);
   useEffect(() => localStorage.setItem(STORE, JSON.stringify({ layout, sort })), [layout, sort]);
-  useEffect(() => {
-    if (!done) return;
-    const timer = setTimeout(() => setDone(undefined), DONE_MS);
-    return () => clearTimeout(timer);
-  }, [done]);
+  useAfter(done, DONE_MS, () => setDone(undefined));
 
   const all = listing?.files ?? [];
   const count = (kind: Filter) => all.filter((file) => kind === "all" || file.kind === kind).length;
@@ -151,15 +143,7 @@ export function Library() {
             <h1 data-tauri-drag-region className="flex-1 pl-2 text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">
               {t("library.title")}
             </h1>
-            <button
-              aria-label={t("window.close")}
-              onClick={() => getCurrentWindow().close()}
-              className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <path d="M1 1l8 8M9 1l-8 8" />
-              </svg>
-            </button>
+            <CloseButton />
           </header>
 
           <div className="grid min-h-0 flex-1 grid-cols-[172px_minmax(0,1fr)_240px]">
@@ -224,8 +208,7 @@ export function Library() {
               </div>
 
               {listing && all.length === 0 ? (
-                <div className="grid flex-1 place-content-center justify-items-center gap-3 text-center text-[13.5px] text-gc-ink-2">
-                  <p>{t("library.empty")}</p>
+                <Empty text={t("library.empty")}>
                   <button
                     className={button}
                     onClick={run(async () => {
@@ -235,7 +218,7 @@ export function Library() {
                     {icons.folder}
                     {t("library.otherFolder")}
                   </button>
-                </div>
+                </Empty>
               ) : listing && shown.length === 0 ? (
                 <p className="grid flex-1 place-content-center text-[13.5px] text-gc-muted">{t("library.noMatch")}</p>
               ) : (

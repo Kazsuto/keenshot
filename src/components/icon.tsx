@@ -1,4 +1,35 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
+import { t } from "../i18n";
+
+/** The close button of a surface's header. It closes the window unless `onClick` does something else. */
+export function CloseButton({ title, onClick = () => getCurrentWindow().close() }: { title?: string; onClick?: () => void }) {
+  return (
+    <button aria-label={t("window.close")} title={title} onClick={onClick} className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
+      <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <path d="M1 1l8 8M9 1l-8 8" />
+      </svg>
+    </button>
+  );
+}
+
+/** Minimise, maximise and close, for a window that draws its own title bar. */
+export function WindowButtons({ className, maximized }: { className: string; maximized?: boolean }) {
+  const current = getCurrentWindow();
+  return (
+    <>
+      <button aria-label={t("editor.minimize")} onClick={() => current.minimize()} className={className}>
+        {icons.minimize}
+      </button>
+      <button aria-label={t("editor.maximize")} aria-pressed={maximized} onClick={() => current.toggleMaximize()} className={className}>
+        {icons.maximize}
+      </button>
+      <button aria-label={t("window.close")} onClick={() => current.close()} className={className}>
+        {icons.quit}
+      </button>
+    </>
+  );
+}
 
 /** A maker of stroked square icons of `size` pixels, drawn with the text color. */
 export const iconMaker = (size: number, strokeWidth: number) => (path: ReactNode) => (

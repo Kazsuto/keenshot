@@ -38,26 +38,32 @@ pub enum Action {
     PinsHide,
 }
 
-pub const ALL: [Action; 18] = [
-    Action::Bar,
-    Action::History,
-    Action::Reopen,
-    Action::Icons,
-    Action::Area,
-    Action::AreaEditor,
-    Action::Previous,
-    Action::Fullscreen,
-    Action::Window,
-    Action::Timer,
-    Action::Scrolling,
-    Action::RecordScreen,
-    Action::RecordArea,
-    Action::RecordPause,
-    Action::ThumbsHide,
-    Action::SaveAll,
-    Action::CloseAll,
-    Action::PinsHide,
+/// Every action, in the order of the preferences, with the keys it comes with. Ctrl+Alt+Shift keeps clear
+/// of the shortcuts of other applications.
+const DEFAULTS: [(Action, &str); 18] = [
+    (Action::Bar, "Ctrl+Shift+Digit5"),
+    (Action::History, ""),
+    (Action::Reopen, "Ctrl+Shift+Digit6"),
+    (Action::Icons, "Ctrl+Alt+Shift+KeyD"),
+    (Action::Area, "Ctrl+Shift+Digit1"),
+    (Action::AreaEditor, "Ctrl+Shift+Digit2"),
+    (Action::Previous, "Ctrl+Alt+Shift+Digit1"),
+    (Action::Fullscreen, "Ctrl+Shift+Digit3"),
+    (Action::Window, "Ctrl+Shift+Digit4"),
+    (Action::Timer, "Ctrl+Alt+Shift+Digit3"),
+    (Action::Scrolling, "Ctrl+Alt+Shift+Digit4"),
+    (Action::RecordScreen, "Ctrl+Alt+Shift+KeyS"),
+    (Action::RecordArea, "Ctrl+Alt+Shift+KeyR"),
+    (Action::RecordPause, "Ctrl+Alt+Shift+KeyP"),
+    (Action::ThumbsHide, "Ctrl+Shift+Digit8"),
+    (Action::SaveAll, "Ctrl+Shift+Digit9"),
+    (Action::CloseAll, "Ctrl+Shift+Digit0"),
+    (Action::PinsHide, "Ctrl+Shift+Digit7"),
 ];
+
+fn all() -> impl Iterator<Item = Action> {
+    DEFAULTS.into_iter().map(|(action, _)| action)
+}
 
 /// The keys of a shortcut, written as the plugin reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty
 /// when it has none; `on` false gives them back to the other applications.
@@ -73,29 +79,9 @@ impl Default for Binding {
     }
 }
 
-/// The keys each action comes with. Ctrl+Alt+Shift keeps clear of the shortcuts of other applications.
+/// The keys each action comes with.
 pub fn defaults() -> BTreeMap<Action, Binding> {
-    let keys = |action| match action {
-        Action::Bar => "Ctrl+Shift+Digit5",
-        Action::Reopen => "Ctrl+Shift+Digit6",
-        Action::Icons => "Ctrl+Alt+Shift+KeyD",
-        Action::Area => "Ctrl+Shift+Digit1",
-        Action::AreaEditor => "Ctrl+Shift+Digit2",
-        Action::Previous => "Ctrl+Alt+Shift+Digit1",
-        Action::Fullscreen => "Ctrl+Shift+Digit3",
-        Action::Window => "Ctrl+Shift+Digit4",
-        Action::Timer => "Ctrl+Alt+Shift+Digit3",
-        Action::Scrolling => "Ctrl+Alt+Shift+Digit4",
-        Action::RecordScreen => "Ctrl+Alt+Shift+KeyS",
-        Action::RecordArea => "Ctrl+Alt+Shift+KeyR",
-        Action::RecordPause => "Ctrl+Alt+Shift+KeyP",
-        Action::ThumbsHide => "Ctrl+Shift+Digit8",
-        Action::SaveAll => "Ctrl+Shift+Digit9",
-        Action::CloseAll => "Ctrl+Shift+Digit0",
-        Action::PinsHide => "Ctrl+Shift+Digit7",
-        Action::History => "",
-    };
-    ALL.into_iter().map(|action| (action, Binding { keys: keys(action).into(), on: true })).collect()
+    DEFAULTS.into_iter().map(|(action, keys)| (action, Binding { keys: keys.into(), on: true })).collect()
 }
 
 /// The shortcuts KeenShot holds now.
@@ -136,7 +122,7 @@ pub fn apply(app: &AppHandle) {
     let settings = settings::get(app);
     let mut refused = REFUSED.lock().unwrap();
     refused.clear();
-    for action in ALL {
+    for action in all() {
         let binding = settings.binding(action);
         if !binding.on || binding.keys.is_empty() {
             continue;
@@ -179,7 +165,7 @@ pub fn set(app: &AppHandle, action: Action, binding: Binding) -> Result<(), Stri
     if !binding.keys.is_empty() {
         let id = check(&binding.keys)?.id();
         let current = settings::get(app);
-        let other = ALL.into_iter().filter(|other| *other != action).find(|other| {
+        let other = all().filter(|other| *other != action).find(|other| {
             let keys = current.binding(*other).keys;
             !keys.is_empty() && Shortcut::from_str(&keys).is_ok_and(|shortcut| shortcut.id() == id)
         });
@@ -215,8 +201,7 @@ pub struct View {
 pub fn view(app: &AppHandle) -> View {
     let settings = settings::get(app);
     let refused = REFUSED.lock().unwrap().clone();
-    let rows = ALL
-        .into_iter()
+    let rows = all()
         .map(|action| {
             let binding = settings.binding(action);
             Row { action, refused: refused.contains(&action), keys: binding.keys, on: binding.on }
@@ -287,7 +272,7 @@ mod tests {
     #[test]
     fn every_action_has_a_default_and_no_two_share_keys() {
         let defaults = defaults();
-        assert_eq!(defaults.len(), ALL.len());
+        assert_eq!(defaults.len(), DEFAULTS.len());
         let ids: Vec<u32> = defaults.values().filter(|b| !b.keys.is_empty()).map(|b| check(&b.keys).unwrap().id()).collect();
         let mut unique = ids.clone();
         unique.sort();

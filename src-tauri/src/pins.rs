@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 
 
-use crate::{editor, settings, shell, surfaces, thumbs};
+use crate::{editor, shell, surfaces, text, thumbs};
 
 /// Height of the right-click menu: 6 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 200.0;
@@ -154,12 +154,7 @@ pub fn ready(app: &AppHandle, window: &WebviewWindow, id: u64, (width, height): 
     if let Some(image) = decoded {
         pin(id, |pin| pin.image = Some(Arc::new(image)))?;
     }
-    let text = |error: tauri::Error| error.to_string();
-    let cursor = app.cursor_position().map_err(text)?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y).map_err(text)? {
-        Some(monitor) => monitor,
-        None => app.primary_monitor().map_err(text)?.ok_or("no screen")?,
-    };
+    let monitor = surfaces::pointer_monitor(app).map_err(text)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let fit = (area.size.width as f64 / 2.0 / width as f64).min(area.size.height as f64 / 2.0 / height as f64).min(1.0);
     let size = (width as f64 * fit, height as f64 * fit);
@@ -177,7 +172,6 @@ pub fn ready(app: &AppHandle, window: &WebviewWindow, id: u64, (width, height): 
 /// Grows or shrinks the pin by `steps` tenths of its image's own size, around its centre.
 pub fn zoom(window: &WebviewWindow, id: u64, steps: i32) -> Result<(), String> {
     let natural = pin(id, |pin| pin.image.as_ref().map(|image| image.dimensions()))?.ok_or("this pin has no image")?;
-    let text = |error: tauri::Error| error.to_string();
     let (position, size) = (window.outer_position().map_err(text)?, window.inner_size().map_err(text)?);
     let now = size.width as f64 / natural.0 as f64;
     let next = (((now / ZOOM.2).round() + steps as f64) * ZOOM.2).clamp(ZOOM.0, ZOOM.1);
@@ -210,10 +204,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         }
         Action::Save => {
             let source = pin(id, |pin| pin.source.clone())?;
-            let saved = settings::folder(app, &settings::get(app)).and_then(|folder| {
-                let path = thumbs::free_path(&folder, &thumbs::next_name(app, source));
-                thumbs::write(app, &*image()?, &path)
-            });
+            let saved = image().and_then(|image| thumbs::save_new(app, &image, source));
             done(app, id, if saved.is_ok() { "saved" } else { "unusable" });
             saved.inspect_err(|_| crate::surfaces::toast(app, "unusable"))?;
         }

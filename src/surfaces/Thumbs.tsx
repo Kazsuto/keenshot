@@ -1,10 +1,12 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { type RecordingInfo, type ThumbAction, type ThumbsState, call, on } from "../commands";
+import { type RecordingInfo, type ThumbAction, type ThumbsState, call } from "../commands";
 import { iconMaker } from "../components/icon";
 import { dressJob } from "../editor/style";
 import { weight } from "../files";
+import { useAfter, useOn } from "../hooks";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
+import { DRAG_START } from "./Library";
 import { clock } from "./RecordBar";
 
 /** The factory thumbnail, in CSS pixels, and the five sizes as a share of it. Keep `SIZE` and `SIZES` in thumbs.rs equal. */
@@ -14,8 +16,6 @@ const SIZES = [0.667, 0.833, 1, 1.25, 1.5];
  *  refused its file (a message at the bottom of the screen keeps that error until it is closed). */
 const DONE_MS = 1200;
 const SAVED_MS = 3000;
-/** A press becomes a drag once the pointer has moved this far, in CSS pixels. */
-const DRAG_START = 5;
 
 const glyph = iconMaker(12, 1.8);
 const glyphs = {
@@ -31,16 +31,10 @@ const glyphs = {
 export function Thumbs() {
   const [state, setState] = useState<ThumbsState>({ thumbs: [], hidden: false, menu: null });
 
-  useEffect(() => {
-    const off = on("thumbs:state", setState);
-    call("thumbs_state").then(setState);
-    // This window stays loaded: it dresses the captures a preset applies to, with the editor's own drawing.
-    const offJobs = on("style:job", dressJob);
-    return () => {
-      off.then((stop) => stop());
-      offJobs.then((stop) => stop());
-    };
-  }, []);
+  useOn("thumbs:state", setState);
+  useEffect(() => void call("thumbs_state").then(setState), []);
+  // This window stays loaded: it dresses the captures a preset applies to, with the editor's own drawing.
+  useOn("style:job", dressJob);
 
   const top = appSettings().thumbCorner.startsWith("top");
   if (state.hidden)
@@ -84,16 +78,8 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
     };
   }, [id, rev]);
 
-  useEffect(() => {
-    const off = on("thumbs:done", (event) => event.id === id && setDone(event.what));
-    return () => void off.then((stop) => stop());
-  }, [id]);
-
-  useEffect(() => {
-    if (!done) return;
-    const timer = setTimeout(() => setDone(undefined), done === "copied" ? DONE_MS : SAVED_MS);
-    return () => clearTimeout(timer);
-  }, [done]);
+  useOn("thumbs:done", (event) => event.id === id && setDone(event.what));
+  useAfter(done, done === "copied" ? DONE_MS : SAVED_MS, () => setDone(undefined));
 
   // The delay runs only while nothing holds the thumbnail, and starts again in full afterwards.
   const busy = hovered || held || dragging || done !== undefined;

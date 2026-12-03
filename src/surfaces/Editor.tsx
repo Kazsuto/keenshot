@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EditorOutput, call, editorOutput, editorProject } from "../commands";
 import { Glass } from "../components/Glass";
-import { icons } from "../components/icon";
+import { WindowButtons, icons } from "../components/icon";
 import {
   ARROW_STYLES,
   type Box,
@@ -63,6 +63,8 @@ import {
   spanned,
   turnedLeft,
 } from "../editor/transform";
+import { rawBitmap, rawPixels } from "../files";
+import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
 
@@ -79,7 +81,7 @@ type Gesture =
 type Step = { items: Item[]; scene: Scene };
 
 /** The 22 tools and their keys. */
-export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode; later?: boolean }[] = [
+export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
   { tool: "rectf", key: "F", label: "editor.rectf", icon: icons.rectf },
@@ -176,14 +178,6 @@ export function loadPrefs(): Prefs {
   };
 }
 
-/** A raw image from the core: width and height as little-endian u32, then RGBA, taken as it is, without colour conversion,
- * so the canvas holds the capture's own pixels. */
-const rawBitmap = (bytes: ArrayBuffer) => {
-  const head = new DataView(bytes, 0, 8);
-  const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
-  const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height);
-  return createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-};
 const isKind = (tool: Tool): tool is Kind => !["select", "eraser", "crop", "cut", "background"].includes(tool);
 const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
 const hexOf = (pixels: ImageData, x: number, y: number) => {
@@ -209,6 +203,11 @@ export function Editor() {
   const [zoom, setZoom] = useState(1);
   const [prefs, setPrefs] = useState(loadPrefs);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  /** Logs what failed and says so in the status line. */
+  const fail = (what: string, key: Key = "editor.failed") => (error: unknown) => {
+    console.error(`editor ${what}:`, error);
+    setStatus({ text: t(key), error: true });
+  };
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
@@ -319,7 +318,7 @@ export function Editor() {
         nextId.current = Math.max(0, ...project.items.map((item) => item.id)) + 1;
         setItems(project.items);
       } else if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
-      else bitmap = await rawBitmap(bytes);
+      else bitmap = await rawBitmap(rawPixels(bytes));
       const reader = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", { willReadFrequently: true })!;
       reader.drawImage(bitmap, 0, 0);
       const pixels = reader.getImageData(0, 0, bitmap.width, bitmap.height);
@@ -381,11 +380,7 @@ export function Editor() {
     input.setSelectionRange(input.value.length, input.value.length);
   }, [typing]);
 
-  useEffect(() => {
-    if (!status) return;
-    const timer = setTimeout(() => setStatus(null), 1500);
-    return () => clearTimeout(timer);
-  }, [status]);
+  useAfter(status, 1500, () => setStatus(null));
 
   // The picker's loupe: the image's pixels around the aimed one, enlarged.
   useLayoutEffect(() => {
@@ -985,22 +980,16 @@ export function Editor() {
   useEffect(() => {
     const off = getCurrentWindow().listen("editor:capture", () =>
       call("editor_added")
-        .then(rawBitmap)
+        .then((bytes) => rawBitmap(rawPixels(bytes)))
         .then((picture) => joinRef.current(picture, "bottom"))
-        .catch((error) => {
-          console.error("editor capture:", error);
-          setStatus({ text: t("editor.failed"), error: true });
-        }),
+        .catch(fail("capture")),
     );
     return () => void off.then((stop) => stop());
   }, []);
   const addCapture = () => {
     endTyping();
     finishPath(false);
-    call("editor_capture").catch((error) => {
-      console.error("editor capture:", error);
-      setStatus({ text: t("editor.failed"), error: true });
-    });
+    call("editor_capture").catch(fail("capture"));
   };
   /** A file dragged over the canvas: the side it would join shows; dropped, it joins there. */
   const dragsFile = (event: DragEvent) => !!base && !trimming && event.dataTransfer.types.includes("Files");
@@ -1017,13 +1006,7 @@ export function Editor() {
     const side = sideOf(point(event), base!.width, base!.height);
     const file = event.dataTransfer.files[0];
     if (!file) return;
-    createImageBitmap(file).then(
-      (picture) => join(picture, side),
-      (error) => {
-        console.error("editor drop:", error);
-        setStatus({ text: t("editor.unreadable"), error: true });
-      },
-    );
+    createImageBitmap(file).then((picture) => join(picture, side), fail("drop", "editor.unreadable"));
   };
 
   /** Saves the project: the image, every annotation and the look, to open again later with all of them editable. */
@@ -1036,8 +1019,7 @@ export function Editor() {
       clean.current = { items, base: scene.base, look };
       setStatus({ text: t("editor.projectSaved") });
     } catch (error) {
-      console.error("editor project:", error);
-      setStatus({ text: t("editor.failed"), error: true });
+      fail("project")(error);
     }
   };
 
@@ -1056,8 +1038,7 @@ export function Editor() {
       setSelection([item.id]);
       setTool("select");
     } catch (error) {
-      console.error("editor picture:", error);
-      setStatus({ text: t("editor.unreadable"), error: true });
+      fail("picture", "editor.unreadable")(error);
     }
   };
 
@@ -1089,8 +1070,7 @@ export function Editor() {
       }
       clean.current = { items, base: scene.base, look };
     } catch (error) {
-      console.error(`editor ${action}:`, error);
-      setStatus({ text: t("editor.failed"), error: true });
+      fail(action)(error);
     }
   };
 
@@ -1108,7 +1088,6 @@ export function Editor() {
   };
 
   const choose = (next: Tool) => {
-    if (entryOf(next).later) return;
     // The background opens or closes its panel; the tool in hand stays.
     if (next === "background") return setPanel(!panel);
     endTyping();
@@ -1242,14 +1221,12 @@ export function Editor() {
 
   const toolButton = (pick: Tool) => {
     const entry = entryOf(pick);
-    const title = `${t(entry.label)} · ${entry.key}${entry.later ? ` · ${t("bar.later")}` : ""}`;
     return (
       <button
         key={pick}
         aria-pressed={pick === "background" ? panel : tool === pick}
         aria-label={t(entry.label)}
-        title={title}
-        disabled={entry.later}
+        title={`${t(entry.label)} · ${entry.key}`}
         onClick={() => choose(pick)}
         style={pick === "emoji" ? ({ anchorName: "--emoji" } as CSSProperties) : undefined}
         className={(pick === "background" ? panel : tool === pick) ? on : plain}
@@ -1743,15 +1720,7 @@ export function Editor() {
               </>
             )}
             <span className="mx-1 h-[18px] w-px bg-gc-line" />
-            <button aria-label={t("editor.minimize")} onClick={() => getCurrentWindow().minimize()} className={plain}>
-              {icons.minimize}
-            </button>
-            <button aria-label={t("editor.maximize")} aria-pressed={maximized} onClick={() => getCurrentWindow().toggleMaximize()} className={plain}>
-              {icons.maximize}
-            </button>
-            <button aria-label={t("window.close")} onClick={() => getCurrentWindow().close()} className={plain}>
-              {icons.quit}
-            </button>
+            <WindowButtons className={plain} maximized={maximized} />
           </div>
           <div id="emoji-picker" ref={emojiMenu} popover="auto" style={below6("--emoji")} className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]">
             <EmojiPicker recent={prefs.emojis} onPick={placeEmoji} />
@@ -1949,7 +1918,6 @@ export function Editor() {
                 )}
                 {one && box && !active && (
                   <div
-                    data-ui
                     onPointerDown={(event) => {
                       event.stopPropagation();
                       // Buttons leave the focus where it is, so a text keeps being typed.

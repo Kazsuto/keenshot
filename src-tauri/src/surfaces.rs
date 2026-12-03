@@ -126,6 +126,56 @@ pub fn surface<'a>(app: &'a AppHandle, label: &str, route: &str) -> WebviewWindo
         .content_protected(!capturable())
 }
 
+/// The screen at a point, in physical pixels, or the main one.
+pub fn monitor_at(app: &AppHandle, x: f64, y: f64) -> tauri::Result<tauri::Monitor> {
+    match app.monitor_from_point(x, y)? {
+        Some(monitor) => Ok(monitor),
+        None => app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound),
+    }
+}
+
+/// The screen under the pointer, or the main one.
+pub fn pointer_monitor(app: &AppHandle) -> tauri::Result<tauri::Monitor> {
+    let cursor = app.cursor_position()?;
+    monitor_at(app, cursor.x, cursor.y)
+}
+
+/// Opens a plain window, with the system's shadow and rounded corners, which the user moves, resizes and
+/// maximizes, centred on the screen under the pointer. `size` gets that screen's scale and nine tenths of
+/// its work area, and gives the window's, all in logical pixels. With `html_drops`, files dropped on the
+/// page reach it as HTML drops, with their contents. `closed` runs when the window is destroyed.
+pub fn open_plain(
+    app: &AppHandle,
+    label: &str,
+    route: &str,
+    smallest: (f64, f64),
+    html_drops: bool,
+    size: impl FnOnce(f64, (f64, f64)) -> (f64, f64),
+    closed: fn(&AppHandle, &str),
+) -> tauri::Result<()> {
+    let monitor = pointer_monitor(app)?;
+    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
+    let size = size(scale, (area.size.width as f64 / scale * 0.9, area.size.height as f64 / scale * 0.9));
+    let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
+    let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
+    let mut window = surface(app, label, route).transparent(false).shadow(true).resizable(true).min_inner_size(smallest.0, smallest.1).visible(false);
+    if html_drops {
+        window = window.disable_drag_drop_handler();
+    }
+    let window = window.build()?;
+    // A logical size after the position: see `open_menu`.
+    window.set_position(PhysicalPosition::new(x, y))?;
+    window.set_size(LogicalSize::new(size.0, size.1))?;
+    let (app, label) = (app.clone(), label.to_string());
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            closed(&app, &label);
+        }
+    });
+    window.show()?;
+    window.set_focus()
+}
+
 fn overlays(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
     app.webview_windows().into_iter().filter(|(label, _)| label.starts_with("overlay-")).map(|(_, window)| window)
 }
@@ -406,11 +456,7 @@ pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, 
             Arc::new(capture::shot(target, false, settings::get(app).method)?.0)
         }
     };
-    let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
-    bytes.extend(image.width().to_le_bytes());
-    bytes.extend(image.height().to_le_bytes());
-    bytes.extend(image.as_raw());
-    Ok(bytes)
+    Ok(crate::style::raw(&image))
 }
 
 /// Asks every overlay page to empty itself; each one then hides its window (`hide_overlay`).
@@ -448,12 +494,8 @@ pub fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
     window.hide()
 }
 
-/// Opens the preferences window, or brings it forward. Destroyed when closed.
-pub fn open_preferences(app: &AppHandle) -> tauri::Result<()> {
-    open_preferences_on(app, None)
-}
-
 /// Opens the preferences, or brings them forward, on `page` (a name of `PAGES` in `Preferences.tsx`) if given.
+/// The window is destroyed when closed.
 pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("preferences") {
         if let Some(page) = page {
@@ -496,11 +538,7 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("history") {
         return window.set_focus();
     }
-    let cursor = app.cursor_position()?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
-        Some(monitor) => monitor,
-        None => app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound)?,
-    };
+    let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let width = HISTORY.0.min(area.size.width as f64 / scale - 2.0 * HISTORY_TOP);
     let x = area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
@@ -590,11 +628,7 @@ fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), bottom: 
     static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     close(app, kind);
     let label = format!("{kind}-{}", OPENED.fetch_add(1, Ordering::SeqCst));
-    let cursor = app.cursor_position()?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y)? {
-        Some(monitor) => monitor,
-        None => app.primary_monitor()?.ok_or(tauri::Error::WindowNotFound)?,
-    };
+    let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let (width, height) = (size.0 + 2.0 * MARGIN, size.1 + 2.0 * MARGIN);
     let (left, top) = (area.position.x as f64, area.position.y as f64);

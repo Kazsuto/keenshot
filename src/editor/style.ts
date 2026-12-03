@@ -3,6 +3,7 @@
 // The capture's own pixels are never changed: they are drawn as they are, inside the look.
 
 import { type StyleJob, call, styleResult } from "../commands";
+import { rawBitmap, rawPixels } from "../files";
 import { type Box, clamp, random } from "./annotations";
 import { borderColor, cssColor, words } from "./transform";
 
@@ -273,11 +274,7 @@ export function pictureOf(fill: Fill, fresh = false): Promise<ImageBitmap | null
   if (fresh) loaded.delete(key);
   if (!loaded.has(key)) {
     const reading = fill.kind === "wallpaper"
-      ? call("wallpaper_image").then((bytes) => {
-          const head = new DataView(bytes, 0, 8);
-          const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
-          return createImageBitmap(new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height));
-        })
+      ? call("wallpaper_image").then((bytes) => createImageBitmap(rawPixels(bytes)))
       : pictures.get(fill.id).then((blob) => (blob ? createImageBitmap(blob) : null));
     loaded.set(key, reading.catch((error) => (console.error("background:", error), null)));
   }
@@ -301,10 +298,8 @@ export async function dressJob(job: StyleJob) {
     if (!found) return await styleResult(job.id);
     const style = job.shuffle ? { ...found, fill: nextGradient() } : found;
     const bytes = await call("style_source", { id: job.id });
-    const head = new DataView(bytes, 0, 8);
-    const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
-    const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height);
-    const bitmap = await createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    const pixels = rawPixels(bytes);
+    const bitmap = await rawBitmap(pixels);
     const { ctx, look } = await dress(bitmap, pixels, style, job.scale, job.window);
     await styleResult(job.id, { image: ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height), style: JSON.stringify(look) });
   } catch (error) {

@@ -1,4 +1,4 @@
-import { type ComponentType, useEffect, useReducer } from "react";
+import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { followSettings } from "./settings";
 import "./style/tokens.css";
@@ -44,12 +44,7 @@ if (!Surface) throw new Error(`Unknown surface: "${name}"`);
 // The web view's own right-click menu (back, reload, print) has no place on a surface.
 window.addEventListener("contextmenu", (event) => event.preventDefault());
 
-/** Renders the surface again when a setting changes, so a new language or size shows at once, state kept. */
-let refresh = () => {};
-function Root() {
-  const [, bump] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => void (refresh = bump), []);
-  return <Surface />;
-}
-
-followSettings(() => refresh()).then(() => createRoot(document.getElementById("root")!).render(<Root />));
+// Rendered again when a setting changes, so a new language or size shows at once, state kept.
+const root = createRoot(document.getElementById("root")!);
+const render = () => root.render(<Surface />);
+followSettings(render).then(render);

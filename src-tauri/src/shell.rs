@@ -54,10 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::output::{Format, Moment};
-
-fn text(error: windows::core::Error) -> String {
-    error.to_string()
-}
+use crate::text;
 
 /// The path as a wide string ending with two zeros, as the shell wants its lists of paths.
 fn wide(path: &Path) -> Vec<u16> {
@@ -488,8 +485,20 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
     .map_err(|_| "the folder dialog failed".to_string())?
 }
 
+/// Drags a file out (`drag_file`) on the main thread, which owns the windows and so drag and drop, until the
+/// mouse button is released. Returns whether a target took it, and `keep_down` at that moment.
+pub fn drag_on_main(app: &tauri::AppHandle, path: PathBuf, preview: Option<RgbaImage>) -> Result<(bool, bool), String> {
+    let (reply, outcome) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = reply.send((drag_file(&path, preview.as_ref()), keep_down()));
+    })
+    .map_err(text)?;
+    let (dropped, keep) = outcome.recv().map_err(text)?;
+    Ok((dropped?, keep))
+}
+
 /// True while Alt or Ctrl is held: the keys that keep a thumbnail after its file was dropped.
-pub fn keep_down() -> bool {
+fn keep_down() -> bool {
     unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }
 }
 
@@ -515,7 +524,7 @@ impl IDropSource_Impl for DropSource_Impl {
 
 /// Drags the file out of KeenShot, `preview` following the pointer if there is one, until the mouse button is released.
 /// True when a target took the file. Call it on the main thread while the button is down.
-pub fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
+fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
     unsafe {
         // Already done by the window runtime on its thread; a second call only counts a reference.
         let _ = OleInitialize(None);
@@ -597,11 +606,6 @@ pub fn print_screen_reserved() -> bool {
         )
     };
     value != 0
-}
-
-/// Opens the page of Windows' settings where Print Screen is given back to other applications.
-pub fn open_keyboard_settings() -> Result<(), String> {
-    Command::new("explorer.exe").arg("ms-settings:easeofaccess-keyboard").spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

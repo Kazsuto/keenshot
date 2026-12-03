@@ -2,11 +2,10 @@
 
 use std::ffi::c_void;
 
-use image::{imageops, ImageFormat};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, GWL_EXSTYLE, WS_EX_TRANSPARENT};
 use windows_capture::window::Window;
 
@@ -55,16 +54,7 @@ pub fn rects(screen: RECT) -> Vec<(i32, i32, i32, i32)> {
         .into_iter()
         .filter(|listed| unsafe { GetWindowLongW(HWND(listed.id as *mut c_void), GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as i32 == 0)
         .filter_map(|listed| {
-            let mut frame = RECT::default();
-            unsafe {
-                DwmGetWindowAttribute(
-                    HWND(listed.id as *mut c_void),
-                    DWMWA_EXTENDED_FRAME_BOUNDS,
-                    &mut frame as *mut RECT as *mut c_void,
-                    size_of::<RECT>() as u32,
-                )
-                .ok()?;
-            }
+            let frame = capture::frame_bounds(HWND(listed.id as *mut c_void))?;
             let (left, top) = (frame.left.max(screen.left), frame.top.max(screen.top));
             let (right, bottom) = (frame.right.min(screen.right), frame.bottom.min(screen.bottom));
             (right > left && bottom > top).then(|| (left - screen.left, top - screen.top, right - left, bottom - top))
@@ -75,12 +65,7 @@ pub fn rects(screen: RECT) -> Vec<(i32, i32, i32, i32)> {
 /// PNG of a window, shrunk for the grid.
 pub fn thumbnail(app: &AppHandle, id: isize) -> Result<Vec<u8>, String> {
     let (image, _) = capture::shot(Target::Window(id), false, settings::get(app).method)?;
-    let fit = (THUMB.0 as f64 / image.width() as f64).min(THUMB.1 as f64 / image.height() as f64).min(1.0);
-    let side = |length: u32| ((length as f64 * fit).round() as u32).max(1);
-    let small = imageops::thumbnail(&image, side(image.width()), side(image.height()));
-    let mut bytes = Vec::new();
-    small.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png).map_err(|error| error.to_string())?;
-    Ok(bytes)
+    output::encode(&crate::thumbs::fitted(&image, (THUMB.0 as f64, THUMB.1 as f64)), output::Format::Png, 100)
 }
 
 /// Modifier keys held at the click on a window, read by the UI from the click itself.

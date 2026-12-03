@@ -195,22 +195,30 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
 }
 
 fn print_window(hwnd: HWND) -> Result<RgbaImage, String> {
-    let (mut outer, mut frame) = (RECT::default(), RECT::default());
-    unsafe {
-        GetWindowRect(hwnd, &mut outer).map_err(|error| error.to_string())?;
-        // The visible frame, without the invisible resize borders around it.
-        let _ = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut frame as *mut RECT as *mut c_void,
-            size_of::<RECT>() as u32,
-        );
-    }
+    let mut outer = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|error| error.to_string())?;
+    let frame = frame_bounds(hwnd).unwrap_or_default();
     let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
     // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
     let full = gdi(w, h, |memory| unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(2)).as_bool() })?;
     let (x, y, fw, fh) = frame_crop(outer, frame, full.width(), full.height());
     Ok(image::imageops::crop_imm(&full, x, y, fw, fh).to_image())
+}
+
+/// The visible frame of a window, without the invisible resize borders around it, in physical pixels.
+pub(crate) fn frame_bounds(hwnd: HWND) -> Option<RECT> {
+    let mut frame = RECT::default();
+    let size = size_of::<RECT>() as u32;
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut c_void, size) }.ok()?;
+    Some(frame)
+}
+
+/// BGRA pixels, as Windows gives them, made opaque RGBA.
+pub(crate) fn opaque_rgba(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
 }
 
 /// Where `frame` lies in a `width` by `height` picture of the window rectangle `outer`, cut to the picture:
@@ -269,10 +277,7 @@ pub(crate) fn gdi(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Re
                 let drawn = draw(memory);
                 let length = (width * height * 4) as usize;
                 let mut rgba = std::slice::from_raw_parts(bits as *const u8, length).to_vec();
-                for pixel in rgba.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                    pixel[3] = 255;
-                }
+                opaque_rgba(&mut rgba);
                 SelectObject(memory, previous);
                 let _ = DeleteObject(bitmap.into());
                 match drawn {

@@ -1,5 +1,23 @@
 // What the history and the library show of a file: its pixels, its weight and its age.
+import type { Format } from "./commands";
 import { locale, t } from "./i18n";
+
+/** The image formats KeenShot writes: its name in the settings, as shown, and its file extension. */
+export const FORMATS: [Format, string, string][] = [
+  ["png", "PNG", "png"],
+  ["jpeg", "JPEG", "jpg"],
+  ["webp", "WebP", "webp"],
+  ["avif", "AVIF", "avif"],
+];
+
+/** The pixels the core sends: width and height as little-endian u32, then RGBA. */
+export function rawPixels(buffer: ArrayBuffer): ImageData {
+  const [width, height] = new Uint32Array(buffer, 0, 2);
+  return new ImageData(new Uint8ClampedArray(buffer, 8), width, height);
+}
+
+/** A bitmap of pixels taken as they are, without colour conversion, so a canvas holds the capture's own pixels. */
+export const rawBitmap = (pixels: ImageData) => createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 
 /** The pixels of an image file the page may load, decoded by the web view, which reads every format KeenShot lists. */
 export async function decode(url: string): Promise<ImageData> {
@@ -19,7 +37,8 @@ export const weight = (bytes: number) =>
   }).format(bytes < 1e6 ? Math.max(1, bytes / 1e3) : bytes / 1e6);
 
 /** How long ago `time` (ms since 1970) was: just now, 4 min ago, 1 hr ago, yesterday, Monday, then the date. */
-export function age(time: number, now = Date.now()) {
+export function age(time: number) {
+  const now = Date.now();
   const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "short" });
   const minutes = Math.round((time - now) / 60_000);
   if (minutes > -1) return t("history.now");

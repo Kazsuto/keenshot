@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { call } from "../commands";
 import { Glass } from "../components/Glass";
 import { iconMaker } from "../components/icon";
+import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
 
 /** How long a confirmation stays; the pointer over it holds it. */
@@ -53,11 +54,7 @@ export function Toast() {
   const [held, setHeld] = useState(false);
 
   const fades = tone === "ok" || tone === "notice";
-  useEffect(() => {
-    if (!fades || held) return;
-    const timer = setTimeout(close, SHOWN_MS);
-    return () => clearTimeout(timer);
-  }, [fades, held]);
+  useAfter(fades && !held, SHOWN_MS, close);
   const answer = (keep: boolean) => call("record_recover", { keep }).catch(console.error).finally(close);
   const act = () => call("toast_act", { key }).catch(console.error).finally(close);
 

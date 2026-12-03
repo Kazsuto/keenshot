@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::media::{self, Cut, GifOptions, Sound, SCREEN_BPP, SECOND};
-use crate::{settings, shell, surfaces, thumbs};
+use crate::{settings, shell, surfaces, text, thumbs};
 
 /// The video files the retouch opens: those Media Foundation reads on Windows 11.
 pub const VIDEOS: [&str; 7] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
@@ -43,41 +43,8 @@ pub fn open(app: &AppHandle, file: PathBuf, thumb: Option<u64>) -> Result<(), St
     // The page plays the video itself.
     let _ = app.asset_protocol_scope().allow_file(&file);
     DOCS.lock().unwrap().push(Doc { label: label.clone(), file, thumb, probed: None });
-    build(app, &label).inspect_err(|_| forget(app, &label))
-}
-
-fn build(app: &AppHandle, label: &str) -> Result<(), String> {
-    let text = |error: tauri::Error| error.to_string();
-    let cursor = app.cursor_position().map_err(text)?;
-    let monitor = match app.monitor_from_point(cursor.x, cursor.y).map_err(text)? {
-        Some(monitor) => monitor,
-        None => app.primary_monitor().map_err(text)?.ok_or("no screen")?,
-    };
-    let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let room = (area.size.width as f64 / scale * 0.9, area.size.height as f64 / scale * 0.9);
-    let size = (SIZE.0.min(room.0).max(SMALLEST.0), SIZE.1.min(room.1).max(SMALLEST.1));
-    let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
-    let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
-    // A plain window, like the image editor's.
-    let window = surfaces::surface(app, label, "retouch")
-        .transparent(false)
-        .shadow(true)
-        .resizable(true)
-        .min_inner_size(SMALLEST.0, SMALLEST.1)
-        .visible(false)
-        .build()
-        .map_err(text)?;
-    // A logical size after the position: see `surfaces::open_menu`.
-    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
-    window.set_size(LogicalSize::new(size.0, size.1)).map_err(text)?;
-    let (app_handle, closing) = (app.clone(), label.to_string());
-    window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            forget(&app_handle, &closing);
-        }
-    });
-    window.show().map_err(text)?;
-    window.set_focus().map_err(text)
+    let size = |_, room: (f64, f64)| (SIZE.0.min(room.0).max(SMALLEST.0), SIZE.1.min(room.1).max(SMALLEST.1));
+    surfaces::open_plain(app, &label, "retouch", SMALLEST, false, size, forget).map_err(text).inspect_err(|_| forget(app, &label))
 }
 
 /// The window `label` closed: its thumbnail may close itself again.
@@ -118,10 +85,7 @@ pub fn info(label: &str) -> Result<Info, String> {
     let mut frames = media::Frames::open(&file, None)?;
     // A file whose pictures do not decode (VP9 WebM files, on some PCs) says so now, not after the work.
     frames.next_bgra(0)?.ok_or("the video has no picture")?;
-    let duration = match frames.duration() {
-        Some(duration) => duration,
-        None => media::last_frame(&file)?,
-    };
+    let duration = frames.length(&file)?;
     let sound = media::has_sound(&file);
     with(label, |doc| doc.probed = Some((frames.width, frames.height, frames.fps, sound)))?;
     Ok(Info {
@@ -310,7 +274,7 @@ fn replace(original: &Path, made: &Path) -> Result<PathBuf, String> {
 }
 
 /// Moves a file, across drives too.
-fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
