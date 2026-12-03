@@ -20,6 +20,7 @@ export type RecordState = { recording: boolean; paused: boolean; elapsedMs: numb
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 export type Microphone = { id: string; name: string; muted: boolean };
 export type VideoMax = "origin" | "p1080" | "p720";
+export type KeysPosition = "center" | "left" | "right";
 /** What follows a capture or a recording. */
 export type After = { thumbnail: boolean; copy: boolean; save: boolean };
 
@@ -107,6 +108,18 @@ export type Settings = {
   recGif: boolean;
   /** `null`: the microphone Windows uses by default. */
   recMicDevice: string | null;
+  /** Clicks show in the video as rings: `#rrggbb`, size 0 to 100 (50 is medium), filled or an outline, animated or still. */
+  recClicks: boolean;
+  clickColor: string;
+  clickSize: number;
+  clickFill: boolean;
+  clickAnimate: boolean;
+  /** The keys typed show at the bottom of the video: every key or the combinations only, where, size 0 to 100, dark or light. */
+  recKeys: boolean;
+  keysAll: boolean;
+  keysPosition: KeysPosition;
+  keysSize: number;
+  keysLight: boolean;
   /** 30 or 60. */
   videoFps: number;
   videoMax: VideoMax;

@@ -17,6 +17,7 @@ import {
 } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
+import { FIXED } from "../editor/ColorPicker";
 import { DEFAULT_ID, loadSaved } from "../editor/style";
 import { type Key, type Language, t } from "../i18n";
 import { appSettings } from "../settings";
@@ -77,6 +78,8 @@ const CORNERS = [
 const SIZE_NAMES: Key[] = ["prefs.sizeXs", "prefs.sizeS", "prefs.sizeM", "prefs.sizeL", "prefs.sizeXl"];
 const DELAYS = [3, 5, 10, 30];
 const COUNTDOWNS = [3, 5, 10];
+/** A 0 to 100 size, by name. */
+const sizeName = (size: number) => t(SIZE_NAMES[Math.min(4, Math.floor(size / 20))]);
 const VIDEO_MAX = [
   ["origin", "prefs.videoOrigin"],
   ["p1080", "prefs.video1080"],
@@ -437,6 +440,53 @@ function Recording({ settings, change }: PageProps) {
         </Row>
         <Row label={t("prefs.recCursor")}>
           <Switch label={t("prefs.recCursor")} checked={settings.recCursor} onChange={(recCursor) => change({ recCursor })} />
+        </Row>
+      </Group>
+      <Group title={t("prefs.clicks")}>
+        <Row label={t("prefs.recClicks")}>
+          <Switch label={t("prefs.recClicks")} checked={settings.recClicks} onChange={(recClicks) => change({ recClicks })} />
+        </Row>
+        <Row label={t("prefs.clickColor")} sub dim={!settings.recClicks}>
+          <div role="radiogroup" aria-label={t("prefs.clickColor")} className="flex gap-1.5">
+            {FIXED.map((color) => (
+              <button
+                key={color}
+                role="radio"
+                aria-checked={settings.clickColor === color}
+                aria-label={color.slice(1).toUpperCase()}
+                title={color.slice(1).toUpperCase()}
+                onClick={() => change({ clickColor: color })}
+                className={`size-[18px] rounded-full ${settings.clickColor === color ? "shadow-[0_0_0_2px_var(--gc-bg-2),0_0_0_4px_var(--gc-ink)]" : "shadow-[inset_0_0_0_1px_var(--gc-line-2)]"}`}
+                style={{ background: color }}
+              />
+            ))}
+          </div>
+        </Row>
+        <Row label={t("prefs.size")} sub dim={!settings.recClicks}>
+          <Range label={t("prefs.size")} min={0} max={100} value={settings.clickSize} text={sizeName(settings.clickSize)} onChange={(clickSize) => change({ clickSize })} />
+        </Row>
+        <Row label={t("prefs.clickStyle")} sub dim={!settings.recClicks}>
+          <Seg label={t("prefs.clickStyle")} options={[["outline", t("prefs.clickOutline")], ["fill", t("prefs.clickFill")]]} value={settings.clickFill ? "fill" : "outline"} onChange={(style) => change({ clickFill: style === "fill" })} />
+        </Row>
+        <Row label={t("prefs.clickAnimate")} hint={t("prefs.clickAnimateHint")} sub dim={!settings.recClicks}>
+          <Switch label={t("prefs.clickAnimate")} checked={settings.clickAnimate} onChange={(clickAnimate) => change({ clickAnimate })} />
+        </Row>
+      </Group>
+      <Group title={t("prefs.keys")}>
+        <Row label={t("prefs.recKeys")} hint={t("prefs.recKeysHint")}>
+          <Switch label={t("prefs.recKeys")} checked={settings.recKeys} onChange={(recKeys) => change({ recKeys })} />
+        </Row>
+        <Row label={t("prefs.keysContent")} sub dim={!settings.recKeys}>
+          <Seg label={t("prefs.keysContent")} options={[["combos", t("prefs.keysCombos")], ["all", t("prefs.keysAll")]]} value={settings.keysAll ? "all" : "combos"} onChange={(content) => change({ keysAll: content === "all" })} />
+        </Row>
+        <Row label={t("prefs.keysPosition")} sub dim={!settings.recKeys}>
+          <Choice label={t("prefs.keysPosition")} options={[["center", t("prefs.keysCenter")], ["left", t("prefs.keysLeft")], ["right", t("prefs.keysRight")]]} value={settings.keysPosition} onChange={(keysPosition) => change({ keysPosition })} />
+        </Row>
+        <Row label={t("prefs.size")} sub dim={!settings.recKeys}>
+          <Range label={t("prefs.size")} min={0} max={100} value={settings.keysSize} text={sizeName(settings.keysSize)} onChange={(keysSize) => change({ keysSize })} />
+        </Row>
+        <Row label={t("prefs.keysStyle")} sub dim={!settings.recKeys}>
+          <Seg label={t("prefs.keysStyle")} options={[["dark", t("prefs.keysDark")], ["light", t("prefs.keysLight")]]} value={settings.keysLight ? "light" : "dark"} onChange={(style) => change({ keysLight: style === "light" })} />
         </Row>
       </Group>
       <Group title={t("prefs.video")}>

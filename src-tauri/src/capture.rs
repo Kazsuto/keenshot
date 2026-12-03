@@ -237,7 +237,7 @@ unsafe fn draw_cursor(memory: HDC, x: i32, y: i32) {
 }
 
 /// An opaque image of `width` by `height` that `draw` paints into a memory device context.
-fn gdi(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Result<RgbaImage, String> {
+pub(crate) fn gdi(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Result<RgbaImage, String> {
     if width <= 0 || height <= 0 {
         return Err("nothing to capture".into());
     }

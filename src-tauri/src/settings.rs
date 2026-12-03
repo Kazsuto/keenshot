@@ -97,6 +97,20 @@ pub struct Settings {
     pub rec_gif: bool,
     /// The microphone's id; `None` is the one Windows uses by default.
     pub rec_mic_device: Option<String>,
+    /// Clicks show in the video as rings: color `#rrggbb`, size 0 to 100 (50 is medium), filled or an
+    /// outline, growing and fading or still while the button is held.
+    pub rec_clicks: bool,
+    pub click_color: String,
+    pub click_size: u8,
+    pub click_fill: bool,
+    pub click_animate: bool,
+    /// The keys typed show at the bottom of the video, listened to in every application while recording:
+    /// every key or the combinations only, where, how big (0 to 100), dark or light.
+    pub rec_keys: bool,
+    pub keys_all: bool,
+    pub keys_position: KeysPosition,
+    pub keys_size: u8,
+    pub keys_light: bool,
     /// Video: frames per second (30 or 60), largest size, brought back to 100 % from a dense screen.
     pub video_fps: u8,
     pub video_max: VideoMax,
@@ -111,6 +125,16 @@ pub struct Settings {
     pub gif_optimize: bool,
     pub gif_quality: u8,
     pub gif_keep_mp4: bool,
+}
+
+/// Where the keys typed show in a video, along its bottom edge.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysPosition {
+    #[default]
+    Center,
+    Left,
+    Right,
 }
 
 /// Largest size of a recorded video.
@@ -232,6 +256,16 @@ impl Default for Settings {
             rec_system: false,
             rec_gif: false,
             rec_mic_device: None,
+            rec_clicks: true,
+            click_color: "#ffffff".into(),
+            click_size: 50,
+            click_fill: false,
+            click_animate: true,
+            rec_keys: false,
+            keys_all: false,
+            keys_position: KeysPosition::Center,
+            keys_size: 50,
+            keys_light: false,
             video_fps: 30,
             video_max: VideoMax::Origin,
             video_downscale: false,
@@ -301,6 +335,12 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     }
     settings.gif_fps = settings.gif_fps.clamp(5, 30);
     settings.gif_quality = settings.gif_quality.clamp(1, 100);
+    settings.click_size = settings.click_size.min(100);
+    settings.keys_size = settings.keys_size.min(100);
+    let color = &settings.click_color;
+    if color.len() != 7 || !color.starts_with('#') || !color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        settings.click_color = "#ffffff".into();
+    }
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
