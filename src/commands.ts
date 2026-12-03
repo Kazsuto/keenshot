@@ -242,9 +242,13 @@ type Commands = {
   /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
    * with: a preset's, by its id, or one the capture already wore (a `Style` as JSON); the scale of the
    * capture's screen, which sizes that look. */
-  editor_info: () => { file: boolean; thumb: boolean; preset: string | null; style: string | null; scale: number | null };
+  editor_info: () => { file: boolean; project: boolean; thumb: boolean; preset: string | null; style: string | null; scale: number | null };
   /** The calling editor's image: width and height as little-endian u32 then RGBA pixels, or the bytes of its file. */
   editor_image: () => ArrayBuffer;
+  /** Hides the calling editor and starts a selection; its capture comes back with the `editor:capture` event. */
+  editor_capture: () => void;
+  /** The capture the calling editor asked for: width and height as little-endian u32 then RGBA pixels. */
+  editor_added: () => ArrayBuffer;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
    * `copy`: Ctrl was held at the release, the shot is only copied; `plain`: Shift was, no preset dresses it. */
   retouch_info: () => RetouchInfo;
@@ -337,6 +341,10 @@ export const editorOutput = (action: EditorOutput, image: ImageData) =>
   invoke<string | null>("editor_output", new Uint8Array(image.data.buffer), {
     headers: { action, width: String(image.width) },
   });
+
+/** Saves the calling editor's project (the bytes of its file, FORMAT.md) where the user chooses; resolves to the
+ * file written, or `null` when the dialog was cancelled. */
+export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);
 
 /** The calling pin shows its image; `decoded` holds the pixels it decoded from a file. The core then sizes and shows its window. */
 export const pinReady = (width: number, height: number, decoded?: ImageData) =>

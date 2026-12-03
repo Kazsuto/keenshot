@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, call, editorOutput } from "../commands";
+import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type EditorOutput, call, editorOutput, editorProject } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import {
@@ -38,6 +38,7 @@ import {
 } from "../editor/annotations";
 import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
+import { decode, encode } from "../editor/project";
 import { ResizeDialog } from "../editor/ResizeDialog";
 import { type Style, balanced, layout, paintCapture, paintUnder, pictureOf, presetStyle } from "../editor/style";
 import { StylePanel } from "../editor/StylePanel";
@@ -45,15 +46,19 @@ import {
   type Band,
   MIN,
   type Reshaped,
+  type Side,
+  aligned,
   borderColor,
   cropped,
   cssColor,
   cutOut,
   edgeLines,
   flipped,
+  joined,
   middleBand,
   reframed,
   resized,
+  sideOf,
   snapTo,
   spanned,
   turnedLeft,
@@ -171,6 +176,14 @@ export function loadPrefs(): Prefs {
   };
 }
 
+/** A raw image from the core: width and height as little-endian u32, then RGBA, taken as it is, without colour conversion,
+ * so the canvas holds the capture's own pixels. */
+const rawBitmap = (bytes: ArrayBuffer) => {
+  const head = new DataView(bytes, 0, 8);
+  const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
+  const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height);
+  return createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+};
 const isKind = (tool: Tool): tool is Kind => !["select", "eraser", "crop", "cut", "background"].includes(tool);
 const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
 const hexOf = (pixels: ImageData, x: number, y: number) => {
@@ -223,6 +236,9 @@ export function Editor() {
   const [look, setLook] = useState<Style | null>(null);
   const [panel, setPanel] = useState(() => prefs.reopenPanel && prefs.panelOpen);
   const [picture, setPicture] = useState<ImageBitmap | null>(null);
+  /** The side an image being dragged over the canvas would join; the lines a moved image lines up with. */
+  const [dropSide, setDropSide] = useState<Side | null>(null);
+  const [guides, setGuides] = useState<{ xs: number[]; ys: number[] } | null>(null);
 
   const canvas = useRef<HTMLCanvasElement>(null);
   /** The capture's place on the canvas: the annotations, their handles and the pointer use its coordinates. */
@@ -249,8 +265,9 @@ export function Editor() {
   const sliding = useRef<Item[] | null>(null);
   /** The image point to keep under the pointer when the zoom changes. */
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number }>(undefined);
-  /** The scale of the screen the editor opened on. */
-  const scale = useRef(devicePixelRatio).current;
+  /** The scale of the screen the editor opened on, or the one a project was drawn at. */
+  const scaleRef = useRef(devicePixelRatio);
+  const scale = scaleRef.current;
   /** The scale of the capture's screen, which sizes the look as it is on the capture; this screen's when unknown. */
   const [lookScale, setLookScale] = useState(scale);
   const resizeMenu = useRef<HTMLDivElement>(null);
@@ -293,33 +310,36 @@ export function Editor() {
     (async () => {
       const [info, bytes] = await Promise.all([call("editor_info"), call("editor_image")]);
       let bitmap: ImageBitmap;
-      if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
-      else {
-        const head = new DataView(bytes, 0, 8);
-        const [width, height] = [head.getUint32(0, true), head.getUint32(4, true)];
-        const pixels = new ImageData(new Uint8ClampedArray(bytes, 8, width * height * 4), width, height);
-        // Taken as they are: no colour conversion, so the canvas holds the capture's own pixels.
-        bitmap = await createImageBitmap(pixels, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-      }
+      // A project: its image, its annotations and its look, as they were saved.
+      const project = info.project ? await decode(bytes) : null;
+      if (project) {
+        bitmap = project.image;
+        scaleRef.current = project.scale;
+        for (const [src, picture] of project.pictures) pictures.current.set(src, picture);
+        nextId.current = Math.max(0, ...project.items.map((item) => item.id)) + 1;
+        setItems(project.items);
+      } else if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
+      else bitmap = await rawBitmap(bytes);
       const reader = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", { willReadFrequently: true })!;
       reader.drawImage(bitmap, 0, 0);
       const pixels = reader.getImageData(0, 0, bitmap.width, bitmap.height);
       // The look the capture already wore, or the one of the preset that dresses every capture.
-      const worn: Style | null = info.style ? JSON.parse(info.style) : info.preset ? presetStyle(info.preset) : null;
-      const outer = worn ? layout(bitmap.width, bitmap.height, worn, info.scale ?? scale, worn.balance ? balanced(pixels) : undefined) : { w: bitmap.width, h: bitmap.height };
+      const worn: Style | null = project ? project.look : info.style ? JSON.parse(info.style) : info.preset ? presetStyle(info.preset) : null;
+      const wornScale = project?.lookScale ?? info.scale ?? scaleRef.current;
+      const outer = worn ? layout(bitmap.width, bitmap.height, worn, wornScale, worn.balance ? balanced(pixels) : undefined) : { w: bitmap.width, h: bitmap.height };
       const box = view.current!.getBoundingClientRect();
       const fit = Math.min((box.width - 2 * PAD) / outer.w, (box.height - 2 * PAD) / outer.h) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
-      clean.current = { items: [], base: bitmap, look: worn };
+      clean.current = { items: project?.items ?? [], base: bitmap, look: worn };
       setLook(worn);
-      setLookScale(info.scale ?? scale);
-      setScene({ base: bitmap, pixels, scale, pictures: pictures.current });
+      setLookScale(wornScale);
+      setScene({ base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current });
     })().catch((error) => {
       console.error("editor image:", error);
       setFailed(true);
     });
-  }, [scale]);
+  }, []);
 
   /** Draws the canvas: the annotated capture, inside its look when it has one. */
   const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed) => {
@@ -405,11 +425,11 @@ export function Editor() {
     zoomTo(Math.min((area.width - 2 * room) / outerW, (area.height - 2 * room) / outerH) * devicePixelRatio);
   };
   // The panel takes room and a look makes the image larger: when either comes, an image that no longer fits shows whole.
-  const grown = `${panel} ${!!look}`;
+  const grown = `${panel} ${!!look} ${base?.width}x${base?.height}`;
   useEffect(() => {
     const area = view.current?.getBoundingClientRect();
     if (area && base && (outerW * k > area.width - 2 * pad || outerH * k > area.height - 2 * pad)) fitZoom();
-  }, [grown]); // only when the panel or the look comes or goes
+  }, [grown]); // only when the panel or the look comes or goes, or the image changes size
 
   // The wheel zooms around the pointer; the listener must be active to keep the page from scrolling.
   useEffect(() => {
@@ -793,6 +813,20 @@ export function Editor() {
       }
       let [dx, dy] = [p.x - now.from.x, p.y - now.from.y];
       if (event.shiftKey) [dx, dy] = Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]; // one axis
+      // Images line up with the canvas's edges and middle, and with the other images: guides show the lines they meet.
+      if (base && now.starts.some((item) => item.kind === "image")) {
+        const boxes = now.starts.map((item) => bounds(item, scale));
+        const [l, t, r, b] = [Math.min(...boxes.map((f) => f.x)), Math.min(...boxes.map((f) => f.y)), Math.max(...boxes.map((f) => f.x + f.w)), Math.max(...boxes.map((f) => f.y + f.h))];
+        const others = items.filter((item) => item.kind === "image" && !now.ids.includes(item.id)).map((item) => bounds(item, scale));
+        const across = (start: number, size: number) => [start, start + size / 2, start + size];
+        const lines = {
+          xs: event.shiftKey && !dx ? [] : [...across(0, base.width), ...others.flatMap((f) => across(f.x, f.w))],
+          ys: event.shiftKey && !dy ? [] : [...across(0, base.height), ...others.flatMap((f) => across(f.y, f.h))],
+        };
+        const fit = aligned({ x: l, y: t, w: r - l, h: b - t }, { x: dx, y: dy }, lines, MAGNET / k);
+        [dx, dy] = [fit.d.x, fit.d.y];
+        setGuides(fit.xs.length || fit.ys.length ? fit : null);
+      }
       const starts = new Map(now.starts.map((item) => [item.id, item]));
       next = next.map((item) => (starts.has(item.id) ? moved(starts.get(item.id)!, dx, dy) : item));
     } else {
@@ -817,6 +851,7 @@ export function Editor() {
     const now = gesture.current;
     gesture.current = undefined;
     setActive(false);
+    setGuides(null);
     if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band") return;
     if (now.kind === "marquee") {
       setMarquee(null);
@@ -929,11 +964,88 @@ export function Editor() {
     setTool("select");
     updatePrefs((now) => ({ ...now, emojis: [emoji, ...now.emojis.filter((other) => other !== emoji)].slice(0, 16) }));
   };
+  const nextSrc = () => Math.max(0, ...pictures.current.keys()) + 1;
+  /** Joins a picture to the image on `side`, where the canvas grows, as an image item that moves and lines up: one undo step. */
+  const join = (picture: ImageBitmap, side: Side) => {
+    if (!scene) return;
+    endTyping();
+    finishPath(false);
+    const src = nextSrc();
+    const next = joined(scene, items, side, picture.width, picture.height, nextId.current, src);
+    if (!next) return setStatus({ text: t("editor.tooLarge"), error: true });
+    nextId.current++;
+    pictures.current.set(src, picture);
+    reshape(next);
+    setSelection([next.added.id]);
+    setTool("select");
+  };
+  // The capture asked for with the button comes in while the page is idle: the latest `join` takes it.
+  const joinRef = useRef(join);
+  joinRef.current = join;
+  useEffect(() => {
+    const off = getCurrentWindow().listen("editor:capture", () =>
+      call("editor_added")
+        .then(rawBitmap)
+        .then((picture) => joinRef.current(picture, "bottom"))
+        .catch((error) => {
+          console.error("editor capture:", error);
+          setStatus({ text: t("editor.failed"), error: true });
+        }),
+    );
+    return () => void off.then((stop) => stop());
+  }, []);
+  const addCapture = () => {
+    endTyping();
+    finishPath(false);
+    call("editor_capture").catch((error) => {
+      console.error("editor capture:", error);
+      setStatus({ text: t("editor.failed"), error: true });
+    });
+  };
+  /** A file dragged over the canvas: the side it would join shows; dropped, it joins there. */
+  const dragsFile = (event: DragEvent) => !!base && !trimming && event.dataTransfer.types.includes("Files");
+  const onDragOver = (event: DragEvent) => {
+    if (!dragsFile(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDropSide(sideOf(point(event), base!.width, base!.height));
+  };
+  const onDrop = (event: DragEvent) => {
+    setDropSide(null);
+    if (!dragsFile(event)) return;
+    event.preventDefault();
+    const side = sideOf(point(event), base!.width, base!.height);
+    const file = event.dataTransfer.files[0];
+    if (!file) return;
+    createImageBitmap(file).then(
+      (picture) => join(picture, side),
+      (error) => {
+        console.error("editor drop:", error);
+        setStatus({ text: t("editor.unreadable"), error: true });
+      },
+    );
+  };
+
+  /** Saves the project: the image, every annotation and the look, to open again later with all of them editable. */
+  const saveProject = async () => {
+    if (!scene) return;
+    endTyping();
+    try {
+      const file = await editorProject(await encode(scene.pixels, scale, items, pictures.current, look, lookScale));
+      if (!file) return; // the dialog was cancelled
+      clean.current = { items, base: scene.base, look };
+      setStatus({ text: t("editor.projectSaved") });
+    } catch (error) {
+      console.error("editor project:", error);
+      setStatus({ text: t("editor.failed"), error: true });
+    }
+  };
+
   const placePicture = async (file: File) => {
     if (!base) return;
     try {
       const picture = await createImageBitmap(file);
-      const src = pictures.current.size + 1;
+      const src = nextSrc();
       pictures.current.set(src, picture);
       // A picture larger than most of the image is shown smaller; it resizes by its handles.
       const fit = Math.min(1, (base.width * 0.6) / picture.width, (base.height * 0.6) / picture.height);
@@ -1052,7 +1164,7 @@ export function Editor() {
           a: () => setSelection(items.map((item) => item.id)),
           d: duplicate,
           c: () => out("copy"),
-          s: () => out(event.shiftKey ? "save_as" : "save"),
+          s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
           p: print,
           enter: () => out("done"),
         };
@@ -1505,7 +1617,14 @@ export function Editor() {
           <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {trimming ? trimBar : (
             <>
-            <div className={capsule}>{(["crop", "image", "background"] as Tool[]).map(toolButton)}</div>
+            <div className={capsule}>
+              {toolButton("crop")}
+              {toolButton("image")}
+              <button aria-label={t("editor.addCapture")} title={t("editor.addCapture")} disabled={!base} onClick={addCapture} className={plain}>
+                {icons.addCapture}
+              </button>
+              {toolButton("background")}
+            </div>
             <div className={capsule}>
               {toolButton("select")}
               {familyButton("shapes")}
@@ -1668,6 +1787,9 @@ export function Editor() {
           onPointerUp={onUp}
           onPointerCancel={onUp}
           onPointerLeave={() => setAim(null)}
+          onDragOver={onDragOver}
+          onDragLeave={(event) => !view.current!.contains(event.relatedTarget as Node) && setDropSide(null)}
+          onDrop={onDrop}
           onDoubleClick={(event) => {
             if (draft.current) return finishPath(false);
             const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble");
@@ -1679,7 +1801,8 @@ export function Editor() {
             <div className="grid min-h-full w-max min-w-full place-items-center" style={{ padding: pad }}>
               <div
                 className="relative shadow-[0_10px_30px_rgba(0,0,0,.25)]"
-                style={{ width: outerW * k, height: outerH * k, background: dressed && look?.fill.kind === "transparent" ? CHECKER : undefined }}
+                // A checkerboard shows through what is transparent: the area a joined image left empty, a transparent look.
+                style={{ width: outerW * k, height: outerH * k, background: CHECKER }}
               >
                 {crop && (
                   // Behind the image: what fills the crop past it.
@@ -1757,6 +1880,30 @@ export function Editor() {
                     />
                   );
                 })}
+                {guides && (
+                  <>
+                    {guides.xs.map((x) => (
+                      <div key={`x${x}`} className="pointer-events-none absolute top-0 w-px bg-[#ff4f8b]" style={{ left: x * k, height: cssHeight }} />
+                    ))}
+                    {guides.ys.map((y) => (
+                      <div key={`y${y}`} className="pointer-events-none absolute left-0 h-px bg-[#ff4f8b]" style={{ top: y * k, width: base.width * k }} />
+                    ))}
+                  </>
+                )}
+                {dropSide && (
+                  // Where a dropped image joins: a band along that side, its quarter of the image.
+                  <div
+                    className="pointer-events-none absolute grid place-items-center border-2 border-dashed border-(--gc-primary-h) bg-(--gc-primary-h)/20"
+                    style={{
+                      left: dropSide === "right" ? base.width * k * 0.75 : 0,
+                      top: dropSide === "bottom" ? cssHeight * 0.75 : 0,
+                      width: dropSide === "left" || dropSide === "right" ? base.width * k * 0.25 : base.width * k,
+                      height: dropSide === "top" || dropSide === "bottom" ? cssHeight * 0.25 : cssHeight,
+                    }}
+                  >
+                    <span className="rounded-full bg-gc-primary px-2.5 py-1 text-[12.5px] font-[550] whitespace-nowrap text-white">{t(`editor.join.${dropSide}` as Key)}</span>
+                  </div>
+                )}
                 {marquee && (
                   <div
                     className="pointer-events-none absolute border border-dashed border-(--gc-primary-h) bg-(--gc-primary-h)/10"
@@ -1917,6 +2064,9 @@ export function Editor() {
               )
             ) : (
               <>
+              <button aria-label={t("editor.saveProject")} title={`${t("editor.saveProject")} · Ctrl Alt S`} disabled={!base} onClick={saveProject} className={round}>
+                {icons.project}
+              </button>
               <button aria-label={t("thumb.copy")} title={`${t("thumb.copy")} · Ctrl C`} disabled={!base} onClick={() => out("copy")} className={round}>
                 {icons.copy}
               </button>

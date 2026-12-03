@@ -296,6 +296,7 @@ pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, 
 pub fn dismiss_overlays(app: &AppHandle) -> tauri::Result<()> {
     end_selection(app)?;
     modes::restore_icons();
+    crate::editor::selection_over(app);
     Ok(())
 }
 

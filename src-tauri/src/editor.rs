@@ -9,7 +9,7 @@ use std::thread;
 
 use image::RgbaImage;
 use serde::Serialize;
-use tauri::{AppHandle, LogicalSize, PhysicalPosition, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 
 use crate::output::Format;
 use crate::{settings, shell, surfaces, thumbs};
@@ -30,6 +30,8 @@ struct Doc {
     /// Application and window title the capture was taken from, for the name of a saved file.
     source: (String, String),
     look: Look,
+    /// A capture taken from the editor, waiting for its page to fetch it.
+    added: Option<Arc<RgbaImage>>,
 }
 
 /// The look the editor opens with: a preset's (by its id in the UI's store), or one already worn (JSON);
@@ -42,6 +44,15 @@ pub struct Look {
 }
 
 static DOCS: Mutex<Vec<Doc>> = Mutex::new(Vec::new());
+/// The editor that asked for a new capture, hidden while the area is chosen.
+static TARGET: Mutex<Option<String>> = Mutex::new(None);
+
+/// The extension of a KeenShot project, which the editor opens with its annotations still editable (`FORMAT.md`).
+pub const PROJECT: &str = "keenshot";
+
+fn is_project(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(PROJECT))
+}
 
 /// Room the editor's bars and the canvas padding take around the image, in logical pixels, with a margin.
 const CHROME: (f64, f64) = (2.0 * 36.0, 2.0 * 56.0 + 2.0 * 36.0);
@@ -60,7 +71,7 @@ pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, 
             .and_then(|reader| reader.into_dimensions().ok()),
     };
     crate::commands::trace(format_args!("editor_open {label} {pixels:?} thumb={thumb:?}"));
-    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source, look });
+    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source, look, added: None });
     build(app, &label, pixels.unwrap_or((1280, 800))).inspect_err(|_| forget(app, &label))
 }
 
@@ -85,6 +96,8 @@ fn build(app: &AppHandle, label: &str, (width, height): (u32, u32)) -> Result<()
         .shadow(true)
         .resizable(true)
         .min_inner_size(SMALLEST.0, SMALLEST.1)
+        // Files dropped on the page reach it as HTML drops, with their contents: an image dropped on an edge joins the canvas.
+        .disable_drag_drop_handler()
         .visible(false)
         .build()
         .map_err(text)?;
@@ -122,13 +135,18 @@ fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
 #[derive(Serialize)]
 pub struct Info {
     file: bool,
+    /// The file is a KeenShot project, not an image.
+    project: bool,
     thumb: bool,
     #[serde(flatten)]
     look: Look,
 }
 
 pub fn info(label: &str) -> Result<Info, String> {
-    with(label, |doc| Info { file: matches!(doc.image, Image::File(_)), thumb: doc.thumb.is_some(), look: doc.look.clone() })
+    with(label, |doc| Info {
+        file: matches!(doc.image, Image::File(_)),
+        project: matches!(&doc.image, Image::File(path) if is_project(path)),
+        thumb: doc.thumb.is_some(), look: doc.look.clone() })
 }
 
 /// The editor's image: width and height as little-endian `u32` then the RGBA pixels, or the bytes of its file.
@@ -141,6 +159,57 @@ pub fn image(label: &str) -> Result<Vec<u8>, String> {
         Ok(image) => Ok(crate::style::raw(&image)),
         Err(path) => std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display())),
     }
+}
+
+/// A new capture for editor `window`: the editor hides while the area is chosen, and the capture comes back
+/// into it (`add_capture`), or the editor simply shows again if the selection is cancelled (`selection_over`).
+pub fn capture_into(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    *TARGET.lock().unwrap() = Some(window.label().to_string());
+    window.hide().map_err(|error| error.to_string())?;
+    surfaces::show_overlays(app, surfaces::Start::Editor).map_err(|error| error.to_string())
+}
+
+/// The editor waiting for the capture of the selection that ends, if any.
+pub fn take_target() -> Option<String> {
+    TARGET.lock().unwrap().take()
+}
+
+/// The selection was cancelled: the editor that asked for it shows again.
+pub fn selection_over(app: &AppHandle) {
+    if let Some(window) = take_target().and_then(|label| app.get_webview_window(&label)) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The capture an editor asked for: kept for its page, which is told to fetch it (`added`), and the editor shows again.
+pub fn add_capture(app: &AppHandle, label: &str, image: RgbaImage, scale: f64) -> Result<(), String> {
+    let image = crate::output::finish(image, scale, &settings::get(app));
+    let found = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).map(|doc| doc.added = Some(Arc::new(image))).is_some();
+    let window = app.get_webview_window(label).filter(|_| found).ok_or("this editor is closed")?;
+    window.show().map_err(|error| error.to_string())?;
+    let _ = window.set_focus();
+    app.emit_to(label, "editor:capture", ()).map_err(|error| error.to_string())
+}
+
+/// The capture waiting for editor `label`: width and height as little-endian `u32` then RGBA.
+pub fn added(label: &str) -> Result<Vec<u8>, String> {
+    let image = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).and_then(|doc| doc.added.take());
+    image.map(|image| crate::style::raw(&image)).ok_or("no capture is waiting".into())
+}
+
+/// Saves editor `window`'s project (`FORMAT.md`) where the user chooses. Returns the file written, if any.
+pub fn save_project(app: &AppHandle, window: &WebviewWindow, project: &[u8]) -> Result<Option<PathBuf>, String> {
+    let source = with(window.label(), |doc| doc.source.clone())?;
+    let settings = settings::get(app);
+    let name = crate::output::name(&settings.template, &shell::moment(source.0, source.1), settings.counter, settings.format);
+    let name = Path::new(&name).with_extension(PROJECT);
+    let Some(path) = shell::save_file_dialog(&name.to_string_lossy(), PROJECT) else {
+        return Ok(None);
+    };
+    std::fs::write(&path, project).map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::commands::trace(format_args!("editor_project {} {} bytes", window.label(), project.len()));
+    Ok(Some(path))
 }
 
 /// The capture of an area, straight into an editor, wearing the preset of every capture unless Shift was

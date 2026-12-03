@@ -186,6 +186,28 @@ pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) ->
     editor::output(&app, &window, output, width, rgba.clone())
 }
 
+/// Hides the calling editor and starts a selection whose capture comes back into it.
+#[tauri::command(async)]
+pub fn editor_capture(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    editor::capture_into(&app, &window)
+}
+
+/// The capture the calling editor asked for: width and height as little-endian `u32` then RGBA.
+#[tauri::command(async)]
+pub fn editor_added(window: WebviewWindow) -> Result<Response, String> {
+    editor::added(window.label()).map(Response::new)
+}
+
+/// Saves the calling editor's project, the JSON of `FORMAT.md` in the body, where the user chooses.
+/// Returns the file written, if any.
+#[tauri::command(async)]
+pub fn editor_project(app: AppHandle, window: WebviewWindow, request: Request) -> Result<Option<PathBuf>, String> {
+    let InvokeBody::Raw(project) = request.body() else {
+        return Err("the project is missing".into());
+    };
+    editor::save_project(&app, &window, project)
+}
+
 /// The calling retouch's video: where it is, its size, length and sound.
 #[tauri::command(async)]
 pub fn retouch_info(window: WebviewWindow) -> Result<retouch::Info, String> {

@@ -2,7 +2,7 @@
 // annotations that follow it; those the change cuts through are dropped and counted.
 // Pixels are moved word by word, so a crop, a cut, a turn or a flip keeps every pixel exactly.
 
-import { type Box, type Item, type Point, type Scene, bounds, centre, clamp, flatten, frame, moved } from "./annotations";
+import { type Box, type Item, type Point, type Scene, bounds, centre, clamp, flatten, frame, make, moved } from "./annotations";
 
 /** Rows (`h`) or columns (`v`) from `a` up to `b` to take out. */
 export type Band = { dir: "h" | "v"; a: number; b: number };
@@ -252,4 +252,46 @@ export function resized(scene: Scene, items: Item[], width: number, height: numb
     return { ...item, x1: a.x, y1: a.y, x2: b.x, y2: b.y, tx: tail.x, ty: tail.y, points: item.points.map(map), size: item.size * f, bend: item.bend * f };
   };
   return { scene: { ...scene, base, pixels: ctx.getImageData(0, 0, w, h) }, items: flat ? [] : items.map(scaled), removed: 0 };
+}
+
+/** A side of the image, where another one joins it. */
+export type Side = "top" | "bottom" | "left" | "right";
+
+/** The side of a `w` × `h` image nearest to `p`, measured as a share of the image across that side. */
+export function sideOf(p: Point, w: number, h: number): Side {
+  const shares: [Side, number][] = [["left", p.x / w], ["right", (w - p.x) / w], ["top", p.y / h], ["bottom", (h - p.y) / h]];
+  return shares.reduce((best, next) => (next[1] < best[1] ? next : best))[0];
+}
+
+/**
+ * Another image joined on `side`: the canvas grows by its size on that side, transparent where neither image lies,
+ * and the picture `src` (`width` × `height`) becomes an image item `id` there, aligned on the top or left edge.
+ * `null` when the canvas would pass `MAX_SIDE`.
+ */
+export function joined(scene: Scene, items: Item[], side: Side, width: number, height: number, id: number, src: number): (Reshaped & { added: Item }) | null {
+  const { width: w, height: h } = scene.pixels;
+  const across = side === "left" || side === "right";
+  const [cw, ch] = across ? [w + width, Math.max(h, height)] : [Math.max(w, width), h + height];
+  if (cw > MAX_SIDE || ch > MAX_SIDE) return null;
+  // The image moves right of a picture joined on its left, down under one joined on its top.
+  const [dx, dy] = [side === "left" ? width : 0, side === "top" ? height : 0];
+  const grown = cropped(scene, items, { x: -dx, y: -dy, w: cw, h: ch }, null);
+  const [x, y] = [side === "right" ? w : 0, side === "bottom" ? h : 0];
+  const added = { ...make("image", id, "#000000", {}, { x, y }), src, x2: x + width, y2: y + height };
+  return { ...grown, items: [...grown.items, added], added };
+}
+
+/** How far a box moved by `d` shifts to bring one of its edges or its middle onto a line within `reach`, per axis,
+ * and the lines it then lies on. */
+export function aligned(box: Box, d: Point, lines: { xs: number[]; ys: number[] }, reach: number) {
+  const snap = (start: number, size: number, all: number[]) => {
+    let [best, gap] = [0, reach];
+    for (const edge of [start, start + size / 2, start + size]) {
+      for (const line of all) if (Math.abs(line - edge) < gap) [best, gap] = [line - edge, Math.abs(line - edge)];
+    }
+    const at = [start, start + size / 2, start + size].map((edge) => edge + best);
+    return { by: gap < reach ? best : 0, on: gap < reach ? [...new Set(all.filter((line) => at.some((edge) => Math.abs(line - edge) < 0.5)))] : [] };
+  };
+  const [x, y] = [snap(box.x + d.x, box.w, lines.xs), snap(box.y + d.y, box.h, lines.ys)];
+  return { d: { x: d.x + x.by, y: d.y + y.by }, xs: x.on, ys: y.on };
 }
