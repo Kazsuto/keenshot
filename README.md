@@ -146,4 +146,4 @@ KeenShot has no account, no key, no telemetry and no automatic error report. Its
 
 ## License
 
-Not chosen yet. It will be set before the first release.
+MIT. See [LICENSE](LICENSE).
