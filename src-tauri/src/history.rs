@@ -134,12 +134,8 @@ fn prune(app: &AppHandle) {
 
 /// Writes the index next to the copies.
 fn save(app: &AppHandle) -> Result<(), String> {
-    let folder = folder(app)?;
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let text = with(|entries| serde_json::to_vec(entries)).map_err(|error| error.to_string())?;
-    let part = folder.join("index.part");
-    fs::write(&part, text).map_err(|error| error.to_string())?;
-    fs::rename(part, folder.join("index.json")).map_err(|error| error.to_string())
+    crate::write_whole(&folder(app)?.join("index.json"), &text)
 }
 
 fn changed(app: &AppHandle) {

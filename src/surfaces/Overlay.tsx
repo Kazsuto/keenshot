@@ -3,12 +3,13 @@ import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "
 import { type Microphone, type Mode, type ScrollState, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
+import { clamp } from "../editor/annotations";
+import { rawPixels } from "../files";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
 
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
-type Aim = Pick<Settings, "crosshair" | "loupe" | "freeze">;
 /** A plain selection, the all-in-one bar's screen, the recording's start panel, the area of a scrolling capture,
  * another screen while the bar or a panel is open, a recording in progress (the area left clear, or framed), or a
  * scrolling capture in progress (the area left clear, its preview beside it). */
@@ -49,7 +50,6 @@ let kept: { area: Area; ratio: number | null } | undefined;
 let keptRecord: Area | undefined;
 let keptScroll: Area | undefined;
 
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 /** The screen's size in physical pixels. */
 const screenSize = () => [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)];
 
@@ -85,17 +85,11 @@ function resized(area: Area, ratio: number | null, side: "width" | "height", val
   return stretch({ from: { ...area, y }, fy: y }, 0, y + value, ratio);
 }
 
-/** The pixels the core sends: width and height as little-endian u32, then RGBA. */
-function decode(buffer: ArrayBuffer): ImageData {
-  const [width, height] = new Uint32Array(buffer, 0, 2);
-  return new ImageData(new Uint8ClampedArray(buffer, 8), width, height);
-}
-
 /** Full-screen selection overlay, one per monitor. Kept hidden and empty between captures. */
 export function Overlay() {
   const [role, setRole] = useState<Role>();
   const [area, setArea] = useState<Area>();
-  const [aim, setAim] = useState<Aim>();
+  const aim = appSettings();
   /** The pointer, in CSS pixels. */
   const [pointer, setPointer] = useState<{ x: number; y: number }>();
   const [alt, setAlt] = useState(false);
@@ -122,7 +116,6 @@ export function Overlay() {
     const clear = () => {
       setGrip(undefined);
       setArea(undefined);
-      setAim(undefined);
       setPointer(undefined);
       setAlt(false);
       setShot(undefined);
@@ -133,7 +126,7 @@ export function Overlay() {
       setPreview(undefined);
     };
     const listeners = Promise.all([
-      on("overlay:show", async ({ start, host, area: given }) => {
+      on("overlay:show", ({ start, host, area: given }) => {
         const here = host === getCurrentWindow().label;
         const role = start === "area" || start === "editor" ? "trace" : here ? start : "inert";
         setRole(role);
@@ -156,10 +149,9 @@ export function Overlay() {
           setArea(linked || keptScroll || half);
           setRatio(null);
         }
-        const settings = await call("settings_get");
-        setAim(settings);
+        const settings = appSettings();
         if (settings.freeze || (settings.crosshair !== "off" && settings.loupe))
-          call("overlay_shot").then((buffer) => setShot(decode(buffer))).catch(console.error);
+          call("overlay_shot").then((buffer) => setShot(rawPixels(buffer))).catch(console.error);
       }),
       on("overlay:record", ({ host, area, dim, only }) => {
         clear();
@@ -206,8 +198,8 @@ export function Overlay() {
   }, []);
 
   useEffect(() => {
-    if (shot && aim?.freeze) frozen.current?.getContext("2d")?.putImageData(shot, 0, 0);
-  }, [shot, aim]);
+    if (shot && aim.freeze) frozen.current?.getContext("2d")?.putImageData(shot, 0, 0);
+  }, [shot]);
 
   useEffect(() => {
     if (role === "bar" && area && !grip) kept = { area, ratio };
@@ -219,7 +211,7 @@ export function Overlay() {
   useEffect(() => {
     if (role !== "scrolling" || !scrolled) return;
     let live = true;
-    call("scroll_preview").then((buffer) => live && buffer.byteLength > 8 && setPreview(decode(buffer))).catch(console.error);
+    call("scroll_preview").then((buffer) => live && buffer.byteLength > 8 && setPreview(rawPixels(buffer))).catch(console.error);
     return () => void (live = false);
   }, [role, scrolled?.width, scrolled?.height]);
 
@@ -334,7 +326,7 @@ export function Overlay() {
   // The size sits inside the rectangle, or under it when it would not fit.
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
   const aiming = role === "trace" || (grip && !grip.move);
-  const crosshair = aiming && pointer && (aim?.crosshair === "always" || (aim?.crosshair === "alt" && alt));
+  const crosshair = aiming && pointer && (aim.crosshair === "always" || (aim.crosshair === "alt" && alt));
   const sizing = MODES[mode].mode === "area" || MODES[mode].mode === "scroll" || role === "record";
 
   const field = (side: "width" | "height") =>
@@ -362,7 +354,7 @@ export function Overlay() {
       onPointerUp={onUp}
       onPointerCancel={onUp}
     >
-      {aim?.freeze && shot && (
+      {aim.freeze && shot && (
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />
       )}
       {!area && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
@@ -405,7 +397,7 @@ export function Overlay() {
         <>
           <div className="pointer-events-none absolute inset-x-0 h-px bg-white/90 shadow-[0_0_0_.5px_rgba(0,0,0,.45)]" style={{ top: pointer.y }} />
           <div className="pointer-events-none absolute inset-y-0 w-px bg-white/90 shadow-[0_0_0_.5px_rgba(0,0,0,.45)]" style={{ left: pointer.x }} />
-          {aim?.loupe && shot && <Loupe shot={shot} x={pointer.x} y={pointer.y} />}
+          {aim.loupe && shot && <Loupe shot={shot} x={pointer.x} y={pointer.y} />}
         </>
       )}
       {role === "bar" && area && (

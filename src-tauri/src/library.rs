@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 
 use image::RgbaImage;
@@ -57,13 +56,9 @@ fn kind(path: &Path) -> Option<Kind> {
     LISTED.iter().find(|(listed, _)| *listed == extension).map(|(_, kind)| *kind)
 }
 
-fn captures(app: &AppHandle) -> Result<PathBuf, String> {
-    settings::folder(app, &settings::get(app))
-}
-
 /// The files of the captures folder, its subfolders left out, and lets the pages load them.
 pub fn list(app: &AppHandle) -> Result<Listing, String> {
-    let folder = captures(app)?;
+    let folder = settings::folder(app)?;
     let _ = app.asset_protocol_scope().allow_directory(&folder, false);
     let files = fs::read_dir(&folder)
         .into_iter()
@@ -87,7 +82,7 @@ pub fn list(app: &AppHandle) -> Result<Listing, String> {
 /// The file `name` of the captures folder. A name that would leave the folder is refused.
 fn path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
-    let path = captures(app)?.join(name);
+    let path = settings::folder(app)?.join(name);
     if !plain || kind(&path).is_none() || !path.is_file() {
         return Err(format!("{name} is not in the captures folder"));
     }
@@ -110,18 +105,8 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
 /// Drags the file to another application, as a thumbnail does, until the mouse button is released.
 fn drag(app: &AppHandle, path: PathBuf) -> Result<(), String> {
     // The core reads PNG and JPEG; other files drag without a picture.
-    let small = image::open(&path).ok().map(|image| {
-        let image = image.to_rgba8();
-        let fit = (168.0 / image.width() as f64).min(120.0 / image.height() as f64);
-        thumbs::scaled(&image, fit)
-    });
-    let (reply, outcome) = mpsc::channel();
-    // Drag and drop belongs to the thread that owns the windows.
-    app.run_on_main_thread(move || {
-        let _ = reply.send(shell::drag_file(&path, small.as_ref()));
-    })
-    .map_err(|error| error.to_string())?;
-    let dropped = outcome.recv().map_err(|error| error.to_string())??;
+    let small = image::open(&path).ok().map(|image| thumbs::fitted(&image.to_rgba8(), thumbs::SIZE));
+    let (dropped, _) = shell::drag_on_main(app, path, small)?;
     crate::commands::trace(format_args!("library drag dropped={dropped}"));
     Ok(())
 }
@@ -135,7 +120,7 @@ pub fn copy(app: &AppHandle, name: &str, image: &RgbaImage) -> Result<(), String
 pub fn convert(app: &AppHandle, name: &str, image: &RgbaImage, format: Format) -> Result<String, String> {
     let original = path(app, name)?;
     let stem = original.file_stem().and_then(|stem| stem.to_str()).ok_or("the file has no name")?;
-    let target = thumbs::free_path(&captures(app)?, &format!("{stem}.{}", format.extension()));
+    let target = thumbs::free_path(&settings::folder(app)?, &format!("{stem}.{}", format.extension()));
     thumbs::write(app, image, &target)?;
     Ok(target.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string())
 }

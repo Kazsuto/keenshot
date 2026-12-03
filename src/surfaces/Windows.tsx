@@ -3,27 +3,23 @@ import { useEffect, useState } from "react";
 import { type Listed, type Settings, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { t } from "../i18n";
+import { appSettings } from "../settings";
+import { Seg } from "./Preferences";
 
 /** The window picker: every open window in a grid, covered ones included. A click captures one; Escape cancels. */
 export function Windows() {
   const [windows, setWindows] = useState<Listed[]>();
-  const [settings, setSettings] = useState<Settings>();
+  const settings = appSettings();
 
   useEffect(() => {
     call("windows_list").then(setWindows);
-    call("settings_get").then(setSettings);
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && getCurrentWindow().close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Applied at once, like every setting.
-  const change = (patch: Partial<Settings>) => {
-    if (!settings) return;
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    call("settings_set", { settings: next }).catch(console.error);
-  };
+  // Applied at once, like every setting: the page renders again when the core has kept it.
+  const change = (patch: Partial<Settings>) => call("settings_set", { settings: { ...settings, ...patch } }).catch(console.error);
 
   return (
     <div className="h-full p-(--gc-margin)">
@@ -34,33 +30,24 @@ export function Windows() {
             {windows?.length === 0 && <p className="col-span-3 py-8 text-center text-gc-muted">{t("windows.empty")}</p>}
             {windows?.map((listed, index) => <Tile key={listed.id} listed={listed} first={index === 0} />)}
           </div>
-          {settings && (
-            <div className="flex flex-wrap items-center gap-3.5 text-[13px] font-semibold">
-              <div role="radiogroup" aria-label={t("prefs.windowBackground")} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
-                {([true, false] as const).map((wallpaper) => (
-                  <button
-                    key={String(wallpaper)}
-                    role="radio"
-                    aria-checked={settings.windowWallpaper === wallpaper}
-                    onClick={() => change({ windowWallpaper: wallpaper })}
-                    className={`h-[26px] rounded-lg px-[11px] text-[12.5px] font-semibold ${settings.windowWallpaper === wallpaper ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
-                  >
-                    {t(wallpaper ? "windows.wallpaper" : "windows.transparent")}
-                  </button>
-                ))}
-              </div>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={settings.windowShadow}
-                  onChange={(event) => change({ windowShadow: event.target.checked })}
-                  className="size-[15px] accent-gc-primary"
-                />
-                {t("windows.shadow")}
-              </label>
-              <span className="ml-auto text-[12px] font-medium text-gc-muted">{t("windows.keys")}</span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-3.5 text-[13px] font-semibold">
+            <Seg
+              label={t("prefs.windowBackground")}
+              options={[["wallpaper", t("windows.wallpaper")], ["transparent", t("windows.transparent")]]}
+              value={settings.windowWallpaper ? "wallpaper" : "transparent"}
+              onChange={(background) => change({ windowWallpaper: background === "wallpaper" })}
+            />
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.windowShadow}
+                onChange={(event) => change({ windowShadow: event.target.checked })}
+                className="size-[15px] accent-gc-primary"
+              />
+              {t("windows.shadow")}
+            </label>
+            <span className="ml-auto text-[12px] font-medium text-gc-muted">{t("windows.keys")}</span>
+          </div>
           <p className="px-1 text-[12px] font-medium text-gc-muted">{t("windows.hint")}</p>
         </div>
       </Glass>

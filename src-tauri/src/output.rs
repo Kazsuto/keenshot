@@ -9,6 +9,7 @@ use image::{imageops, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaIm
 use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
+use crate::text;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -78,10 +79,6 @@ pub fn encode(image: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>,
             .map_err(text)?,
     }
     Ok(bytes)
-}
-
-fn text(error: image::ImageError) -> String {
-    error.to_string()
 }
 
 /// The capture as the settings want it: brought back to 100 % from a screen of `scale`, then framed.

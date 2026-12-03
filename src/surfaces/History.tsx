@@ -1,17 +1,14 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type HistoryAction, type HistoryView, type Kind, call, fileUrl, on } from "../commands";
+import { type HistoryAction, type HistoryView, type Kind, call, fileUrl } from "../commands";
 import { Glass } from "../components/Glass";
+import { CloseButton } from "../components/icon";
 import { age, weight } from "../files";
-import { type Key, t } from "../i18n";
+import { useOn } from "../hooks";
+import { t } from "../i18n";
+import { FILTERS } from "./Library";
+import { Seg } from "./Preferences";
 import { clock } from "./RecordBar";
-
-const FILTERS = [
-  ["all", "history.all"],
-  ["image", "history.images"],
-  ["video", "history.videos"],
-  ["gif", "history.gifs"],
-] as const satisfies ["all" | Kind, Key][];
 
 /** The history band, at the top of the screen: the captures it keeps, newest on the left. It stays open
  * while captures are restored, and closes on Escape or its close button. */
@@ -22,12 +19,11 @@ export function History() {
   const root = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
 
+  const load = () => call("history_list").then(setView).catch(console.error);
+  useOn("history:changed", load);
   useEffect(() => {
-    const load = () => call("history_list").then(setView).catch(console.error);
     load();
-    const off = on("history:changed", load);
     root.current!.focus();
-    return () => void off.then((stop) => stop());
   }, []);
 
   const shown = view?.entries.filter((entry) => filter === "all" || entry.kind === filter) ?? [];
@@ -60,35 +56,14 @@ export function History() {
       <Glass thickness="standard" className="h-full rounded-[18px]">
         <div ref={root} tabIndex={-1} onKeyDown={onKey} className="flex h-full flex-col gap-3 p-3.5 outline-none">
           <header className="relative flex items-center justify-center">
-            <div role="radiogroup" aria-label={t("history.title")} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
-              {FILTERS.map(([value, key]) => (
-                <button
-                  key={value}
-                  role="radio"
-                  aria-checked={filter === value}
-                  onClick={() => setFilter(value)}
-                  className={`h-[26px] rounded-lg px-[11px] text-[12.5px] font-semibold ${filter === value ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
-                >
-                  {t(key)}
-                </button>
-              ))}
-            </div>
+            <Seg label={t("history.title")} options={FILTERS.map(([value, key]) => [value, t(key)])} value={filter} onChange={setFilter} />
             <div className="absolute right-0 flex items-center gap-2">
               {view?.enabled && view.entries.length > 0 && (
                 <span className="text-[12px] text-gc-muted tabular-nums">
                   {t("history.count").replace("{n}", String(view.entries.length))} · {weight(total)}
                 </span>
               )}
-              <button
-                aria-label={t("window.close")}
-                title={`${t("window.close")} · ${t("key.escape")}`}
-                onClick={close}
-                className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                  <path d="M1 1l8 8M9 1l-8 8" />
-                </svg>
-              </button>
+              <CloseButton title={`${t("window.close")} · ${t("key.escape")}`} />
             </div>
           </header>
 
@@ -170,7 +145,7 @@ export function History() {
   );
 }
 
-function Empty({ text, children }: { text: string; children?: ReactNode }) {
+export function Empty({ text, children }: { text: string; children?: ReactNode }) {
   return (
     <div className="grid flex-1 place-content-center justify-items-center gap-3 text-center text-[13.5px] text-gc-ink-2">
       <p>{text}</p>

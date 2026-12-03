@@ -212,27 +212,18 @@ function reoriented(item: Item, map: (p: Point) => Point, mirror: boolean, scale
   };
 }
 
-/** A quarter turn to the left. */
-export function turnedLeft(scene: Scene, items: Item[]): Reshaped {
+/** Every pixel and annotation moved: a quarter turn to the left when `turn`, mirrored left to right otherwise. */
+function rearranged(scene: Scene, items: Item[], turn: boolean): Reshaped {
   const source = scene.pixels;
   const { width: w, height: h } = source;
-  const out = new ImageData(h, w);
+  const out = turn ? new ImageData(h, w) : new ImageData(w, h);
   const [from, to] = [words(source), words(out)];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) to[(w - 1 - x) * h + y] = from[y * w + x];
-  const map = (p: Point) => ({ x: p.y, y: w - p.x });
-  return { scene: sceneOf(scene, out), items: items.map((item) => reoriented(item, map, false, scene.scale)), removed: 0 };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) to[turn ? (w - 1 - x) * h + y : y * w + w - 1 - x] = from[y * w + x];
+  const map = (p: Point) => (turn ? { x: p.y, y: w - p.x } : { x: w - p.x, y: p.y });
+  return { scene: sceneOf(scene, out), items: items.map((item) => reoriented(item, map, !turn, scene.scale)), removed: 0 };
 }
-
-/** Mirrored left to right. */
-export function flipped(scene: Scene, items: Item[]): Reshaped {
-  const source = scene.pixels;
-  const { width: w, height: h } = source;
-  const out = new ImageData(w, h);
-  const [from, to] = [words(source), words(out)];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) to[y * w + w - 1 - x] = from[y * w + x];
-  const map = (p: Point) => ({ x: w - p.x, y: p.y });
-  return { scene: sceneOf(scene, out), items: items.map((item) => reoriented(item, map, true, scene.scale)), removed: 0 };
-}
+export const turnedLeft = (scene: Scene, items: Item[]) => rearranged(scene, items, true);
+export const flipped = (scene: Scene, items: Item[]) => rearranged(scene, items, false);
 
 /** The largest side a resize gives, the WebView's canvas limit. */
 export const MAX_SIDE = 16384;

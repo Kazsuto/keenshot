@@ -1,9 +1,8 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { type RetouchInfo, type RetouchRequest, type VideoQuality, type VideoSound, call } from "../commands";
 import { Glass } from "../components/Glass";
-import { icons } from "../components/icon";
+import { WindowButtons, icons } from "../components/icon";
 import { weight } from "../files";
 import { t } from "../i18n";
 import { Choice, Range, Seg } from "./Preferences";
@@ -184,15 +183,7 @@ export function Retouch() {
               </span>
             )}
           </span>
-          <button aria-label={t("editor.minimize")} onClick={() => getCurrentWindow().minimize()} className={plain}>
-            {icons.minimize}
-          </button>
-          <button aria-label={t("editor.maximize")} onClick={() => getCurrentWindow().toggleMaximize()} className={plain}>
-            {icons.maximize}
-          </button>
-          <button aria-label={t("window.close")} onClick={() => getCurrentWindow().close()} className={plain}>
-            {icons.quit}
-          </button>
+          <WindowButtons className={plain} />
         </header>
 
         <main className="relative grid min-h-0 flex-1 place-items-center bg-black/20">

@@ -45,6 +45,19 @@ fn report(what: &str, result: tauri::Result<()>) {
     }
 }
 
+/// An error as the text a command returns.
+pub fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Writes a file whole or not at all: to a `.part` file next to it, renamed once written. Its folder is made if needed.
+pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(text)?;
+    let part = path.with_extension("part");
+    std::fs::write(&part, bytes).map_err(text)?;
+    std::fs::rename(part, path).map_err(text)
+}
+
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
@@ -57,13 +70,12 @@ fn main() {
                 editor::from_args(app, &args);
             } else {
                 let app = app.clone();
-                thread::spawn(move || report("open preferences", surfaces::open_preferences(&app)));
+                thread::spawn(move || report("open preferences", surfaces::open_preferences_on(&app, None)));
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(thumbs::Thumbs::default())
         .invoke_handler(tauri::generate_handler![
-            commands::app_info,
             commands::quit,
             commands::toast_act,
             commands::updates_check,
@@ -228,7 +240,7 @@ fn main() {
                                     eprintln!("clipboard: {error}");
                                 }
                             }
-                            "preferences" => report("open preferences", surfaces::open_preferences(&app)),
+                            "preferences" => report("open preferences", surfaces::open_preferences_on(&app, None)),
                             "welcome" => report("open welcome", surfaces::open_welcome(&app)),
                             "history" => report("open history", surfaces::open_history(&app)),
                             "library" => report("open library", surfaces::open_library(&app)),

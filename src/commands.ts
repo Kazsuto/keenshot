@@ -4,8 +4,6 @@ import { type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./i18n";
 
-export type AppInfo = { name: string; version: string };
-
 /** What the thumbnail window draws, newest first. `menu` is the thumbnail whose right-click menu is open. */
 /** `editing` while an editor has it open: it does not close itself. */
 export type ThumbsState = {
@@ -227,7 +225,6 @@ export type StackAction = "hide" | "close_all";
 export type PinAction = "copy" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
 type Commands = {
-  app_info: () => AppInfo;
   quit: () => void;
   toast_act: (request: { key: string }) => void;
   updates_check: () => void;
@@ -387,7 +384,7 @@ export const styleResult = (id: number, dressed?: { image: ImageData; style: str
 export type StyleJob = { id: number; preset: string; scale: number; window: boolean; shuffle: boolean };
 
 /** Events the core emits to the UI. */
-type Events = {
+export type Events = {
   /** A selection starts; `host` is the overlay under the pointer (or of the screen a link named), which shows the
    * bar or the recording panel, opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
   "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null };

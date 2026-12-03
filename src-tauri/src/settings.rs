@@ -360,21 +360,16 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
-    let path = file(app)?;
-    fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(|error| error.to_string())?;
-    let part = path.with_extension("part");
-    fs::write(&part, serde_json::to_vec_pretty(&*settings).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    fs::rename(part, path).map_err(|error| error.to_string())?;
+    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(|error| error.to_string())?)?;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);
     Ok(settings.clone())
 }
 
 /// Where captures are saved.
-pub fn folder(app: &AppHandle, settings: &Settings) -> Result<PathBuf, String> {
-    match &settings.folder {
-        Some(folder) => Ok(folder.clone()),
+pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+    match get(app).folder {
+        Some(folder) => Ok(folder),
         None => Ok(app.path().picture_dir().map_err(|error| error.to_string())?.join("KeenShot")),
     }
 }

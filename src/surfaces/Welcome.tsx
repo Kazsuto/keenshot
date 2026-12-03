@@ -1,10 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
-import { type Folder, type ShortcutsView, call, on } from "../commands";
+import { type ShortcutsView, call, on } from "../commands";
 import { Glass } from "../components/Glass";
+import { CloseButton } from "../components/icon";
 import { t } from "../i18n";
 import { keyNames } from "../shortcuts";
-import { FolderRow, PrintScreenHelp, Switch } from "./Preferences";
+import { FolderRow, PrintScreenHelp, Row, Switch } from "./Preferences";
 
 /** The two shortcuts offered for the area capture: Print Screen takes the key from Windows' tool, Ctrl+Shift+1 leaves it. */
 const CHOICES = [
@@ -19,15 +20,10 @@ export function Welcome() {
   /** Windows or another application keeps Print Screen: the step says how to free it before going on. */
   const [blocked, setBlocked] = useState(false);
   const [reserved, setReserved] = useState(false);
-  const [folder, setFolder] = useState<Folder>();
-  const [refused, setRefused] = useState(false);
   const [captured, setCaptured] = useState(false);
   const [autostart, setAutostart] = useState(false);
 
-  useEffect(() => {
-    call("folder_info").then(setFolder).catch(console.error);
-    call("autostart_get").then(setAutostart);
-  }, []);
+  useEffect(() => void call("autostart_get").then(setAutostart), []);
 
   // The trial succeeds when a capture reaches the stack, whatever the user did with it.
   useEffect(() => {
@@ -56,12 +52,6 @@ export function Welcome() {
     const view = await call("shortcuts_get");
     setBlocked(blockedBy(view));
   };
-  const pick = async () => {
-    const picked = await call("folder_pick").catch(console.error);
-    if (!picked) return;
-    setRefused(!picked.usable);
-    if (picked.usable) setFolder(picked);
-  };
   const finish = async () => {
     await call("welcome_done").catch(console.error);
     getCurrentWindow().close();
@@ -84,11 +74,7 @@ export function Welcome() {
               ))}
             </div>
             <span className="flex flex-1 justify-end">
-              <button aria-label={t("window.close")} onClick={finish} className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
-                <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                  <path d="M1 1l8 8M9 1l-8 8" />
-                </svg>
-              </button>
+              <CloseButton onClick={finish} />
             </span>
           </div>
           <h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">{t(titles[step])}</h1>
@@ -125,7 +111,7 @@ export function Welcome() {
             )}
             {step === 1 && (
               <div className="w-full rounded-xl bg-gc-fill px-3.5">
-                <FolderRow folder={folder} refused={refused} onPick={pick} />
+                <FolderRow />
               </div>
             )}
             {step === 2 && (
@@ -140,10 +126,9 @@ export function Welcome() {
             )}
             {step === 3 && (
               <div className="w-full rounded-xl bg-gc-fill px-3.5">
-                <div className="flex min-h-[46px] items-center gap-4 py-[9px] text-left">
-                  <span className="flex-1 text-[14px] font-medium">{t("prefs.autostart")}</span>
+                <Row label={t("prefs.autostart")}>
                   <Switch label={t("prefs.autostart")} checked={autostart} onChange={(on) => call("autostart_set", { on }).then(setAutostart).catch(console.error)} />
-                </div>
+                </Row>
               </div>
             )}
           </div>

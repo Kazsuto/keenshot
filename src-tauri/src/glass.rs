@@ -1,9 +1,7 @@
 //! Shot of the screen behind a surface, for the computed glass.
 
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetStretchBltMode,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
-};
+use image::{Rgba, RgbaImage};
+use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, SetStretchBltMode, StretchBlt, HALFTONE, SRCCOPY};
 
 /// The shot only ever shows under a 16 px blur or more: a quarter of the size is enough
 /// and keeps the image sent to the UI small.
@@ -14,54 +12,36 @@ const SCALE: i32 = 4;
 /// (every KeenShot surface) are left out of it.
 pub fn backdrop(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, String> {
     let (w, h) = ((width / SCALE).max(1), (height / SCALE).max(1));
-    let stride = (w * 3 + 3) & !3; // 24-bit rows are padded to 4 bytes, in memory and in the file alike
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: 40,
-            biWidth: w,
-            biHeight: -h, // negative: rows run top-down
-            biPlanes: 1,
-            biBitCount: 24,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    unsafe {
+    let image = crate::capture::gdi(w, h, |memory| unsafe {
         let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
-        let mut bits = std::ptr::null_mut();
-        let result = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-            .map_err(|error| error.to_string())
-            .and_then(|bitmap| {
-                let previous = SelectObject(memory, bitmap.into());
-                SetStretchBltMode(memory, HALFTONE);
-                let copied = StretchBlt(memory, 0, 0, w, h, Some(screen), x, y, width, height, SRCCOPY).as_bool();
-                let pixels = std::slice::from_raw_parts(bits as *const u8, (stride * h) as usize);
-                let file = copied.then(|| bmp(w, h, pixels));
-                SelectObject(memory, previous);
-                let _ = DeleteObject(bitmap.into());
-                file.ok_or_else(|| "the screen copy failed".to_string())
-            });
-        let _ = DeleteDC(memory);
+        SetStretchBltMode(memory, HALFTONE);
+        let copied = StretchBlt(memory, 0, 0, w, h, Some(screen), x, y, width, height, SRCCOPY).as_bool();
         ReleaseDC(None, screen);
-        result
-    }
+        copied
+    })?;
+    Ok(bmp(&image))
 }
 
-/// 24-bit BMP file from top-down rows, each row padded to 4 bytes.
-fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
-    let mut file = Vec::with_capacity(54 + pixels.len());
+/// 24-bit BMP file of an image: top-down rows of blue, green, red, each row padded to 4 bytes.
+fn bmp(image: &RgbaImage) -> Vec<u8> {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let padding = (4 - width * 3 % 4) % 4;
+    let size = (width * 3 + padding) * height;
+    let mut file = Vec::with_capacity(54 + size);
     file.extend(b"BM");
-    file.extend((54 + pixels.len() as u32).to_le_bytes());
+    file.extend((54 + size as u32).to_le_bytes());
     file.extend([0; 4]);
     file.extend(54u32.to_le_bytes());
     file.extend(40u32.to_le_bytes());
-    file.extend(width.to_le_bytes());
-    file.extend((-height).to_le_bytes());
+    file.extend((width as i32).to_le_bytes());
+    file.extend((-(height as i32)).to_le_bytes());
     file.extend(1u16.to_le_bytes());
     file.extend(24u16.to_le_bytes());
     file.extend([0; 24]);
-    file.extend(pixels);
+    for row in image.rows() {
+        file.extend(row.flat_map(|Rgba([r, g, b, _])| [*b, *g, *r]));
+        file.extend(&[0; 3][..padding]);
+    }
     file
 }
 

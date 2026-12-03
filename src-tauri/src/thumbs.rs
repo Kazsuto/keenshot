@@ -3,13 +3,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-use image::{imageops, ImageFormat, RgbaImage};
+use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::modes::Then;
 use crate::output::{self, Format};
@@ -20,7 +20,7 @@ use crate::{settings, shell, surfaces};
 /// A thumbnail of the factory size in logical pixels, the gap between two, the transparent ring the window
 /// keeps around the stack for its shadow (`p-8` in the UI), the distance to the screen edges, and the
 /// height of the tab shown while the stack is hidden.
-const SIZE: (f64, f64) = (168.0, 120.0);
+pub(crate) const SIZE: (f64, f64) = (168.0, 120.0);
 /// The five sizes of the preferences, as a share of the factory one (3). Keep `SIZES` in `Thumbs.tsx` equal.
 const SIZES: [f64; 5] = [0.667, 0.833, 1.0, 1.25, 1.5];
 
@@ -41,7 +41,8 @@ const MENU_HEIGHT: f64 = 312.0;
 const RECORDING_MENU_HEIGHT: f64 = 200.0;
 
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
-const HOVER_KEYS: [&str; 5] = ["Ctrl+KeyC", "Ctrl+KeyS", "Ctrl+KeyW", "Ctrl+KeyE", "Space"];
+const HOVER_KEYS: [(&str, Action); 5] =
+    [("Ctrl+KeyC", Action::Copy), ("Ctrl+KeyS", Action::Save), ("Ctrl+KeyW", Action::Close), ("Ctrl+KeyE", Action::Annotate), ("Space", Action::Preview)];
 
 struct Thumb {
     id: u64,
@@ -106,6 +107,29 @@ struct Stack {
 }
 
 impl Stack {
+    /// A new thumbnail: on top of the stack, which shows on the screen at `anchor`, or, without one, straight
+    /// to the last one closed. Returns its id, image and file.
+    fn insert(
+        &mut self,
+        image: RgbaImage,
+        name: String,
+        plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
+        recording: Option<Recording>,
+        anchor: Option<(f64, f64)>,
+    ) -> (u64, Arc<RgbaImage>, PathBuf) {
+        self.next += 1;
+        let thumb = Thumb { id: self.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain, recording };
+        let out = (thumb.id, thumb.image.clone(), thumb.file());
+        match anchor {
+            Some(anchor) => {
+                self.anchor = anchor;
+                self.push(thumb);
+            }
+            None => self.closed = Some(thumb),
+        }
+        out
+    }
+
     fn push(&mut self, thumb: Thumb) {
         self.thumbs.push(thumb);
         if self.thumbs.len() > MOST {
@@ -203,11 +227,13 @@ fn read(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf, Option<Pat
 
 /// Writes the image to `file`, in the format its extension names, at the quality of the settings.
 pub(crate) fn write(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
-    let bytes = output::encode(image, Format::of(file), settings::get(app).quality)?;
-    fs::create_dir_all(file.parent().ok_or("no folder")?).map_err(|error| error.to_string())?;
-    let part = file.with_extension("part");
-    fs::write(&part, bytes).map_err(|error| error.to_string())?;
-    fs::rename(part, file).map_err(|error| error.to_string())
+    crate::write_whole(file, &output::encode(image, Format::of(file), settings::get(app).quality)?)
+}
+
+/// Writes a new capture taken from `source` to the captures folder, under the next free name, and returns where.
+pub(crate) fn save_new(app: &AppHandle, image: &RgbaImage, source: (String, String)) -> Result<PathBuf, String> {
+    let path = free_path(&settings::folder(app)?, &next_name(app, source));
+    write(app, image, &path).map(|_| path)
 }
 
 /// Writes the temporary file of an image unless it is there already. One writer at a time: a drag started
@@ -236,6 +262,17 @@ pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
 pub(crate) fn scaled(image: &RgbaImage, scale: f64) -> RgbaImage {
     let side = |length: u32| ((length as f64 * scale.min(1.0)).round() as u32).max(1);
     imageops::thumbnail(image, side(image.width()), side(image.height()))
+}
+
+/// The image shrunk to fit a box, never enlarged.
+pub(crate) fn fitted(image: &RgbaImage, (width, height): (f64, f64)) -> RgbaImage {
+    scaled(image, (width / image.width() as f64).min(height / image.height() as f64))
+}
+
+/// Where the pointer is, in physical pixels: the stack shows on that screen.
+fn pointer(app: &AppHandle) -> (f64, f64) {
+    let cursor = app.cursor_position().unwrap_or_default();
+    (cursor.x, cursor.y)
 }
 
 /// Creates the hidden window of the stack.
@@ -308,24 +345,13 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dres
 pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) -> u64 {
     let settings = settings::get(app);
     let name = next_name(app, source);
-    let cursor = app.cursor_position().unwrap_or_default();
     let after = match then {
         Then::Copy => settings::After { copy: true, ..settings::After::NONE },
         Then::Save => settings::After { save: true, ..settings::After::NONE },
         _ => settings.after,
     };
-    let (id, image, file) = with(app, |stack| {
-        stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name: name.clone(), saved: None, editing: false, plain, recording: None };
-        let out = (thumb.id, thumb.image.clone(), thumb.file());
-        if after.thumbnail {
-            stack.anchor = (cursor.x, cursor.y);
-            stack.push(thumb);
-        } else {
-            stack.closed = Some(thumb);
-        }
-        out
-    });
+    let anchor = after.thumbnail.then(|| pointer(app));
+    let (id, image, file) = with(app, |stack| stack.insert(image, name.clone(), plain, None, anchor));
     if after.thumbnail {
         refresh(app); // the thumbnail shows first, then its file is written
     }
@@ -341,15 +367,7 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
 /// saved one. A capture without a thumbnail says what became of it in a message; a folder that refuses
 /// the file is said either way.
 fn deliver(app: &AppHandle, id: u64, after: settings::After) {
-    let saved = after.save.then(|| save(app, id)).and_then(|saved| {
-        saved
-            .inspect_err(|error| {
-                eprintln!("save: {error}");
-                done(app, id, "unusable");
-                surfaces::toast(app, "unusable");
-            })
-            .ok()
-    });
+    let saved = after.save.then(|| save_told(app, id).inspect_err(|error| eprintln!("save: {error}")).ok()).flatten();
     let copied = after.copy && copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok();
     if !after.thumbnail {
         match saved {
@@ -363,15 +381,8 @@ fn deliver(app: &AppHandle, id: u64, after: settings::After) {
 /// A capture of the history back on top of the stack, as if it had just been taken: neither saved nor
 /// copied again, and not recorded twice.
 pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
-    let cursor = app.cursor_position().unwrap_or_default();
-    let (image, file) = with(app, |stack| {
-        stack.next += 1;
-        let thumb = Thumb { id: stack.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain: None, recording: None };
-        let out = (thumb.image.clone(), thumb.file());
-        stack.anchor = (cursor.x, cursor.y);
-        stack.push(thumb);
-        out
-    });
+    let anchor = Some(pointer(app));
+    let (_, image, file) = with(app, |stack| stack.insert(image, name, None, None, anchor));
     refresh(app);
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
@@ -411,29 +422,9 @@ pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poste
         false => settings::After { thumbnail: true, ..settings::After::NONE },
     };
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let cursor = app.cursor_position().unwrap_or_default();
     let recording = Recording { file: file.clone(), raw, duration_ms };
-    let id = with(app, |stack| {
-        stack.next += 1;
-        let thumb = Thumb {
-            id: stack.next,
-            rev: 0,
-            image: Arc::new(poster),
-            name: name.clone(),
-            saved: None,
-            editing: false,
-            plain: None,
-            recording: Some(recording),
-        };
-        let id = thumb.id;
-        if after.thumbnail {
-            stack.anchor = (cursor.x, cursor.y);
-            stack.push(thumb);
-        } else {
-            stack.closed = Some(thumb);
-        }
-        id
-    });
+    let anchor = after.thumbnail.then(|| pointer(app));
+    let (id, ..) = with(app, |stack| stack.insert(poster, name.clone(), None, Some(recording), anchor));
     if after.thumbnail {
         refresh(app);
     }
@@ -494,13 +485,7 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
     if !shown {
         return window.hide();
     }
-    let monitor = match app.monitor_from_point(anchor.0, anchor.1)? {
-        Some(monitor) => monitor,
-        None => match app.primary_monitor()? {
-            Some(monitor) => monitor,
-            None => return Ok(()),
-        },
-    };
+    let monitor = surfaces::monitor_at(app, anchor.0, anchor.1)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let settings = settings::get(app);
     let size = size(&settings);
@@ -532,40 +517,25 @@ pub fn hover(app: &AppHandle, id: Option<u64>) {
     let keys = app.global_shortcut();
     match (was.is_some(), id.is_some()) {
         (false, true) => {
-            for key in HOVER_KEYS {
-                if let Err(error) = keys.on_shortcut(key, on_hover_key) {
+            for (key, action) in HOVER_KEYS {
+                let registered = keys.on_shortcut(key, move |app, _, event| {
+                    let hovered = with(app, |stack| stack.hovered).filter(|_| event.state() == ShortcutState::Pressed);
+                    if let Some(id) = hovered {
+                        spawn(app, action, Some(id));
+                    }
+                });
+                if let Err(error) = registered {
                     eprintln!("thumbnail key {key}: {error}");
                 }
             }
         }
         (true, false) => {
-            for key in HOVER_KEYS {
+            for (key, _) in HOVER_KEYS {
                 let _ = keys.unregister(key);
             }
         }
         _ => {}
     }
-}
-
-fn on_hover_key(app: &AppHandle, key: &Shortcut, event: ShortcutEvent) {
-    if event.state() != ShortcutState::Pressed {
-        return;
-    }
-    let Some(id) = with(app, |stack| stack.hovered) else {
-        return;
-    };
-    let action = if key.matches(Modifiers::CONTROL, Code::KeyC) {
-        Action::Copy
-    } else if key.matches(Modifiers::CONTROL, Code::KeyS) {
-        Action::Save
-    } else if key.matches(Modifiers::CONTROL, Code::KeyW) {
-        Action::Close
-    } else if key.matches(Modifiers::CONTROL, Code::KeyE) {
-        Action::Annotate
-    } else {
-        Action::Preview
-    };
-    spawn(app, action, Some(id));
 }
 
 /// The right-click menu closed.
@@ -575,13 +545,21 @@ pub fn menu_closed(app: &AppHandle) {
     }
 }
 
+/// `save`; a folder that refuses the file is said on the thumbnail and in a message.
+fn save_told(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
+    save(app, id).inspect_err(|_| {
+        done(app, id, "unusable");
+        surfaces::toast(app, "unusable");
+    })
+}
+
 /// Saves a thumbnail to the captures folder, once, and returns where.
 fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     let (image, file, saved, name) = read(app, id)?;
     if let Some(path) = saved {
         return Ok(path);
     }
-    let folder = settings::folder(app, &settings::get(app))?;
+    let folder = settings::folder(app)?;
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     ensure(app, &image, &file)?;
     let path = free_path(&folder, &name);
@@ -643,10 +621,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::Save => {
             let id = one()?;
-            save(app, id).inspect_err(|_| {
-                done(app, id, "unusable");
-                surfaces::toast(app, "unusable");
-            })?;
+            save_told(app, id)?;
             done(app, id, "saved");
         }
         Action::SaveAs => {
@@ -759,10 +734,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::SaveAll => {
             for id in with(app, |stack| stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>()) {
-                save(app, id).inspect_err(|_| {
-                    done(app, id, "unusable");
-                    surfaces::toast(app, "unusable");
-                })?;
+                save_told(app, id)?;
                 done(app, id, "saved");
             }
         }
@@ -780,8 +752,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
 /// before is left as it was: the thumbnail no longer stands for it. False when the thumbnail is gone.
 pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
     let replaced = with(app, |stack| {
-        if stack.closed.as_ref().is_some_and(|thumb| thumb.id == id) {
-            let thumb = stack.closed.take().unwrap();
+        if let Some(thumb) = stack.closed.take_if(|thumb| thumb.id == id) {
             stack.push(thumb);
         }
         let thumb = stack.find(id).ok()?;
@@ -811,8 +782,7 @@ pub fn saved(app: &AppHandle, id: u64) -> Option<PathBuf> {
 /// was closed. The MP4 a GIF came from no longer goes with it.
 pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, poster: RgbaImage, duration_ms: u64) {
     with(app, |stack| {
-        if stack.closed.as_ref().is_some_and(|thumb| thumb.id == id) {
-            let thumb = stack.closed.take().unwrap();
+        if let Some(thumb) = stack.closed.take_if(|thumb| thumb.id == id) {
             stack.push(thumb);
         }
         if let Ok(thumb) = stack.find(id) {
@@ -838,11 +808,7 @@ pub fn preview(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
     let (image, ..) = read(app, id)?;
     let size = size(&settings::get(app));
     let cover = (2.0 * size.0 / image.width() as f64).max(2.0 * size.1 / image.height() as f64);
-    let mut bytes = Vec::new();
-    scaled(&image, cover)
-        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
-    Ok(bytes)
+    output::encode(&scaled(&image, cover), Format::Png, 100)
 }
 
 /// Drags the file of a thumbnail to another application, until the mouse button is released.
@@ -852,18 +818,8 @@ pub fn preview(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
 pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
     let (image, path) = current_file(app, id)?;
     let settings = settings::get(app);
-    let size = size(&settings);
-    let fit = (size.0 / image.width() as f64).min(size.1 / image.height() as f64);
-    let small = scaled(&image, fit);
-    let (reply, outcome) = mpsc::channel();
-    // Drag and drop belongs to the thread that owns the windows.
-    app.run_on_main_thread(move || {
-        let dropped = shell::drag_file(&path, Some(&small));
-        let _ = reply.send((dropped, shell::keep_down()));
-    })
-    .map_err(|error| error.to_string())?;
-    let (dropped, keep) = outcome.recv().map_err(|error| error.to_string())?;
-    if dropped? && settings.thumb_drop_close && !keep {
+    let (dropped, keep) = shell::drag_on_main(app, path, Some(fitted(&image, size(&settings))))?;
+    if dropped && settings.thumb_drop_close && !keep {
         act(app, Action::Close, Some(id))?;
     }
     Ok(())

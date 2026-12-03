@@ -23,9 +23,6 @@ export type Project = {
   lookScale: number;
 };
 
-/** What the editor reopens: the decoded image and pictures, and the rest as it was saved. */
-export type Opened = Omit<Project, "image" | "pictures"> & { image: ImageBitmap; pictures: Map<number, ImageBitmap> };
-
 const asPng = async (source: ImageBitmap | OffscreenCanvas | ImageData) => {
   const canvas = new OffscreenCanvas(source.width, source.height);
   const ctx = canvas.getContext("2d")!;
@@ -67,9 +64,10 @@ const bitmapOf = (url: string) => {
 const KINDS = Object.keys(DEFAULTS) as Kind[];
 const positive = (value: unknown, fallback: number) => (typeof value === "number" && value > 0 ? value : fallback);
 
-/** Reads a project file; throws when it is not one this editor reads. Unknown kinds are left out; missing fields take
- * their defaults, so a file written by hand needs only what it changes. */
-export async function decode(bytes: ArrayBuffer): Promise<Opened> {
+/** Reads a project file: the decoded image and pictures, and the rest as it was saved; throws when it is not one this
+ * editor reads. Unknown kinds are left out; missing fields take their defaults, so a file written by hand needs only
+ * what it changes. */
+export async function decode(bytes: ArrayBuffer) {
   const project = JSON.parse(new TextDecoder().decode(bytes)) as Partial<Project>;
   if (project.keenshot !== VERSION || typeof project.image !== "string") throw new Error("not a KeenShot project of this version");
   const image = await bitmapOf(project.image);
@@ -85,15 +83,5 @@ export async function decode(bytes: ArrayBuffer): Promise<Opened> {
       return { ...make(item.kind, id, "#ff4f8b", {}, { x: 0, y: 0 }), ...item, id };
     });
   const scale = positive(project.scale, devicePixelRatio);
-  return {
-    keenshot: VERSION,
-    width: image.width,
-    height: image.height,
-    image,
-    scale,
-    items,
-    pictures,
-    look: project.look ?? null,
-    lookScale: positive(project.lookScale, scale),
-  };
+  return { image, scale, items, pictures, look: project.look ?? null, lookScale: positive(project.lookScale, scale) };
 }

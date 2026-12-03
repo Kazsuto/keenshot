@@ -198,7 +198,7 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
 }
 
 /// The screen under the pointer: its monitor (`HMONITOR`) and its scale.
-fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), String> {
+pub(crate) fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), String> {
     let cursor = app.cursor_position().map_err(|error| error.to_string())?;
     let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;

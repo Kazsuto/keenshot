@@ -139,14 +139,8 @@ pub fn toggle_screen(app: &AppHandle) {
     }
     let settings = settings::get(app);
     let start = || -> Result<(), String> {
-        let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-        let point = windows::Win32::Foundation::POINT { x: cursor.x as i32, y: cursor.y as i32 };
-        let monitor = unsafe {
-            windows::Win32::Graphics::Gdi::MonitorFromPoint(point, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST)
-        }
-        .0 as isize;
+        let (monitor, scale) = modes::screen_under_pointer(app)?;
         let screen = crate::capture::monitor_rect(monitor)?;
-        let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
         let rect = (0, 0, (screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
         let request = Request { monitor, rect, scale, gif: settings.rec_gif, mic: settings.rec_mic, system: settings.rec_system };
         start(app, request, None)
@@ -243,12 +237,39 @@ pub fn output_size((width, height): (u32, u32), scale: f64, settings: &Settings)
 /// Keeps the newest frame of the area, cropped, as BGRA rows, and counts them. The scrolling capture reads it too.
 pub(crate) struct Grab {
     rect: Rect,
-    latest: Arc<Mutex<(u64, Vec<u8>)>>,
+    latest: Latest,
     scratch: Vec<u8>,
 }
 
+/// The newest frame a `Grab` keeps, and how many it has seen.
+pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>)>>;
+
+impl Grab {
+    /// Starts grabbing `rect` of a screen, with the pointer if `cursor`, a frame every `interval` at most
+    /// (as the screen draws them without one). Returns the grab, to `stop`, and where its frames go.
+    pub(crate) fn open(
+        monitor: isize,
+        rect: Rect,
+        cursor: bool,
+        interval: Option<Duration>,
+    ) -> Result<(windows_capture::capture::CaptureControl<Grab, Error>, Latest), String> {
+        let latest = Latest::default();
+        let capture = CaptureSettings::new(
+            Monitor::from_raw_hmonitor(monitor as *mut c_void),
+            if cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor },
+            DrawBorderSettings::WithoutBorder,
+            SecondaryWindowSettings::Default,
+            interval.map_or(MinimumUpdateIntervalSettings::Default, MinimumUpdateIntervalSettings::Custom),
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            (rect, latest.clone()),
+        );
+        Ok((Grab::start_free_threaded(capture).map_err(|error| error.to_string())?, latest))
+    }
+}
+
 impl GraphicsCaptureApiHandler for Grab {
-    type Flags = (Rect, Arc<Mutex<(u64, Vec<u8>)>>);
+    type Flags = (Rect, Latest);
     type Error = Error;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Error> {
@@ -289,13 +310,11 @@ impl Clock {
         (active.as_nanos() / 100) as i64
     }
 
-    fn pause(&mut self) {
-        self.paused_at.get_or_insert_with(Instant::now);
-    }
-
-    fn resume(&mut self) {
-        if let Some(at) = self.paused_at.take() {
-            self.paused_for += at.elapsed();
+    /// Pauses, or resumes.
+    fn toggle(&mut self) {
+        match self.paused_at.take() {
+            Some(at) => self.paused_for += at.elapsed(),
+            None => self.paused_at = Some(Instant::now()),
         }
     }
 }
@@ -408,19 +427,7 @@ fn take(
     orders: &mpsc::Receiver<Action>,
     marks: &mut Option<Marks>,
 ) -> Result<Action, String> {
-    let latest = Arc::new(Mutex::new((0u64, Vec::new())));
-    let cursor = if settings.rec_cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
-    let capture = CaptureSettings::new(
-        Monitor::from_raw_hmonitor(request.monitor as *mut c_void),
-        cursor,
-        DrawBorderSettings::WithoutBorder,
-        SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1000 / fps as u64)),
-        DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
-        (rect, latest.clone()),
-    );
-    let grabbing = Grab::start_free_threaded(capture).map_err(|error| error.to_string())?;
+    let (grabbing, latest) = Grab::open(request.monitor, rect, settings.rec_cursor, Some(Duration::from_millis(1000 / fps as u64)))?;
 
     let channels = if settings.audio_mono { 1 } else { 2 };
     let mut sources = Vec::new();
@@ -462,10 +469,7 @@ fn take(
         let wait = (next * interval - clock.active()).clamp(0, SECOND / 20);
         match orders.recv_timeout(Duration::from_nanos(wait as u64 * 100)) {
             Ok(Action::Pause) => {
-                match clock.paused_at {
-                    Some(_) => clock.resume(),
-                    None => clock.pause(),
-                }
+                clock.toggle();
                 let paused = clock.paused_at.is_some();
                 set_state(app, |state| state.paused = paused);
             }
@@ -553,10 +557,7 @@ fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Res
     let stem = Path::new(&meta.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
     let mp4 = folder.join(format!("{stem}.mp4"));
     // The recording is the MP4 already, complete, or readable up to the crash that cut it short.
-    if fs::rename(work, &mp4).is_err() {
-        fs::copy(work, &mp4).map_err(|error| error.to_string())?;
-        let _ = fs::remove_file(work);
-    }
+    crate::retouch::move_file(work, &mp4)?;
     let (poster, duration) = media::probe(&mp4)?;
     let file = match meta.gif {
         true => {
@@ -581,7 +582,6 @@ fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Res
     ));
     let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
     thumbs::add_recording(app, file, raw, poster, duration, true);
-    let _ = fs::remove_file(work);
     let _ = fs::remove_file(work.with_extension("json"));
     Ok(())
 }

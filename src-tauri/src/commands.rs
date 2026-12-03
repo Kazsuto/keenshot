@@ -11,6 +11,18 @@ use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
 use crate::{audio, editor, glass, history, library, output, pick, pins, record, retouch, shortcuts, surfaces};
 
+/// A header of a raw request, empty when it is missing.
+fn header<'a>(request: &'a Request, name: &str) -> &'a str {
+    request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("")
+}
+
+/// The image of a raw request: its RGBA pixels, as many across as the `width` header says.
+fn pixels(request: &Request, rgba: &[u8]) -> Result<image::RgbaImage, String> {
+    let width: u32 = header(request, "width").parse().map_err(|_| "the image has no width")?;
+    let height = rgba.len() as u32 / 4 / width.max(1);
+    image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("the image does not match its size".into())
+}
+
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
 #[tauri::command(async)]
 pub fn style_source(id: u64) -> Result<Response, String> {
@@ -21,15 +33,9 @@ pub fn style_source(id: u64) -> Result<Response, String> {
 /// an empty body when it could not be dressed. The `id` header names the capture.
 #[tauri::command(async)]
 pub fn style_result(request: Request) -> Result<(), String> {
-    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
-    let id = header("id").parse().map_err(|_| "the capture has no id")?;
+    let id = header(&request, "id").parse().map_err(|_| "the capture has no id")?;
     let result = match request.body() {
-        InvokeBody::Raw(rgba) if !rgba.is_empty() => {
-            let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
-            let height = rgba.len() as u32 / 4 / width.max(1);
-            let image = image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?;
-            Some((image, header("style").to_string()))
-        }
+        InvokeBody::Raw(rgba) if !rgba.is_empty() => Some((pixels(&request, rgba)?, header(&request, "style").to_string())),
         _ => None,
     };
     crate::style::answer(id, result);
@@ -47,18 +53,6 @@ pub fn trace(message: std::fmt::Arguments) {
     if cfg!(debug_assertions) {
         eprintln!("{message}");
     }
-}
-
-#[derive(Serialize)]
-pub struct AppInfo {
-    name: String,
-    version: String,
-}
-
-#[tauri::command]
-pub fn app_info(app: AppHandle) -> AppInfo {
-    let package = app.package_info();
-    AppInfo { name: package.name.clone(), version: package.version.to_string() }
 }
 
 #[tauri::command]
@@ -80,7 +74,7 @@ pub fn updates_check(app: AppHandle) {
 
 #[tauri::command(async)]
 pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
-    surfaces::open_preferences(&app)
+    surfaces::open_preferences_on(&app, None)
 }
 
 /// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen.
@@ -216,17 +210,8 @@ pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) ->
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };
-    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
-    let output = match header("action") {
-        "copy" => editor::Output::Copy,
-        "save" => editor::Output::Save,
-        "save_as" => editor::Output::SaveAs,
-        "done" => editor::Output::Done,
-        "drag" => editor::Output::Drag,
-        other => return Err(format!("unknown editor output {other}")),
-    };
-    let width = header("width").parse().map_err(|_| "the image has no width")?;
-    editor::output(&app, &window, output, width, rgba.clone())
+    let output = serde_json::from_value(header(&request, "action").into()).map_err(crate::text)?;
+    editor::output(&app, &window, output, pixels(&request, rgba)?)
 }
 
 /// Hides the calling editor and starts a selection whose capture comes back into it.
@@ -396,7 +381,7 @@ pub fn autostart_set(on: bool) -> Result<bool, String> {
 /// Opens Windows' keyboard settings, where Print Screen is given back to other applications.
 #[tauri::command(async)]
 pub fn keyboard_settings_open() -> Result<(), String> {
-    crate::shell::open_keyboard_settings()
+    crate::shell::open(std::path::Path::new("ms-settings:easeofaccess-keyboard"))
 }
 
 /// The first-launch steps are over: they do not come back.
@@ -422,7 +407,7 @@ pub struct Folder {
 /// The captures folder, and whether KeenShot can write to it.
 #[tauri::command(async)]
 pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
-    let path = settings::folder(&app, &settings::get(&app))?;
+    let path = settings::folder(&app)?;
     let usable = settings::usable(&path).inspect_err(|error| eprintln!("folder {path:?}: {error}")).is_ok();
     Ok(Folder { path, usable })
 }
@@ -431,7 +416,7 @@ pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
 /// the captures keep going to the previous one. `None` when the user cancels.
 #[tauri::command(async)]
 pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folder>, String> {
-    let start = settings::folder(&app, &settings::get(&app))?;
+    let start = settings::folder(&app)?;
     let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
     let Some(path) = crate::shell::pick_folder(owner, start)? else {
         return Ok(None);
@@ -465,9 +450,8 @@ pub fn pin_image(window: WebviewWindow) -> Result<Response, String> {
 /// decoded from a file, or nothing.
 #[tauri::command(async)]
 pub fn pin_ready(app: AppHandle, window: WebviewWindow, request: Request) -> Result<(), String> {
-    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
-    let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
-    let height: u32 = header("height").parse().map_err(|_| "the image has no height")?;
+    let width: u32 = header(&request, "width").parse().map_err(|_| "the image has no width")?;
+    let height: u32 = header(&request, "height").parse().map_err(|_| "the image has no height")?;
     let decoded = match request.body() {
         InvokeBody::Raw(rgba) if !rgba.is_empty() => {
             Some(image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?)
@@ -543,15 +527,12 @@ pub fn library_image(app: AppHandle, request: Request) -> Result<Option<String>,
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };
-    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
-    let name = decode_uri(header("name")).ok_or("a bad file name")?;
-    let width: u32 = header("width").parse().map_err(|_| "the image has no width")?;
-    let height = rgba.len() as u32 / 4 / width.max(1);
-    let image = image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?;
-    match header("action") {
+    let name = decode_uri(header(&request, "name")).ok_or("a bad file name")?;
+    let image = pixels(&request, rgba)?;
+    match header(&request, "action") {
         "copy" => library::copy(&app, &name, &image).map(|_| None),
         "convert" => {
-            let format = serde_json::from_value(header("format").into()).map_err(|error| error.to_string())?;
+            let format = serde_json::from_value(header(&request, "format").into()).map_err(|error| error.to_string())?;
             library::convert(&app, &name, &image, format).map(Some)
         }
         other => Err(format!("unknown library output {other}")),
