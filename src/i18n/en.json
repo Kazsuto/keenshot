@@ -573,7 +573,7 @@
   "thumb.show": "Show thumbnails",
   "thumb.unusable": "Folder unavailable",
   "toast.black": "The capture is still black",
-  "toast.blackDetail": "The content may be protected against copying.",
+  "toast.blackDetail": "The content may be copy-protected.",
   "toast.copied": "Capture copied",
   "toast.copiedDetail": "Paste it wherever you like.",
   "toast.linkInvalid": "Invalid link command",

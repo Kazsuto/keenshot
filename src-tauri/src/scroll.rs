@@ -541,6 +541,17 @@ mod tests {
     }
 
     #[test]
+    fn the_image_stops_growing_at_the_limit() {
+        let page = page(LIMIT + 100);
+        let mut stitch = Stitch::new(&frame(&page, 0), 6);
+        for offset in (30..page.len() - 42).step_by(30) {
+            stitch.feed(&frame(&page, offset));
+        }
+        assert!(stitch.full, "the limit is said");
+        assert_eq!(stitch.rows(), LIMIT);
+    }
+
+    #[test]
     fn a_frame_repainted_before_the_first_move_starts_the_image() {
         let page = page(300);
         let mut stitch = Stitch::new(&frame(&page, 0), 6);

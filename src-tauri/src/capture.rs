@@ -112,9 +112,16 @@ pub fn shot(target: Target, cursor: bool, method: Method) -> Result<(RgbaImage, 
     Ok((image, notice))
 }
 
-/// True when no visible pixel has any color.
+/// Pixels left out at each side when telling a black shot: the shot of a protected window keeps the
+/// frame DWM draws around it, and its rounded corners, which reach about 5 pixels in at 200 %.
+const EDGE: u32 = 8;
+
+/// True when no visible pixel has any color, a border of `EDGE` pixels aside on a shot large enough.
 pub fn black(image: &RgbaImage) -> bool {
-    image.pixels().all(|pixel| pixel[3] == 0 || pixel[0] | pixel[1] | pixel[2] == 0)
+    let (width, height) = image.dimensions();
+    let edge = if width > 2 * EDGE && height > 2 * EDGE { EDGE } else { 0 };
+    let inside = |x: u32, y: u32| x >= edge && y >= edge && x < width - edge && y < height - edge;
+    image.enumerate_pixels().all(|(x, y, pixel)| !inside(x, y) || pixel[3] == 0 || pixel[0] | pixel[1] | pixel[2] == 0)
 }
 
 fn fast(target: Target, cursor: bool) -> Result<RgbaImage, String> {
@@ -312,5 +319,12 @@ mod tests {
         let mut image = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
         image.put_pixel(3, 3, image::Rgba([1, 0, 0, 255]));
         assert!(!black(&image));
+        // A protected window shot with the light frame DWM draws around it and a pixel of a rounded corner.
+        let mut framed = RgbaImage::from_pixel(40, 30, image::Rgba([200, 200, 200, 255]));
+        image::imageops::replace(&mut framed, &RgbaImage::from_pixel(38, 28, image::Rgba([0, 0, 0, 255])), 1, 1);
+        framed.put_pixel(4, 3, image::Rgba([47, 47, 47, 102]));
+        assert!(black(&framed), "the frame of a protected window is left out");
+        framed.put_pixel(20, 15, image::Rgba([0, 0, 1, 255]));
+        assert!(!black(&framed), "content inside the frame counts");
     }
 }

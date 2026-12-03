@@ -573,7 +573,7 @@
   "thumb.show": "Afficher les vignettes",
   "thumb.unusable": "Dossier inutilisable",
   "toast.black": "La capture reste noire",
-  "toast.blackDetail": "Le contenu est peut-être protégé contre la copie.",
+  "toast.blackDetail": "Contenu peut-être protégé contre la copie.",
   "toast.copied": "Capture copiée",
   "toast.copiedDetail": "Collez-la où vous voulez.",
   "toast.linkInvalid": "Commande par lien invalide",
