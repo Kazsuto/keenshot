@@ -243,7 +243,7 @@ impl Default for Settings {
             tray_click: TrayClick::Area,
             tray_icon: true,
             onboarded: false,
-            links: true,
+            links: false,
             updates: true,
             shortcuts: shortcuts::defaults(),
             thumb_corner: Corner::BottomRight,

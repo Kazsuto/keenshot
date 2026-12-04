@@ -4,7 +4,7 @@
 //! off, unknown or invalid does nothing and says so. Nothing goes back to the caller. `README.md` lists them.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
@@ -244,12 +244,18 @@ fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
     }
 }
 
-/// A file that exists. Without one, the command asks for it.
+/// A file that exists, on a drive of this PC. Without one, the command asks for it. A link may come from any web
+/// page, so a network path (`\\host\share`, WebDAV, a device) is refused before anything touches it: even
+/// checking that it exists would reach the host.
 fn file(params: &BTreeMap<String, String>) -> Result<Option<PathBuf>, Problem> {
     let Some(path) = params.get("file") else {
         return Ok(None);
     };
     let path = PathBuf::from(path);
+    let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+    if !on_a_drive || !path.is_absolute() {
+        return Err(invalid(format!("{} is not a whole path on a drive of this PC", path.display())));
+    }
     match path.is_file() {
         true => Ok(Some(path)),
         false => Err(invalid(format!("no file {}", path.display()))),
@@ -423,5 +429,20 @@ mod tests {
         for link in refused {
             assert!(matches!(parse(link), Err(Problem::Invalid(_))), "{link}");
         }
+        // Network, device and relative paths are refused for what they are, before anything looks for them.
+        let elsewhere = [
+            r"keenshot://edit?file=\\host\share\a.png",
+            "keenshot://pin?file=//host/share/a.png",
+            r"keenshot://thumbnail?file=\\host@SSL\DavWWWRoot\a.png",
+            r"keenshot://edit?file=\\?\UNC\host\share\a.png",
+            r"keenshot://edit?file=\\.\pipe\a",
+            "keenshot://edit?file=a.png",
+            "keenshot://edit?file=C:a.png",
+        ];
+        for link in elsewhere {
+            assert!(matches!(parse(link), Err(Problem::Invalid(why)) if why.contains("drive of this PC")), "{link}");
+        }
+        let here = std::env::current_exe().unwrap();
+        assert_eq!(parse(&format!("keenshot://edit?file={}", here.display())), Ok(Command::Edit(Some(here))));
     }
 }
