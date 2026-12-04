@@ -210,7 +210,10 @@ pub fn view(app: &AppHandle) -> View {
     View { rows, print_screen_reserved: shell::print_screen_reserved() }
 }
 
-/// Starts `action` off the shortcut handler's thread, which must not block nor create windows.
+/// Starts `action` off the shortcut handler's thread, which must not create windows, except a selection:
+/// it only shows the overlays, on this thread so that two quick presses cannot cross. With "freeze the
+/// screen" this blocks the event loop for up to about 400 ms, while the overlays are about to cover
+/// every screen anyway.
 fn run(app: &AppHandle, action: Action) {
     let mode = |mode| modes::spawn(app, mode, false);
     let stack = |action| thumbs::spawn(app, action, None);
