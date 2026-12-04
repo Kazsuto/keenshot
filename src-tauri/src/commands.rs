@@ -175,9 +175,9 @@ pub fn record_recover(app: AppHandle, keep: bool) -> Result<(), String> {
     record::recover(&app, keep)
 }
 
-/// The windows of the overlay's screen, front to back, for a click that records one.
+/// The windows of the overlay's screen, front to back, for a click that captures or records one.
 #[tauri::command(async)]
-pub fn record_windows(window: WebviewWindow) -> Result<Vec<(i32, i32, i32, i32)>, String> {
+pub fn overlay_windows(window: WebviewWindow) -> Result<Vec<(isize, i32, i32, i32, i32)>, String> {
     let screen = crate::capture::monitor_rect(surfaces::monitor_of(&window)?)?;
     Ok(pick::rects(screen))
 }
@@ -270,6 +270,13 @@ pub fn selection_capture(
     plain: bool,
 ) -> Result<(), String> {
     modes::area(&app, &window, (x, y, x + width, y + height), copy, plain)
+}
+
+/// Ends the selection and captures the whole screen of the calling overlay. `copy`: Ctrl was held at the click;
+/// `plain`: Shift was, and the preset of every capture is left out.
+#[tauri::command(async)]
+pub fn screen_capture(app: AppHandle, window: WebviewWindow, copy: bool, plain: bool) -> Result<(), String> {
+    modes::screen(&app, &window, copy, plain)
 }
 
 /// What the calling overlay shows behind the selection: width and height as little-endian `u32`, then RGBA.

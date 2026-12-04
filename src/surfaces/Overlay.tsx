@@ -11,6 +11,8 @@ import { appSettings } from "../settings";
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
 const areaOf = ([x, y, width, height]: number[]): Area => ({ x, y, width, height });
+/** A window a click can aim at: its handle, then x, y, width, height in physical pixels of the screen. */
+type Aimed = [number, number, number, number, number];
 /** Physical pixels to CSS pixels. */
 const css = (value: number) => value / devicePixelRatio;
 /** A plain selection, the all-in-one bar's screen, the recording's start panel, the area of a scrolling capture,
@@ -34,12 +36,12 @@ const RATIOS: [string, number][] = [
 ];
 /** Modes of the bar, keys 1 to 5 in this order. Scrolling starts on the bar's area; video turns the bar into the
  * recording's start panel, on the same area. */
-const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record" }[] = [
-  { label: "bar.area", icon: icons.area, mode: "area" },
-  { label: "bar.window", icon: icons.window, mode: "window" },
-  { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen" },
-  { label: "bar.scrolling", icon: icons.scroll, mode: "scroll" },
-  { label: "bar.video", icon: icons.record, mode: "record" },
+const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record"; hint: Key }[] = [
+  { label: "bar.area", icon: icons.area, mode: "area", hint: "bar.hintArea" },
+  { label: "bar.window", icon: icons.window, mode: "window", hint: "bar.hintWindow" },
+  { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen", hint: "bar.hintScreen" },
+  { label: "bar.scrolling", icon: icons.scroll, mode: "scroll", hint: "bar.hintScrolling" },
+  { label: "bar.video", icon: icons.record, mode: "record", hint: "bar.hintVideo" },
 ];
 /** The eight handles, by the sides they move, and their cursors. */
 const HANDLES: [string, string][] = [
@@ -110,8 +112,10 @@ export function Overlay() {
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
   /** The list of aspect ratios is open. */
   const [listing, setListing] = useState(false);
-  /** The windows of this screen, front to back, for a click that records one. */
-  const [windows, setWindows] = useState<[number, number, number, number][]>([]);
+  /** The windows of this screen, front to back, for a click that captures or records one. */
+  const [windows, setWindows] = useState<Aimed[]>([]);
+  /** The pointer went down in the bar's Window or Screen mode: its release captures. */
+  const pressed = useRef(false);
   /** While recording: the screens dim around the area, or the area is only framed. */
   const [dim, setDim] = useState(true);
   /** While scrolling: the image so far, and its preview. */
@@ -148,8 +152,8 @@ export function Overlay() {
         if (role === "record") {
           setArea(linked || half());
           setRatio(null);
-          call("record_windows").then(setWindows).catch(console.error);
         }
+        if (role === "bar" || role === "record") call("overlay_windows").then(setWindows).catch(console.error);
         if (role === "scroll") {
           setArea(linked);
           setRatio(null);
@@ -222,9 +226,19 @@ export function Overlay() {
     else if (chosen === "scroll") scroll();
     else if (chosen === "area") {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain }).catch(console.error);
-    } else {
-      call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
-    }
+    } else if (chosen === "fullscreen") call("screen_capture", { copy, plain }).catch(console.error);
+    // A window hidden behind others is picked from the grid.
+    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
+  };
+
+  /** The window under a point of this screen, in physical pixels. */
+  const aimedAt = (px: number, py: number) => windows.find(([, x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
+
+  /** A click in the bar's Window or Screen mode captures the window under it, or this screen. */
+  const pick = (px: number, py: number, held: { ctrl: boolean; shift: boolean; alt: boolean }) => {
+    if (MODES[mode].mode === "fullscreen") return void call("screen_capture", { copy: held.ctrl, plain: held.shift }).catch(console.error);
+    const hit = aimedAt(px, py);
+    if (hit) call("overlay_dismiss").then(() => call("window_capture", { id: hit[0], held })).catch(console.error);
   };
 
   /** A tab of the bar, clicked or by its key. */
@@ -276,9 +290,13 @@ export function Overlay() {
   // The bar, the recording panel and the scrolling capture's area all hold an area with handles.
   const framed = role === "bar" || role === "record" || role === "scroll";
   const passing = role === "inert" || role === "recording" || role === "scrolling";
+  /** The bar's Window or Screen mode: the area hides, the window or the screen under the pointer lights up. */
+  const picking = role === "bar" && (MODES[mode].mode === "window" || MODES[mode].mode === "fullscreen");
+  const lit = !picking ? undefined : MODES[mode].mode === "fullscreen" ? "screen" : pointer && aimedAt(pointer.x * devicePixelRatio, pointer.y * devicePixelRatio);
 
   const onDown = (event: PointerEvent) => {
     if (event.button !== 0 || passing) return;
+    if (picking) return void (pressed.current = true);
     event.currentTarget.setPointerCapture(event.pointerId);
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     const edges = framed && area ? (event.target as HTMLElement).dataset.grip : undefined;
@@ -302,6 +320,10 @@ export function Overlay() {
     }
   };
   const onUp = (event: PointerEvent) => {
+    if (pressed.current) {
+      pressed.current = false;
+      return pick(event.clientX * devicePixelRatio, event.clientY * devicePixelRatio, { ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey });
+    }
     if (!grip) return;
     setGrip(undefined);
     const empty = !area || area.width === 0 || area.height === 0;
@@ -310,8 +332,8 @@ export function Overlay() {
     const click = grip.from.width === 0 && grip.from.height === 0 && Math.hypot(px - grip.from.x, py - grip.from.y) < 4;
     // With the panel, a click records the window under it; with the bar, it gives back the area there was.
     if (role === "record" && (click || empty)) {
-      const hit = windows.find(([x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
-      setArea(hit ? areaOf(hit) : (grip.before ?? grip.from));
+      const hit = aimedAt(px, py);
+      setArea(hit ? areaOf(hit.slice(1)) : (grip.before ?? grip.from));
     } else if (framed) empty && setArea(grip.before);
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
     else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
@@ -320,7 +342,7 @@ export function Overlay() {
 
   // The size sits inside the rectangle, or under it when it would not fit.
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
-  const aiming = role === "trace" || (framed && !area) || (grip && !grip.move);
+  const aiming = !picking && (role === "trace" || (framed && !area) || (grip && !grip.move));
   const crosshair = aiming && pointer && (aim.crosshair === "always" || (aim.crosshair === "alt" && alt));
   const sizing = MODES[mode].mode === "area" || MODES[mode].mode === "scroll" || role === "record";
 
@@ -353,7 +375,14 @@ export function Overlay() {
       {aim.freeze && shot && (
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />
       )}
-      {!area && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
+      {(!area || picking) && !lit && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
+      {lit === "screen" && <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_0_3px_var(--gc-primary)]" />}
+      {lit && lit !== "screen" && (
+        <div
+          className="pointer-events-none absolute shadow-[0_0_0_2px_var(--gc-primary),0_0_0_9999px_var(--gc-veil)]"
+          style={{ left: css(lit[1]), top: css(lit[2]), width: css(lit[3]), height: css(lit[4]) }}
+        />
+      )}
       {area && (role === "recording" || role === "scrolling") && (
         <div
           className={`absolute ${dim ? "shadow-[0_0_0_1px_rgba(255,255,255,.7),0_0_0_9999px_var(--gc-veil)]" : "shadow-[0_0_0_2px_var(--gc-record)]"}`}
@@ -364,7 +393,7 @@ export function Overlay() {
       {area && role === "scroll" && (
         <ScrollStart area={area} onStart={scroll} />
       )}
-      {area && role !== "recording" && role !== "scrolling" && (
+      {area && !picking && role !== "recording" && role !== "scrolling" && (
         <div
           data-grip={framed ? "move" : undefined}
           className={`absolute shadow-[0_0_0_1px_#fff,0_0_0_9999px_var(--gc-veil)] ${framed ? "cursor-move" : ""}`}
@@ -436,6 +465,9 @@ export function Overlay() {
               </button>
             </div>
           </Glass>
+          <p data-hint className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-white">
+            {t(MODES[mode].hint)}
+          </p>
           {listing && (
             // In a box of its own: the glass is always positioned relative.
             <div className="absolute right-24 bottom-full mb-2 w-[132px]">

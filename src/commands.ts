@@ -248,8 +248,8 @@ type Commands = {
   record_level: () => number;
   /** Recovers the recordings a crash interrupted (`keep`), or puts them in the recycle bin. */
   record_recover: (request: { keep: boolean }) => void;
-  /** The windows of the calling overlay's screen, front to back: x, y, width, height in physical pixels. */
-  record_windows: () => [number, number, number, number][];
+  /** The windows of the calling overlay's screen, front to back: handle, then x, y, width, height in physical pixels. */
+  overlay_windows: () => [number, number, number, number, number][];
   /** Opens the editor on an image file the user picks, or on the clipboard's image. */
   editor_open: (request: { from: "file" | "clipboard" }) => void;
   /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
@@ -270,6 +270,8 @@ type Commands = {
   /** Makes the result, puts it in place of the video or next to it, shows its thumbnail and closes the window. */
   retouch_output: (args: { request: RetouchRequest; place: "replace" | "beside" }) => string;
   selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean }) => void;
+  /** Ends the selection and captures the calling overlay's whole screen; `copy` and `plain` as for `selection_capture`. */
+  screen_capture: (request: { copy: boolean; plain: boolean }) => void;
   /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
   overlay_shot: () => ArrayBuffer;
   /** Moves the pointer by physical pixels. */

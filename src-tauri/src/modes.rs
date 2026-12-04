@@ -2,7 +2,7 @@
 //! icons, hidden for a capture or on demand. Each one ends in `deliver`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -194,6 +194,25 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     }
     let how = Dress::of(&settings::get(app), plain, false);
     deliver(app, image, scale, then(copy_only), notice, how);
+    Ok(())
+}
+
+/// Captures the whole screen of `overlay`, clicked in the bar's Screen mode: what it showed when the screen is
+/// frozen, else the screen now, with the pointer if the settings want it. `copy_only` and `plain` as for `area`.
+pub fn screen(app: &AppHandle, overlay: &WebviewWindow, copy_only: bool, plain: bool) -> Result<(), String> {
+    let frozen = surfaces::take_frozen(overlay.label());
+    surfaces::end_selection(app).map_err(crate::text)?;
+    let monitor = surfaces::monitor_of(overlay)?;
+    let scale = overlay.scale_factor().map_err(crate::text)?;
+    let settings = settings::get(app);
+    let shot = match frozen {
+        Some((image, notice)) => Ok((Arc::unwrap_or_clone(image), notice)),
+        None => surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, WHOLE), settings.cursor, settings.method)),
+    };
+    restore_icons();
+    let (image, notice) = shot?;
+    crate::commands::trace(format_args!("screen_capture {} {}x{}", overlay.label(), image.width(), image.height()));
+    deliver(app, image, scale, then(copy_only), notice, Dress::of(&settings, plain, false));
     Ok(())
 }
 
