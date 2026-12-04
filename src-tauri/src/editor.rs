@@ -133,6 +133,10 @@ pub fn image(label: &str) -> Result<Vec<u8>, String> {
 /// A new capture for editor `window`: the editor hides while the area is chosen, and the capture comes back
 /// into it (`add_capture`), or the editor simply shows again if the selection is cancelled (`selection_over`).
 pub fn capture_into(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    // No selection opens while a recording or a scrolling capture runs: the editor stays, or nothing would show it again.
+    if crate::record::busy() || crate::scroll::busy() {
+        return Err("a capture is in progress".into());
+    }
     *TARGET.lock().unwrap() = Some(window.label().to_string());
     window.hide().map_err(text)?;
     surfaces::show_overlays(app, surfaces::Start::Editor).map_err(text)
