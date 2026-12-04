@@ -110,6 +110,7 @@ fn main() {
             commands::record_recover,
             commands::overlay_windows,
             commands::screen_capture,
+            commands::overlay_mode,
             commands::scroll_start,
             commands::scroll_do,
             commands::scroll_state,

@@ -105,6 +105,8 @@ export function Overlay() {
   const aim = appSettings();
   /** The pointer, in CSS pixels. */
   const [pointer, setPointer] = useState<{ x: number; y: number }>();
+  /** The pointer left for another screen. */
+  const [away, setAway] = useState(false);
   const [alt, setAlt] = useState(false);
   /** What the screen showed when the selection began, for the loupe and the frozen screen. */
   const [shot, setShot] = useState<ImageData>();
@@ -121,6 +123,9 @@ export function Overlay() {
   const [windows, setWindows] = useState<Aimed[]>([]);
   /** The pointer went down in the bar's Window or Screen mode: its release captures. */
   const pressed = useRef(false);
+  /** On another screen than the bar's: the bar's mode and delay. Each selection counts one more `session`. */
+  const [followed, setFollowed] = useState<{ mode: string; delay: number }>();
+  const [session, setSession] = useState(0);
   /** While recording: the screens dim around the area, or the area is only framed. */
   const [dim, setDim] = useState(true);
   /** While scrolling: the image so far, and its preview. */
@@ -134,11 +139,13 @@ export function Overlay() {
       setGrip(undefined);
       setArea(undefined);
       setPointer(undefined);
+      setAway(false);
       setAlt(false);
       setShot(undefined);
       setTyped({});
       setListing(undefined);
       setWindows([]);
+      setFollowed(undefined);
       setScrolled(undefined);
       setPreview(undefined);
     };
@@ -151,10 +158,10 @@ export function Overlay() {
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
-        if (role === "bar") {
-          setMode(start === "record" ? VIDEO : 0);
-          call("overlay_windows").then(setWindows).catch(console.error);
-        }
+        setFollowed(undefined);
+        setSession((count) => count + 1);
+        if (role === "bar") setMode(start === "record" ? VIDEO : 0);
+        if (role === "bar" || role === "inert") call("overlay_windows").then(setWindows).catch(console.error);
         const settings = appSettings();
         if (settings.freeze || (settings.crosshair !== "off" && settings.loupe))
           call("overlay_shot").then((buffer) => setShot(rawPixels(buffer))).catch(console.error);
@@ -180,6 +187,7 @@ export function Overlay() {
         } else setRole("recording");
       }),
       on("scroll:state", (state) => setScrolled(state.running ? state : undefined)),
+      on("overlay:mode", setFollowed),
       on("overlay:reset", () => {
         clear();
         setRole(undefined);
@@ -207,6 +215,11 @@ export function Overlay() {
     if (shot && aim.freeze) frozen.current?.getContext("2d")?.putImageData(shot, 0, 0);
   }, [shot]);
 
+  // The other screens follow the bar's mode, to aim at a window or a screen there too.
+  useEffect(() => {
+    if (role === "bar") call("overlay_mode", { mode: MODES[mode].mode, delay }).catch(console.error);
+  }, [role, session, mode, delay]);
+
   // The preview follows the image as it grows, each time the core makes a new one (a few times a second at most).
   useEffect(() => {
     if (role !== "scrolling" || !scrolled) return;
@@ -231,11 +244,15 @@ export function Overlay() {
   /** The window under a point of this screen, in physical pixels. */
   const aimedAt = (px: number, py: number) => windows.find(([, x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
 
+  /** The bar's mode and delay: its own, or on another screen, the ones it relays. */
+  const current = role === "bar" ? MODES[mode].mode : role === "inert" ? followed?.mode : undefined;
+  const wait = role === "inert" ? (followed?.delay ?? 0) : delay;
+
   /** A click in the bar's Window or Screen mode captures the window under it, or this screen. */
   const pick = (px: number, py: number, held: { ctrl: boolean; shift: boolean; alt: boolean }) => {
-    if (MODES[mode].mode === "fullscreen") return void call("screen_capture", { copy: held.ctrl, plain: held.shift, delay }).catch(console.error);
+    if (current === "fullscreen") return void call("screen_capture", { copy: held.ctrl, plain: held.shift, delay: wait }).catch(console.error);
     const hit = aimedAt(px, py);
-    if (hit) call("overlay_dismiss").then(() => call("window_capture", { id: hit[0], held, delay })).catch(console.error);
+    if (hit) call("overlay_dismiss").then(() => call("window_capture", { id: hit[0], held, delay: wait })).catch(console.error);
   };
 
 
@@ -285,12 +302,14 @@ export function Overlay() {
   if (!role) return null;
   // The bar and the scrolling capture's area hold an area with handles.
   const framed = role === "bar" || role === "scroll";
-  const passing = role === "inert" || role === "recording" || role === "scrolling";
-  /** The bar's Window or Screen mode: the area hides, the window or the screen under the pointer lights up. */
-  const picking = role === "bar" && (MODES[mode].mode === "window" || MODES[mode].mode === "fullscreen");
+  /** The bar's Window or Screen mode, on any screen: the area hides, the window or the screen under the pointer lights up. */
+  const picking = current === "window" || current === "fullscreen";
+  const passing = (role === "inert" && !picking) || role === "recording" || role === "scrolling";
   // In Video mode too, until an area is traced: a click there records that window.
-  const aimable = (picking && MODES[mode].mode === "window") || (video && !area && !grip);
-  const lit = picking && MODES[mode].mode === "fullscreen" ? "screen" : aimable && pointer ? aimedAt(pointer.x * devicePixelRatio, pointer.y * devicePixelRatio) : undefined;
+  const aimable = current === "window" || (video && !area && !grip);
+  // The bar's screen is lit from the start; another one once the pointer is on it.
+  const here = !away && (role === "bar" || !!pointer);
+  const lit = current === "fullscreen" ? (here ? "screen" : undefined) : aimable && here && pointer ? aimedAt(pointer.x * devicePixelRatio, pointer.y * devicePixelRatio) : undefined;
 
   const onDown = (event: PointerEvent) => {
     if (event.button !== 0 || passing) return;
@@ -308,6 +327,7 @@ export function Overlay() {
   };
   const onMove = (event: PointerEvent) => {
     setPointer({ x: event.clientX, y: event.clientY });
+    setAway(false);
     if (!grip) return;
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     if (!grip.move) setArea(stretch(grip, px, py, framed ? ratio : null));
@@ -369,6 +389,7 @@ export function Overlay() {
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
+      onPointerLeave={() => setAway(true)}
     >
       {aim.freeze && shot && (
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />

@@ -288,6 +288,8 @@ type Commands = {
   window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean }; delay?: number }) => void;
   /** The overlay page has loaded and listens: the core may warm its window up. */
   overlay_ready: () => void;
+  /** Relays the bar's mode and delay to the overlays of the other screens. */
+  overlay_mode: (request: { mode: string; delay: number }) => void;
   /** Ends the selection on every screen. */
   overlay_dismiss: () => void;
   /** Hides the calling overlay, once its page has painted its empty state. */
@@ -402,6 +404,8 @@ export type Events = {
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;
   "overlay:reset": null;
+  /** The bar's mode and delay, for the overlays of the other screens. */
+  "overlay:mode": { mode: string; delay: number };
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */
   "thumbs:done": { id: number; what: "copied" | "saved" | "unusable" };

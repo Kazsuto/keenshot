@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Emitter, WebviewWindow};
 
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
@@ -611,6 +611,13 @@ pub fn thumb_drag(app: AppHandle, id: u64) -> Result<(), String> {
 pub fn overlay_ready(window: WebviewWindow) -> tauri::Result<()> {
     trace(format_args!("overlay_ready {}", window.label()));
     surfaces::warm_overlay(&window)
+}
+
+/// The bar's mode and delay, relayed to the overlays of the other screens: in Window or Screen mode, they light
+/// up and capture the window or the screen under the pointer too.
+#[tauri::command]
+pub fn overlay_mode(app: AppHandle, mode: String, delay: u8) -> tauri::Result<()> {
+    app.emit("overlay:mode", serde_json::json!({ "mode": mode, "delay": delay }))
 }
 
 #[tauri::command]
