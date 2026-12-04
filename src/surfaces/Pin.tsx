@@ -45,7 +45,11 @@ export function Pin() {
       // A file's pixels go to the core, which copies, saves and annotates what the pin shows.
       const decoded = route.get("file") === "1" ? context.getImageData(0, 0, bitmap.width, bitmap.height) : undefined;
       await pinReady(bitmap.width, bitmap.height, decoded);
-    })().catch(console.error);
+    })().catch((error) => {
+      // A file that does not decode leaves no hidden window behind.
+      console.error(error);
+      void getCurrentWebviewWindow().close();
+    });
     const window = getCurrentWebviewWindow();
     const resized = () => setWidth(innerWidth * devicePixelRatio);
     addEventListener("resize", resized);

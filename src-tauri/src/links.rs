@@ -373,7 +373,7 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
             };
             modes::shoot(app, (on.monitor, on.scale), rect, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
         }
-        Command::Pin(Some(path)) if crate::retouch::is_video(&path) => Err(invalid("a video cannot be pinned")),
+        Command::Pin(Some(path)) if !shell::is_image(&path) => Err(invalid(format!("{} is not an image", path.display()))),
         Command::Pin(Some(path)) => pins::open(app, editor::Image::File(path), Default::default()).or_else(failed),
         Command::Pin(None) => pins::open_file_dialog(app).or_else(failed),
         Command::Edit(Some(path)) => editor::open_path(app, path).or_else(failed),

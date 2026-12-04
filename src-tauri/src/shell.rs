@@ -325,8 +325,7 @@ unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
     let mut path = [0u16; 1024];
     let length = DragQueryFileW(HDROP(handle.0), 0, Some(&mut path)) as usize;
     let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
-    let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase());
-    Ok(extension.filter(|extension| IMAGES.contains(&extension.as_str())).map(|_| Pasted::File(path)))
+    Ok(is_image(&path).then_some(Pasted::File(path)))
 }
 
 /// A device-independent bitmap of 24 or 32 bits, as the clipboard holds it, made RGBA.
@@ -450,6 +449,10 @@ pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
 
 /// The image files KeenShot opens, by extension: those the editor's web view decodes.
 pub const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "avif", "bmp", "gif"];
+
+pub fn is_image(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| IMAGES.contains(&extension.to_ascii_lowercase().as_str()))
+}
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
