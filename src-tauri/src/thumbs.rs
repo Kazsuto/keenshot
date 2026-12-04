@@ -308,8 +308,7 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
             eprintln!("settings: {error}");
         }
     }
-    let moment = shell::moment(source.0, source.1);
-    output::name(&settings.template, &moment, settings.counter, settings.format)
+    output::name_for(&settings, source)
 }
 
 /// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses
@@ -392,9 +391,9 @@ pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
 /// A video file on top of the stack, from a copy of its own: the original may go while the thumbnail stays.
 pub fn restore_recording(app: &AppHandle, path: &Path, name: &str) -> Result<(), String> {
     let folder = temp().join(format!("rec-{}", crate::history::now_id()));
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&folder).map_err(crate::text)?;
     let file = folder.join(name);
-    fs::copy(path, &file).map_err(|error| error.to_string())?;
+    fs::copy(path, &file).map_err(crate::text)?;
     let (poster, duration) = crate::media::probe(&file)?;
     add_recording(app, file, None, poster, duration, false);
     Ok(())
@@ -560,14 +559,14 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
         return Ok(path);
     }
     let folder = settings::folder(app)?;
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&folder).map_err(crate::text)?;
     ensure(app, &image, &file)?;
     let path = free_path(&folder, &name);
-    fs::copy(&file, &path).map_err(|error| error.to_string())?;
+    fs::copy(&file, &path).map_err(crate::text)?;
     // The MP4 a GIF was made from goes next to it, under the same name.
     if let Some(raw) = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.raw.clone())) {
         let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        fs::copy(raw, free_path(&folder, &format!("{stem}.mp4"))).map_err(|error| error.to_string())?;
+        fs::copy(raw, free_path(&folder, &format!("{stem}.mp4"))).map_err(crate::text)?;
     }
     set_saved(app, id, &path);
     Ok(path)
@@ -636,7 +635,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 return Ok(());
             };
             match recording {
-                true => fs::copy(current_file(app, one()?)?.1, &path).map(|_| ()).map_err(|error| error.to_string())?,
+                true => fs::copy(current_file(app, one()?)?.1, &path).map(|_| ()).map_err(crate::text)?,
                 false => write(app, &image, &path)?,
             }
             set_saved(app, one()?, &path);
@@ -710,7 +709,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         Action::Menu => {
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
-            let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+            let cursor = app.cursor_position().map_err(crate::text)?;
             let editable = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.video()).is_some());
             let (route, height) = match (is_recording(app, id), editable) {
                 // The retouch adds a row and a separator.
@@ -719,7 +718,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 (false, _) => (format!("menu&thumb={id}"), MENU_HEIGHT),
             };
             surfaces::open_menu(app, cursor, &route, height)
-                .map_err(|error| error.to_string())?;
+                .map_err(crate::text)?;
         }
         Action::Hide => with(app, |stack| stack.hidden = !stack.hidden),
         Action::CloseAll => {

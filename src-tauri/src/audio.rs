@@ -26,6 +26,13 @@ pub struct Microphone {
     pub muted: bool,
 }
 
+/// The microphones plugged in, and the id of the one Windows uses by default, if any.
+#[derive(Serialize)]
+pub struct Microphones {
+    pub list: Vec<Microphone>,
+    pub default: Option<String>,
+}
+
 /// What can be recorded: a microphone (`None`: the one Windows uses by default), or the PC's own sound.
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -55,8 +62,7 @@ unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
     Ok(Microphone { id, name, muted })
 }
 
-/// The microphones plugged in, and the one Windows uses by default (its id), if any.
-pub fn microphones() -> Result<(Vec<Microphone>, Option<String>), String> {
+pub fn microphones() -> Result<Microphones, String> {
     init_thread();
     unsafe {
         let enumerator = enumerator().map_err(text)?;
@@ -69,7 +75,7 @@ pub fn microphones() -> Result<(Vec<Microphone>, Option<String>), String> {
             }
         }
         let default = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok().and_then(|device| device.GetId().ok()).map(|id| take(id));
-        Ok((found, default))
+        Ok(Microphones { list: found, default })
     }
 }
 
@@ -206,7 +212,7 @@ mod tests {
 
     #[test]
     fn the_pc_sound_and_the_microphones_can_be_read() {
-        let (microphones, default) = microphones().unwrap();
+        let Microphones { list: microphones, default } = microphones().unwrap();
         println!("{} microphone(s), default {default:?}: {microphones:?}", microphones.len());
         let system = Source::start(Input::System).unwrap();
         thread::sleep(Duration::from_millis(300));

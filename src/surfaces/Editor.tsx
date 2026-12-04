@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EditorOutput, call, editorOutput, editorProject } from "../commands";
-import { Glass } from "../components/Glass";
+import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
   ARROW_STYLES,
@@ -67,6 +67,7 @@ import { rawBitmap, rawPixels } from "../files";
 import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
+import { Seg } from "./Preferences";
 
 export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
 type Gesture =
@@ -158,12 +159,9 @@ export type Prefs = {
 };
 export const PREFS = "keenshot.editor";
 export function loadPrefs(): Prefs {
-  // T06 kept one width per tool at the top level.
-  const { arrow, rect, text, ...saved } = JSON.parse(localStorage.getItem(PREFS) ?? "{}");
-  const older = Object.entries({ arrow, rect, text }).filter(([, size]) => size);
   return {
     color: "#ff4f8b",
-    tools: Object.fromEntries(older.map(([kind, size]) => [kind, { size }])),
+    tools: {},
     families: { shapes: "rect", lines: "arrow" },
     pins: [],
     mine: [],
@@ -174,7 +172,7 @@ export function loadPrefs(): Prefs {
     smooth: true,
     reopenPanel: false,
     panelOpen: false,
-    ...saved,
+    ...JSON.parse(localStorage.getItem(PREFS) ?? "{}"),
   };
 }
 
@@ -246,7 +244,6 @@ export function Editor() {
   const layer = useRef<OffscreenCanvasRenderingContext2D>(undefined);
   const view = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const zoomMenu = useRef<HTMLDivElement>(null);
   const emojiMenu = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const loupe = useRef<HTMLCanvasElement>(null);
@@ -448,6 +445,7 @@ export function Editor() {
     if (panel !== prefs.panelOpen) updatePrefs((now) => ({ ...now, panelOpen: panel }));
   }, [panel]); // only when the panel opens or closes
 
+  const addMine = (color: string) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }));
   const updatePrefs = (change: (now: Prefs) => Prefs) =>
     setPrefs((now) => {
       const next = change(now);
@@ -1211,13 +1209,10 @@ export function Editor() {
   const plain = "grid h-7 min-w-7 place-items-center rounded-full text-gc-ink-2 enabled:hover:bg-gc-fill-h enabled:hover:text-gc-ink disabled:opacity-40";
   const on = "grid h-7 min-w-7 place-items-center rounded-full bg-gc-primary text-white";
   const round = "grid size-8 place-items-center rounded-full bg-gc-fill text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink";
-  const menu = "w-[220px] rounded-xl bg-(--gc-glass) p-[5px] text-gc-ink shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
+  const menu = "rounded-xl bg-(--gc-glass) p-[5px] text-gc-ink shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
   const row = "flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white";
   const sep = <span className="mx-0.5 h-[18px] w-px bg-gc-line" />;
   const shift = t("key.shift");
-  /** A popover under its button, above it when the window ends first. */
-  const below6 = (name: string): CSSProperties =>
-    ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline, flip-block flip-inline" }) as CSSProperties;
 
   const toolButton = (pick: Tool) => {
     const entry = entryOf(pick);
@@ -1247,20 +1242,13 @@ export function Editor() {
       >
         {icons.chevron}
       </button>
-      <div id={`family-${family}`} popover="auto" role="menu" style={below6(`--family-${family}`)} className={menu}>
+      <div id={`family-${family}`} popover="auto" role="menu" style={anchoredBelow(`--family-${family}`)} className={`w-[220px] ${menu}`}>
         {FAMILIES[family].map((member) => {
           const entry = entryOf(member);
           const pinned = prefs.pins.includes(member);
           return (
             <div key={member} className="flex items-center gap-0.5">
-              <button
-                role="menuitem"
-                onClick={(event) => {
-                  choose(member);
-                  (event.currentTarget.closest("[popover]") as HTMLElement).hidePopover();
-                }}
-                className={row}
-              >
+              <button role="menuitem" popoverTarget={`family-${family}`} popoverTargetAction="hide" onClick={() => choose(member)} className={row}>
                 {entry.icon}
                 {t(entry.label)}
                 <span className="ml-auto text-[12px] opacity-70">{entry.key}</span>
@@ -1281,13 +1269,6 @@ export function Editor() {
       </div>
     </span>
   );
-  const maskModes = (current: string, apply: (style: string) => void) =>
-    MASK_MODES.map((mode) => ({ value: mode, label: t(`mask.${mode}`) })).map((option) => (
-      <button key={option.value} role="menuitemradio" aria-checked={current === option.value} onClick={() => apply(option.value)} className={row}>
-        {option.label}
-        {current === option.value && <span className="ml-auto">✓</span>}
-      </button>
-    ));
 
   /** The settings of the selected annotation that float next to it. */
   const settings = (item: Item) => {
@@ -1310,19 +1291,10 @@ export function Editor() {
         <output className="w-6 font-mono text-[12px] text-gc-ink-2 tabular-nums">{item[field]}</output>
       </label>
     );
-    const seg = <V extends string | number | boolean>(label: Key, options: { value: V; label: string }[], current: V, apply: (value: V) => void) => (
-      <div role="group" aria-label={t(label)} title={t(label)} className="inline-flex rounded-full bg-gc-fill p-[2px]">
-        {options.map((option) => (
-          <button
-            key={String(option.value)}
-            aria-pressed={current === option.value}
-            onClick={() => apply(option.value)}
-            className={`h-6 rounded-full px-2 text-[12px] whitespace-nowrap ${current === option.value ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:text-gc-ink"}`}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+    const toggle = (label: Key, on: boolean, flip: () => void) => (
+      <button aria-pressed={on} onClick={flip} className={`h-7 rounded-full px-2.5 text-[12px] whitespace-nowrap ${on ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "bg-gc-fill text-gc-ink-2 hover:text-gc-ink"}`}>
+        {t(label)}
+      </button>
     );
     const select = (label: Key, options: { value: string | number; label: string }[], current: string | number, apply: (value: string) => void) => (
       <select
@@ -1339,7 +1311,7 @@ export function Editor() {
         ))}
       </select>
     );
-    const cornerSeg = seg("editor.corners", [0, 1, 2].map((value) => ({ value, label: t(`corner.${value}` as Key) })), item.corner, (corner) => restyle({ corner }));
+    const cornerSeg = <Seg small label={t("editor.corners")} options={[0, 1, 2].map((value) => [value, t(`corner.${value}` as Key)])} value={item.corner} onChange={(corner) => restyle({ corner })} />;
     const sizes = (label: Key) =>
       select(label, TEXT_SIZES.map((size) => ({ value: size, label: String(size) })), item.size, (size) => restyle({ size: Number(size) }));
     const colored = COLORED.includes(item.kind) || item.kind === "zoom";
@@ -1359,15 +1331,15 @@ export function Editor() {
           <div
             id="colors"
             popover="auto"
-            style={below6("--colors")}
-            className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+            style={anchoredBelow("--colors")}
+            className={GLASS}
           >
             <ColorPicker
               value={item.color}
               mine={prefs.mine}
               recent={prefs.recent}
               onPick={pickColor}
-              onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+              onAddMine={addMine}
             />
           </div>
         </span>,
@@ -1400,8 +1372,8 @@ export function Editor() {
       case "path":
         parts.push(
           slider("editor.thickness", "size", 1, 20),
-          seg("editor.closed", [{ value: true, label: t("editor.closed") }], item.closed, () => restyle({ closed: !item.closed })),
-          seg("editor.filled", [{ value: true, label: t("editor.filled") }], item.fill, () => restyle({ fill: !item.fill, closed: item.closed || !item.fill })),
+          toggle("editor.closed", item.closed, () => restyle({ closed: !item.closed })),
+          toggle("editor.filled", item.fill, () => restyle({ fill: !item.fill, closed: item.closed || !item.fill })),
         );
         break;
       case "text":
@@ -1416,7 +1388,7 @@ export function Editor() {
       case "count":
         parts.push(
           slider("editor.size", "size", 16, 64),
-          seg("editor.numbering", [{ value: false, label: "1 2 3" }, { value: true, label: "A B C" }], item.letters, (letters) => restyle({ letters })),
+          <Seg small label={t("editor.numbering")} options={[[false, "1 2 3"], [true, "A B C"]]} value={item.letters} onChange={(letters) => restyle({ letters })} />,
           <label key="start" className="flex items-center gap-1 text-[12px] text-gc-ink-2" title={t("editor.start")}>
             {t("editor.start")}
             <input
@@ -1433,7 +1405,7 @@ export function Editor() {
         break;
       case "mask":
         parts.push(
-          seg("editor.maskMode", MASK_MODES.map((mode) => ({ value: mode as string, label: t(`mask.${mode}`) })), item.style, (style) => restyle({ style })),
+          <Seg small label={t("editor.maskMode")} options={MASK_MODES.map((mode) => [mode as string, t(`mask.${mode}`)])} value={item.style} onChange={(style) => restyle({ style })} />,
           ...(item.style === "black" ? [] : [slider("editor.strength", "value", 1, 10)]),
         );
         break;
@@ -1563,8 +1535,8 @@ export function Editor() {
           id="resize"
           ref={resizeMenu}
           popover="auto"
-          style={below6("--resize")}
-          className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+          style={anchoredBelow("--resize")}
+          className={GLASS}
         >
           {base && (
             <ResizeDialog
@@ -1623,12 +1595,20 @@ export function Editor() {
                 >
                   {icons.chevron}
                 </button>
-                <div id="mask-modes" popover="auto" role="menu" style={below6("--mask-modes")} className={menu}>
-                  {maskModes(prefs.tools.mask?.style ?? "pixels", (style) => {
-                    remember("mask", { style });
-                    if (one?.kind === "mask") restyle({ style });
-                    choose("mask");
-                    document.getElementById("mask-modes")?.hidePopover();
+                <div id="mask-modes" popover="auto" role="menu" style={anchoredBelow("--mask-modes")} className={`w-[220px] ${menu}`}>
+                  {MASK_MODES.map((style) => {
+                    const current = (prefs.tools.mask?.style ?? "pixels") === style;
+                    const pick = () => {
+                      remember("mask", { style });
+                      if (one?.kind === "mask") restyle({ style });
+                      choose("mask");
+                    };
+                    return (
+                      <button key={style} role="menuitemradio" aria-checked={current} popoverTarget="mask-modes" popoverTargetAction="hide" onClick={pick} className={row}>
+                        {t(`mask.${style}`)}
+                        {current && <span className="ml-auto">✓</span>}
+                      </button>
+                    );
                   })}
                 </div>
               </span>
@@ -1653,8 +1633,8 @@ export function Editor() {
               <div
                 id="current-color"
                 popover="auto"
-                style={below6("--current-color")}
-                className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+                style={anchoredBelow("--current-color")}
+                className={GLASS}
               >
                 {!one && (
                   <ColorPicker
@@ -1662,7 +1642,7 @@ export function Editor() {
                     mine={prefs.mine}
                     recent={prefs.recent}
                     onPick={pickColor}
-                    onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+                    onAddMine={addMine}
                   />
                 )}
               </div>
@@ -1722,7 +1702,7 @@ export function Editor() {
             <span className="mx-1 h-[18px] w-px bg-gc-line" />
             <WindowButtons className={plain} maximized={maximized} />
           </div>
-          <div id="emoji-picker" ref={emojiMenu} popover="auto" style={below6("--emoji")} className="rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]">
+          <div id="emoji-picker" ref={emojiMenu} popover="auto" style={anchoredBelow("--emoji")} className={GLASS}>
             <EmojiPicker recent={prefs.emojis} onPick={placeEmoji} />
           </div>
           <input
@@ -1745,7 +1725,7 @@ export function Editor() {
             onLook={setLook}
             mine={prefs.mine}
             recent={prefs.recent}
-            onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+            onAddMine={addMine}
           />
         )}
         <div
@@ -1965,13 +1945,12 @@ export function Editor() {
               {Math.round(zoom * 100)} %
             </button>
             <div
-              ref={zoomMenu}
               id="zoom"
               popover="auto"
               role="menu"
               // Opens above the zoom button: a popover sits in the middle of the window unless anchored.
               style={{ positionAnchor: "--zoom", inset: "auto", bottom: "anchor(top)", left: "anchor(left)", margin: "0 0 6px" } as CSSProperties}
-              className="w-[200px] rounded-xl bg-(--gc-glass) p-[5px] text-gc-ink shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+              className={`w-[200px] ${menu}`}
             >
               {(
                 [
@@ -1981,15 +1960,7 @@ export function Editor() {
                 ...ZOOM.levels.map((level) => ({ label: `${level * 100} %`, keys: level === 1 ? "Ctrl 0" : undefined, run: () => zoomTo(level) })),
                 ] as { label: string; keys?: string; run: () => void }[]
               ).map((entry) => (
-                <button
-                  key={entry.label}
-                  role="menuitem"
-                  onClick={() => {
-                    entry.run();
-                    zoomMenu.current?.hidePopover();
-                  }}
-                  className={row}
-                >
+                <button key={entry.label} role="menuitem" popoverTarget="zoom" popoverTargetAction="hide" onClick={entry.run} className={row}>
                   {entry.label}
                   {entry.keys && <span className="ml-auto text-[12px] text-gc-muted">{entry.keys}</span>}
                 </button>

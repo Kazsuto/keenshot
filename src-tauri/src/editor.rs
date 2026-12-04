@@ -134,8 +134,8 @@ pub fn image(label: &str) -> Result<Vec<u8>, String> {
 /// into it (`add_capture`), or the editor simply shows again if the selection is cancelled (`selection_over`).
 pub fn capture_into(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
     *TARGET.lock().unwrap() = Some(window.label().to_string());
-    window.hide().map_err(|error| error.to_string())?;
-    surfaces::show_overlays(app, surfaces::Start::Editor).map_err(|error| error.to_string())
+    window.hide().map_err(text)?;
+    surfaces::show_overlays(app, surfaces::Start::Editor).map_err(text)
 }
 
 /// The editor waiting for the capture of the selection that ends, if any.
@@ -156,9 +156,9 @@ pub fn add_capture(app: &AppHandle, label: &str, image: RgbaImage, scale: f64) -
     let image = crate::output::finish(image, scale, &settings::get(app));
     let found = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).map(|doc| doc.added = Some(Arc::new(image))).is_some();
     let window = app.get_webview_window(label).filter(|_| found).ok_or("this editor is closed")?;
-    window.show().map_err(|error| error.to_string())?;
+    window.show().map_err(text)?;
     let _ = window.set_focus();
-    app.emit_to(label, "editor:capture", ()).map_err(|error| error.to_string())
+    app.emit_to(label, "editor:capture", ()).map_err(text)
 }
 
 /// The capture waiting for editor `label`: width and height as little-endian `u32` then RGBA.
@@ -170,8 +170,7 @@ pub fn added(label: &str) -> Result<Vec<u8>, String> {
 /// Saves editor `window`'s project (`FORMAT.md`) where the user chooses. Returns the file written, if any.
 pub fn save_project(app: &AppHandle, window: &WebviewWindow, project: &[u8]) -> Result<Option<PathBuf>, String> {
     let source = with(window.label(), |doc| doc.source.clone())?;
-    let settings = settings::get(app);
-    let name = crate::output::name(&settings.template, &shell::moment(source.0, source.1), settings.counter, settings.format);
+    let name = crate::output::name_for(&settings::get(app), source);
     let name = Path::new(&name).with_extension(PROJECT);
     let Some(path) = shell::save_file_dialog(&name.to_string_lossy(), PROJECT) else {
         return Ok(None);
@@ -266,9 +265,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: Rg
         Output::Copy => shell::copy_image(&image, None).map(|_| None),
         Output::Save => thumbs::save_new(app, &image, source).map(Some),
         Output::SaveAs => {
-            let settings = settings::get(app);
-            let moment = shell::moment(source.0, source.1);
-            let name = crate::output::name(&settings.template, &moment, settings.counter, settings.format);
+            let name = crate::output::name_for(&settings::get(app), source);
             let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
                 return Ok(None);
             };
@@ -279,7 +276,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: Rg
             if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
                 thumbs::add(app, image, crate::modes::Then::Settings, source, None);
             }
-            window.destroy().map_err(|error| error.to_string())?;
+            window.destroy().map_err(text)?;
             Ok(None)
         }
         Output::Drag => drag(app, window.label(), image).map(|_| None),

@@ -5,7 +5,7 @@ import { t } from "../i18n";
 /** The close button of a surface's header. It closes the window unless `onClick` does something else. */
 export function CloseButton({ title, onClick = () => getCurrentWindow().close() }: { title?: string; onClick?: () => void }) {
   return (
-    <button aria-label={t("window.close")} title={title} onClick={onClick} className="grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
+    <button aria-label={t("window.close")} title={title} onClick={onClick} className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
       <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
         <path d="M1 1l8 8M9 1l-8 8" />
       </svg>

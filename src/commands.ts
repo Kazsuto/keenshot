@@ -23,6 +23,7 @@ export type ScrollState = { running: boolean; width: number; height: number; aut
 /** `auto` starts or stops the automatic scroll down, `auto_sideways` to the right. */
 export type ScrollOrder = "done" | "cancel" | "auto" | "auto_sideways";
 export type Microphone = { id: string; name: string; muted: boolean };
+export type Mics = { list: Microphone[]; default: string | null };
 export type VideoMax = "origin" | "p1080" | "p720";
 export type KeysPosition = "center" | "left" | "right";
 /** What follows a capture or a recording; `retouch`, for a recording only, opens the retouch on it. */
@@ -243,7 +244,7 @@ type Commands = {
   /** The image so far, fit to the preview: width and height as little-endian u32, then RGBA pixels. */
   scroll_preview: () => ArrayBuffer;
   /** The microphones plugged in, and the id of Windows' default one. */
-  record_microphones: () => { list: Microphone[]; default: string | null };
+  record_microphones: () => Mics;
   /** Listens to a microphone (`null`: the default one) for the panel's level, or stops. */
   record_meter: (request: { on: boolean; device: string | null }) => void;
   /** The loudest sound heard since the last call, 0 to 1. */

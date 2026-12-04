@@ -115,11 +115,7 @@ pub fn raw(image: &RgbaImage) -> Vec<u8> {
 
 /// The desktop's wallpaper for a background, or one pixel of the desktop's colour when there is none.
 pub fn wallpaper() -> Vec<u8> {
-    let image = crate::shell::wallpaper().unwrap_or_else(|| {
-        let [r, g, b] = crate::shell::desktop_color();
-        RgbaImage::from_pixel(1, 1, image::Rgba([r, g, b, 255]))
-    });
-    raw(&image)
+    raw(&crate::shell::wallpaper())
 }
 
 #[cfg(test)]

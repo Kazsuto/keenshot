@@ -68,7 +68,7 @@ fn latest() -> Result<Option<String>, String> {
     let (body, status) = text.rsplit_once('\n').ok_or("no answer")?;
     match status {
         "200" => {
-            let release: serde_json::Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+            let release: serde_json::Value = serde_json::from_str(body).map_err(crate::text)?;
             Ok(release["tag_name"].as_str().map(str::to_owned))
         }
         "404" => Ok(None),

@@ -92,7 +92,7 @@ static REFUSED: Mutex<Vec<Action>> = Mutex::new(Vec::new());
 /// Keys a global shortcut may take. Without Ctrl, Alt or Windows, only keys that type nothing: a letter
 /// alone would be taken from every application. Escape, Enter, Tab, Space, Backspace and Delete always need one.
 pub fn check(keys: &str) -> Result<Shortcut, String> {
-    let shortcut = Shortcut::from_str(keys).map_err(|error| error.to_string())?;
+    let shortcut = Shortcut::from_str(keys).map_err(crate::text)?;
     let held = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER;
     let alone = matches!(
         shortcut.key,
@@ -135,7 +135,7 @@ pub fn apply(app: &AppHandle) {
                     }
                 })
                 .map(|()| shortcut)
-                .map_err(|error| error.to_string())
+                .map_err(crate::text)
         });
         match taken {
             Ok(shortcut) => held.push(shortcut),

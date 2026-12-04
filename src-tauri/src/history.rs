@@ -81,7 +81,7 @@ static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("history"))
+    Ok(app.path().app_data_dir().map_err(crate::text)?.join("history"))
 }
 
 fn now() -> u64 {
@@ -134,7 +134,7 @@ fn prune(app: &AppHandle) {
 
 /// Writes the index next to the copies.
 fn save(app: &AppHandle) -> Result<(), String> {
-    let text = with(|entries| serde_json::to_vec(entries)).map_err(|error| error.to_string())?;
+    let text = with(|entries| serde_json::to_vec(entries)).map_err(crate::text)?;
     crate::write_whole(&folder(app)?.join("index.json"), &text)
 }
 
@@ -145,22 +145,16 @@ fn changed(app: &AppHandle) {
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
 /// the capture's thumbnail, copy and file do not wait for it.
 pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String) {
-    if settings::get(app).history_days == 0 {
-        return;
-    }
     keep(app, Kind::Image, name, None, move |app, path| thumbs::write(app, &image, path));
 }
 
 /// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.
 pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64) {
-    if settings::get(app).history_days == 0 {
-        return;
-    }
     let kind = if file.extension().is_some_and(|extension| extension == "gif") { Kind::Gif } else { Kind::Video };
-    keep(app, kind, name, Some(duration_ms), move |_, path| fs::copy(&file, path).map(|_| ()).map_err(|error| error.to_string()));
+    keep(app, kind, name, Some(duration_ms), move |_, path| fs::copy(&file, path).map(|_| ()).map_err(crate::text));
 }
 
-/// Writes a copy with `write` on a thread of its own, then adds its entry.
+/// Writes a copy with `write` on a thread of its own, then adds its entry, unless the history is off.
 fn keep(
     app: &AppHandle,
     kind: Kind,
@@ -168,12 +162,15 @@ fn keep(
     duration_ms: Option<u64>,
     write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
 ) {
+    if settings::get(app).history_days == 0 {
+        return;
+    }
     let app = app.clone();
     thread::spawn(move || {
         let entry = Entry { id: now_id(), name, kind, bytes: 0, duration_ms };
         let written = folder(&app).and_then(|folder| {
             let path = folder.join(entry.file());
-            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            fs::create_dir_all(&folder).map_err(crate::text)?;
             write(&app, &path)?;
             Ok(fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0))
         });
@@ -253,12 +250,12 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         Action::Preview => shell::open(&path)?,
         Action::Delete => remove(app, &[id]),
         Action::Menu => {
-            let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+            let cursor = app.cursor_position().map_err(crate::text)?;
             let (route, height) = match recording {
                 true => (format!("menu&history={id}&recording=1"), RECORDING_MENU_HEIGHT),
                 false => (format!("menu&history={id}"), MENU_HEIGHT),
             };
-            surfaces::open_menu(app, cursor, &route, height).map_err(|error| error.to_string())?;
+            surfaces::open_menu(app, cursor, &route, height).map_err(crate::text)?;
         }
     }
     Ok(())

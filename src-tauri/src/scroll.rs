@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::capture::Rect;
 use crate::modes::{self, Then};
-use crate::record::Grab;
+use crate::record::{first_frame, take_new, Grab};
 use crate::style::Dress;
 use crate::{settings, surfaces};
 
@@ -188,16 +188,9 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let area = (screen.left + left as i32, screen.top + top as i32, screen.left + right as i32, screen.top + bottom as i32);
     let preview_box = ((PREVIEW_WIDTH * request.scale) as u32, height as u32);
 
-    let waited = Instant::now();
-    let first = loop {
-        if let Some(frame) = take_new(&latest, 0) {
-            break frame;
-        }
-        if waited.elapsed() > Duration::from_secs(2) {
-            let _ = grabbing.stop();
-            return Err("the screen capture did not answer".into());
-        }
-        thread::sleep(Duration::from_millis(10));
+    let Some(first) = first_frame(&latest) else {
+        let _ = grabbing.stop();
+        return Err("the screen capture did not answer".into());
     };
     let mut seen = first.0;
     // Down and sideways until the content moves one way; then only that one.
@@ -282,12 +275,6 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     Ok(Some(if sideways_kept { imageops::rotate270(&image) } else { image }))
 }
 
-/// The newest frame, if it came after frame `seen`.
-fn take_new(latest: &Mutex<(u64, Vec<u8>)>, seen: u64) -> Option<(u64, Vec<u8>)> {
-    let latest = latest.lock().unwrap();
-    (latest.0 > seen && !latest.1.is_empty()).then(|| (latest.0, latest.1.clone()))
-}
-
 /// A frame of BGRA rows turned a quarter clockwise: its columns, left first, become rows, top first.
 fn turned(frame: &[u8], width: usize, height: usize) -> RgbaImage {
     let view = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width as u32, height as u32, frame).expect("a whole frame");
@@ -301,15 +288,13 @@ fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
     let (width, height) = if sideways { (rows as f64, stitch.width as f64) } else { (stitch.width as f64, rows as f64) };
     let fit = (bounds.0 as f64 / width).min(bounds.1 as f64 / height).min(1.0);
     let (w, h) = (((width * fit) as u32).max(1), ((height * fit) as u32).max(1));
-    let small = match sideways {
+    let mut small = match sideways {
         true => imageops::rotate270(&imageops::thumbnail(&view, h, w)),
         false => imageops::thumbnail(&view, w, h),
     };
-    let mut bytes = Vec::with_capacity(8 + small.as_raw().len());
-    bytes.extend(small.width().to_le_bytes());
-    bytes.extend(small.height().to_le_bytes());
-    bytes.extend(small.as_raw().as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]));
-    bytes
+    // The frames are BGRA.
+    small.pixels_mut().for_each(|Rgba([b, _, r, a])| (*b, *r, *a) = (*r, *b, 255));
+    crate::style::raw(&small)
 }
 
 /// True when the pointer is over the area (left, top, right, bottom in desktop pixels).

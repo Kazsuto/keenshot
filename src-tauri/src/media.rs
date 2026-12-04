@@ -224,17 +224,11 @@ impl Frames {
         }
     }
 
-    /// Length of the video in 100 ns units, when the file tells it.
-    pub fn duration(&self) -> Option<i64> {
-        unsafe {
-            let value = self.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
-            PropVariantToUInt64(&value).ok().map(|value| value as i64).filter(|&value| value > 0)
-        }
-    }
-
     /// Length of the video in 100 ns units: what the file tells, or when its last frame shows.
     pub fn length(&self, path: &Path) -> Result<i64, String> {
-        self.duration().map_or_else(|| last_frame(path), Ok)
+        let told = unsafe { self.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) };
+        let told = told.ok().and_then(|value| unsafe { PropVariantToUInt64(&value) }.ok()).map(|value| value as i64).filter(|&value| value > 0);
+        told.map_or_else(|| last_frame(path), Ok)
     }
 
     /// The next frame and when it shows, `None` at the end.
@@ -511,9 +505,9 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
     let mut frames = Frames::open(from, Some(options.width))?;
     let (width, height) = (frames.width, frames.height);
     let (w, h) = (width.min(u16::MAX as u32) as u16, height.min(u16::MAX as u32) as u16);
-    let file = BufWriter::new(File::create(to).map_err(|error| error.to_string())?);
-    let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(|error| error.to_string())?;
-    encoder.set_repeat(gif::Repeat::Infinite).map_err(|error| error.to_string())?;
+    let file = BufWriter::new(File::create(to).map_err(crate::text)?);
+    let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(crate::text)?;
+    encoder.set_repeat(gif::Repeat::Infinite).map_err(crate::text)?;
     let speed = (30 - (options.quality.clamp(1, 100) as i32 - 1) * 29 / 99).clamp(1, 30);
     // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
     let step = 100.0 / options.fps.max(1) as f64;
@@ -532,7 +526,7 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
         let mut frame = gif::Frame::from_rgba_speed(w, h, &mut pixels, speed);
         frame.delay = delay.max(2);
         frame.dispose = gif::DisposalMethod::Keep;
-        encoder.write_frame(&frame).map_err(|error| error.to_string())?;
+        encoder.write_frame(&frame).map_err(crate::text)?;
         *previous = Some(image);
         Ok(())
     };

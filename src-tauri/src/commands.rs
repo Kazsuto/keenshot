@@ -99,7 +99,7 @@ pub fn record_start(
     system: bool,
 ) -> Result<(), String> {
     let monitor = surfaces::monitor_of(&window)?;
-    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let scale = window.scale_factor().map_err(crate::text)?;
     let request = record::Request { monitor, rect: (x, y, x + width, y + height), scale, gif, mic, system };
     record::start(&app, request, Some(window.label().to_string()))
 }
@@ -112,7 +112,7 @@ pub fn scroll_start(app: AppHandle, window: WebviewWindow, x: u32, y: u32, width
         return Err("the area is empty".into());
     }
     let monitor = surfaces::monitor_of(&window)?;
-    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let scale = window.scale_factor().map_err(crate::text)?;
     let rect = (x, y, x + width, y + height);
     let request = crate::scroll::Request { monitor, rect, scale, then: modes::then(false), auto: false };
     crate::scroll::start(&app, request, Some(window.label().to_string()))
@@ -146,17 +146,10 @@ pub fn record_state() -> record::State {
     record::state()
 }
 
-#[derive(Serialize)]
-pub struct Microphones {
-    list: Vec<audio::Microphone>,
-    default: Option<String>,
-}
-
 /// The microphones plugged in, and the id of the one Windows uses by default.
 #[tauri::command(async)]
-pub fn record_microphones() -> Result<Microphones, String> {
-    let (list, default) = audio::microphones()?;
-    Ok(Microphones { list, default })
+pub fn record_microphones() -> Result<audio::Microphones, String> {
+    audio::microphones()
 }
 
 /// Listens to a microphone for the start panel's level, or stops.
@@ -342,7 +335,7 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
     if let Some(tray) = app.tray_by_id(crate::TRAY) {
-        tray.set_visible(saved.tray_icon).map_err(|error| error.to_string())?;
+        tray.set_visible(saved.tray_icon).map_err(crate::text)?;
     }
     Ok(saved)
 }
@@ -419,7 +412,7 @@ pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
 #[tauri::command(async)]
 pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folder>, String> {
     let start = settings::folder(&app)?;
-    let owner = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+    let owner = window.hwnd().map_err(crate::text)?.0 as isize;
     let Some(path) = crate::shell::pick_folder(owner, start)? else {
         return Ok(None);
     };
@@ -534,7 +527,7 @@ pub fn library_image(app: AppHandle, request: Request) -> Result<Option<String>,
     match header(&request, "action") {
         "copy" => library::copy(&app, &name, &image).map(|_| None),
         "convert" => {
-            let format = serde_json::from_value(header(&request, "format").into()).map_err(|error| error.to_string())?;
+            let format = serde_json::from_value(header(&request, "format").into()).map_err(crate::text)?;
             library::convert(&app, &name, &image, format).map(Some)
         }
         other => Err(format!("unknown library output {other}")),
@@ -605,8 +598,8 @@ pub fn overlay_hide(window: WebviewWindow) -> tauri::Result<()> {
 
 #[tauri::command(async)]
 pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
-    let origin = window.outer_position().map_err(|error| error.to_string())?;
-    let size = window.outer_size().map_err(|error| error.to_string())?;
+    let origin = window.outer_position().map_err(crate::text)?;
+    let size = window.outer_size().map_err(crate::text)?;
     surfaces::wait_all_shut_out();
     let start = std::time::Instant::now();
     let shot = glass::backdrop(origin.x, origin.y, size.width as i32, size.height as i32);

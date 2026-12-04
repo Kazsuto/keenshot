@@ -298,7 +298,7 @@ impl Listener {
                 let _ = UnhookWindowsHookEx(hook);
             }
         });
-        let thread = receiver.recv().map_err(|error| error.to_string())??;
+        let thread = receiver.recv().map_err(crate::text)??;
         Ok(Listener { thread, handle: Some(handle) })
     }
 }
