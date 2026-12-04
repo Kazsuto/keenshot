@@ -112,7 +112,7 @@ All four are ignored by release builds.
 
 ### Link commands
 
-A script or another tool starts KeenShot's features with a `keenshot://<command>?<parameter>=<value>&…` link, for example `start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy` in a Command Prompt, or `Start-Process "keenshot://fullscreen?screen=2"` in PowerShell. KeenShot registers the scheme for the current user at each launch, and starts if it is not running. The switch "Allow link commands" (Preferences, Files and history) turns every command off. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
+A script or another tool starts KeenShot's features with a `keenshot://<command>?<parameter>=<value>&…` link, for example `start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy` in a Command Prompt, or `Start-Process "keenshot://fullscreen?screen=2"` in PowerShell. KeenShot registers the scheme for the current user at each launch, and starts if it is not running. Link commands are off until you turn on "Allow link commands" (Preferences, Files and history): any web page can open a `keenshot://` link, and a capture copied without asking could be pasted back to it. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
 
 | Command | Parameters | What it does |
 |---|---|---|
