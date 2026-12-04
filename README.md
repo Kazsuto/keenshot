@@ -2,10 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/editor-dark.png">
-  <img src=".github/readme/editor-light.png" alt="The KeenShot editor showing a sample dashboard set on a pink and purple gradient, with a framed card, an arrow and a 'Best day' label pointing at the tallest bar, and a column of email addresses blurred out." width="900">
-</picture>
+<img src=".github/readme/editor.png" alt="The KeenShot editor on a sample dashboard set on a blue gradient: the title highlighted with a party emoji, three cards numbered 1 to 3, a spotlight on the chart with a 'Launch day!' callout pointing at the tallest bar, and a column of email addresses blurred out." width="900">
 
 **[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md)
 
@@ -22,6 +19,17 @@ Screen capture, annotation and recording for Windows 11. Open source, offline, n
 - **Find captures again** in a history of the last days and a library of the captures folder.
 - **Automate** any capture with [`keenshot://` links](USAGE.md#link-commands).
 - English or French, light or dark theme, every shortcut configurable.
+
+<table>
+  <tr>
+    <td width="50%"><img src=".github/readme/capture.png" alt="The capture bar under an area traced over a chart, with the Area, Window, Screen, Scrolling and Video modes, the delay, the exact size and the Capture button."></td>
+    <td width="50%"><img src=".github/readme/background.png" alt="The editor's background panel: gradients, images or a solid colour, padding, inset, corners, shadow, background effect, position and format."></td>
+  </tr>
+  <tr>
+    <td>One bar for every kind of capture: area, window, screen, scrolling or video.</td>
+    <td>A background, margins and a shadow, saved as presets.</td>
+  </tr>
+</table>
 
 ## Install
 
