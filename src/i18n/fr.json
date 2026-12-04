@@ -216,6 +216,7 @@
   "menu.window": "Fenêtre",
   "pin.closeAll": "Fermer toutes les épingles",
   "pin.lock": "Verrouiller",
+  "pin.sizeHint": "Coins ou Ctrl + molette : taille · Molette : opacité",
   "pin.unlock": "Déverrouiller",
   "preferences.quit": "Quitter KeenShot",
   "preferences.title": "Préférences",

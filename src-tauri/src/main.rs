@@ -128,6 +128,7 @@ fn main() {
             commands::pin_image,
             commands::pin_ready,
             commands::pin_zoom,
+            commands::pin_resize,
             commands::pin_move,
             commands::pin_do,
             commands::history_open,

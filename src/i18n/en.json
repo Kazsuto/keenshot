@@ -216,6 +216,7 @@
   "menu.window": "Window",
   "pin.closeAll": "Close all pins",
   "pin.lock": "Lock",
+  "pin.sizeHint": "Corners or Ctrl + wheel: size · Wheel: opacity",
   "pin.unlock": "Unlock",
   "preferences.quit": "Quit KeenShot",
   "preferences.title": "Preferences",
