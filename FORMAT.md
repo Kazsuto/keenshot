@@ -47,7 +47,7 @@ Spotlights share one darkness, and counters one first number and one numbering: 
 
 ## Look
 
-`look` is the background panel's setting, `null` when the image has none.
+`look` is the background panel's setting, `null` when the image has none. A field missing from it takes the value of the default look.
 
 | Field | Type | Meaning |
 | --- | --- | --- |

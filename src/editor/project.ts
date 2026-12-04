@@ -2,7 +2,7 @@
 // in one JSON file that the editor opens again with every annotation still editable. FORMAT.md describes it.
 
 import { type Item, type Kind, DEFAULTS, make } from "./annotations";
-import type { Style } from "./style";
+import { DEFAULT_STYLE, type Style } from "./style";
 
 /** The version this editor writes; it reads this one only. */
 export const VERSION = 1;
@@ -83,5 +83,5 @@ export async function decode(bytes: ArrayBuffer) {
       return { ...make(item.kind, id, "#ff4f8b", {}, { x: 0, y: 0 }), ...item, id };
     });
   const scale = positive(project.scale, devicePixelRatio);
-  return { image, scale, items, pictures, look: project.look ?? null, lookScale: positive(project.lookScale, scale) };
+  return { image, scale, items, pictures, look: project.look ? { ...DEFAULT_STYLE, ...project.look } : null, lookScale: positive(project.lookScale, scale) };
 }
