@@ -126,7 +126,7 @@ export function Preferences() {
 
   return (
     <div className="h-full p-(--gc-margin)">
-      <Glass thickness="thick" className="h-full rounded-2xl">
+      <Glass thickness="thick" className="gc-enter h-full rounded-2xl">
         <div className="flex h-full flex-col">
           <header data-tauri-drag-region className="flex items-center gap-2 border-b border-gc-line px-[11px] py-[9px]">
             <h1 data-tauri-drag-region className="flex-1 pl-2 text-[15px] leading-5 font-semibold">
@@ -148,7 +148,7 @@ export function Preferences() {
                 </button>
               ))}
             </nav>
-            <main key={page} className="min-h-0 overflow-y-auto px-[26px] pt-[22px] pb-[30px]">
+            <main key={page} className="min-h-0 overflow-y-auto bg-gc-pane px-[26px] pt-[22px] pb-[30px]">
               <h2 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">{t(lead[1])}</h2>
               <p className="mt-0.5 text-[14px] text-gc-muted">{t(lead[2])}</p>
               {page === "general" && <General settings={settings} change={change} />}
