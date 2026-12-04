@@ -141,7 +141,7 @@ export function Library() {
             <CloseButton />
           </header>
 
-          <div className="grid min-h-0 flex-1 grid-cols-[172px_minmax(0,1fr)_240px]">
+          <div className="grid min-h-0 flex-1 grid-cols-[172px_minmax(0,1fr)_240px] grid-rows-1">
             <nav className="grid content-start gap-0.5 border-r border-gc-line px-2 py-3">
               {FILTERS.map(([value, key, icon]) => (
                 <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)} className={navButton(filter === value)}>
