@@ -175,6 +175,10 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         }
         *live = Some(Live { controls: None, state: State { gif: request.gif, ..Default::default() } });
     }
+    // Without a selection, which reads the window in front as it opens, the name's {app} and {title} are read here.
+    if overlay.is_none() {
+        surfaces::set_source(crate::shell::foreground());
+    }
     crate::commands::trace(format_args!("record start {request:?}"));
     // A settings file that cannot be written does not stop the recording, which is live already: the switches
     // are kept in memory, only not for the next launch.
