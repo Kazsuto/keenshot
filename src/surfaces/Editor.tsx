@@ -81,6 +81,23 @@ type Gesture =
 /** One state of the undo history: the annotations and the image under them. */
 type Step = { items: Item[]; scene: Scene };
 
+/** The pixels of earlier images the undo history keeps, the image shown left out: each crop, cut, turn or
+ * resize keeps a whole copy, and a few turns of a long scrolling capture would fill the page's memory. */
+// ponytail: counts the ImageData only; the base canvas of each image about doubles it.
+const KEPT_PIXELS = 256 * 1024 * 1024;
+
+/** `past` without its oldest images, and the steps drawn on them, while the others weigh more than KEPT_PIXELS. */
+function bounded(past: Step[], shown: Scene): Step[] {
+  const weight = (steps: Step[]) =>
+    [...new Set(steps.map((step) => step.scene))].reduce((sum, scene) => sum + (scene === shown ? 0 : scene.pixels.data.byteLength), 0);
+  let kept = past;
+  while (kept.length && weight(kept) > KEPT_PIXELS) {
+    const next = kept.findIndex((step) => step.scene !== kept[0].scene);
+    kept = next < 0 ? [] : kept.slice(next);
+  }
+  return kept;
+}
+
 /** The 22 tools and their keys. */
 export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
@@ -477,7 +494,7 @@ export function Editor() {
   };
   /** Records a change of the image itself, one undo step; tells how many annotations it took away. */
   const reshape = (next: Reshaped) => {
-    setPast([...past, { items, scene: scene! }]);
+    setPast(bounded([...past, { items, scene: scene! }], next.scene));
     setFuture([]);
     setScene(next.scene);
     setItems(next.items);
