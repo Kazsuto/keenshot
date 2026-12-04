@@ -64,7 +64,15 @@ fn main() {
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
         // A second launch only hands over its arguments: a `keenshot://` link runs its command, a file (alone or
         // after `--edit`) opens in the editor; without one, the preferences open, the way back when the tray icon is hidden.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            // A relative path names a file of the second launch's folder, not of this one's.
+            let args: Vec<String> = args
+                .into_iter()
+                .map(|arg| match std::path::Path::new(&cwd).join(&arg) {
+                    path if !arg.starts_with('-') && path.is_file() => path.to_string_lossy().into_owned(),
+                    _ => arg,
+                })
+                .collect();
             if let Some(link) = links::find(&args) {
                 links::open(app, link, false);
             } else if editor::file_arg(&args).is_some() {
