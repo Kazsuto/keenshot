@@ -15,9 +15,10 @@ use crate::{editor, shell, surfaces, text, thumbs};
 
 /// Height of the right-click menu: 6 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 200.0;
-/// The lock badge of `Pin.tsx`, in logical pixels: its size and its distance to the top and right edges.
+/// The lock badge of `Pin.tsx`, in logical pixels: its size and its distance to the top and right edges,
+/// clear of the corner grip.
 const BADGE: f64 = 22.0;
-const BADGE_INSET: f64 = 7.0;
+const BADGE_INSET: f64 = 14.0;
 /// Zoom bounds and step, as a share of the image's own pixels.
 const ZOOM: (f64, f64, f64) = (0.1, 5.0, 0.1);
 
@@ -28,6 +29,9 @@ struct Pin {
     file: Option<PathBuf>,
     source: (String, String),
     locked: bool,
+    /// While a corner is dragged: the window's frame (x, y, width, height, physical pixels) and the pointer
+    /// when the drag began.
+    grip: Option<((f64, f64, f64, f64), (f64, f64))>,
     /// Locked, the window takes the pointer while it is over the badge, and lets it through elsewhere.
     catching: bool,
 }
@@ -68,6 +72,16 @@ pub enum Action {
     Menu,
 }
 
+/// A corner of a pin, dragged to resize it.
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    Nw,
+    Ne,
+    Se,
+    Sw,
+}
+
 /// What a pin's page shows: whether it is locked.
 #[derive(Serialize, Clone)]
 struct State {
@@ -105,7 +119,7 @@ pub fn open(app: &AppHandle, image: editor::Image, source: (String, String)) -> 
     let id = with(|board| {
         board.next += 1;
         let id = board.next;
-        board.pins.push(Pin { id, image, file, source, locked: false, catching: true });
+        board.pins.push(Pin { id, image, file, source, locked: false, grip: None, catching: true });
         id
     });
     crate::commands::trace(format_args!("pin_open {id}"));
@@ -149,14 +163,14 @@ pub fn image(id: u64) -> Result<Vec<u8>, String> {
 
 /// The page of pin `id` shows its image, `width` × `height` pixels; `decoded` holds the pixels it decoded
 /// from a file. The window opens centred on the screen under the pointer, the image at its own size,
-/// within half of that screen.
+/// within a third of that screen.
 pub fn ready(app: &AppHandle, window: &WebviewWindow, id: u64, (width, height): (u32, u32), decoded: Option<RgbaImage>) -> Result<(), String> {
     if let Some(image) = decoded {
         pin(id, |pin| pin.image = Some(Arc::new(image)))?;
     }
     let monitor = surfaces::pointer_monitor(app).map_err(text)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let fit = (area.size.width as f64 / 2.0 / width as f64).min(area.size.height as f64 / 2.0 / height as f64).min(1.0);
+    let fit = (area.size.width as f64 / 3.0 / width as f64).min(area.size.height as f64 / 3.0 / height as f64).min(1.0);
     let size = (width as f64 * fit, height as f64 * fit);
     let x = area.position.x as f64 + (area.size.width as f64 - size.0) / 2.0;
     let y = area.position.y as f64 + (area.size.height as f64 - size.1) / 2.0;
@@ -180,6 +194,39 @@ pub fn zoom(window: &WebviewWindow, id: u64, steps: i32) -> Result<(), String> {
     let y = position.y as f64 + (size.height as f64 - height) / 2.0;
     window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)).map_err(text)?;
     window.set_size(PhysicalSize::new(width as u32, height as u32)).map_err(text)
+}
+
+/// Starts (`begin`) or follows the drag of a `corner` of pin `id`, the pointer read here in physical pixels.
+pub fn resize(app: &AppHandle, window: &WebviewWindow, id: u64, corner: Corner, begin: bool) -> Result<(), String> {
+    let cursor = app.cursor_position().map_err(text)?;
+    if begin {
+        let (position, size) = (window.outer_position().map_err(text)?, window.inner_size().map_err(text)?);
+        let frame = (position.x as f64, position.y as f64, size.width as f64, size.height as f64);
+        return pin(id, |pin| pin.grip = Some((frame, (cursor.x, cursor.y))));
+    }
+    let (natural, grip) = pin(id, |pin| (pin.image.as_ref().map(|image| image.dimensions()), pin.grip))?;
+    let (Some(natural), Some((frame, from))) = (natural, grip) else {
+        return Ok(());
+    };
+    let (x, y, width, height) = stretched(frame, corner, from, (cursor.x, cursor.y), natural);
+    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
+    window.set_size(PhysicalSize::new(width, height)).map_err(text)
+}
+
+/// The frame (x, y, width, height) a pin at `frame` takes when its `corner` moves from `from` to `to`: the
+/// opposite corner stays, the image keeps the proportions of its `natural` size, within the zoom's bounds.
+/// The pointer's larger move, across or down, sets the size.
+fn stretched((x, y, width, height): (f64, f64, f64, f64), corner: Corner, from: (f64, f64), to: (f64, f64), natural: (u32, u32)) -> (i32, i32, u32, u32) {
+    let (west, north) = (matches!(corner, Corner::Nw | Corner::Sw), matches!(corner, Corner::Nw | Corner::Ne));
+    let ratio = natural.0 as f64 / natural.1.max(1) as f64;
+    let across = width + if west { from.0 - to.0 } else { to.0 - from.0 };
+    let down = (height + if north { from.1 - to.1 } else { to.1 - from.1 }) * ratio;
+    let wanted = if (across - width).abs() >= (down - width).abs() { across } else { down };
+    let new_width = wanted.clamp(natural.0 as f64 * ZOOM.0, natural.0 as f64 * ZOOM.1).round().max(1.0);
+    let new_height = (new_width / ratio).round().max(1.0);
+    let left = if west { x + width - new_width } else { x };
+    let top = if north { y + height - new_height } else { y };
+    (left.round() as i32, top.round() as i32, new_width as u32, new_height as u32)
 }
 
 /// Moves the pin by physical pixels.
@@ -292,11 +339,24 @@ mod tests {
     #[test]
     fn only_the_badge_of_a_locked_pin_takes_the_pointer() {
         // A pin of 300 × 200 physical pixels at (1000, 500) on a screen at 150 %: the badge is 33 px wide,
-        // 10.5 px from the top and right edges.
+        // 21 px from the top and right edges.
         let at = |x, y| over_badge((x, y), (1000.0, 500.0), (300.0, 200.0), 1.5);
-        assert!(at(1280.0, 520.0), "inside the badge");
-        assert!(!at(1295.0, 520.0), "in the margin right of it");
+        assert!(at(1270.0, 530.0), "inside the badge");
+        assert!(!at(1290.0, 530.0), "in the margin right of it");
         assert!(!at(1150.0, 600.0), "in the middle of the image");
-        assert!(!at(1280.0, 545.0), "below it");
+        assert!(!at(1270.0, 560.0), "below it");
+    }
+
+    #[test]
+    fn a_dragged_corner_keeps_the_opposite_one_and_the_proportions() {
+        // An image of 400 × 200 shown at 200 × 100, at (1000, 500).
+        let frame = (1000.0, 500.0, 200.0, 100.0);
+        let drag = |corner, to: (f64, f64)| stretched(frame, corner, (0.0, 0.0), to, (400, 200));
+        assert_eq!(drag(Corner::Se, (100.0, 0.0)), (1000, 500, 300, 150), "the right corner grows across");
+        assert_eq!(drag(Corner::Se, (10.0, 40.0)), (1000, 500, 280, 140), "the larger move, down, sets the size");
+        assert_eq!(drag(Corner::Nw, (50.0, 0.0)), (1050, 525, 150, 75), "the top left corner shrinks, the bottom right stays");
+        assert_eq!(drag(Corner::Ne, (0.0, -50.0)), (1000, 450, 300, 150), "up from the top right corner grows it");
+        assert_eq!(drag(Corner::Sw, (-5000.0, 0.0)), (-800, 500, 2000, 1000), "at most 500 %");
+        assert_eq!(drag(Corner::Se, (-5000.0, 0.0)), (1000, 500, 40, 20), "at least 10 %");
     }
 }

@@ -9,6 +9,9 @@ import { appSettings } from "../settings";
 import { DONE_MS, glyphs as thumbGlyphs } from "./Thumbs";
 /** Opacity bounds and step of the wheel. */
 const OPACITY = { least: 0.1, step: 0.1 };
+/** Below this side, in CSS pixels, the corner grips would cover the image: they hide. */
+const GRIPS_FROM = 80;
+const CORNERS = [["nw", "nwse"], ["ne", "nesw"], ["se", "nwse"], ["sw", "nesw"]] as const;
 
 const glyph = iconMaker(12, 1.8);
 const glyphs = {
@@ -104,7 +107,8 @@ export function Pin() {
   };
 
   const pill = "h-6 rounded-full bg-white/92 px-3 text-[12px] leading-6 text-[#161618]";
-  const corner = "absolute top-[7px] grid size-[22px] place-items-center rounded-full bg-white/92 text-[#161618] hover:bg-white";
+  // 14 px from the edges, clear of the corner grips; `pins.rs` watches the lock badge there.
+  const corner = "absolute top-[14px] grid size-[22px] place-items-center rounded-full bg-white/92 text-[#161618] hover:bg-white";
   const zoom = natural ? Math.round((width / natural) * 100) : 100;
 
   return (
@@ -121,22 +125,23 @@ export function Pin() {
       <canvas ref={canvas} className="block size-full" style={{ opacity }} />
       {appSettings().pinBorder && <span className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0_0_0_1px_rgba(255,255,255,.35),inset_0_0_0_2px_rgba(0,0,0,.25)]" />}
       {locked ? (
-        <button className={`${corner} right-[7px]`} aria-label={t("pin.unlock")} title={t("pin.unlock")} onClick={() => act("unlock")}>
+        <button className={`${corner} right-[14px]`} aria-label={t("pin.unlock")} title={t("pin.unlock")} onClick={() => act("unlock")}>
           {glyphs.locked}
         </button>
       ) : (
         <div
           className={`absolute inset-0 bg-[rgba(13,13,17,.14)] transition-opacity duration-[180ms] ease-gc ${done ? "" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"}`}
         >
-          <button className={`${corner} left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
+          <button className={`${corner} left-[14px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
             {glyphs.close}
           </button>
-          <span className="absolute top-[7px] left-1/2 h-[22px] -translate-x-1/2 rounded-full bg-white/92 px-[9px] font-mono text-[11px] leading-[22px] text-[#161618] tabular-nums">
+          <span title={t("pin.sizeHint")} className="absolute top-[14px] left-1/2 h-[22px] -translate-x-1/2 rounded-full bg-white/92 px-[9px] font-mono text-[11px] leading-[22px] text-[#161618] tabular-nums">
             {zoom} %{opacity < 1 && ` · ${Math.round(opacity * 100)} %`}
           </span>
-          <button className={`${corner} right-[7px]`} aria-label={t("pin.lock")} title={t("pin.lock")} onClick={() => act("lock")}>
+          <button className={`${corner} right-[14px]`} aria-label={t("pin.lock")} title={t("pin.lock")} onClick={() => act("lock")}>
             {glyphs.unlocked}
           </button>
+          {innerWidth >= GRIPS_FROM && innerHeight >= GRIPS_FROM && CORNERS.map(([edges, cursor]) => <Grip key={edges} edges={edges} cursor={cursor} />)}
           {done && (
             <span role="status" className={`absolute top-1/2 left-1/2 -translate-1/2 ${pill} ${done === "unusable" ? "text-gc-record!" : ""}`}>
               {t(`thumb.${done}`)}
@@ -145,5 +150,37 @@ export function Pin() {
         </div>
       )}
     </div>
+  );
+}
+
+/** A corner of the pin: a white bracket, in a box that takes the pointer. The core resizes the window from the
+ * pointer's position, the opposite corner fixed and the proportions kept. */
+function Grip({ edges, cursor }: { edges: (typeof CORNERS)[number][0]; cursor: string }) {
+  const [north, west] = [edges.includes("n"), edges.includes("w")];
+  const resize = (begin: boolean) => call("pin_resize", { corner: edges, begin }).catch(console.error);
+  return (
+    <span
+      aria-hidden
+      className="absolute size-5"
+      style={{ [north ? "top" : "bottom"]: 0, [west ? "left" : "right"]: 0, cursor: `${cursor}-resize` }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.stopPropagation(); // not a move of the pin
+        event.currentTarget.setPointerCapture(event.pointerId);
+        resize(true);
+      }}
+      onPointerMove={(event) => event.currentTarget.hasPointerCapture(event.pointerId) && resize(false)}
+    >
+      <span
+        className="pointer-events-none absolute size-[13px] border-white"
+        style={{
+          [north ? "top" : "bottom"]: 3,
+          [west ? "left" : "right"]: 3,
+          borderStyle: "solid",
+          borderWidth: `${north ? 3 : 0}px ${west ? 0 : 3}px ${north ? 0 : 3}px ${west ? 3 : 0}px`,
+          filter: "drop-shadow(0 0 1px rgba(0,0,0,.5))",
+        }}
+      />
+    </span>
   );
 }

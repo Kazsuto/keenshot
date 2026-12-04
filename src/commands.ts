@@ -299,6 +299,9 @@ type Commands = {
   pin_image: () => ArrayBuffer;
   /** Grows (positive) or shrinks the calling pin by tenths of its image's own size, around its centre. */
   pin_zoom: (by: { steps: number }) => void;
+  /** Starts (`begin`) or follows the drag of a corner of the calling pin; the core reads the pointer and keeps
+   * the image's proportions, the opposite corner fixed. */
+  pin_resize: (drag: { corner: "nw" | "ne" | "se" | "sw"; begin: boolean }) => void;
   /** Moves the calling pin by physical pixels. */
   pin_move: (by: { dx: number; dy: number }) => void;
   pin_do: (request: { action: PinAction; id: number }) => void;

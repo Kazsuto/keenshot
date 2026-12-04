@@ -468,6 +468,13 @@ pub fn pin_zoom(window: WebviewWindow, steps: i32) -> Result<(), String> {
     pins::zoom(&window, pin_id(&window)?, steps)
 }
 
+/// Starts (`begin`) or follows the drag of a corner of the calling pin, which keeps its proportions.
+// Not async: the moves of a drag must run in the order the pointer made them.
+#[tauri::command]
+pub fn pin_resize(app: AppHandle, window: WebviewWindow, corner: pins::Corner, begin: bool) -> Result<(), String> {
+    pins::resize(&app, &window, pin_id(&window)?, corner, begin)
+}
+
 /// Moves the calling pin by physical pixels.
 #[tauri::command(async)]
 pub fn pin_move(window: WebviewWindow, dx: i32, dy: i32) -> Result<(), String> {
