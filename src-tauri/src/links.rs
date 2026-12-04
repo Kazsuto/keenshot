@@ -1,7 +1,7 @@
 //! Link commands, `keenshot://<command>?<name>=<value>&...`, which a script or another tool opens: Windows
 //! starts KeenShot with the link (`shell::register_links`), and a second launch hands it to the running one.
 //! Each command starts one capability; a switch of the preferences turns them all off. A command that is
-//! off, unknown or invalid does nothing and says so. Nothing goes back to the caller. `README.md` lists them.
+//! off, unknown or invalid does nothing and says so. Nothing goes back to the caller. `USAGE.md` lists them.
 
 use std::collections::BTreeMap;
 use std::path::{Component, PathBuf, Prefix};

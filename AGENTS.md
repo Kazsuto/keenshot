@@ -15,7 +15,7 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
 - Built UI under the production CSP, debug traces kept: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
 - `keenshot --edit <file>` opens a file in the editor (a video in the retouch), in the running KeenShot if there is one.
-- `keenshot://<command>` links drive any build; the list is in `README.md`, "Link commands".
+- `keenshot://<command>` links drive any build; the list is in `USAGE.md`, "Link commands".
 
 Debug builds only, to check a change without the tray icon (each surface command is printed to stderr):
 
@@ -40,7 +40,7 @@ Debug builds only, to check a change without the tray icon (each surface command
 - Original work only: never reuse another product's assets, text or UI copy, and never name a competing app in code, UI strings or public docs. Naming dependencies and platforms is fine.
 - At runtime, the app makes no network request except the daily update check (`updates.rs`), which the `updates` setting turns off. Never add another.
 - Every user-facing string exists in `src/i18n/en.json` and `src/i18n/fr.json`. Never hardcode one.
-- A change to a `keenshot://` command or the `.keenshot` project format updates `README.md` ("Link commands") or `FORMAT.md` in the same commit.
+- A change to a `keenshot://` command or the `.keenshot` project format updates `USAGE.md` ("Link commands") or `FORMAT.md` in the same commit. A change to a user-facing feature or shortcut updates `USAGE.md` too.
 
 ## Rules
 
