@@ -60,7 +60,7 @@ export function Welcome() {
 
   return (
     <div className="h-full p-(--gc-margin)">
-      <Glass thickness="thick" className="h-full rounded-[18px]">
+      <Glass thickness="thick" className="gc-enter h-full rounded-[18px]">
         <div data-tauri-drag-region className="flex h-full flex-col items-center gap-3.5 px-7 pt-6 pb-[22px] text-center">
           <div className="flex w-full items-center">
             <span className="flex-1" />

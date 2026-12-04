@@ -132,7 +132,7 @@ export function Library() {
 
   return (
     <div className="h-full p-(--gc-margin)">
-      <Glass thickness="thick" className="h-full rounded-2xl">
+      <Glass thickness="thick" className="gc-enter h-full rounded-2xl">
         <div className="flex h-full flex-col" onKeyDown={onKey} onPointerUp={() => (press.current = undefined)}>
           <header data-tauri-drag-region className="flex items-center gap-2 border-b border-gc-line px-[11px] py-[9px]">
             <h1 data-tauri-drag-region className="flex-1 pl-2 text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">
@@ -162,7 +162,7 @@ export function Library() {
               </button>
             </nav>
 
-            <main className="relative flex min-w-0 flex-col gap-3 px-3.5 py-3">
+            <main className="relative flex min-w-0 flex-col gap-3 bg-gc-pane px-3.5 py-3">
               <div className="flex items-center gap-2">
                 <input
                   type="search"

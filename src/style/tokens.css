@@ -25,6 +25,9 @@
   --gc-fill-h: light-dark(rgba(22, 22, 24, 0.1), rgba(255, 255, 255, 0.13));
   --gc-glass: light-dark(rgba(246, 246, 250, 0.74), rgba(28, 29, 36, 0.7));
   --gc-glass-thick: light-dark(rgba(248, 248, 251, 0.86), rgba(24, 25, 31, 0.82));
+  /* Laid over the glass of a window under its content, beside a side list left bare: the list reads as
+     the glass, the page as the sheet it holds. */
+  --gc-pane: light-dark(rgba(255, 255, 255, 0.52), rgba(12, 13, 17, 0.44));
   --gc-primary: #0d44e8;
   --gc-primary-h: #174ef2;
   --gc-primary-text: light-dark(#0d44e8, #86a8ff);
@@ -36,10 +39,21 @@
   --gc-glow: rgba(66, 174, 247, 0.48);
   --gc-veil: rgba(13, 13, 17, 0.52);
 
-  --gc-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  /* What the light behind a glass is evened out to, before the tint: a dark glass stays dark over a
+     white page, a light one stays light over a dark one, and only the colours come through. */
+  --gc-glass-lum: light-dark(#e4e4ea, #2a2b33);
+
+  /* The rim of a glass: a hairline inside with the light caught at the top, a darker one outside. */
+  --gc-edge: inset 0 0 0 1px light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.09)),
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.16));
+  --gc-rim: light-dark(rgba(22, 22, 24, 0.14), rgba(0, 0, 0, 0.5));
+  /* A shadow in three layers: the rim, a short one where the surface touches, a wide soft one.
+     Offset + blur + spread of the widest stays under `--gc-margin`, or the window's edge would cut it. */
+  --gc-shade: light-dark(rgba(22, 22, 24, 0.2), rgba(0, 0, 0, 0.46));
+  --gc-shade-near: light-dark(rgba(22, 22, 24, 0.08), rgba(0, 0, 0, 0.22));
   --gc-sh-seg: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --gc-sh-panel: 0 16px 40px -10px rgba(0, 0, 0, 0.5);
-  --gc-sh-window: 0 32px 72px -18px rgba(0, 0, 0, 0.62);
+  --gc-sh-panel: 0 0 0 1px var(--gc-rim), 0 2px 6px var(--gc-shade-near), 0 12px 30px -8px var(--gc-shade);
+  --gc-sh-window: 0 0 0 1px var(--gc-rim), 0 3px 10px var(--gc-shade-near), 0 20px 44px -6px var(--gc-shade);
 
   --gc-ease: cubic-bezier(0.2, 0, 0, 1);
   /* Transparent ring every glass window keeps around its surface, so the shadow has room. */
@@ -63,6 +77,7 @@
   --color-gc-warn: var(--gc-warn);
   --color-gc-success: var(--gc-success);
   --color-gc-bg: var(--gc-bg);
+  --color-gc-pane: var(--gc-pane);
   --shadow-gc-seg: var(--gc-sh-seg);
   --color-gc-veil: var(--gc-veil);
   --ease-gc: var(--gc-ease);
@@ -90,10 +105,56 @@ body {
   outline-offset: 1px;
 }
 
-/* Glass: a blurred shot of what lies behind the surface, a tint, then the inner edge.
+/* In the base layer, so a utility class still wins. */
+@layer base {
+  /* A scrolling area shows a thin bar with no track and no arrows. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--gc-line-2) transparent;
+  }
+
+  /* A popover grows out of its anchor and clears up, then leaves the same way, faster. */
+  [popover] {
+    opacity: 0;
+    scale: 0.96;
+    transform-origin: top;
+    transition:
+      opacity 100ms var(--gc-ease),
+      scale 100ms var(--gc-ease),
+      display 100ms allow-discrete,
+      overlay 100ms allow-discrete;
+  }
+  [popover]:popover-open {
+    opacity: 1;
+    scale: 1;
+    transition-duration: 140ms;
+  }
+  @starting-style {
+    [popover]:popover-open {
+      opacity: 0;
+      scale: 0.96;
+    }
+  }
+}
+
+/* A glass window arrives a little smaller and clears up. Not for a surface opened many times a day
+   from the keyboard: nothing may stand between the shortcut and the capture. */
+.gc-enter {
+  animation: gc-enter 200ms var(--gc-ease);
+}
+@keyframes gc-enter {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+}
+
+/* Glass: a blurred shot of what lies behind the surface, its light evened out, a tint, then the inner edge.
    Without a shot (capture failed, reduced transparency, more contrast) the tint is a solid fill. */
 .gc-glass {
   position: relative;
+  /* The light layer blends with the shot alone. */
+  isolation: isolate;
   /* clip, not hidden: the blurred shot overflows, and a focus or scrollIntoView would scroll a hidden box. */
   overflow: clip;
   box-shadow: var(--shadow);
@@ -113,15 +174,19 @@ body {
 .gc-glass-backdrop {
   position: absolute;
   max-width: none;
-  width: 100vw;
-  height: 100vh;
-  filter: blur(var(--blur)) saturate(1.8);
+  filter: blur(var(--blur)) saturate(1.5);
 }
+.gc-glass-lum,
 .gc-glass-tint,
 .gc-glass-edge {
   position: absolute;
   inset: 0;
   border-radius: inherit;
+}
+.gc-glass-lum {
+  background: var(--gc-glass-lum);
+  mix-blend-mode: luminosity;
+  opacity: 0.85;
 }
 .gc-glass-tint {
   background: var(--tint);
@@ -139,6 +204,8 @@ body {
 :root[data-solid] .gc-glass-edge {
   box-shadow: inset 0 0 0 1px var(--gc-line-2);
 }
+.gc-glass[data-solid] .gc-glass-lum,
+:root[data-solid] .gc-glass-lum,
 :root[data-solid] .gc-glass-backdrop {
   display: none;
 }
@@ -187,6 +254,7 @@ body {
   }
   .gc-screen,
   .gc-glass-backdrop,
+  .gc-glass-lum,
   .gc-glass-tint,
   .gc-glass-edge {
     display: none;
