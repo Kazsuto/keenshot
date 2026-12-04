@@ -32,26 +32,19 @@ const RATIOS: [string, number][] = [
   ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
   ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
 ];
-/** Modes of the bar, keys 1 to 6 in this order. Scrolling starts on the bar's area; video turns the bar into the
+/** Modes of the bar, keys 1 to 5 in this order. Scrolling starts on the bar's area; video turns the bar into the
  * recording's start panel, on the same area. */
 const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record" }[] = [
   { label: "bar.area", icon: icons.area, mode: "area" },
   { label: "bar.window", icon: icons.window, mode: "window" },
   { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen" },
   { label: "bar.scrolling", icon: icons.scroll, mode: "scroll" },
-  { label: "bar.timer", icon: icons.timer, mode: "timer" },
   { label: "bar.video", icon: icons.record, mode: "record" },
 ];
 /** The eight handles, by the sides they move, and their cursors. */
 const HANDLES: [string, string][] = [
   ["nw", "nwse"], ["n", "ns"], ["ne", "nesw"], ["e", "ew"], ["se", "nwse"], ["s", "ns"], ["sw", "nesw"], ["w", "ew"],
 ];
-
-/** The last area and ratio of the bar on this screen: the overlay page lives as long as KeenShot. */
-let kept: { area: Area; ratio: number | null } | undefined;
-/** The last area recorded on this screen, and the last one scrolled. */
-let keptRecord: Area | undefined;
-let keptScroll: Area | undefined;
 
 /** The screen's size in physical pixels. */
 const screenSize = () => [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)];
@@ -77,8 +70,20 @@ function stretch({ from, fx, fy }: Grip, px: number, py: number, ratio: number |
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** The area at a typed width or height, its top left corner kept unless the screen's edge pushes it. */
-function resized(area: Area, ratio: number | null, side: "width" | "height", value: number): Area {
+/** Half of the screen, in its middle. */
+function half(): Area {
+  const [width, height] = screenSize();
+  return { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
+}
+
+/** The area at a typed width or height, its top left corner kept unless the screen's edge pushes it. Without an
+ * area yet, a new one opens in the middle of the screen. */
+function resized(area: Area | undefined, ratio: number | null, side: "width" | "height", value: number): Area {
+  if (!area) {
+    const made = resized(half(), ratio, side, value);
+    const [width, height] = screenSize();
+    return { ...made, x: Math.max(Math.round((width - made.width) / 2), 0), y: Math.max(Math.round((height - made.height) / 2), 0) };
+  }
   const [width, height] = screenSize();
   if (side === "width") {
     const x = Math.min(area.x, Math.max(width - value, 0));
@@ -133,23 +138,20 @@ export function Overlay() {
         const here = host === getCurrentWindow().label;
         const role = start === "area" || start === "editor" ? "trace" : here ? start : "inert";
         setRole(role);
-        const [width, height] = screenSize();
-        const half = { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
-        const linked = given && areaOf(given);
+        // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
+        const linked = given ? areaOf(given) : undefined;
         if (role === "bar") {
-          // The last area comes back unless the preferences ask for a fresh one each time.
-          const last = appSettings().barRemember ? kept : undefined;
-          setArea(linked || last?.area || half);
-          setRatio(linked ? null : (last?.ratio ?? null));
+          setArea(linked);
+          setRatio(null);
           setMode(0);
         }
         if (role === "record") {
-          setArea(linked || (appSettings().recRemember && keptRecord) || half);
+          setArea(linked || half());
           setRatio(null);
           call("record_windows").then(setWindows).catch(console.error);
         }
         if (role === "scroll") {
-          setArea(linked || keptScroll || half);
+          setArea(linked);
           setRatio(null);
         }
         const settings = appSettings();
@@ -204,12 +206,6 @@ export function Overlay() {
     if (shot && aim.freeze) frozen.current?.getContext("2d")?.putImageData(shot, 0, 0);
   }, [shot]);
 
-  useEffect(() => {
-    if (role === "bar" && area && !grip) kept = { area, ratio };
-    if (role === "record" && area && !grip) keptRecord = area;
-    if (role === "scroll" && area && !grip) keptScroll = area;
-  }, [role, area, ratio, grip]);
-
   // The preview follows the image as it grows, each time the core makes a new one (a few times a second at most).
   useEffect(() => {
     if (role !== "scrolling" || !scrolled) return;
@@ -231,6 +227,9 @@ export function Overlay() {
     }
   };
 
+  /** A tab of the bar, clicked or by its key. */
+  const choose = (index: number) => (MODES[index].mode === "record" ? setRole("record") : setMode(index));
+
   keys.current = (event) => {
     // Escape closes the list of ratios first, then the selection.
     if (event.key === "Escape") listing ? setListing(false) : call("overlay_dismiss");
@@ -251,7 +250,7 @@ export function Overlay() {
     if (role === "bar") {
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
-      if (!typing && MODES[digit]) MODES[digit].mode === "record" ? setRole("record") : setMode(digit);
+      if (!typing && MODES[digit]) choose(digit);
       if (typing) return;
     }
     const by = ARROWS[event.key];
@@ -313,7 +312,7 @@ export function Overlay() {
     if (role === "record" && (click || empty)) {
       const hit = windows.find(([x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
       setArea(hit ? areaOf(hit) : (grip.before ?? grip.from));
-    } else if (framed) empty && setArea(grip.before ?? grip.from);
+    } else if (framed) empty && setArea(grip.before);
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
     else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
     else setArea(undefined);
@@ -321,26 +320,26 @@ export function Overlay() {
 
   // The size sits inside the rectangle, or under it when it would not fit.
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
-  const aiming = role === "trace" || (grip && !grip.move);
+  const aiming = role === "trace" || (framed && !area) || (grip && !grip.move);
   const crosshair = aiming && pointer && (aim.crosshair === "always" || (aim.crosshair === "alt" && alt));
   const sizing = MODES[mode].mode === "area" || MODES[mode].mode === "scroll" || role === "record";
 
-  const field = (side: "width" | "height") =>
-    area && (
+  // Dimmed until there is an area; typing a size without one makes one in the middle of the screen.
+  const field = (side: "width" | "height") => (
       <input
         aria-label={t(side === "width" ? "bar.width" : "bar.height")}
         inputMode="numeric"
         disabled={!sizing}
-        value={typed[side] ?? area[side]}
+        value={typed[side] ?? area?.[side] ?? ""}
         onChange={(event) => {
           const text = event.target.value.replace(/\D/g, "").slice(0, 5);
           setTyped({ [side]: text });
           if (Number(text) > 0) setArea(resized(area, ratio, side, Number(text)));
         }}
         onBlur={() => setTyped({})}
-        className="h-7 w-14 rounded-lg bg-gc-fill text-center font-mono text-[13px] font-medium text-gc-ink tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)] disabled:opacity-40"
+        className={`h-7 w-14 rounded-lg bg-gc-fill text-center font-mono text-[13px] font-medium text-gc-ink tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)] focus-visible:opacity-100 disabled:opacity-40 ${area ? "" : "opacity-40"}`}
       />
-    );
+  );
 
   return (
     // A cross of its own: Windows' crosshair inverts what is under it and vanishes on the grey of the veil.
@@ -397,7 +396,7 @@ export function Overlay() {
           {aim.loupe && shot && <Loupe shot={shot} x={pointer.x} y={pointer.y} />}
         </>
       )}
-      {role === "bar" && area && (
+      {role === "bar" && (
         // ponytail: always at the bottom of the screen, even over the area; move it aside if that gets in the way.
         <div className="absolute bottom-12 left-1/2 -translate-x-1/2 cursor-default" onPointerDown={(event) => event.stopPropagation()}>
           <Glass thickness="standard" className="rounded-[17px]">
@@ -407,7 +406,7 @@ export function Overlay() {
                   key={entry.label}
                   aria-pressed={index === mode}
                   title={`${t(entry.label)} · ${index + 1}`}
-                  onClick={() => setMode(index)}
+                  onClick={() => choose(index)}
                   className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
                 >
                   {entry.icon}
@@ -421,7 +420,7 @@ export function Overlay() {
               <button
                 aria-label={t("bar.ratio")}
                 aria-expanded={listing}
-                disabled={!sizing}
+                disabled={!sizing || !area}
                 onClick={() => setListing(!listing)}
                 className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-gc-ink-2 enabled:hover:bg-gc-fill-h disabled:opacity-40"
               >
@@ -429,8 +428,9 @@ export function Overlay() {
                 {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
               </button>
               <button
+                disabled={sizing && !area}
                 onClick={(event) => start(event.ctrlKey, event.shiftKey)}
-                className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)"
+                className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
               >
                 {t(MODES[mode].mode === "scroll" ? "scroll.start" : "bar.capture")}
               </button>
@@ -450,7 +450,7 @@ export function Overlay() {
                       onClick={() => {
                         setRatio(value);
                         setListing(false);
-                        if (value) setArea(stretch({ from: area, fx: area.x }, area.x + area.width, 0, value));
+                        if (value && area) setArea(stretch({ from: area, fx: area.x }, area.x + area.width, 0, value));
                       }}
                       className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
                     >

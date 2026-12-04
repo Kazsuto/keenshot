@@ -430,7 +430,6 @@ function Recording({ settings, change }: PageProps) {
         {choose("recCountdownSeconds", "prefs.recCountdownSeconds", seconds(COUNTDOWNS), undefined, { sub: true, dim: !settings.recCountdown })}
         {toggle("recDim", "prefs.recDim", "prefs.recDimHint")}
         {toggle("recDimOnly", "prefs.recDimOnly", undefined, { sub: true, dim: !settings.recDim, disabled: !settings.recDim })}
-        {toggle("recRemember", "prefs.recRemember")}
         {toggle("recCursor", "prefs.recCursor")}
       </Group>
       <Group title={t("prefs.clicks")}>
@@ -559,7 +558,6 @@ function Captures({ settings, change }: PageProps) {
         {toggle("freeze", "prefs.freeze", "prefs.freezeHint")}
         {toggle("cursor", "prefs.cursor", "prefs.cursorHint")}
         {choose("timer", "prefs.timer", seconds(COUNTDOWNS))}
-        {toggle("barRemember", "prefs.barRemember")}
       </Group>
 
       <Group title={t("prefs.windows")}>

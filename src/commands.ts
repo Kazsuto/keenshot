@@ -102,21 +102,18 @@ export type Settings = {
   thumbDelay: number;
   /** A thumbnail dropped into another application closes; Ctrl held at the drop keeps it. */
   thumbDropClose: boolean;
-  /** The all-in-one bar opens on its last area. */
-  barRemember: boolean;
   pinRound: boolean;
   pinBorder: boolean;
   /** An editor goes down to the taskbar once its image is copied. */
   editorHideAfterCopy: boolean;
   /** What follows a recording. */
   afterRecording: After;
-  /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), last area kept, pointer shown. */
+  /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), pointer shown. */
   recBar: boolean;
   recCountdown: boolean;
   recCountdownSeconds: number;
   recDim: boolean;
   recDimOnly: boolean;
-  recRemember: boolean;
   recCursor: boolean;
   /** The switches of the start panel, kept for the next recording and the shortcuts. */
   recMic: boolean;
