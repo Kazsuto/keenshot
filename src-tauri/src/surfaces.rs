@@ -16,9 +16,11 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindow, WM_DISPLAYCHANGE};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 
 use crate::capture::{self, Notice, Target, WHOLE};
@@ -227,6 +229,63 @@ pub fn surface<'a>(app: &'a AppHandle, label: &str, route: &str) -> WebviewWindo
         .shadow(false)
         .resizable(false)
         .content_protected(!capturable())
+}
+
+/// The glass windows that are open (label, handle), each with whether it takes the pointer now.
+static RINGED: Mutex<Vec<(String, isize, bool)>> = Mutex::new(Vec::new());
+
+/// Whether `point` is over the glass of a window: inside its `frame`, `margin` away from its edges
+/// (physical pixels).
+fn over_glass(point: POINT, frame: RECT, margin: i32) -> bool {
+    (frame.left + margin..frame.right - margin).contains(&point.x)
+        && (frame.top + margin..frame.bottom - margin).contains(&point.y)
+}
+
+/// Has the pointer go through the transparent margin of a glass window to what lies under it: without this,
+/// a ring of `MARGIN` around the glass takes every click and shows nothing. Windows lets a whole window
+/// through or none of it, so the pointer is watched while such a window is open.
+// ponytail: a 40 ms poll while a glass window is open, as for a locked pin; a mouse hook if this ever shows in a profile.
+fn through_margin(app: &AppHandle, window: &WebviewWindow) {
+    let Ok(handle) = window.hwnd() else { return };
+    let mut ringed = RINGED.lock().unwrap();
+    // Checked under the same lock as the watcher gives up: no glass window goes unwatched.
+    let watched = !ringed.is_empty();
+    ringed.push((window.label().to_string(), handle.0 as isize, true));
+    if watched {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(40));
+        // Read from Windows, not from the windows themselves: asking them waits on the main thread, which
+        // may be opening a glass window and waiting for this lock.
+        let turned: Vec<(String, bool)> = {
+            let mut ringed = RINGED.lock().unwrap();
+            ringed.retain(|(_, handle, _)| unsafe { IsWindow(Some(HWND(*handle as _))) }.as_bool());
+            if ringed.is_empty() {
+                return;
+            }
+            let mut pointer = POINT::default();
+            // A drag begun on the glass (a slider, the title bar) goes on outside it.
+            let dragging = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            if dragging || unsafe { GetCursorPos(&mut pointer) }.is_err() {
+                continue;
+            }
+            let turn = |(label, handle, catching): &mut (String, isize, bool)| {
+                let (window, mut frame) = (HWND(*handle as _), RECT::default());
+                unsafe { GetWindowRect(window, &mut frame) }.ok()?;
+                let margin = (MARGIN * unsafe { GetDpiForWindow(window) } as f64 / 96.0) as i32;
+                let over = over_glass(pointer, frame, margin);
+                (over != std::mem::replace(catching, over)).then(|| (label.clone(), over))
+            };
+            ringed.iter_mut().filter_map(turn).collect()
+        };
+        for (label, over) in turned {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.set_ignore_cursor_events(!over);
+            }
+        }
+    });
 }
 
 /// The screen at a point, in physical pixels, or the main one.
@@ -517,6 +576,7 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
     let label = format!("{route}-{}", crate::history::now_id());
     let window =
         surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(false).build()?;
+    through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(glass_x - margin, glass_y - margin))?;
     window.set_size(LogicalSize::new(bar.0 + 2.0 * MARGIN, bar.1 + 2.0 * MARGIN))?;
@@ -627,6 +687,7 @@ pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result
         .inner_size(920.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
         .build()?;
+    through_margin(app, &window);
     // Closed while a shortcut field listened: the shortcuts it gave back come back.
     let app = app.clone();
     window.on_window_event(move |event| {
@@ -644,7 +705,8 @@ fn open_centered(app: &AppHandle, label: &str, width: f64, height: f64) -> tauri
     if let Some(window) = app.get_webview_window(label) {
         return window.set_focus();
     }
-    surface(app, label, label).inner_size(width + 2.0 * MARGIN, height + 2.0 * MARGIN).center().build()?;
+    let window = surface(app, label, label).inner_size(width + 2.0 * MARGIN, height + 2.0 * MARGIN).center().build()?;
+    through_margin(app, &window);
     Ok(())
 }
 
@@ -665,6 +727,7 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
     let x = area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
     let y = area.position.y as f64 + (HISTORY_TOP - MARGIN) * scale;
     let window = surface(app, "history", "history").skip_taskbar(true).always_on_top(true).visible(false).build()?;
+    through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;
     window.set_size(LogicalSize::new(width + 2.0 * MARGIN, HISTORY.1 + 2.0 * MARGIN))?;
@@ -696,6 +759,7 @@ pub fn open_menu(app: &AppHandle, anchor: PhysicalPosition<f64>, route: &str, he
     let y = (anchor.y - height).clamp(top + gap, (top + area.size.height as f64 - height - gap).max(top + gap));
 
     let window = surface(app, "menu", route).skip_taskbar(true).always_on_top(true).visible(false).build()?;
+    through_margin(app, &window);
     // A logical size: when the window lands on a screen of another scale, Windows rescales it
     // after these calls return, and a size given in physical pixels would come out wrong.
     window.set_position(PhysicalPosition::new(x - margin, y - margin))?;
@@ -757,6 +821,7 @@ fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), bottom: 
     };
     let window =
         surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(focus).build()?;
+    through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;
     window.set_size(LogicalSize::new(width, height))?;
@@ -831,6 +896,18 @@ pub fn toast_act(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_glass_of_a_window_takes_the_pointer() {
+        // The preferences at 150 %: a window of 1560 × 1170 physical pixels at (1140, 459), a margin of 90.
+        let frame = RECT { left: 1140, top: 459, right: 2700, bottom: 1629 };
+        let at = |x, y| over_glass(POINT { x, y }, frame, 90);
+        assert!(at(1840, 959), "the middle of the glass");
+        assert!(at(1230, 549) && at(2609, 1538), "its first and last pixels");
+        assert!(!at(1229, 959) && !at(2610, 959), "the margin left and right of it");
+        assert!(!at(1840, 548) && !at(1840, 1539), "the margin above and under it");
+        assert!(!at(1100, 959), "outside the window");
+    }
 
     #[test]
     fn only_the_menu_and_the_application_windows_enter_captures() {
