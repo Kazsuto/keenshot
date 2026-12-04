@@ -6,15 +6,13 @@ import { rawBitmap, rawPixels } from "../files";
 import { useAfter } from "../hooks";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
-
-/** How long a pin says "Copied" or "Saved", and that the captures folder refused its file. */
-const DONE_MS = 1200;
+import { DONE_MS, glyphs as thumbGlyphs } from "./Thumbs";
 /** Opacity bounds and step of the wheel. */
 const OPACITY = { least: 0.1, step: 0.1 };
 
 const glyph = iconMaker(12, 1.8);
 const glyphs = {
-  close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
+  close: thumbGlyphs.close,
   unlocked: glyph(<path d="M3 5.5h6a.8.8 0 0 1 .8.8V10a.8.8 0 0 1-.8.8H3a.8.8 0 0 1-.8-.8V6.3a.8.8 0 0 1 .8-.8zM4 5.5V4a2 2 0 0 1 3.9-.6" />),
   locked: glyph(<path d="M3 5.5h6a.8.8 0 0 1 .8.8V10a.8.8 0 0 1-.8.8H3a.8.8 0 0 1-.8-.8V6.3a.8.8 0 0 1 .8-.8zM4 5.5V4a2 2 0 0 1 4 0v1.5" />),
 };

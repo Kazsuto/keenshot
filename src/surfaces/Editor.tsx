@@ -247,7 +247,6 @@ export function Editor() {
   const layer = useRef<OffscreenCanvasRenderingContext2D>(undefined);
   const view = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const zoomMenu = useRef<HTMLDivElement>(null);
   const emojiMenu = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const loupe = useRef<HTMLCanvasElement>(null);
@@ -1251,14 +1250,7 @@ export function Editor() {
           const pinned = prefs.pins.includes(member);
           return (
             <div key={member} className="flex items-center gap-0.5">
-              <button
-                role="menuitem"
-                onClick={(event) => {
-                  choose(member);
-                  (event.currentTarget.closest("[popover]") as HTMLElement).hidePopover();
-                }}
-                className={row}
-              >
+              <button role="menuitem" popoverTarget={`family-${family}`} popoverTargetAction="hide" onClick={() => choose(member)} className={row}>
                 {entry.icon}
                 {t(entry.label)}
                 <span className="ml-auto text-[12px] opacity-70">{entry.key}</span>
@@ -1279,13 +1271,6 @@ export function Editor() {
       </div>
     </span>
   );
-  const maskModes = (current: string, apply: (style: string) => void) =>
-    MASK_MODES.map((mode) => ({ value: mode, label: t(`mask.${mode}`) })).map((option) => (
-      <button key={option.value} role="menuitemradio" aria-checked={current === option.value} onClick={() => apply(option.value)} className={row}>
-        {option.label}
-        {current === option.value && <span className="ml-auto">✓</span>}
-      </button>
-    ));
 
   /** The settings of the selected annotation that float next to it. */
   const settings = (item: Item) => {
@@ -1613,11 +1598,19 @@ export function Editor() {
                   {icons.chevron}
                 </button>
                 <div id="mask-modes" popover="auto" role="menu" style={anchoredBelow("--mask-modes")} className={`w-[220px] ${menu}`}>
-                  {maskModes(prefs.tools.mask?.style ?? "pixels", (style) => {
-                    remember("mask", { style });
-                    if (one?.kind === "mask") restyle({ style });
-                    choose("mask");
-                    document.getElementById("mask-modes")?.hidePopover();
+                  {MASK_MODES.map((style) => {
+                    const current = (prefs.tools.mask?.style ?? "pixels") === style;
+                    const pick = () => {
+                      remember("mask", { style });
+                      if (one?.kind === "mask") restyle({ style });
+                      choose("mask");
+                    };
+                    return (
+                      <button key={style} role="menuitemradio" aria-checked={current} popoverTarget="mask-modes" popoverTargetAction="hide" onClick={pick} className={row}>
+                        {t(`mask.${style}`)}
+                        {current && <span className="ml-auto">✓</span>}
+                      </button>
+                    );
                   })}
                 </div>
               </span>
@@ -1954,7 +1947,6 @@ export function Editor() {
               {Math.round(zoom * 100)} %
             </button>
             <div
-              ref={zoomMenu}
               id="zoom"
               popover="auto"
               role="menu"
@@ -1970,15 +1962,7 @@ export function Editor() {
                 ...ZOOM.levels.map((level) => ({ label: `${level * 100} %`, keys: level === 1 ? "Ctrl 0" : undefined, run: () => zoomTo(level) })),
                 ] as { label: string; keys?: string; run: () => void }[]
               ).map((entry) => (
-                <button
-                  key={entry.label}
-                  role="menuitem"
-                  onClick={() => {
-                    entry.run();
-                    zoomMenu.current?.hidePopover();
-                  }}
-                  className={row}
-                >
+                <button key={entry.label} role="menuitem" popoverTarget="zoom" popoverTargetAction="hide" onClick={entry.run} className={row}>
                   {entry.label}
                   {entry.keys && <span className="ml-auto text-[12px] text-gc-muted">{entry.keys}</span>}
                 </button>

@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::capture::Rect;
 use crate::modes::{self, Then};
-use crate::record::Grab;
+use crate::record::{first_frame, take_new, Grab};
 use crate::style::Dress;
 use crate::{settings, surfaces};
 
@@ -188,16 +188,9 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let area = (screen.left + left as i32, screen.top + top as i32, screen.left + right as i32, screen.top + bottom as i32);
     let preview_box = ((PREVIEW_WIDTH * request.scale) as u32, height as u32);
 
-    let waited = Instant::now();
-    let first = loop {
-        if let Some(frame) = take_new(&latest, 0) {
-            break frame;
-        }
-        if waited.elapsed() > Duration::from_secs(2) {
-            let _ = grabbing.stop();
-            return Err("the screen capture did not answer".into());
-        }
-        thread::sleep(Duration::from_millis(10));
+    let Some(first) = first_frame(&latest) else {
+        let _ = grabbing.stop();
+        return Err("the screen capture did not answer".into());
     };
     let mut seen = first.0;
     // Down and sideways until the content moves one way; then only that one.
@@ -280,12 +273,6 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let stitch = down.or(sideways).expect("one way is always kept");
     let image = stitch.image();
     Ok(Some(if sideways_kept { imageops::rotate270(&image) } else { image }))
-}
-
-/// The newest frame, if it came after frame `seen`.
-fn take_new(latest: &Mutex<(u64, Vec<u8>)>, seen: u64) -> Option<(u64, Vec<u8>)> {
-    let latest = latest.lock().unwrap();
-    (latest.0 > seen && !latest.1.is_empty()).then(|| (latest.0, latest.1.clone()))
 }
 
 /// A frame of BGRA rows turned a quarter clockwise: its columns, left first, become rows, top first.

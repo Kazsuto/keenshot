@@ -10,6 +10,9 @@ import { appSettings } from "../settings";
 
 /** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
 type Area = { x: number; y: number; width: number; height: number };
+const areaOf = ([x, y, width, height]: number[]): Area => ({ x, y, width, height });
+/** Physical pixels to CSS pixels. */
+const css = (value: number) => value / devicePixelRatio;
 /** A plain selection, the all-in-one bar's screen, the recording's start panel, the area of a scrolling capture,
  * another screen while the bar or a panel is open, a recording in progress (the area left clear, or framed), or a
  * scrolling capture in progress (the area left clear, its preview beside it). */
@@ -132,7 +135,7 @@ export function Overlay() {
         setRole(role);
         const [width, height] = screenSize();
         const half = { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
-        const linked = given && { x: given[0], y: given[1], width: given[2], height: given[3] };
+        const linked = given && areaOf(given);
         if (role === "bar") {
           // The last area comes back unless the preferences ask for a fresh one each time.
           const last = appSettings().barRemember ? kept : undefined;
@@ -158,7 +161,7 @@ export function Overlay() {
         setDim(dim);
         if (host === getCurrentWindow().label) {
           setRole("recording");
-          setArea({ x: area[0], y: area[1], width: area[2], height: area[3] });
+          setArea(areaOf(area));
         } else if (dim && !only) setRole("recording");
         else {
           setRole(undefined);
@@ -170,7 +173,7 @@ export function Overlay() {
         setDim(true);
         if (host === getCurrentWindow().label) {
           setRole("scrolling");
-          setArea({ x: area[0], y: area[1], width: area[2], height: area[3] });
+          setArea(areaOf(area));
         } else setRole("recording");
       }),
       on("scroll:state", (state) => setScrolled(state.running ? state : undefined)),
@@ -238,20 +241,14 @@ export function Overlay() {
     if (event.type !== "keydown") return;
     const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
     if (role === "scroll" && event.key === "Enter") scroll();
-    if (role === "record") {
-      if (event.key === "Enter" && !listing) {
-        event.preventDefault();
-        if (typing) (event.target as HTMLElement).blur();
-        else record(event.altKey);
-      }
-      if (typing) return;
+    if ((role === "record" || role === "bar") && event.key === "Enter" && !listing) {
+      event.preventDefault(); // a focused button would also take Enter as a click
+      if (typing) (event.target as HTMLElement).blur();
+      else if (role === "record") record(event.altKey);
+      else start(event.ctrlKey, event.shiftKey);
     }
+    if (role === "record" && typing) return;
     if (role === "bar") {
-      if (event.key === "Enter" && !listing) {
-        event.preventDefault(); // a focused button would also take Enter as a click
-        if (typing) (event.target as HTMLElement).blur();
-        else start(event.ctrlKey, event.shiftKey);
-      }
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
       if (!typing && MODES[digit]) MODES[digit].mode === "record" ? setRole("record") : setMode(digit);
@@ -315,14 +312,13 @@ export function Overlay() {
     // With the panel, a click records the window under it; with the bar, it gives back the area there was.
     if (role === "record" && (click || empty)) {
       const hit = windows.find(([x, y, width, height]) => px >= x && py >= y && px < x + width && py < y + height);
-      setArea(hit ? { x: hit[0], y: hit[1], width: hit[2], height: hit[3] } : (grip.before ?? grip.from));
+      setArea(hit ? areaOf(hit) : (grip.before ?? grip.from));
     } else if (framed) empty && setArea(grip.before ?? grip.from);
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
     else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
     else setArea(undefined);
   };
 
-  const css = (value: number) => value / devicePixelRatio;
   // The size sits inside the rectangle, or under it when it would not fit.
   const inside = area && css(area.width) >= 96 && css(area.height) >= 36;
   const aiming = role === "trace" || (grip && !grip.move);
@@ -474,7 +470,6 @@ export function Overlay() {
 
 /** Under the area of a scrolling capture, or inside its bottom when the screen ends first: the start, and what to do then. */
 function ScrollStart({ area, onStart }: { area: Area; onStart: () => void }) {
-  const css = (value: number) => value / devicePixelRatio;
   const width = 300;
   const below = css(area.y + area.height) + 12;
   const top = below + 92 <= innerHeight ? below : css(area.y + area.height) - 104;
@@ -498,7 +493,6 @@ function ScrollStart({ area, onStart }: { area: Area; onStart: () => void }) {
  * else inside), bottom aligned, and a warning when it gets long. None of it shows in the image. */
 function Scrolled({ area, state, preview }: { area: Area; state?: ScrollState; preview?: ImageData }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const css = (value: number) => value / devicePixelRatio;
   useEffect(() => {
     if (preview) canvas.current?.getContext("2d")?.putImageData(preview, 0, 0);
   }, [preview]);
@@ -656,7 +650,6 @@ function RecordPanel({
   }, [settings.recMic, settings.recMicDevice, mic?.id]);
 
   const warning = settings.recMic && mics ? (!mic ? t("record.micMissing") : mic.muted ? t("record.micMuted") : undefined) : undefined;
-  const css = (value: number) => value / devicePixelRatio;
   const [width, height] = [328, warning ? 216 : 190];
   const left = clamp(css(area.x + area.width / 2) - width / 2, 8, innerWidth - width - 8);
   const top = clamp(css(area.y + area.height / 2) - height / 2, 8, innerHeight - height - 8);

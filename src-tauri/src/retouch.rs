@@ -189,7 +189,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
     }
     let stem = file.file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
     let work = thumbs::temp().join(format!("retouch-{}", crate::history::now_id()));
-    fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&work).map_err(text)?;
     let size = target((width, height), request.scale);
     let mut cut = Cut {
         start: request.start_ms as i64 * SECOND / 1000,
@@ -250,7 +250,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
     // The result may stay in `work`, which the next launch empties.
     let _ = fs::remove_file(work.join("part.mp4"));
     crate::commands::trace(format_args!("retouch_done {} {} bytes", delivered.display(), fs::metadata(&delivered).map_or(0, |meta| meta.len())));
-    window.destroy().map_err(|error| error.to_string())?;
+    window.destroy().map_err(text)?;
     Ok(delivered)
 }
 
@@ -269,7 +269,7 @@ fn replace(original: &Path, made: &Path) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&part);
         return Err(error);
     }
-    fs::rename(&part, &target).map_err(|error| error.to_string())?;
+    fs::rename(&part, &target).map_err(text)?;
     Ok(target)
 }
 
@@ -278,7 +278,7 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    fs::copy(from, to).map_err(|error| error.to_string())?;
+    fs::copy(from, to).map_err(text)?;
     let _ = fs::remove_file(from);
     Ok(())
 }

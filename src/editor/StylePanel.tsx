@@ -48,7 +48,6 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
-  const presetMenu = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const lastStyle = presetStyle(saved.last) ?? DEFAULT_STYLE;
@@ -78,7 +77,6 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const apply = (id: string) => {
     keep({ ...saved, last: id });
     onLook(presetStyle(id));
-    presetMenu.current?.hidePopover();
   };
   const create = () => {
     const named = name.trim().slice(0, NAME_LENGTH);
@@ -188,7 +186,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
           {changed && <span className="shrink-0 text-[11.5px] text-gc-muted">· {t("style.modified")}</span>}
           <span className="ml-auto shrink-0 text-gc-muted">{icons.chevron}</span>
         </button>
-        <div id="style-presets" ref={presetMenu} popover="auto" role="menu" style={anchoredBelow("--style-presets")} className={`w-[252px] p-[5px] ${GLASS}`}>
+        <div id="style-presets" popover="auto" role="menu" style={anchoredBelow("--style-presets")} className={`w-[252px] p-[5px] ${GLASS}`}>
           {all.map((preset) => (
             <div key={preset.id} className="flex items-center gap-0.5">
               {renaming?.id === preset.id ? (
@@ -213,6 +211,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
                 <button
                   role="menuitemradio"
                   aria-checked={preset.id === saved.last}
+                  popoverTarget="style-presets"
+                  popoverTargetAction="hide"
                   onClick={() => apply(preset.id)}
                   className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
                 >

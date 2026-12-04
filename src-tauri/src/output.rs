@@ -136,12 +136,9 @@ fn shadow_of(window: &RgbaImage, reach: u32, scale: f64) -> RgbaImage {
     imageops::resize(&blurred, width, height, imageops::FilterType::Triangle)
 }
 
-/// The wallpaper cut to cover `width` by `height`, centered; the desktop color when there is none.
+/// The wallpaper, or the desktop's plain colour, cut to cover `width` by `height`, centered.
 fn wallpaper(width: u32, height: u32) -> RgbaImage {
-    let Some(image) = crate::shell::wallpaper() else {
-        let [r, g, b] = crate::shell::desktop_color();
-        return RgbaImage::from_pixel(width, height, Rgba([r, g, b, 255]));
-    };
+    let image = crate::shell::wallpaper();
     let cover = (width as f64 / image.width() as f64).max(height as f64 / image.height() as f64);
     let side = |length: u32| ((length as f64 * cover).ceil() as u32).max(1);
     let (w, h) = (side(image.width()).max(width), side(image.height()).max(height));

@@ -105,7 +105,7 @@ pub fn set_source(source: (String, String)) {
 
 /// The monitor (`HMONITOR`) a window is on.
 pub fn monitor_of(window: &WebviewWindow) -> Result<isize, String> {
-    let handle = window.hwnd().map_err(|error| error.to_string())?;
+    let handle = window.hwnd().map_err(crate::text)?;
     Ok(unsafe { MonitorFromWindow(HWND(handle.0), MONITOR_DEFAULTTONEAREST) }.0 as isize)
 }
 
@@ -337,6 +337,15 @@ pub fn sync_overlays(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Places the overlays again on a thread of their own, as `sync_overlays` asks.
+fn resync(app: AppHandle) {
+    thread::spawn(move || {
+        if let Err(error) = sync_overlays(&app) {
+            eprintln!("overlays: {error}");
+        }
+    });
+}
+
 /// Places the overlays again each time Windows says the screens changed (plugged in, unplugged, another
 /// resolution), as told to `window`, a window kept for the whole session. Call it on the main thread.
 pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
@@ -345,17 +354,13 @@ pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), Stri
         if message == WM_DISPLAYCHANGE {
             if let Some(app) = APP.get().cloned() {
                 // Off the main thread, which is in an event handler here.
-                thread::spawn(move || {
-                    if let Err(error) = sync_overlays(&app) {
-                        eprintln!("overlays: {error}");
-                    }
-                });
+                resync(app);
             }
         }
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
     let _ = APP.set(app.clone());
-    let handle = window.hwnd().map_err(|error| error.to_string())?;
+    let handle = window.hwnd().map_err(crate::text)?;
     match unsafe { SetWindowSubclass(HWND(handle.0), Some(on_message), 1, 0) }.as_bool() {
         true => Ok(()),
         false => Err("cannot watch the screens".into()),
@@ -391,12 +396,7 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
     // An overlay closed by something else (a WM_CLOSE from another program) is made again for the next
     // selection, off this thread as `sync_overlays` asks.
     if overlays(app).count() < SCREENS.lock().unwrap().len() {
-        let app = app.clone();
-        thread::spawn(move || {
-            if let Err(error) = sync_overlays(&app) {
-                eprintln!("overlays: {error}");
-            }
-        });
+        resync(app.clone());
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
@@ -639,13 +639,18 @@ pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result
     Ok(())
 }
 
-/// Opens the first-launch steps, centred, or brings them forward.
-pub fn open_welcome(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window("welcome") {
+/// Opens the surface `label` centred, `width` by `height` logical pixels inside its margins, or brings it forward.
+fn open_centered(app: &AppHandle, label: &str, width: f64, height: f64) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(label) {
         return window.set_focus();
     }
-    surface(app, "welcome", "welcome").inner_size(600.0 + 2.0 * MARGIN, 460.0 + 2.0 * MARGIN).center().build()?;
+    surface(app, label, label).inner_size(width + 2.0 * MARGIN, height + 2.0 * MARGIN).center().build()?;
     Ok(())
+}
+
+/// Opens the first-launch steps, or brings them forward.
+pub fn open_welcome(app: &AppHandle) -> tauri::Result<()> {
+    open_centered(app, "welcome", 600.0, 460.0)
 }
 
 /// Opens the history band at the top of the screen under the pointer, or brings it forward. The rest of the
@@ -669,11 +674,7 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
 
 /// Opens the library window, or brings it forward. Destroyed when closed.
 pub fn open_library(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window("library") {
-        return window.set_focus();
-    }
-    surface(app, "library", "library").inner_size(1040.0 + 2.0 * MARGIN, 640.0 + 2.0 * MARGIN).center().build()?;
-    Ok(())
+    open_centered(app, "library", 1040.0, 640.0)
 }
 
 /// Opens a menu above `anchor` (physical pixels), kept inside the work area of its screen. `route` names

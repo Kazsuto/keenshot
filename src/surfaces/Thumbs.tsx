@@ -12,13 +12,13 @@ import { clock } from "./RecordBar";
 /** The factory thumbnail, in CSS pixels, and the five sizes as a share of it. Keep `SIZE` and `SIZES` in thumbs.rs equal. */
 const SIZE = [168, 120];
 const SIZES = [0.667, 0.833, 1, 1.25, 1.5];
-/** How long a thumbnail says "Copied", and "Saved" with its Show button or that the captures folder
- *  refused its file (a message at the bottom of the screen keeps that error until it is closed). */
-const DONE_MS = 1200;
+/** How long a thumbnail or a pin says "Copied", and a thumbnail "Saved" with its Show button or that the captures
+ *  folder refused its file (a message at the bottom of the screen keeps that error until it is closed). */
+export const DONE_MS = 1200;
 const SAVED_MS = 3000;
 
 const glyph = iconMaker(12, 1.8);
-const glyphs = {
+export const glyphs = {
   close: glyph(<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />),
   delete: glyph(<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3.2 3.5l.5 6.5h4.6l.5-6.5" />),
   show: glyph(<path d="M2.5 7.5L6 4l3.5 3.5" />),

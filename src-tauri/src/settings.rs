@@ -305,7 +305,7 @@ impl Default for After {
 pub struct Store(Mutex<Settings>);
 
 fn file(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_config_dir().map_err(|error| error.to_string())?.join("settings.json"))
+    Ok(app.path().app_config_dir().map_err(crate::text)?.join("settings.json"))
 }
 
 /// The settings saved last time. A file KeenShot cannot read is kept aside as `settings.json.bad`
@@ -360,7 +360,7 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
-    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(|error| error.to_string())?)?;
+    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?)?;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);
     Ok(settings.clone())
@@ -370,14 +370,14 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     match get(app).folder {
         Some(folder) => Ok(folder),
-        None => Ok(app.path().picture_dir().map_err(|error| error.to_string())?.join("KeenShot")),
+        None => Ok(app.path().picture_dir().map_err(crate::text)?.join("KeenShot")),
     }
 }
 
 /// Fails unless KeenShot can create a file in `folder`, which it creates if needed.
 pub fn usable(folder: &Path) -> Result<(), String> {
-    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    fs::create_dir_all(folder).map_err(crate::text)?;
     let probe = folder.join(format!(".keenshot-{}", std::process::id()));
-    fs::File::create_new(&probe).map_err(|error| error.to_string())?;
-    fs::remove_file(probe).map_err(|error| error.to_string())
+    fs::File::create_new(&probe).map_err(crate::text)?;
+    fs::remove_file(probe).map_err(crate::text)
 }

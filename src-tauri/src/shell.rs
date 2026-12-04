@@ -158,9 +158,16 @@ pub fn show_icons(show: bool) {
     }
 }
 
-/// The current desktop wallpaper, or `None` when it is a plain color or cannot be read.
+/// The current desktop wallpaper, or one pixel of the desktop's plain colour when it has none or it cannot be read.
 // ponytail: one wallpaper for every screen; ask IDesktopWallpaper per monitor if screens differ.
-pub fn wallpaper() -> Option<RgbaImage> {
+pub fn wallpaper() -> RgbaImage {
+    wallpaper_file().unwrap_or_else(|| {
+        let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
+        RgbaImage::from_pixel(1, 1, image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]))
+    })
+}
+
+fn wallpaper_file() -> Option<RgbaImage> {
     let mut path = [0u16; 1024];
     unsafe {
         SystemParametersInfoW(
@@ -179,12 +186,6 @@ pub fn wallpaper() -> Option<RgbaImage> {
         let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
         reader.decode().ok().map(|image| image.to_rgba8())
     })
-}
-
-/// The plain color of the desktop.
-pub fn desktop_color() -> [u8; 3] {
-    let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
-    [color as u8, (color >> 8) as u8, (color >> 16) as u8]
 }
 
 /// Blue, green, red, alpha bytes of the image, rows from the bottom up when `bottom_up`.
@@ -233,7 +234,7 @@ pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> 
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
         .write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)
-        .map_err(|error| error.to_string())?;
+        .map_err(crate::text)?;
     let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
     let mut formats = vec![(CF_DIB, global(&bitmap)?), (png_format, global(&png)?)];
     if let Some(file) = file {
@@ -312,7 +313,7 @@ unsafe fn clipboard_bytes(format: u32) -> Option<Vec<u8>> {
 unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
     let png = RegisterClipboardFormatW(w!("PNG"));
     if let Some(bytes) = (png != 0).then(|| clipboard_bytes(png)).flatten() {
-        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(crate::text)?;
         return Ok(Some(Pasted::Image(image.to_rgba8())));
     }
     if let Some(bytes) = clipboard_bytes(CF_DIB.0 as u32) {
@@ -384,12 +385,12 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let mut argument = std::ffi::OsString::from("/select,\"");
     argument.push(path);
     argument.push("\"");
-    Command::new("explorer").raw_arg(argument).spawn().map(|_| ()).map_err(|error| error.to_string())
+    Command::new("explorer").raw_arg(argument).spawn().map(|_| ()).map_err(crate::text)
 }
 
 /// Opens the file in the application Windows associates with it.
 pub fn open(path: &Path) -> Result<(), String> {
-    Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(|error| error.to_string())
+    Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(crate::text)
 }
 
 /// Asks where to save an image, `name` proposed and its `format` chosen in the list of types.
@@ -477,7 +478,7 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
             return Ok(None); // cancelled
         }
         let name = dialog.GetResult().and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH)).map_err(text)?;
-        let path = name.to_string().map(PathBuf::from).map_err(|error| error.to_string());
+        let path = name.to_string().map(PathBuf::from).map_err(crate::text);
         CoTaskMemFree(Some(name.0 as _));
         path.map(Some)
     })
@@ -566,7 +567,7 @@ pub fn autostart() -> bool {
 /// Makes KeenShot start at sign-in, this executable, or stop doing so.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let result = if on {
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let exe = std::env::current_exe().map_err(crate::text)?;
         let line: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot"), REG_SZ.0, Some(line.as_ptr().cast()), (line.len() * 2) as u32) }
     } else {
@@ -578,7 +579,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 /// Makes Windows hand `keenshot://` links to this executable, which passes them to the running KeenShot.
 /// Written at each launch, so the links follow the executable when it moves; the uninstaller removes it.
 pub fn register_links() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = std::env::current_exe().map_err(crate::text)?;
     let set = |key: PCWSTR, name: PCWSTR, value: &str| {
         let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
         let bytes = (value.len() * 2) as u32;

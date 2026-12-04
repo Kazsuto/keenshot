@@ -511,9 +511,9 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
     let mut frames = Frames::open(from, Some(options.width))?;
     let (width, height) = (frames.width, frames.height);
     let (w, h) = (width.min(u16::MAX as u32) as u16, height.min(u16::MAX as u32) as u16);
-    let file = BufWriter::new(File::create(to).map_err(|error| error.to_string())?);
-    let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(|error| error.to_string())?;
-    encoder.set_repeat(gif::Repeat::Infinite).map_err(|error| error.to_string())?;
+    let file = BufWriter::new(File::create(to).map_err(crate::text)?);
+    let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(crate::text)?;
+    encoder.set_repeat(gif::Repeat::Infinite).map_err(crate::text)?;
     let speed = (30 - (options.quality.clamp(1, 100) as i32 - 1) * 29 / 99).clamp(1, 30);
     // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
     let step = 100.0 / options.fps.max(1) as f64;
@@ -532,7 +532,7 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
         let mut frame = gif::Frame::from_rgba_speed(w, h, &mut pixels, speed);
         frame.delay = delay.max(2);
         frame.dispose = gif::DisposalMethod::Keep;
-        encoder.write_frame(&frame).map_err(|error| error.to_string())?;
+        encoder.write_frame(&frame).map_err(crate::text)?;
         *previous = Some(image);
         Ok(())
     };

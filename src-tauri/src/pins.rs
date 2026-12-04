@@ -184,8 +184,8 @@ pub fn zoom(window: &WebviewWindow, id: u64, steps: i32) -> Result<(), String> {
 
 /// Moves the pin by physical pixels.
 pub fn nudge(window: &WebviewWindow, dx: i32, dy: i32) -> Result<(), String> {
-    let position = window.outer_position().map_err(|error| error.to_string())?;
-    window.set_position(PhysicalPosition::new(position.x + dx, position.y + dy)).map_err(|error| error.to_string())
+    let position = window.outer_position().map_err(text)?;
+    window.set_position(PhysicalPosition::new(position.x + dx, position.y + dy)).map_err(text)
 }
 
 fn done(app: &AppHandle, id: u64, what: &'static str) {
@@ -211,7 +211,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         Action::Annotate => {
             let source = pin(id, |pin| pin.source.clone())?;
             editor::open(app, editor::Image::Raw(image()?), None, source, Default::default())?;
-            window()?.destroy().map_err(|error| error.to_string())?;
+            window()?.destroy().map_err(text)?;
         }
         Action::Lock | Action::Unlock => {
             let locked = matches!(action, Action::Lock);
@@ -219,21 +219,21 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
                 pin.locked = locked;
                 pin.catching = !locked;
             })?;
-            window()?.set_ignore_cursor_events(locked).map_err(|error| error.to_string())?;
+            window()?.set_ignore_cursor_events(locked).map_err(text)?;
             let _ = app.emit_to(label(id), "pin:state", State { locked });
             if locked {
                 watch(app);
             }
         }
-        Action::Close => window()?.destroy().map_err(|error| error.to_string())?,
+        Action::Close => window()?.destroy().map_err(text)?,
         Action::CloseAll => {
             for window in windows(app) {
                 let _ = window.destroy();
             }
         }
         Action::Menu => {
-            let cursor = app.cursor_position().map_err(|error| error.to_string())?;
-            surfaces::open_menu(app, cursor, &format!("menu&pin={id}"), MENU_HEIGHT).map_err(|error| error.to_string())?;
+            let cursor = app.cursor_position().map_err(text)?;
+            surfaces::open_menu(app, cursor, &format!("menu&pin={id}"), MENU_HEIGHT).map_err(text)?;
         }
     }
     Ok(())

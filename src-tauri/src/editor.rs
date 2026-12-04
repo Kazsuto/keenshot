@@ -134,8 +134,8 @@ pub fn image(label: &str) -> Result<Vec<u8>, String> {
 /// into it (`add_capture`), or the editor simply shows again if the selection is cancelled (`selection_over`).
 pub fn capture_into(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
     *TARGET.lock().unwrap() = Some(window.label().to_string());
-    window.hide().map_err(|error| error.to_string())?;
-    surfaces::show_overlays(app, surfaces::Start::Editor).map_err(|error| error.to_string())
+    window.hide().map_err(text)?;
+    surfaces::show_overlays(app, surfaces::Start::Editor).map_err(text)
 }
 
 /// The editor waiting for the capture of the selection that ends, if any.
@@ -156,9 +156,9 @@ pub fn add_capture(app: &AppHandle, label: &str, image: RgbaImage, scale: f64) -
     let image = crate::output::finish(image, scale, &settings::get(app));
     let found = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).map(|doc| doc.added = Some(Arc::new(image))).is_some();
     let window = app.get_webview_window(label).filter(|_| found).ok_or("this editor is closed")?;
-    window.show().map_err(|error| error.to_string())?;
+    window.show().map_err(text)?;
     let _ = window.set_focus();
-    app.emit_to(label, "editor:capture", ()).map_err(|error| error.to_string())
+    app.emit_to(label, "editor:capture", ()).map_err(text)
 }
 
 /// The capture waiting for editor `label`: width and height as little-endian `u32` then RGBA.
@@ -279,7 +279,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: Rg
             if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
                 thumbs::add(app, image, crate::modes::Then::Settings, source, None);
             }
-            window.destroy().map_err(|error| error.to_string())?;
+            window.destroy().map_err(text)?;
             Ok(None)
         }
         Output::Drag => drag(app, window.label(), image).map(|_| None),

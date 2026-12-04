@@ -112,7 +112,7 @@ fn end(app: &AppHandle) {
 
 /// Where recordings in progress are written, outside the temporary folder that each launch empties.
 fn work_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("recording"))
+    Ok(app.path().app_data_dir().map_err(crate::text)?.join("recording"))
 }
 
 /// Runs an action of the bar, the tray menu or a shortcut on the recording in progress.
@@ -244,6 +244,26 @@ pub(crate) struct Grab {
 /// The newest frame a `Grab` keeps, and how many it has seen.
 pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>)>>;
 
+/// The newest frame and its number, if it is newer than `seen`.
+pub(crate) fn take_new(latest: &Latest, seen: u64) -> Option<(u64, Vec<u8>)> {
+    let latest = latest.lock().unwrap();
+    (latest.0 > seen && !latest.1.is_empty()).then(|| (latest.0, latest.1.clone()))
+}
+
+/// The first frame of a grab, which comes within a few frames; `None` when none came in 2 s.
+pub(crate) fn first_frame(latest: &Latest) -> Option<(u64, Vec<u8>)> {
+    let waited = Instant::now();
+    loop {
+        if let Some(frame) = take_new(latest, 0) {
+            return Some(frame);
+        }
+        if waited.elapsed() > Duration::from_secs(2) {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Grab {
     /// Starts grabbing `rect` of a screen, with the pointer if `cursor`, a frame every `interval` at most
     /// (as the screen draws them without one). Returns the grab, to `stop`, and where its frames go.
@@ -264,7 +284,7 @@ impl Grab {
             ColorFormat::Bgra8,
             (rect, latest.clone()),
         );
-        Ok((Grab::start_free_threaded(capture).map_err(|error| error.to_string())?, latest))
+        Ok((Grab::start_free_threaded(capture).map_err(crate::text)?, latest))
     }
 }
 
@@ -360,13 +380,8 @@ const SOUND_LAG: i64 = SECOND / 5;
 /// Records until stopped or abandoned, again from zero on each restart, then makes and delivers the file.
 fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> Result<(), String> {
     let folder = work_folder(app)?;
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let (left, top, right, bottom) = request.rect;
-    // H.264 wants even sides: the area loses its last odd row or column.
-    let source = ((right - left) & !1, (bottom - top) & !1);
-    let rect = (left, top, left + source.0, top + source.1);
-    let size = output_size(source, request.scale, settings);
-    let fps = settings.video_fps as u32;
+    fs::create_dir_all(&folder).map_err(crate::text)?;
+    let (left, top, _, _) = request.rect;
     let name = thumbs::next_name(app, surfaces::source());
     let meta = Meta { name, gif: request.gif };
     // Clicks and keys are noted from here to the end, takes and pauses included.
@@ -384,8 +399,8 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
         let id = crate::history::now_id();
         let work = folder.join(format!("{id}.mp4"));
         let note = work.with_extension("json");
-        fs::write(&note, serde_json::to_vec(&meta).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-        let ended = take(app, &request, mic, settings, rect, source, size, fps, &work, &orders, &mut marks);
+        fs::write(&note, serde_json::to_vec(&meta).map_err(crate::text)?).map_err(crate::text)?;
+        let ended = take(app, &request, mic, settings, &work, &orders, &mut marks);
         match ended {
             Ok(Action::Restart) => {
                 let _ = fs::remove_file(&work);
@@ -413,20 +428,13 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
 }
 
 /// One take, from zero, until an order other than pause ends it. Returns that order.
-#[allow(clippy::too_many_arguments)]
-fn take(
-    app: &AppHandle,
-    request: &Request,
-    mic: bool,
-    settings: &Settings,
-    rect: Rect,
-    source: (u32, u32),
-    size: (u32, u32),
-    fps: u32,
-    work: &Path,
-    orders: &mpsc::Receiver<Action>,
-    marks: &mut Option<Marks>,
-) -> Result<Action, String> {
+fn take(app: &AppHandle, request: &Request, mic: bool, settings: &Settings, work: &Path, orders: &mpsc::Receiver<Action>, marks: &mut Option<Marks>) -> Result<Action, String> {
+    let (left, top, right, bottom) = request.rect;
+    // H.264 wants even sides: the area loses its last odd row or column.
+    let source = ((right - left) & !1, (bottom - top) & !1);
+    let rect = (left, top, left + source.0, top + source.1);
+    let size = output_size(source, request.scale, settings);
+    let fps = settings.video_fps as u32;
     let (grabbing, latest) = Grab::open(request.monitor, rect, settings.rec_cursor, Some(Duration::from_millis(1000 / fps as u64)))?;
 
     let channels = if settings.audio_mono { 1 } else { 2 };
@@ -451,11 +459,8 @@ fn take(
     };
     let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
-    // The first frame comes within a few frames; time starts with it.
-    let waited = Instant::now();
-    while latest.lock().unwrap().0 == 0 && waited.elapsed() < Duration::from_secs(2) {
-        thread::sleep(Duration::from_millis(5));
-    }
+    // Time starts with the first frame.
+    first_frame(&latest);
     for pending in &mut sources {
         pending.source.take();
     }
@@ -553,7 +558,7 @@ fn write_sound(
 fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Result<(), String> {
     let started = Instant::now();
     let folder = thumbs::temp().join(format!("rec-{}", crate::history::now_id()));
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&folder).map_err(crate::text)?;
     let stem = Path::new(&meta.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
     let mp4 = folder.join(format!("{stem}.mp4"));
     // The recording is the MP4 already, complete, or readable up to the crash that cut it short.

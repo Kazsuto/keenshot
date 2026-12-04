@@ -83,7 +83,7 @@ fn run(app: &AppHandle, mode: Mode, plain: bool) -> Result<(), String> {
         Mode::Previous => previous(app, plain, Then::Settings),
         Mode::Window => {
             expect(Then::Settings);
-            surfaces::open_windows(app).map_err(|error| error.to_string())
+            surfaces::open_windows(app).map_err(crate::text)
         }
         Mode::Timer => timer(app, plain),
         Mode::Icons => {
@@ -163,9 +163,9 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     let (x, y, width, height) = (rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
     let frozen = surfaces::take_frozen(overlay.label());
     // The overlays are excluded from captures: no need to wait for them to hide.
-    surfaces::end_selection(app).map_err(|error| error.to_string())?;
+    surfaces::end_selection(app).map_err(crate::text)?;
     let monitor = surfaces::monitor_of(overlay)?;
-    let scale = overlay.scale_factor().map_err(|error| error.to_string())?;
+    let scale = overlay.scale_factor().map_err(crate::text)?;
     let start = std::time::Instant::now();
     let shot = match frozen {
         Some((image, notice)) => {
@@ -199,7 +199,7 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
 
 /// The screen under the pointer: its monitor (`HMONITOR`) and its scale.
 pub(crate) fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), String> {
-    let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+    let cursor = app.cursor_position().map_err(crate::text)?;
     let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;
     let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());

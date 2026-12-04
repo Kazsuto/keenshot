@@ -81,7 +81,7 @@ impl GraphicsCaptureApiHandler for FirstFrame {
             return Ok(());
         };
         let (right, bottom) = (right.min(frame.width()), bottom.min(frame.height()));
-        let shot = frame.buffer_crop(left, top, right, bottom).map_err(|error| error.to_string()).and_then(|buffer| {
+        let shot = frame.buffer_crop(left, top, right, bottom).map_err(crate::text).and_then(|buffer| {
             let mut scratch = Vec::new();
             let rgba = buffer.as_nopadding_buffer(&mut scratch).to_vec();
             RgbaImage::from_raw(buffer.width(), buffer.height(), rgba).ok_or("the frame is truncated".to_string())
@@ -197,7 +197,7 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
 
 fn print_window(hwnd: HWND) -> Result<RgbaImage, String> {
     let mut outer = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|error| error.to_string())?;
+    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(crate::text)?;
     let frame = frame_bounds(hwnd).unwrap_or_default();
     let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
     // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
@@ -272,7 +272,7 @@ pub(crate) fn gdi(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Re
         let memory = CreateCompatibleDC(None);
         let mut bits = std::ptr::null_mut();
         let result = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-            .map_err(|error| error.to_string())
+            .map_err(crate::text)
             .and_then(|bitmap| {
                 let previous = SelectObject(memory, bitmap.into());
                 let drawn = draw(memory);
