@@ -48,6 +48,12 @@ pub fn wallpaper_image() -> Response {
     Response::new(crate::style::wallpaper())
 }
 
+/// Changes when the wallpaper does, so a background reads it again only then.
+#[tauri::command(async)]
+pub fn wallpaper_stamp() -> String {
+    crate::shell::wallpaper_stamp()
+}
+
 /// Debug builds print each surface call, so a run can be checked from the terminal.
 pub fn trace(message: std::fmt::Arguments) {
     if cfg!(debug_assertions) {

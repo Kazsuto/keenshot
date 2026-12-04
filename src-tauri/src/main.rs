@@ -158,6 +158,7 @@ fn main() {
             commands::style_source,
             commands::style_result,
             commands::wallpaper_image,
+            commands::wallpaper_stamp,
         ])
         .setup(|app| {
             app.manage(settings::load(app.handle()));

@@ -167,22 +167,39 @@ pub fn wallpaper() -> RgbaImage {
     })
 }
 
-fn wallpaper_file() -> Option<RgbaImage> {
+/// Changes when the wallpaper does: its files and their times, and the desktop's colour. Cheap, unlike reading it.
+pub fn wallpaper_stamp() -> String {
+    let color = unsafe { GetSysColor(COLOR_BACKGROUND) };
+    let files = wallpaper_paths().into_iter().map(|path| {
+        let time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        format!("{}|{time:?}", path.display())
+    });
+    std::iter::once(color.to_string()).chain(files).collect::<Vec<_>>().join("\n")
+}
+
+/// The files the wallpaper is read from, the user's pick first; none when Windows does not say.
+fn wallpaper_paths() -> Vec<PathBuf> {
     let mut path = [0u16; 1024];
-    unsafe {
+    let asked = unsafe {
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,
             path.len() as u32,
             Some(path.as_mut_ptr() as *mut std::ffi::c_void),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
-        .ok()?;
+    };
+    if asked.is_err() {
+        return Vec::new();
     }
     let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
     let chosen = PathBuf::from(String::from_utf16_lossy(&path[..length]));
     // Windows keeps its own copy, which outlives the file the user picked.
     let copy = std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
-    [Some(chosen).filter(|path| !path.as_os_str().is_empty()), copy].into_iter().flatten().find_map(|path| {
+    [Some(chosen).filter(|path| !path.as_os_str().is_empty()), copy].into_iter().flatten().collect()
+}
+
+fn wallpaper_file() -> Option<RgbaImage> {
+    wallpaper_paths().into_iter().find_map(|path| {
         let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
         reader.decode().ok().map(|image| image.to_rgba8())
     })
