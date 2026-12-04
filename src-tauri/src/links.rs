@@ -335,7 +335,10 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
                 rect => rect,
             };
             let request = crate::scroll::Request { monitor: on.monitor, rect, scale: on.scale, then, auto };
-            crate::scroll::start(app, request, Some(on.overlay)).or_else(failed)
+            // Without a selection to read it, the window in front names the capture, once it is sure to start: the
+            // name is read when the capture is delivered, so a refused start leaves the one in progress its own.
+            let source = shell::foreground();
+            crate::scroll::start(app, request, Some(on.overlay)).map(|()| surfaces::set_source(source)).or_else(failed)
         }
         Command::Scrolling { place, then, .. } => select(Start::Scroll, place, then),
         Command::Area(Place { screen: number, area: Some(area) }, then) => {
