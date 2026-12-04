@@ -77,8 +77,6 @@ pub struct Settings {
     pub thumb_delay: u8,
     /// A thumbnail dropped into another application closes; Alt or Ctrl held at the drop keeps it.
     pub thumb_drop_close: bool,
-    /// The all-in-one bar opens on the area it had last time on that screen.
-    pub bar_remember: bool,
     /// How a pin looks: rounded corners, a hairline border.
     pub pin_round: bool,
     pub pin_border: bool,
@@ -87,15 +85,14 @@ pub struct Settings {
     /// What follows a recording.
     pub after_recording: After,
     /// Recording: the control bar shows; a countdown of `rec_countdown_seconds` comes first; the rest of
-    /// the screens dims, or only of the recorded one; the start panel opens on its last area; the pointer shows.
+    /// the screens dims, or only of the recorded one; the pointer shows.
     pub rec_bar: bool,
     pub rec_countdown: bool,
     pub rec_countdown_seconds: u8,
     pub rec_dim: bool,
     pub rec_dim_only: bool,
-    pub rec_remember: bool,
     pub rec_cursor: bool,
-    /// The switches of the start panel, kept for the next recording and for the shortcuts.
+    /// The sound and format switches of the capture bar's Video mode, kept for the next recording and for the shortcuts.
     pub rec_mic: bool,
     pub rec_system: bool,
     pub rec_gif: bool,
@@ -251,7 +248,6 @@ impl Default for Settings {
             thumb_auto_close: true,
             thumb_delay: 5,
             thumb_drop_close: true,
-            bar_remember: true,
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
@@ -261,7 +257,6 @@ impl Default for Settings {
             rec_countdown_seconds: 3,
             rec_dim: true,
             rec_dim_only: false,
-            rec_remember: true,
             rec_cursor: true,
             rec_mic: false,
             rec_system: false,

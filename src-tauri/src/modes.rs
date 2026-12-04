@@ -2,7 +2,7 @@
 //! icons, hidden for a capture or on demand. Each one ends in `deliver`.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -156,10 +156,41 @@ fn tell(app: &AppHandle, notice: Option<Notice>) {
     }
 }
 
+/// Counts `seconds` down, then runs `capture`, on a thread of its own; nothing but the desktop icons coming
+/// back when the countdown is cancelled. The selection is over already.
+pub fn delayed(app: &AppHandle, seconds: u8, capture: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static) {
+    let app = app.clone();
+    thread::spawn(move || {
+        crate::commands::trace(format_args!("delay {seconds} s"));
+        let result = match count_down(&app, seconds) {
+            true => capture(&app),
+            false => {
+                restore_icons();
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            eprintln!("delayed capture: {error}");
+        }
+    });
+}
+
+/// The selection ends, then the screen of `overlay` (`rect` of it, or `WHOLE`) is shot as it is after `seconds`
+/// of countdown: a delay is there to show what changed meanwhile, even with the screen frozen.
+fn after(app: &AppHandle, overlay: &WebviewWindow, seconds: u8, rect: Rect, cursor: bool, plain: bool, then: Then) -> Result<(), String> {
+    let target = (surfaces::monitor_of(overlay)?, overlay.scale_factor().map_err(crate::text)?);
+    surfaces::end_selection(app).map_err(crate::text)?;
+    delayed(app, seconds, move |app| shoot(app, target, rect, cursor, plain, then));
+    Ok(())
+}
+
 /// Captures the area traced on `overlay`, in physical pixels of its screen. `copy_only` (Ctrl held at
 /// the release) only copies the shot; `plain` (Shift held) leaves it without the preset of every capture.
-/// With the screen frozen, the shot is cut from what the overlay showed.
-pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: bool, plain: bool) -> Result<(), String> {
+/// With the screen frozen, the shot is cut from what the overlay showed, unless `delay` seconds come first.
+pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: bool, plain: bool, delay: u8) -> Result<(), String> {
+    if delay > 0 {
+        return after(app, overlay, delay, rect, false, plain, then(copy_only));
+    }
     let (x, y, width, height) = (rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
     let frozen = surfaces::take_frozen(overlay.label());
     // The overlays are excluded from captures: no need to wait for them to hide.
@@ -194,6 +225,28 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     }
     let how = Dress::of(&settings::get(app), plain, false);
     deliver(app, image, scale, then(copy_only), notice, how);
+    Ok(())
+}
+
+/// Captures the whole screen of `overlay`, clicked in the bar's Screen mode: what it showed when the screen is
+/// frozen, else the screen now, with the pointer if the settings want it. `copy_only`, `plain` and `delay` as for `area`.
+pub fn screen(app: &AppHandle, overlay: &WebviewWindow, copy_only: bool, plain: bool, delay: u8) -> Result<(), String> {
+    if delay > 0 {
+        return after(app, overlay, delay, WHOLE, settings::get(app).cursor, plain, then(copy_only));
+    }
+    let frozen = surfaces::take_frozen(overlay.label());
+    surfaces::end_selection(app).map_err(crate::text)?;
+    let monitor = surfaces::monitor_of(overlay)?;
+    let scale = overlay.scale_factor().map_err(crate::text)?;
+    let settings = settings::get(app);
+    let shot = match frozen {
+        Some((image, notice)) => Ok((Arc::unwrap_or_clone(image), notice)),
+        None => surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, WHOLE), settings.cursor, settings.method)),
+    };
+    restore_icons();
+    let (image, notice) = shot?;
+    crate::commands::trace(format_args!("screen_capture {} {}x{}", overlay.label(), image.width(), image.height()));
+    deliver(app, image, scale, then(copy_only), notice, Dress::of(&settings, plain, false));
     Ok(())
 }
 

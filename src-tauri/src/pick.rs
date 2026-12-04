@@ -46,10 +46,10 @@ pub fn list() -> Vec<Listed> {
         .collect()
 }
 
-/// The visible frame of each window a click can aim at, front to back, in physical pixels from the top left
-/// corner of `screen` (virtual-screen coordinates), cut to it; windows off that screen, and the overlays
+/// Each window a click can aim at, front to back: its handle and its visible frame, in physical pixels from the
+/// top left corner of `screen` (virtual-screen coordinates), cut to it; windows off that screen, and the overlays
 /// of other applications that let clicks through, are left out.
-pub fn rects(screen: RECT) -> Vec<(i32, i32, i32, i32)> {
+pub fn rects(screen: RECT) -> Vec<(isize, i32, i32, i32, i32)> {
     list()
         .into_iter()
         .filter(|listed| unsafe { GetWindowLongW(HWND(listed.id as *mut c_void), GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as i32 == 0)
@@ -57,7 +57,7 @@ pub fn rects(screen: RECT) -> Vec<(i32, i32, i32, i32)> {
             let frame = capture::frame_bounds(HWND(listed.id as *mut c_void))?;
             let (left, top) = (frame.left.max(screen.left), frame.top.max(screen.top));
             let (right, bottom) = (frame.right.min(screen.right), frame.bottom.min(screen.bottom));
-            (right > left && bottom > top).then(|| (left - screen.left, top - screen.top, right - left, bottom - top))
+            (right > left && bottom > top).then(|| (listed.id, left - screen.left, top - screen.top, right - left, bottom - top))
         })
         .collect()
 }

@@ -48,8 +48,8 @@ static TO_EDITOR: AtomicBool = AtomicBool::new(false);
 /// A recording or a scrolling capture never shows them, and neither does what their overlays show.
 static PICTURE: AtomicBool = AtomicBool::new(true);
 
-/// What a selection is for: an area capture, the all-in-one bar, an area for the editor, the start
-/// panel of a recording, or the area of a scrolling capture.
+/// What a selection is for: an area capture, the all-in-one bar, an area for the editor, the bar opened
+/// in its Video mode for a recording, or the area of a scrolling capture.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Start {
@@ -60,13 +60,13 @@ pub enum Start {
     Scroll,
 }
 
-/// What the overlays show: a selection, and which one has the bar or the recording panel.
+/// What the overlays show: a selection, and which one has the bar.
 #[derive(serde::Serialize, Clone)]
 struct Showing {
     start: Start,
     /// The overlay under the pointer, or of the screen a link named.
     host: Option<String>,
-    /// The area the bar or the recording panel opens with (x, y, width, height in physical pixels), from a link.
+    /// The area the bar opens with (x, y, width, height in physical pixels), from a link.
     area: Option<(u32, u32, u32, u32)>,
 }
 
@@ -386,7 +386,7 @@ pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
     show_overlays_on(app, start, None, None, modes::Then::Settings)
 }
 
-/// `show_overlays` as a link asks: the keyboard, the bar or the recording panel on the overlay `screen`
+/// `show_overlays` as a link asks: the keyboard and the bar on the overlay `screen`
 /// rather than the one under the pointer, opening with `area`; the capture of the selection does `then`.
 pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, area: Option<(u32, u32, u32, u32)>, then: modes::Then) -> tauri::Result<()> {
     // A recording or a scrolling capture owns the screens until it ends.

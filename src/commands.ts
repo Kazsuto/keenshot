@@ -102,23 +102,20 @@ export type Settings = {
   thumbDelay: number;
   /** A thumbnail dropped into another application closes; Ctrl held at the drop keeps it. */
   thumbDropClose: boolean;
-  /** The all-in-one bar opens on its last area. */
-  barRemember: boolean;
   pinRound: boolean;
   pinBorder: boolean;
   /** An editor goes down to the taskbar once its image is copied. */
   editorHideAfterCopy: boolean;
   /** What follows a recording. */
   afterRecording: After;
-  /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), last area kept, pointer shown. */
+  /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), pointer shown. */
   recBar: boolean;
   recCountdown: boolean;
   recCountdownSeconds: number;
   recDim: boolean;
   recDimOnly: boolean;
-  recRemember: boolean;
   recCursor: boolean;
-  /** The switches of the start panel, kept for the next recording and the shortcuts. */
+  /** The sound and format switches of the capture bar's Video mode, kept for the next recording and the shortcuts. */
   recMic: boolean;
   recSystem: boolean;
   recGif: boolean;
@@ -234,7 +231,8 @@ type Commands = {
    * for the editor, the area opens in an editor instead of a thumbnail. */
   selection_start: (request: { start: Start }) => void;
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
-  record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean }) => void;
+  /** `delay`: seconds counted down first, instead of the settings' countdown. */
+  record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
   record_do: (request: { action: RecordAction }) => void;
   record_state: () => RecordState;
   /** Starts a scrolling capture of this rectangle of the calling overlay's screen, in physical pixels. */
@@ -251,8 +249,8 @@ type Commands = {
   record_level: () => number;
   /** Recovers the recordings a crash interrupted (`keep`), or puts them in the recycle bin. */
   record_recover: (request: { keep: boolean }) => void;
-  /** The windows of the calling overlay's screen, front to back: x, y, width, height in physical pixels. */
-  record_windows: () => [number, number, number, number][];
+  /** The windows of the calling overlay's screen, front to back: handle, then x, y, width, height in physical pixels. */
+  overlay_windows: () => [number, number, number, number, number][];
   /** Opens the editor on an image file the user picks, or on the clipboard's image. */
   editor_open: (request: { from: "file" | "clipboard" }) => void;
   /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
@@ -272,7 +270,10 @@ type Commands = {
   retouch_estimate: (args: { request: RetouchRequest }) => number;
   /** Makes the result, puts it in place of the video or next to it, shows its thumbnail and closes the window. */
   retouch_output: (args: { request: RetouchRequest; place: "replace" | "beside" }) => string;
-  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean }) => void;
+  /** `delay`: seconds counted down first (the bar's option); the screen is then shot as it is, even frozen. */
+  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean; delay?: number }) => void;
+  /** Ends the selection and captures the calling overlay's whole screen; `copy` and `plain` as for `selection_capture`. */
+  screen_capture: (request: { copy: boolean; plain: boolean; delay?: number }) => void;
   /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
   overlay_shot: () => ArrayBuffer;
   /** Moves the pointer by physical pixels. */
@@ -284,9 +285,11 @@ type Commands = {
   /** PNG of a window, for the picker's grid. */
   window_image: (window: { id: number }) => ArrayBuffer;
   /** Captures a window; keys held at the click: Shift transparent, Alt no shadow, Ctrl copy only. */
-  window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean } }) => void;
+  window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean }; delay?: number }) => void;
   /** The overlay page has loaded and listens: the core may warm its window up. */
   overlay_ready: () => void;
+  /** Relays the bar's mode and delay to the overlays of the other screens. */
+  overlay_mode: (request: { mode: string; delay: number }) => void;
   /** Ends the selection on every screen. */
   overlay_dismiss: () => void;
   /** Hides the calling overlay, once its page has painted its empty state. */
@@ -392,7 +395,7 @@ export type StyleJob = { id: number; preset: string; scale: number; window: bool
 /** Events the core emits to the UI. */
 export type Events = {
   /** A selection starts; `host` is the overlay under the pointer (or of the screen a link named), which shows the
-   * bar or the recording panel, opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
+   * bar (in Video mode for `record`), opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
   "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null };
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
   "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
@@ -401,6 +404,8 @@ export type Events = {
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;
   "overlay:reset": null;
+  /** The bar's mode and delay, for the overlays of the other screens. */
+  "overlay:mode": { mode: string; delay: number };
   "thumbs:state": ThumbsState;
   /** An action succeeded on a thumbnail, which confirms it, or the captures folder refused its file. */
   "thumbs:done": { id: number; what: "copied" | "saved" | "unusable" };
