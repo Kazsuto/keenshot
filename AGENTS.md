@@ -44,4 +44,7 @@ Debug builds only, to check a change without the tray icon (each surface command
 
 ## Rules
 
-Detailed rules live in `.agents/rules/`; read the relevant file before acting. None yet: link each new file here.
+Detailed rules live in `.agents/rules/`; read the relevant file before acting. Link each new file here.
+
+- **Tauri** - [.agents/rules/tauri.md](.agents/rules/tauri.md) - Official doc page to check before auditing or changing the Tauri layer, plus its security constraints
+- **Verify** - [.agents/rules/verify.md](.agents/rules/verify.md) - Launch, drive and restore the app when checking a change in it
