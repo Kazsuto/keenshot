@@ -172,9 +172,15 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         *live = Some(Live { controls: None, state: State { gif: request.gif, ..Default::default() } });
     }
     crate::commands::trace(format_args!("record start {request:?}"));
+    // A settings file that cannot be written does not stop the recording, which is live already: the switches
+    // are kept in memory, only not for the next launch.
     let settings = settings::update(app, |settings| {
         (settings.rec_gif, settings.rec_mic, settings.rec_system) = (request.gif, request.mic, request.system);
-    })?;
+    })
+    .unwrap_or_else(|error| {
+        eprintln!("record settings: {error}");
+        settings::get(app)
+    });
     // A GIF is silent.
     let mic = request.mic && !request.gif;
     if mic {
