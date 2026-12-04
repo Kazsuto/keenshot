@@ -6,7 +6,7 @@ import {
   type Crosshair,
   type Folder,
   type Method,
-  type Microphone,
+  type Mics,
   type Settings,
   type ShortcutsView,
   type TrayClick,
@@ -20,7 +20,7 @@ import { type Key, type Language, t } from "../i18n";
 import { FORMATS } from "../files";
 import { useOn } from "../hooks";
 import { appSettings } from "../settings";
-import { SHORTCUT_GROUPS, actionLabel, heldOf, keyNames, keysOf } from "../shortcuts";
+import { SHORTCUT_GROUPS, actionLabel, heldOf, keyNames, keysOf, reloadShortcuts } from "../shortcuts";
 import { FAMILIES, type Family, PINS, PREFS, type Prefs, TOOLS, type Tool, loadPrefs } from "./Editor";
 
 /** The `{token}`s of a file name template; `output::name` in the core replaces them. */
@@ -282,7 +282,7 @@ function Shortcuts() {
       window.removeEventListener("keyup", up, true);
       window.removeEventListener("blur", leave);
       setHeld("");
-      call("shortcuts_suspend", { on: false }).then(() => call("shortcuts_get")).then(setView);
+      reloadShortcuts().then(setView);
     };
   }, [listening]);
 
@@ -302,7 +302,7 @@ function Shortcuts() {
         aria-label={t("shortcuts.search")}
         className="mt-5 h-8 w-full rounded-[9px] bg-transparent px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line-2)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
       />
-      {printScreen && (view.printScreenReserved || printScreen.refused) && <PrintScreenHelp windows={view.printScreenReserved} onRetry={() => call("shortcuts_suspend", { on: false }).then(() => call("shortcuts_get")).then(setView)} />}
+      {printScreen && (view.printScreenReserved || printScreen.refused) && <PrintScreenHelp windows={view.printScreenReserved} onRetry={() => reloadShortcuts().then(setView)} />}
       {groups.length === 0 && <p className="mt-5 text-[14px] text-gc-muted">{t("shortcuts.none")}</p>}
       {groups.map(([title, rows]) => (
         <Group key={title} title={t(title)}>
@@ -418,7 +418,7 @@ function After({ settings, change }: PageProps) {
 }
 
 function Recording({ settings, change }: PageProps) {
-  const [mics, setMics] = useState<{ list: Microphone[]; default: string | null }>();
+  const [mics, setMics] = useState<Mics>();
   useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
   const quality = settings.gifQuality >= 80 ? "prefs.gifHigh" : settings.gifQuality >= 50 ? "prefs.gifMedium" : "prefs.gifLow";
   const { toggle, choose } = rows(settings, change);

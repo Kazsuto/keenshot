@@ -170,8 +170,7 @@ pub fn added(label: &str) -> Result<Vec<u8>, String> {
 /// Saves editor `window`'s project (`FORMAT.md`) where the user chooses. Returns the file written, if any.
 pub fn save_project(app: &AppHandle, window: &WebviewWindow, project: &[u8]) -> Result<Option<PathBuf>, String> {
     let source = with(window.label(), |doc| doc.source.clone())?;
-    let settings = settings::get(app);
-    let name = crate::output::name(&settings.template, &shell::moment(source.0, source.1), settings.counter, settings.format);
+    let name = crate::output::name_for(&settings::get(app), source);
     let name = Path::new(&name).with_extension(PROJECT);
     let Some(path) = shell::save_file_dialog(&name.to_string_lossy(), PROJECT) else {
         return Ok(None);
@@ -266,9 +265,7 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: Rg
         Output::Copy => shell::copy_image(&image, None).map(|_| None),
         Output::Save => thumbs::save_new(app, &image, source).map(Some),
         Output::SaveAs => {
-            let settings = settings::get(app);
-            let moment = shell::moment(source.0, source.1);
-            let name = crate::output::name(&settings.template, &moment, settings.counter, settings.format);
+            let name = crate::output::name_for(&settings::get(app), source);
             let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
                 return Ok(None);
             };

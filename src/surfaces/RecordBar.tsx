@@ -5,10 +5,11 @@ import { icons } from "../components/icon";
 import { useOn } from "../hooks";
 import { t } from "../i18n";
 
-/** Minutes and seconds of a duration. */
-export const clock = (ms: number) => {
+/** Minutes and seconds of a duration, 01:07, and its tenths when asked: 01:07.4. */
+export const clock = (ms: number, tenths = false) => {
   const seconds = Math.floor(ms / 1000);
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  const text = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  return tenths ? `${text}.${Math.floor(ms / 100) % 10}` : text;
 };
 
 /**

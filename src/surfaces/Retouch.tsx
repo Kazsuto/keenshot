@@ -3,20 +3,17 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } fr
 import { type RetouchInfo, type RetouchRequest, type VideoQuality, type VideoSound, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
+import { clamp } from "../editor/annotations";
 import { weight } from "../files";
 import { t } from "../i18n";
 import { Choice, Range, Seg } from "./Preferences";
+import { clock } from "./RecordBar";
 
 /** The shortest part a retouch keeps, in milliseconds. */
 const SHORTEST = 100;
 const SCALES = [1, 0.75, 0.5, 0.25];
 
-/** Minutes, seconds and tenths: 01:07.4. */
-const stamp = (ms: number) => {
-  const tenths = Math.floor(ms / 100);
-  const seconds = Math.floor(tenths / 10);
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}.${tenths % 10}`;
-};
+const stamp = (ms: number) => clock(ms, true);
 
 const plain = "grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink";
 const label = "text-[12px] font-semibold text-gc-muted";
@@ -113,10 +110,10 @@ export function Retouch() {
   const share = (ms: number) => `${duration ? (ms / duration) * 100 : 0}%`;
   const msAt = (clientX: number) => {
     const box = track.current!.getBoundingClientRect();
-    return Math.round(Math.min(Math.max((clientX - box.left) / box.width, 0), 1) * duration);
+    return Math.round(clamp((clientX - box.left) / box.width, 0, 1) * duration);
   };
   const move = (side: 0 | 1, ms: number) => {
-    const kept: [number, number] = side === 0 ? [Math.min(Math.max(ms, 0), end - SHORTEST), end] : [start, Math.max(Math.min(ms, duration), start + SHORTEST)];
+    const kept: [number, number] = side === 0 ? [clamp(ms, 0, end - SHORTEST), end] : [start, Math.max(Math.min(ms, duration), start + SHORTEST)];
     setRange(kept);
     seek(kept[side]);
   };
@@ -214,7 +211,7 @@ export function Retouch() {
           </button>
           <div
             ref={track}
-            onPointerDown={(event) => info && seek(Math.min(Math.max(msAt(event.clientX), start), end))}
+            onPointerDown={(event) => info && seek(clamp(msAt(event.clientX), start, end))}
             className="relative mx-3 h-11 flex-1 cursor-pointer rounded-lg bg-gc-fill shadow-[inset_0_0_0_1px_var(--gc-line)]"
           >
             <div className="absolute inset-y-0 left-0 rounded-l-lg bg-gc-veil" style={{ width: share(start) }} />

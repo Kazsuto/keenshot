@@ -4,7 +4,7 @@ import { type ShortcutsView, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton } from "../components/icon";
 import { t } from "../i18n";
-import { keyNames } from "../shortcuts";
+import { keyNames, reloadShortcuts } from "../shortcuts";
 import { FolderRow, PrintScreenHelp, Row, Switch } from "./Preferences";
 
 /** The two shortcuts offered for the area capture: Print Screen takes the key from Windows' tool, Ctrl+Shift+1 leaves it. */
@@ -47,11 +47,7 @@ export function Welcome() {
     if (view && blockedBy(view) && !blocked) return setBlocked(true);
     setStep(1);
   };
-  const retry = async () => {
-    await call("shortcuts_suspend", { on: false });
-    const view = await call("shortcuts_get");
-    setBlocked(blockedBy(view));
-  };
+  const retry = () => reloadShortcuts().then((view) => setBlocked(blockedBy(view)));
   const finish = async () => {
     await call("welcome_done").catch(console.error);
     getCurrentWindow().close();

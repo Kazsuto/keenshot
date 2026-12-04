@@ -145,22 +145,16 @@ fn changed(app: &AppHandle) {
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
 /// the capture's thumbnail, copy and file do not wait for it.
 pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String) {
-    if settings::get(app).history_days == 0 {
-        return;
-    }
     keep(app, Kind::Image, name, None, move |app, path| thumbs::write(app, &image, path));
 }
 
 /// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.
 pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64) {
-    if settings::get(app).history_days == 0 {
-        return;
-    }
     let kind = if file.extension().is_some_and(|extension| extension == "gif") { Kind::Gif } else { Kind::Video };
     keep(app, kind, name, Some(duration_ms), move |_, path| fs::copy(&file, path).map(|_| ()).map_err(crate::text));
 }
 
-/// Writes a copy with `write` on a thread of its own, then adds its entry.
+/// Writes a copy with `write` on a thread of its own, then adds its entry, unless the history is off.
 fn keep(
     app: &AppHandle,
     kind: Kind,
@@ -168,6 +162,9 @@ fn keep(
     duration_ms: Option<u64>,
     write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
 ) {
+    if settings::get(app).history_days == 0 {
+        return;
+    }
     let app = app.clone();
     thread::spawn(move || {
         let entry = Entry { id: now_id(), name, kind, bytes: 0, duration_ms };

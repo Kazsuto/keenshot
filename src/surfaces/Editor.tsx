@@ -159,12 +159,9 @@ export type Prefs = {
 };
 export const PREFS = "keenshot.editor";
 export function loadPrefs(): Prefs {
-  // T06 kept one width per tool at the top level.
-  const { arrow, rect, text, ...saved } = JSON.parse(localStorage.getItem(PREFS) ?? "{}");
-  const older = Object.entries({ arrow, rect, text }).filter(([, size]) => size);
   return {
     color: "#ff4f8b",
-    tools: Object.fromEntries(older.map(([kind, size]) => [kind, { size }])),
+    tools: {},
     families: { shapes: "rect", lines: "arrow" },
     pins: [],
     mine: [],
@@ -175,7 +172,7 @@ export function loadPrefs(): Prefs {
     smooth: true,
     reopenPanel: false,
     panelOpen: false,
-    ...saved,
+    ...JSON.parse(localStorage.getItem(PREFS) ?? "{}"),
   };
 }
 
@@ -448,6 +445,7 @@ export function Editor() {
     if (panel !== prefs.panelOpen) updatePrefs((now) => ({ ...now, panelOpen: panel }));
   }, [panel]); // only when the panel opens or closes
 
+  const addMine = (color: string) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }));
   const updatePrefs = (change: (now: Prefs) => Prefs) =>
     setPrefs((now) => {
       const next = change(now);
@@ -1341,7 +1339,7 @@ export function Editor() {
               mine={prefs.mine}
               recent={prefs.recent}
               onPick={pickColor}
-              onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+              onAddMine={addMine}
             />
           </div>
         </span>,
@@ -1644,7 +1642,7 @@ export function Editor() {
                     mine={prefs.mine}
                     recent={prefs.recent}
                     onPick={pickColor}
-                    onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+                    onAddMine={addMine}
                   />
                 )}
               </div>
@@ -1727,7 +1725,7 @@ export function Editor() {
             onLook={setLook}
             mine={prefs.mine}
             recent={prefs.recent}
-            onAddMine={(color) => updatePrefs((now) => ({ ...now, mine: [...now.mine, color].slice(-MINE) }))}
+            onAddMine={addMine}
           />
         )}
         <div

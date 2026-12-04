@@ -224,17 +224,11 @@ impl Frames {
         }
     }
 
-    /// Length of the video in 100 ns units, when the file tells it.
-    pub fn duration(&self) -> Option<i64> {
-        unsafe {
-            let value = self.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
-            PropVariantToUInt64(&value).ok().map(|value| value as i64).filter(|&value| value > 0)
-        }
-    }
-
     /// Length of the video in 100 ns units: what the file tells, or when its last frame shows.
     pub fn length(&self, path: &Path) -> Result<i64, String> {
-        self.duration().map_or_else(|| last_frame(path), Ok)
+        let told = unsafe { self.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) };
+        let told = told.ok().and_then(|value| unsafe { PropVariantToUInt64(&value) }.ok()).map(|value| value as i64).filter(|&value| value > 0);
+        told.map_or_else(|| last_frame(path), Ok)
     }
 
     /// The next frame and when it shows, `None` at the end.

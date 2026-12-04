@@ -288,15 +288,13 @@ fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
     let (width, height) = if sideways { (rows as f64, stitch.width as f64) } else { (stitch.width as f64, rows as f64) };
     let fit = (bounds.0 as f64 / width).min(bounds.1 as f64 / height).min(1.0);
     let (w, h) = (((width * fit) as u32).max(1), ((height * fit) as u32).max(1));
-    let small = match sideways {
+    let mut small = match sideways {
         true => imageops::rotate270(&imageops::thumbnail(&view, h, w)),
         false => imageops::thumbnail(&view, w, h),
     };
-    let mut bytes = Vec::with_capacity(8 + small.as_raw().len());
-    bytes.extend(small.width().to_le_bytes());
-    bytes.extend(small.height().to_le_bytes());
-    bytes.extend(small.as_raw().as_chunks::<4>().0.iter().flat_map(|[b, g, r, _]| [*r, *g, *b, 255]));
-    bytes
+    // The frames are BGRA.
+    small.pixels_mut().for_each(|Rgba([b, _, r, a])| (*b, *r, *a) = (*r, *b, 255));
+    crate::style::raw(&small)
 }
 
 /// True when the pointer is over the area (left, top, right, bottom in desktop pixels).

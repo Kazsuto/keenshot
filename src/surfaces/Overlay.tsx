@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type Microphone, type Mode, type ScrollState, type Settings, call, on } from "../commands";
+import { type Mics, type Mode, type ScrollState, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { clamp } from "../editor/annotations";
@@ -608,7 +608,6 @@ function Loupe({ shot, x, y }: { shot: ImageData; x: number; y: number }) {
 }
 
 /** The microphone the panel lists: Windows' default one, then each one plugged in. */
-type Mics = { list: Microphone[]; default: string | null };
 
 /**
  * The recording's start panel, at the centre of the area: its size, the sound switches, then the two starts.

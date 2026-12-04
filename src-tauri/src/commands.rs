@@ -146,17 +146,10 @@ pub fn record_state() -> record::State {
     record::state()
 }
 
-#[derive(Serialize)]
-pub struct Microphones {
-    list: Vec<audio::Microphone>,
-    default: Option<String>,
-}
-
 /// The microphones plugged in, and the id of the one Windows uses by default.
 #[tauri::command(async)]
-pub fn record_microphones() -> Result<Microphones, String> {
-    let (list, default) = audio::microphones()?;
-    Ok(Microphones { list, default })
+pub fn record_microphones() -> Result<audio::Microphones, String> {
+    audio::microphones()
 }
 
 /// Listens to a microphone for the start panel's level, or stops.

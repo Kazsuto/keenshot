@@ -308,8 +308,7 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
             eprintln!("settings: {error}");
         }
     }
-    let moment = shell::moment(source.0, source.1);
-    output::name(&settings.template, &moment, settings.counter, settings.format)
+    output::name_for(&settings, source)
 }
 
 /// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses

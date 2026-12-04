@@ -1,4 +1,4 @@
-import type { Action } from "./commands";
+import { type Action, call } from "./commands";
 import { type Key, t } from "./i18n";
 
 /** The actions of the shortcuts page, by group. */
@@ -10,6 +10,9 @@ export const SHORTCUT_GROUPS: [Key, Action[]][] = [
 ];
 
 export const actionLabel = (action: Action) => t(`action.${action}`);
+
+/** Takes every shortcut again after `shortcuts_suspend`, and tells which ones Windows or another application refused. */
+export const reloadShortcuts = () => call("shortcuts_suspend", { on: false }).then(() => call("shortcuts_get"));
 
 /** What each key of `keys` (`Ctrl+Shift+Digit1`) is called on the keyboard: Ctrl, Maj, 1. */
 export function keyNames(keys: string): string[] {

@@ -179,7 +179,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     let mic = request.mic && !request.gif;
     if mic {
         match audio::microphones() {
-            Ok((all, default)) => {
+            Ok(audio::Microphones { list: all, default }) => {
                 let chosen = settings.rec_mic_device.clone().or(default);
                 if let Some(key) = mic_warning(&all, chosen.as_deref()) {
                     surfaces::toast(app, key);
@@ -402,14 +402,12 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
         fs::write(&note, serde_json::to_vec(&meta).map_err(crate::text)?).map_err(crate::text)?;
         let ended = take(app, &request, mic, settings, &work, &orders, &mut marks);
         match ended {
-            Ok(Action::Restart) => {
+            Ok(order @ (Action::Restart | Action::Abandon)) => {
                 let _ = fs::remove_file(&work);
                 let _ = fs::remove_file(&note);
-            }
-            Ok(Action::Abandon) => {
-                let _ = fs::remove_file(&work);
-                let _ = fs::remove_file(&note);
-                break Ok(None);
+                if matches!(order, Action::Abandon) {
+                    break Ok(None);
+                }
             }
             Ok(_) => break Ok(Some(work)),
             Err(error) => {

@@ -135,8 +135,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
       {extra}
     </span>
   );
-  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void, disabled = false) => (
-    <Seg small label={t(label)} options={options} value={value} disabled={disabled} onChange={pick} />
+  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void) => (
+    <Seg small label={t(label)} options={options} value={value} onChange={pick} />
   );
   /** A setting with its value in a field, typed or slid. */
   const slider = (label: Key, field: "padding" | "inset" | "radius" | "opacity" | "strength", min: number, max: number, aside?: ReactNode, disabled = false) => (

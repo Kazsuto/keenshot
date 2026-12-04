@@ -82,13 +82,7 @@ export function Library() {
   }, [current?.name]);
 
   const act = (action: LibraryAction, name = current?.name) =>
-    name !== undefined &&
-    call("library_do", { action, name })
-      .then(() => void (action === "trash" && load()))
-      .catch((reason) => {
-        console.error(reason);
-        setError(true);
-      });
+    name !== undefined && run(() => call("library_do", { action, name }).then(() => void (action === "trash" && load())))();
   const copy = async () => {
     if (!current || current.kind === "video") return;
     await libraryImage("copy", current.name, await decode(url(current.name)));

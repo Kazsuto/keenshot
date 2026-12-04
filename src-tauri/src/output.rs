@@ -162,6 +162,11 @@ pub struct Moment {
     pub title: String,
 }
 
+/// The file name the settings give a capture taken from `source` (application and window title).
+pub fn name_for(settings: &Settings, source: (String, String)) -> String {
+    name(&settings.template, &crate::shell::moment(source.0, source.1), settings.counter, settings.format)
+}
+
 /// The file name `template` gives, extension included: each `{token}` replaced, the rest kept as written,
 /// then made valid for Windows.
 pub fn name(template: &str, moment: &Moment, counter: u64, format: Format) -> String {
