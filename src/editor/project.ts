@@ -57,7 +57,10 @@ export async function encode(pixels: ImageData, scale: number, items: Item[], pi
 /** Pixels taken as they are, without colour conversion, as the editor takes a capture. */
 const bitmapOf = (url: string) => {
   if (!url.startsWith("data:image/")) throw new Error("not an image");
-  const bytes = Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (char) => char.charCodeAt(0));
+  // A plain loop: a mapping callback per character takes seconds on a large image.
+  const text = atob(url.slice(url.indexOf(",") + 1));
+  const bytes = new Uint8Array(text.length);
+  for (let at = 0; at < text.length; at++) bytes[at] = text.charCodeAt(at);
   return createImageBitmap(new Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 };
 
