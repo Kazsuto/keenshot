@@ -130,7 +130,7 @@ pub fn scroll_state() -> crate::scroll::State {
 }
 
 /// The scrolling capture's image so far, fit to its preview: width and height as little-endian `u32`, then RGBA.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scroll_preview() -> Response {
     Response::new(crate::scroll::preview())
 }

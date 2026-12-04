@@ -210,13 +210,13 @@ export function Overlay() {
     if (role === "scroll" && area && !grip) keptScroll = area;
   }, [role, area, ratio, grip]);
 
-  // The preview follows the image as it grows; the core keeps it at most a few times a second.
+  // The preview follows the image as it grows, each time the core makes a new one (a few times a second at most).
   useEffect(() => {
     if (role !== "scrolling" || !scrolled) return;
     let live = true;
     call("scroll_preview").then((buffer) => live && buffer.byteLength > 8 && setPreview(rawPixels(buffer))).catch(console.error);
     return () => void (live = false);
-  }, [role, scrolled?.width, scrolled?.height]);
+  }, [role, scrolled?.previewed]);
 
   /** The bar's start button: the area, or the chosen mode once the selection is gone. `copy`: Ctrl was held;
    * `plain`: Shift was, the capture leaves without the preset of every capture. */

@@ -65,6 +65,8 @@ pub struct State {
     /// Longer than `LONG`; `full`: `LIMIT` reached, nothing more is added.
     pub long: bool,
     pub full: bool,
+    /// Bumped each time the preview changes: the overlay asks for it then, not at every new row.
+    pub previewed: u32,
 }
 
 /// A capture to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -242,6 +244,7 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
         (state.width, state.height, state.long, state.full) = (width as u32, height as u32, length > LONG, stitch.full);
         if grew && shown.elapsed() >= Duration::from_millis(250) {
             shown = Instant::now();
+            state.previewed += 1;
             set_state(app, state.clone(), Some(preview_of(stitch, state.sideways, preview_box)));
         } else if grew {
             set_state(app, state.clone(), None);
