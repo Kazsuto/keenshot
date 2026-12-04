@@ -2,6 +2,11 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/editor-dark.png">
+  <img src=".github/readme/editor-light.png" alt="The KeenShot editor showing a sample dashboard set on a pink and purple gradient, with a framed card, an arrow and a 'Best day' label pointing at the tallest bar, and a column of email addresses blurred out." width="900">
+</picture>
+
 **[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md)
 
 > [!NOTE]
