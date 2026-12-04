@@ -50,10 +50,11 @@ pub fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Writes a file whole or not at all: to a `.part` file next to it, renamed once written. Its folder is made if needed.
+/// Writes a file whole or not at all: to a hidden `.<name>.part` file next to it, renamed once written, so no other
+/// file of the folder is touched. Its folder is made if needed.
 pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(text)?;
-    let part = path.with_extension("part");
+    let part = path.with_file_name(format!(".{}.part", path.file_name().ok_or("no file name")?.to_string_lossy()));
     std::fs::write(&part, bytes).map_err(text)?;
     std::fs::rename(part, path).map_err(text)
 }
