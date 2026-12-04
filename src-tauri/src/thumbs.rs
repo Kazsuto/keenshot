@@ -356,20 +356,32 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
     if after.thumbnail {
         refresh(app); // the thumbnail shows first, then its file is written
     }
+    // The pixels go to the clipboard at once: a paste right after the capture must not wait for the file,
+    // whose encoding takes seconds in AVIF. `deliver` adds the file once it is written.
+    let early = after.copy.then(|| shell::copy_image(&image, None).inspect_err(|error| eprintln!("copy: {error}")).ok()).flatten();
+    let early = early.map(|()| shell::clipboard_sequence());
     crate::history::record(app, image.clone(), name);
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
-    deliver(app, id, after);
+    deliver(app, id, after, early);
     id
 }
 
 /// Saves then copies a new thumbnail as `after` says, saved first so the file on the clipboard is the
 /// saved one. A capture without a thumbnail says what became of it in a message; a folder that refuses
-/// the file is said either way.
-fn deliver(app: &AppHandle, id: u64, after: settings::After) {
+/// the file is said either way. `early` is the clipboard's sequence number after its pixels were copied
+/// alone: the copy with the file replaces them only if nothing else was copied since.
+fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<u32>) {
     let saved = after.save.then(|| save_told(app, id).inspect_err(|error| eprintln!("save: {error}")).ok()).flatten();
-    let copied = after.copy && copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok();
+    let copied = after.copy
+        && match early {
+            Some(sequence) if shell::clipboard_sequence() != sequence => {
+                crate::commands::trace(format_args!("copy {id}: the clipboard changed, its file is not added"));
+                true
+            }
+            _ => copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok(),
+        };
     if !after.thumbnail {
         match saved {
             Some(path) => surfaces::toast_saved(app, path),
@@ -432,7 +444,7 @@ pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poste
     if fresh {
         crate::history::record_file(app, file, name, duration_ms);
     }
-    deliver(app, id, after);
+    deliver(app, id, after, None);
     if after.retouch {
         spawn(app, Action::Annotate, Some(id));
     }
