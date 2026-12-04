@@ -136,7 +136,7 @@ A script or another tool starts KeenShot's features with a `keenshot://<command>
 - `screen` is `1` for the main screen, then `2`, `3`… for the others. Without it, the screen under the pointer.
 - `action` is `copy`, `save`, `annotate` (opens the editor) or `pin`. Without it, the capture does what the "After capture" preferences say.
 - `cursor`, `show`, `start` and `autoscroll` take `true` or `false`; `cursor` defaults to the preference.
-- Encode the value of `file` as in any URL: a space is `%20`, a `+` is `%2B`.
+- `file` is a whole path on a drive of this PC, such as `D:\Captures\shot.png`; a network path (`\\server\share\…`) is refused. Encode it as in any URL: a space is `%20`, a `+` is `%2B`.
 
 **No icon after launch?** KeenShot starts without a window. Windows 11 files every new tray icon under its hidden icons; if that menu is turned off, the icon is not reachable at all. Turn KeenShot on in Settings > Personalization > Taskbar > Other system tray icons.
 
