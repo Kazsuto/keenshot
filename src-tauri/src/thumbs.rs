@@ -43,6 +43,8 @@ const RECORDING_MENU_HEIGHT: f64 = 200.0;
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
 const HOVER_KEYS: [(&str, Action); 5] =
     [("Ctrl+KeyC", Action::Copy), ("Ctrl+KeyS", Action::Save), ("Ctrl+KeyW", Action::Close), ("Ctrl+KeyE", Action::Annotate), ("Space", Action::Preview)];
+/// The hover keys the pointer took: only those are given back, never one an action of KeenShot holds.
+static HOVER_HELD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
 struct Thumb {
     id: u64,
@@ -523,13 +525,14 @@ pub fn hover(app: &AppHandle, id: Option<u64>) {
                         spawn(app, action, Some(id));
                     }
                 });
-                if let Err(error) = registered {
-                    eprintln!("thumbnail key {key}: {error}");
+                match registered {
+                    Ok(()) => HOVER_HELD.lock().unwrap().push(key),
+                    Err(error) => eprintln!("thumbnail key {key}: {error}"),
                 }
             }
         }
         (true, false) => {
-            for (key, _) in HOVER_KEYS {
+            for key in HOVER_HELD.lock().unwrap().drain(..) {
                 let _ = keys.unregister(key);
             }
         }
