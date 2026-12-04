@@ -252,7 +252,8 @@ export function Editor() {
   const pictures = useRef(new Map<number, ImageBitmap>());
   /** Items and image when the image last left the editor: closing with others asks first. */
   const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
-  const dirty = useRef(false);
+  /** Whether closing would lose changes: worked out only when asked, not at every render. */
+  const dirty = useRef<() => boolean>(() => false);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
   /** The path being drawn point by point; its last point follows the pointer. */
@@ -295,7 +296,7 @@ export function Editor() {
   const dressed = trimming ? null : at;
   const [outerW, outerH] = dressed ? [dressed.w, dressed.h] : base ? [base.width, base.height] : [0, 0];
   const [ox, oy] = dressed ? [dressed.content.x - dressed.trim.x, dressed.content.y - dressed.trim.y] : [0, 0];
-  dirty.current =
+  dirty.current = () =>
     JSON.stringify(items) !== JSON.stringify(clean.current.items) ||
     (!!clean.current.base && base !== clean.current.base) ||
     JSON.stringify(look) !== JSON.stringify(clean.current.look ?? null);
@@ -395,7 +396,7 @@ export function Editor() {
   useEffect(() => {
     const current = getCurrentWindow();
     const offClose = current.onCloseRequested((event) => {
-      if (dirty.current && !confirm(t("editor.discard"))) event.preventDefault();
+      if (dirty.current() && !confirm(t("editor.discard"))) event.preventDefault();
     });
     const offResize = current.onResized(() => current.isMaximized().then(setMaximized));
     return () => {
