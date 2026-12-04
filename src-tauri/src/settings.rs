@@ -92,7 +92,7 @@ pub struct Settings {
     pub rec_dim: bool,
     pub rec_dim_only: bool,
     pub rec_cursor: bool,
-    /// The switches of the start panel, kept for the next recording and for the shortcuts.
+    /// The sound and format switches of the capture bar's Video mode, kept for the next recording and for the shortcuts.
     pub rec_mic: bool,
     pub rec_system: bool,
     pub rec_gif: bool,

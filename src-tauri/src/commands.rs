@@ -160,7 +160,7 @@ pub fn record_microphones() -> Result<audio::Microphones, String> {
     audio::microphones()
 }
 
-/// Listens to a microphone for the start panel's level, or stops.
+/// Listens to a microphone for the level the capture bar shows in Video mode, or stops.
 #[tauri::command(async)]
 pub fn record_meter(on: bool, device: Option<String>) -> Result<(), String> {
     record::meter(on, device)

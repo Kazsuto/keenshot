@@ -103,7 +103,7 @@ The preferences have nine pages: General (start with Windows, tray icon and its 
 
 Four environment variables help when checking a change in a development build:
 
-- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `record` opens the recording's start panel, `recordscreen` records the screen under the pointer, `stop` stops the recording, `scroll` opens the selection of a scrolling capture, `done` ends the one in progress, `history`, `library` and `welcome` (the first launch) open them, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
+- `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `record` opens the capture bar in Video mode, `recordscreen` records the screen under the pointer, `stop` stops the recording, `scroll` opens the selection of a scrolling capture, `done` ends the one in progress, `history`, `library` and `welcome` (the first launch) open them, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from captures, but for the moments described above.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
 - `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts, as an unplugged one does.
@@ -122,7 +122,7 @@ A script or another tool starts KeenShot's features with a `keenshot://<command>
 | `fullscreen` | `screen`, `cursor`, `action` | Captures a whole screen |
 | `window` | `action` | Opens the window picker |
 | `timer` | `screen`, `x`, `y`, `width`, `height`, `seconds` (1 to 99), `cursor`, `action` | Counts down, then captures the screen or the area |
-| `record` | `screen`, `x`, `y`, `width`, `height` | Opens the recording's start panel, on that area if given |
+| `record` | `screen`, `x`, `y`, `width`, `height` | Opens the capture bar in Video mode, on that area if given |
 | `scrolling` | `screen`, `x`, `y`, `width`, `height`, `start`, `autoscroll`, `action` | Opens the selection of a scrolling capture, on that area if given. `start=true` starts it at once, on the whole screen without an area; `autoscroll=true` also starts the automatic scroll |
 | `pin` | `file` | Pins an image file, or asks for one |
 | `edit` | `file` | Opens an image, a project or a video, or asks for one |

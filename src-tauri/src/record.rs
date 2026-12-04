@@ -134,7 +134,7 @@ pub fn act(app: &AppHandle, action: Action) {
 }
 
 /// The shortcut "record the screen": stops the recording in progress, or records the whole screen under the
-/// pointer at once, with the switches of the last start panel.
+/// pointer at once, with the sound switches of the capture bar's Video mode.
 pub fn toggle_screen(app: &AppHandle) {
     if busy() {
         return act(app, Action::Stop);
@@ -152,7 +152,7 @@ pub fn toggle_screen(app: &AppHandle) {
     }
 }
 
-/// The shortcut "record an area": stops the recording in progress, or opens the start panel.
+/// The shortcut "record an area": stops the recording in progress, or opens the capture bar in Video mode.
 pub fn toggle_area(app: &AppHandle) {
     if busy() {
         return act(app, Action::Stop);
@@ -648,7 +648,7 @@ pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The microphone heard by the start panel, for its level.
+/// The microphone heard by the capture bar in Video mode, for its level.
 static METER: Mutex<Option<Source>> = Mutex::new(None);
 
 /// Starts listening to a microphone (`None`: the default one) for the panel's level, or stops (`on` false).

@@ -115,7 +115,7 @@ export type Settings = {
   recDim: boolean;
   recDimOnly: boolean;
   recCursor: boolean;
-  /** The switches of the start panel, kept for the next recording and the shortcuts. */
+  /** The sound and format switches of the capture bar's Video mode, kept for the next recording and the shortcuts. */
   recMic: boolean;
   recSystem: boolean;
   recGif: boolean;
@@ -393,7 +393,7 @@ export type StyleJob = { id: number; preset: string; scale: number; window: bool
 /** Events the core emits to the UI. */
 export type Events = {
   /** A selection starts; `host` is the overlay under the pointer (or of the screen a link named), which shows the
-   * bar or the recording panel, opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
+   * bar (in Video mode for `record`), opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
   "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null };
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
   "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
