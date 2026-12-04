@@ -19,7 +19,7 @@ export type RecordState = { recording: boolean; paused: boolean; elapsedMs: numb
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 /** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
  * `long` past the length most applications take whole, `full` at the limit, where nothing more is added. */
-export type ScrollState = { running: boolean; width: number; height: number; auto: boolean; sideways: boolean; long: boolean; full: boolean };
+export type ScrollState = { running: boolean; width: number; height: number; auto: boolean; sideways: boolean; long: boolean; full: boolean; previewed: number };
 /** `auto` starts or stops the automatic scroll down, `auto_sideways` to the right. */
 export type ScrollOrder = "done" | "cancel" | "auto" | "auto_sideways";
 export type Microphone = { id: string; name: string; muted: boolean };
