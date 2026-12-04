@@ -164,6 +164,10 @@ pub fn toggle_area(app: &AppHandle) {
 /// screens dim around the area (`overlay`: the label of the overlay it was chosen on), then the countdown
 /// if the settings want one, then the recording itself, on a thread of its own.
 pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Result<(), String> {
+    // Read before taking `LIVE`: `scroll::start` reads `busy()` while it holds its own lock.
+    if crate::scroll::busy() {
+        return Err("a scrolling capture is in progress".into());
+    }
     {
         let mut live = LIVE.lock().unwrap();
         if live.is_some() {
