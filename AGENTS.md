@@ -29,7 +29,7 @@ Debug builds only, to check a change without the tray icon (each surface command
 ## Universal Rules
 
 - This repository is public. Write code, comments, commit messages, `README.md`, this file and rule files in English.
-- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French. Briefs live in `docs/brief/<name>/` (`brief.md`, `tasks.md`, `trace.md`), proposals in `docs/proposals/`.
+- `docs/` is private, gitignored, and has its own nested Git repository. Its documents are written in French. Briefs live in `docs/brief/<name>/` (`brief.md`, `tasks.md`, `trace.md`), proposals in `docs/proposals/`. Screenshots taken to test or prove a change go in the brief's `captures/` folder, never at its root.
 - **NEVER** run `git add -f` on anything under `docs/`, and never copy its content into a tracked file.
 - **NEVER** write an absolute local path, a personal name or a personal email address into a tracked file.
 - Commit task progress (ticked checkboxes in `tasks.md`, rows in `trace.md`) with `git -C docs`, never in this repository.
@@ -44,4 +44,7 @@ Debug builds only, to check a change without the tray icon (each surface command
 
 ## Rules
 
-Detailed rules live in `.agents/rules/`; read the relevant file before acting. None yet: link each new file here.
+Detailed rules live in `.agents/rules/`; read the relevant file before acting. Link each new file here.
+
+- **Tauri** - [.agents/rules/tauri.md](.agents/rules/tauri.md) - Official doc page to check before auditing or changing the Tauri layer, plus its security constraints
+- **Verify** - [.agents/rules/verify.md](.agents/rules/verify.md) - Launch, drive and restore the app when checking a change in it

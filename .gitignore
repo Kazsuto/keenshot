@@ -3,6 +3,7 @@ docs/
 essais/
 
 # Local agent and tooling state
+.agents/
 .claude/
 .worktrees/
 
