@@ -494,7 +494,8 @@ function pixelate(pixels: ImageData, area: Box, block: number, noise: number, se
   return out;
 }
 
-const masks = new Map<string, OffscreenCanvas>();
+/** One computed mask per annotation, with what it was computed for: a mask that moves replaces its own entry. */
+const masks = new Map<number, { key: string; canvas: OffscreenCanvas }>();
 /** The pixels the cached masks were computed from: another image empties the cache. */
 let masked: ImageData | undefined;
 
@@ -512,11 +513,9 @@ function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: B
     masks.clear();
     masked = scene.pixels;
   }
-  const key = `${item.id}|${item.style}|${item.value}|${x},${y},${w},${h}`;
-  const cached = masks.get(key);
-  if (cached) return { canvas: cached, area };
-  // ponytail: grows without bound while one editor is open; an LRU if long sessions show it matters.
-  if (masks.size > 200) masks.clear();
+  const key = `${item.style}|${item.value}|${x},${y},${w},${h}`;
+  const cached = masks.get(item.id);
+  if (cached?.key === key) return { canvas: cached.canvas, area };
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   const s = scene.scale;
@@ -549,7 +548,7 @@ function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: B
     }
     ctx.putImageData(data, 0, 0);
   }
-  masks.set(key, canvas);
+  masks.set(item.id, { key, canvas });
   return { canvas, area };
 }
 
