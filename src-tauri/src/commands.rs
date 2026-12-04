@@ -90,7 +90,8 @@ pub fn selection_start(app: AppHandle, start: surfaces::Start) -> tauri::Result<
     surfaces::show_overlays(&app, start)
 }
 
-/// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen.
+/// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen, after `delay`
+/// seconds if the bar asks for them.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn record_start(
@@ -103,10 +104,11 @@ pub fn record_start(
     gif: bool,
     mic: bool,
     system: bool,
+    delay: Option<u8>,
 ) -> Result<(), String> {
     let monitor = surfaces::monitor_of(&window)?;
     let scale = window.scale_factor().map_err(crate::text)?;
-    let request = record::Request { monitor, rect: (x, y, x + width, y + height), scale, gif, mic, system };
+    let request = record::Request { monitor, rect: (x, y, x + width, y + height), scale, gif, mic, system, delay: delay.unwrap_or(0) };
     record::start(&app, request, Some(window.label().to_string()))
 }
 
@@ -256,7 +258,7 @@ pub fn retouch_output(app: AppHandle, window: WebviewWindow, request: retouch::R
 
 /// Ends the selection and captures the rectangle traced on the calling overlay, given in physical
 /// pixels from the top left corner of its screen. `copy`: Ctrl was held at the release; `plain`: Shift was,
-/// and the preset of every capture is left out.
+/// and the preset of every capture is left out. `delay`: seconds counted down first, from the bar.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn selection_capture(
@@ -268,15 +270,16 @@ pub fn selection_capture(
     height: u32,
     copy: bool,
     plain: bool,
+    delay: Option<u8>,
 ) -> Result<(), String> {
-    modes::area(&app, &window, (x, y, x + width, y + height), copy, plain)
+    modes::area(&app, &window, (x, y, x + width, y + height), copy, plain, delay.unwrap_or(0))
 }
 
 /// Ends the selection and captures the whole screen of the calling overlay. `copy`: Ctrl was held at the click;
-/// `plain`: Shift was, and the preset of every capture is left out.
+/// `plain`: Shift was, and the preset of every capture is left out. `delay`: seconds counted down first.
 #[tauri::command(async)]
-pub fn screen_capture(app: AppHandle, window: WebviewWindow, copy: bool, plain: bool) -> Result<(), String> {
-    modes::screen(&app, &window, copy, plain)
+pub fn screen_capture(app: AppHandle, window: WebviewWindow, copy: bool, plain: bool, delay: Option<u8>) -> Result<(), String> {
+    modes::screen(&app, &window, copy, plain, delay.unwrap_or(0))
 }
 
 /// What the calling overlay shows behind the selection: width and height as little-endian `u32`, then RGBA.
@@ -320,9 +323,14 @@ pub fn window_image(app: AppHandle, id: isize) -> Result<Response, String> {
     pick::thumbnail(&app, id).map(Response::new)
 }
 
-/// Captures the window picked in the grid, with the modifier keys held at the click.
+/// Captures the window picked in the grid or in the bar, with the modifier keys held at the click; from the
+/// bar, after `delay` seconds if it asks for them.
 #[tauri::command(async)]
-pub fn window_capture(app: AppHandle, id: isize, held: pick::Held) -> Result<(), String> {
+pub fn window_capture(app: AppHandle, id: isize, held: pick::Held, delay: Option<u8>) -> Result<(), String> {
+    if let Some(seconds @ 1..) = delay {
+        modes::delayed(&app, seconds, move |app| pick::capture(app, id, held));
+        return Ok(());
+    }
     let result = pick::capture(&app, id, held);
     trace(format_args!("window_capture {id} {result:?}"));
     result

@@ -231,7 +231,8 @@ type Commands = {
    * for the editor, the area opens in an editor instead of a thumbnail. */
   selection_start: (request: { start: Start }) => void;
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
-  record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean }) => void;
+  /** `delay`: seconds counted down first, instead of the settings' countdown. */
+  record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
   record_do: (request: { action: RecordAction }) => void;
   record_state: () => RecordState;
   /** Starts a scrolling capture of this rectangle of the calling overlay's screen, in physical pixels. */
@@ -269,9 +270,10 @@ type Commands = {
   retouch_estimate: (args: { request: RetouchRequest }) => number;
   /** Makes the result, puts it in place of the video or next to it, shows its thumbnail and closes the window. */
   retouch_output: (args: { request: RetouchRequest; place: "replace" | "beside" }) => string;
-  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean }) => void;
+  /** `delay`: seconds counted down first (the bar's option); the screen is then shot as it is, even frozen. */
+  selection_capture: (area: { x: number; y: number; width: number; height: number; copy: boolean; plain: boolean; delay?: number }) => void;
   /** Ends the selection and captures the calling overlay's whole screen; `copy` and `plain` as for `selection_capture`. */
-  screen_capture: (request: { copy: boolean; plain: boolean }) => void;
+  screen_capture: (request: { copy: boolean; plain: boolean; delay?: number }) => void;
   /** What the overlay shows behind the selection: width and height as little-endian u32, then RGBA pixels. */
   overlay_shot: () => ArrayBuffer;
   /** Moves the pointer by physical pixels. */
@@ -283,7 +285,7 @@ type Commands = {
   /** PNG of a window, for the picker's grid. */
   window_image: (window: { id: number }) => ArrayBuffer;
   /** Captures a window; keys held at the click: Shift transparent, Alt no shadow, Ctrl copy only. */
-  window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean } }) => void;
+  window_capture: (window: { id: number; held: { ctrl: boolean; shift: boolean; alt: boolean }; delay?: number }) => void;
   /** The overlay page has loaded and listens: the core may warm its window up. */
   overlay_ready: () => void;
   /** Ends the selection on every screen. */

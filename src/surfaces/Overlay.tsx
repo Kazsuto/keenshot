@@ -43,6 +43,8 @@ const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "re
   { label: "bar.scrolling", icon: icons.scroll, mode: "scroll", hint: "bar.hintScrolling" },
   { label: "bar.video", icon: icons.record, mode: "record", hint: "bar.hintVideo" },
 ];
+/** The bar's delays, in seconds; 0 for none. */
+const DELAYS = [0, 3, 5, 10];
 /** The eight handles, by the sides they move, and their cursors. */
 const HANDLES: [string, string][] = [
   ["nw", "nwse"], ["n", "ns"], ["ne", "nesw"], ["e", "ew"], ["se", "nwse"], ["s", "ns"], ["sw", "nesw"], ["w", "ew"],
@@ -110,8 +112,10 @@ export function Overlay() {
   const [mode, setMode] = useState(0);
   const [ratio, setRatio] = useState<number | null>(null);
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
-  /** The list of aspect ratios is open. */
-  const [listing, setListing] = useState(false);
+  /** The list of aspect ratios, or of delays, is open. */
+  const [listing, setListing] = useState<"ratio" | "delay">();
+  /** Seconds the bar waits before it captures or records, for as long as KeenShot runs. */
+  const [delay, setDelay] = useState(0);
   /** The windows of this screen, front to back, for a click that captures or records one. */
   const [windows, setWindows] = useState<Aimed[]>([]);
   /** The pointer went down in the bar's Window or Screen mode: its release captures. */
@@ -132,7 +136,7 @@ export function Overlay() {
       setAlt(false);
       setShot(undefined);
       setTyped({});
-      setListing(false);
+      setListing(undefined);
       setWindows([]);
       setScrolled(undefined);
       setPreview(undefined);
@@ -225,8 +229,8 @@ export function Overlay() {
     if (chosen === "record") setRole("record");
     else if (chosen === "scroll") scroll();
     else if (chosen === "area") {
-      if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain }).catch(console.error);
-    } else if (chosen === "fullscreen") call("screen_capture", { copy, plain }).catch(console.error);
+      if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain, delay }).catch(console.error);
+    } else if (chosen === "fullscreen") call("screen_capture", { copy, plain, delay }).catch(console.error);
     // A window hidden behind others is picked from the grid.
     else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
   };
@@ -236,17 +240,17 @@ export function Overlay() {
 
   /** A click in the bar's Window or Screen mode captures the window under it, or this screen. */
   const pick = (px: number, py: number, held: { ctrl: boolean; shift: boolean; alt: boolean }) => {
-    if (MODES[mode].mode === "fullscreen") return void call("screen_capture", { copy: held.ctrl, plain: held.shift }).catch(console.error);
+    if (MODES[mode].mode === "fullscreen") return void call("screen_capture", { copy: held.ctrl, plain: held.shift, delay }).catch(console.error);
     const hit = aimedAt(px, py);
-    if (hit) call("overlay_dismiss").then(() => call("window_capture", { id: hit[0], held })).catch(console.error);
+    if (hit) call("overlay_dismiss").then(() => call("window_capture", { id: hit[0], held, delay })).catch(console.error);
   };
 
   /** A tab of the bar, clicked or by its key. */
   const choose = (index: number) => (MODES[index].mode === "record" ? setRole("record") : setMode(index));
 
   keys.current = (event) => {
-    // Escape closes the list of ratios first, then the selection.
-    if (event.key === "Escape") listing ? setListing(false) : call("overlay_dismiss");
+    // Escape closes the list of ratios or delays first, then the selection.
+    if (event.key === "Escape") listing ? setListing(undefined) : call("overlay_dismiss");
     if (event.key === "Alt") {
       event.preventDefault(); // the web view would move the focus to a menu bar it does not have
       setAlt(event.type === "keydown");
@@ -283,7 +287,7 @@ export function Overlay() {
   const record = (gif: boolean) => {
     if (!area || area.width < 2 || area.height < 2) return;
     const { recMic, recSystem } = appSettings();
-    call("record_start", { ...area, gif, mic: recMic, system: recSystem }).catch(console.error);
+    call("record_start", { ...area, gif, mic: recMic, system: recSystem, delay }).catch(console.error);
   };
 
   if (!role) return null;
@@ -443,14 +447,24 @@ export function Overlay() {
                 </button>
               ))}
               <span className="mx-1 h-[18px] w-px bg-gc-line" />
+              <button
+                aria-label={t("bar.delay")}
+                title={t("bar.delay")}
+                aria-expanded={listing === "delay"}
+                onClick={() => setListing(listing === "delay" ? undefined : "delay")}
+                className={`flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold tabular-nums hover:bg-gc-fill-h ${delay ? "text-gc-ink" : "text-gc-ink-2"}`}
+              >
+                {icons.timer}
+                {delay > 0 && t("bar.seconds").replace("{n}", String(delay))}
+              </button>
               {field("width")}
               <span className="text-gc-muted">×</span>
               {field("height")}
               <button
                 aria-label={t("bar.ratio")}
-                aria-expanded={listing}
+                aria-expanded={listing === "ratio"}
                 disabled={!sizing || !area}
-                onClick={() => setListing(!listing)}
+                onClick={() => setListing(listing === "ratio" ? undefined : "ratio")}
                 className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-gc-ink-2 enabled:hover:bg-gc-fill-h disabled:opacity-40"
               >
                 {icons.lock}
@@ -468,7 +482,31 @@ export function Overlay() {
           <p data-hint className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-white">
             {t(MODES[mode].hint)}
           </p>
-          {listing && (
+          {listing === "delay" && (
+            <div className="absolute bottom-full left-[300px] mb-2 w-[132px]">
+              <Glass thickness="standard" className="rounded-xl">
+                <div role="menu" className="p-[5px]">
+                  {DELAYS.map((value) => (
+                    <button
+                      key={value}
+                      role="menuitemradio"
+                      aria-checked={value === delay}
+                      autoFocus={value === delay}
+                      onClick={() => {
+                        setDelay(value);
+                        setListing(undefined);
+                      }}
+                      className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                    >
+                      <span className="w-3">{value === delay && "✓"}</span>
+                      {value ? t("bar.seconds").replace("{n}", String(value)) : t("bar.delayNone")}
+                    </button>
+                  ))}
+                </div>
+              </Glass>
+            </div>
+          )}
+          {listing === "ratio" && (
             // In a box of its own: the glass is always positioned relative.
             <div className="absolute right-24 bottom-full mb-2 w-[132px]">
               <Glass thickness="standard" className="rounded-xl">
@@ -481,7 +519,7 @@ export function Overlay() {
                       autoFocus={value === ratio}
                       onClick={() => {
                         setRatio(value);
-                        setListing(false);
+                        setListing(undefined);
                         if (value && area) setArea(stretch({ from: area, fx: area.x }, area.x + area.width, 0, value));
                       }}
                       className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"

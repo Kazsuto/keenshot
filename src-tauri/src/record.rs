@@ -52,6 +52,8 @@ pub struct Request {
     pub gif: bool,
     pub mic: bool,
     pub system: bool,
+    /// Seconds the capture bar asked to wait, counted instead of the settings' countdown; 0 for none.
+    pub delay: u8,
 }
 
 /// What the control bar shows.
@@ -142,7 +144,7 @@ pub fn toggle_screen(app: &AppHandle) {
         let (monitor, scale) = modes::screen_under_pointer(app)?;
         let screen = crate::capture::monitor_rect(monitor)?;
         let rect = (0, 0, (screen.right - screen.left) as u32, (screen.bottom - screen.top) as u32);
-        let request = Request { monitor, rect, scale, gif: settings.rec_gif, mic: settings.rec_mic, system: settings.rec_system };
+        let request = Request { monitor, rect, scale, gif: settings.rec_gif, mic: settings.rec_mic, system: settings.rec_system, delay: 0 };
         start(app, request, None)
     };
     if let Err(error) = start() {
@@ -161,8 +163,8 @@ pub fn toggle_area(app: &AppHandle) {
 }
 
 /// Starts a recording: the panel's switches are kept for the next one, the microphone is checked, the
-/// screens dim around the area (`overlay`: the label of the overlay it was chosen on), then the countdown
-/// if the settings want one, then the recording itself, on a thread of its own.
+/// screens dim around the area (`overlay`: the label of the overlay it was chosen on), then the bar's delay or
+/// the countdown the settings want, never both, then the recording itself, on a thread of its own.
 pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Result<(), String> {
     // Read before taking `LIVE`: `scroll::start` reads `busy()` while it holds its own lock.
     if crate::scroll::busy() {
@@ -205,7 +207,11 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     surfaces::start_recording(app, request.monitor, request.rect, overlay, &settings);
     let app = app.clone();
     thread::spawn(move || {
-        let counted = !settings.rec_countdown || modes::count_down(&app, settings.rec_countdown_seconds);
+        let seconds = match request.delay {
+            0 if settings.rec_countdown => settings.rec_countdown_seconds,
+            delay => delay,
+        };
+        let counted = seconds == 0 || modes::count_down(&app, seconds);
         let result = match counted {
             true => record(&app, request, mic, &settings),
             false => Ok(()),
