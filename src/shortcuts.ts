@@ -1,49 +1,15 @@
 import type { Action } from "./commands";
 import { type Key, t } from "./i18n";
 
-/** The actions of the shortcuts page, by group, with their label. */
-export const SHORTCUT_GROUPS: [Key, [Action, Key][]][] = [
-  [
-    "shortcuts.general",
-    [
-      ["bar", "action.bar"],
-      ["history", "action.history"],
-      ["reopen", "action.reopen"],
-      ["icons", "action.icons"],
-    ],
-  ],
-  [
-    "shortcuts.captures",
-    [
-      ["area", "action.area"],
-      ["areaEditor", "action.areaEditor"],
-      ["previous", "action.previous"],
-      ["fullscreen", "action.fullscreen"],
-      ["window", "action.window"],
-      ["timer", "action.timer"],
-      ["scrolling", "action.scrolling"],
-    ],
-  ],
-  [
-    "shortcuts.recording",
-    [
-      ["recordScreen", "action.recordScreen"],
-      ["recordArea", "action.recordArea"],
-      ["recordPause", "action.recordPause"],
-    ],
-  ],
-  [
-    "shortcuts.stack",
-    [
-      ["thumbsHide", "action.thumbsHide"],
-      ["saveAll", "action.saveAll"],
-      ["closeAll", "action.closeAll"],
-      ["pinsHide", "action.pinsHide"],
-    ],
-  ],
+/** The actions of the shortcuts page, by group. */
+export const SHORTCUT_GROUPS: [Key, Action[]][] = [
+  ["shortcuts.general", ["bar", "history", "reopen", "icons"]],
+  ["shortcuts.captures", ["area", "areaEditor", "previous", "fullscreen", "window", "timer", "scrolling"]],
+  ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause"]],
+  ["shortcuts.stack", ["thumbsHide", "saveAll", "closeAll", "pinsHide"]],
 ];
 
-export const actionLabel = (action: Action) => t(SHORTCUT_GROUPS.flatMap(([, rows]) => rows).find(([one]) => one === action)![1]);
+export const actionLabel = (action: Action) => t(`action.${action}`);
 
 /** What each key of `keys` (`Ctrl+Shift+Digit1`) is called on the keyboard: Ctrl, Maj, 1. */
 export function keyNames(keys: string): string[] {

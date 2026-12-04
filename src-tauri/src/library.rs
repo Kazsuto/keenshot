@@ -13,19 +13,6 @@ use crate::history::Kind;
 use crate::output::Format;
 use crate::{editor, settings, shell, thumbs};
 
-/// The files the library lists, by extension.
-const LISTED: [(&str, Kind); 9] = [
-    ("png", Kind::Image),
-    ("jpg", Kind::Image),
-    ("jpeg", Kind::Image),
-    ("webp", Kind::Image),
-    ("avif", Kind::Image),
-    ("bmp", Kind::Image),
-    ("gif", Kind::Gif),
-    ("mp4", Kind::Video),
-    ("webm", Kind::Video),
-];
-
 #[derive(Serialize)]
 pub struct File {
     name: String,
@@ -51,9 +38,13 @@ pub enum Action {
     Drag,
 }
 
+/// What the library lists: the images KeenShot pastes, and the videos it records.
 fn kind(path: &Path) -> Option<Kind> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    LISTED.iter().find(|(listed, _)| *listed == extension).map(|(_, kind)| *kind)
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "gif" => Some(Kind::Gif),
+        "mp4" | "webm" => Some(Kind::Video),
+        extension => shell::IMAGES.contains(&extension).then_some(Kind::Image),
+    }
 }
 
 /// The files of the captures folder, its subfolders left out, and lets the pages load them.
@@ -123,4 +114,19 @@ pub fn convert(app: &AppHandle, name: &str, image: &RgbaImage, format: Format) -
     let target = thumbs::free_path(&settings::folder(app)?, &format!("{stem}.{}", format.extension()));
     thumbs::write(app, image, &target)?;
     Ok(target.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_library_lists_images_gifs_and_recordings() {
+        assert_eq!(kind(Path::new("a.PNG")), Some(Kind::Image));
+        assert_eq!(kind(Path::new("a.bmp")), Some(Kind::Image));
+        assert_eq!(kind(Path::new("a.gif")), Some(Kind::Gif));
+        assert_eq!(kind(Path::new("a.webm")), Some(Kind::Video));
+        assert_eq!(kind(Path::new("a.mov")), None);
+        assert_eq!(kind(Path::new("a.keenshot")), None);
+    }
 }

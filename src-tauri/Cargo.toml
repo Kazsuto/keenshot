@@ -44,7 +44,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "avif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "avif", "bmp"] }
 webp = { version = "0.3", default-features = false }
 gif = "0.14"
 serde_json = "1"

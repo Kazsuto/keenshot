@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useState } from "react";
 import { call } from "../commands";
 import { Glass } from "../components/Glass";
-import { iconMaker } from "../components/icon";
+import { CloseButton, iconMaker } from "../components/icon";
 import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
 
@@ -42,7 +42,6 @@ const icon = iconMaker(12, 2);
 const glyphs = {
   ok: icon(<path d="M3 6.2l2 2 4-4.4" />),
   warn: icon(<path d="M6 2.5v4.5M6 9.2v.3" />),
-  close: iconMaker(12, 1.8)(<path d="M3 3l6 6M9 3l-6 6" />),
 };
 
 const close = () => getCurrentWindow().close();
@@ -77,14 +76,7 @@ export function Toast() {
             </button>
           )}
           {tone === "error" && (
-            <button
-              className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
-              aria-label={t("window.close")}
-              title={t("window.close")}
-              onClick={close}
-            >
-              {glyphs.close}
-            </button>
+            <CloseButton title={t("window.close")} />
           )}
           {tone === "ask" && (
             <>

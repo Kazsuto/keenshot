@@ -1,6 +1,12 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call } from "../commands";
+
+/** A popover drawn as glass. */
+export const GLASS = "rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
+/** A popover under its anchor `name`, above it when the window ends first. */
+export const anchoredBelow = (name: string): CSSProperties =>
+  ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline, flip-block flip-inline" }) as CSSProperties;
 
 type Props = {
   thickness: "standard" | "thick";

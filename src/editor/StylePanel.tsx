@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { call } from "../commands";
+import { GLASS, anchoredBelow } from "../components/Glass";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { Seg } from "../surfaces/Preferences";
@@ -136,9 +137,6 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
       {extra}
     </span>
   );
-  const popover = (name: string): CSSProperties =>
-    ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline" }) as CSSProperties;
-  const glass = "rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]";
   const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void, disabled = false) => (
     <Seg small label={t(label)} options={options} value={value} disabled={disabled} onChange={pick} />
   );
@@ -190,7 +188,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
           {changed && <span className="shrink-0 text-[11.5px] text-gc-muted">· {t("style.modified")}</span>}
           <span className="ml-auto shrink-0 text-gc-muted">{icons.chevron}</span>
         </button>
-        <div id="style-presets" ref={presetMenu} popover="auto" role="menu" style={popover("--style-presets")} className={`w-[252px] p-[5px] ${glass}`}>
+        <div id="style-presets" ref={presetMenu} popover="auto" role="menu" style={anchoredBelow("--style-presets")} className={`w-[252px] p-[5px] ${GLASS}`}>
           {all.map((preset) => (
             <div key={preset.id} className="flex items-center gap-0.5">
               {renaming?.id === preset.id ? (
@@ -322,7 +320,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
               style={{ anchorName: "--style-color", background: "conic-gradient(#ff3b30, #ffe14d, #30d158, #42aef7, #8b5cf6, #ff3b30)" } as CSSProperties}
               className="aspect-square rounded-[7px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
             />
-            <div id="style-color" popover="auto" style={popover("--style-color")} className={glass}>
+            <div id="style-color" popover="auto" style={anchoredBelow("--style-color")} className={GLASS}>
               <ColorPicker
                 value={current.fill.kind === "color" ? current.fill.color : "#ffffff"}
                 mine={mine}
@@ -357,7 +355,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             style={{ anchorName: "--style-inset", background: current.insetColor ?? CHECKER } as CSSProperties}
             className="size-[18px] rounded-full shadow-[inset_0_0_0_1px_var(--gc-line-2)]"
           />
-          <div id="style-inset" popover="auto" style={popover("--style-inset")} className={glass}>
+          <div id="style-inset" popover="auto" style={anchoredBelow("--style-inset")} className={GLASS}>
             <ColorPicker value={current.insetColor ?? "#ffffff"} mine={mine} recent={recent} onPick={(insetColor) => set({ insetColor })} onAddMine={onAddMine} />
           </div>
         </>,

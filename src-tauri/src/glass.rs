@@ -1,6 +1,7 @@
 //! Shot of the screen behind a surface, for the computed glass.
 
-use image::{Rgba, RgbaImage};
+use image::{DynamicImage, ImageFormat};
+use std::io::Cursor;
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, SetStretchBltMode, StretchBlt, HALFTONE, SRCCOPY};
 
 /// The shot only ever shows under a 16 px blur or more: a quarter of the size is enough
@@ -19,30 +20,9 @@ pub fn backdrop(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, Stri
         ReleaseDC(None, screen);
         copied
     })?;
-    Ok(bmp(&image))
-}
-
-/// 24-bit BMP file of an image: top-down rows of blue, green, red, each row padded to 4 bytes.
-fn bmp(image: &RgbaImage) -> Vec<u8> {
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    let padding = (4 - width * 3 % 4) % 4;
-    let size = (width * 3 + padding) * height;
-    let mut file = Vec::with_capacity(54 + size);
-    file.extend(b"BM");
-    file.extend((54 + size as u32).to_le_bytes());
-    file.extend([0; 4]);
-    file.extend(54u32.to_le_bytes());
-    file.extend(40u32.to_le_bytes());
-    file.extend((width as i32).to_le_bytes());
-    file.extend((-(height as i32)).to_le_bytes());
-    file.extend(1u16.to_le_bytes());
-    file.extend(24u16.to_le_bytes());
-    file.extend([0; 24]);
-    for row in image.rows() {
-        file.extend(row.flat_map(|Rgba([r, g, b, _])| [*b, *g, *r]));
-        file.extend(&[0; 3][..padding]);
-    }
-    file
+    let mut file = Vec::new();
+    DynamicImage::ImageRgba8(image).to_rgb8().write_to(&mut Cursor::new(&mut file), ImageFormat::Bmp).map_err(crate::text)?;
+    Ok(file)
 }
 
 #[cfg(test)]

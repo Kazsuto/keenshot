@@ -7,6 +7,7 @@ import { FORMATS, age, decode, weight, when } from "../files";
 import { useAfter } from "../hooks";
 import { type Key, locale, t } from "../i18n";
 import { Empty } from "./History";
+import { Choice } from "./Preferences";
 
 type Filter = "all" | Kind;
 type Sort = "new" | "old" | "name" | "size";
@@ -178,18 +179,7 @@ export function Library() {
                   onChange={(event) => setQuery(event.target.value)}
                   className="h-[30px] min-w-0 flex-1 rounded-lg bg-transparent px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line-2)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
                 />
-                <select
-                  aria-label={t("library.sort")}
-                  value={sort}
-                  onChange={(event) => setSort(event.target.value as Sort)}
-                  className="h-[30px] rounded-lg bg-gc-fill px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
-                >
-                  {SORTS.map(([value, key]) => (
-                    <option key={value} value={value} className="bg-gc-bg-2 text-gc-ink">
-                      {t(key)}
-                    </option>
-                  ))}
-                </select>
+                <Choice label={t("library.sort")} options={SORTS.map(([value, key]) => [value, t(key)])} value={sort} onChange={setSort} />
                 <div role="radiogroup" aria-label={t("library.layout")} className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
                   {(["grid", "list"] as const).map((value) => (
                     <button

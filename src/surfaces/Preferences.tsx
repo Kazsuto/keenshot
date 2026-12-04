@@ -170,16 +170,25 @@ export function Preferences() {
 
 type PageProps = { settings: Settings; change: (patch: Partial<Settings>) => unknown };
 type Flag = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+type Picked = { [K in keyof Settings]: Settings[K] extends string | number ? K : never }[keyof Settings];
+type More = { sub?: boolean; dim?: boolean; disabled?: boolean };
 
-/** The row of a switch on a setting that is on or off. */
-const toggler = (settings: Settings, change: PageProps["change"]) => (key: Flag, label: Key, hint?: Key, more: { sub?: boolean; dim?: boolean; disabled?: boolean } = {}) => (
-  <Row label={t(label)} hint={hint && t(hint)} sub={more.sub} dim={more.dim}>
-    <Switch label={t(label)} checked={settings[key]} disabled={more.disabled} onChange={(on) => change({ [key]: on })} />
-  </Row>
-);
+/** The rows of a page: a switch on a setting that is on or off, a drop-down on one with a few values. */
+const rows = (settings: Settings, change: PageProps["change"]) => ({
+  toggle: (key: Flag, label: Key, hint?: Key, more: More = {}) => (
+    <Row label={t(label)} hint={hint && t(hint)} sub={more.sub} dim={more.dim}>
+      <Switch label={t(label)} checked={settings[key]} disabled={more.disabled} onChange={(on) => change({ [key]: on })} />
+    </Row>
+  ),
+  choose: (key: Picked, label: Key, options: [string | number, string][], hint?: Key, more: More = {}) => (
+    <Row label={t(label)} hint={hint && t(hint)} sub={more.sub} dim={more.dim}>
+      <Choice label={t(label)} options={options} value={settings[key]} onChange={(value) => change({ [key]: value })} />
+    </Row>
+  ),
+});
 
 function General({ settings, change }: PageProps) {
-  const toggle = toggler(settings, change);
+  const { toggle, choose } = rows(settings, change);
   const [autostart, setAutostart] = useState<boolean>();
   useEffect(() => void call("autostart_get").then(setAutostart), []);
   return (
@@ -193,9 +202,7 @@ function General({ settings, change }: PageProps) {
           />
         </Row>
         {toggle("trayIcon", "prefs.trayIcon", "prefs.trayIconHint")}
-        <Row label={t("prefs.trayClick")}>
-          <Choice label={t("prefs.trayClick")} options={CLICKS.map(([value, key]) => [value, t(key)])} value={settings.trayClick} onChange={(trayClick) => change({ trayClick })} />
-        </Row>
+        {choose("trayClick", "prefs.trayClick", CLICKS.map(([value, key]) => [value, t(key)]))}
       </Group>
       <Group title={t("prefs.appearance")}>
         <Row label={t("prefs.theme")}>
@@ -210,14 +217,7 @@ function General({ settings, change }: PageProps) {
             onChange={(theme) => change({ theme })}
           />
         </Row>
-        <Row label={t("prefs.language")}>
-          <Choice
-            label={t("prefs.language")}
-            options={LANGUAGES.map(([value, name]) => [value, name || t("prefs.languageSystem")])}
-            value={settings.language}
-            onChange={(language) => change({ language })}
-          />
-        </Row>
+        {choose("language", "prefs.language", LANGUAGES.map(([value, name]) => [value, name || t("prefs.languageSystem")]))}
         {toggle("solid", "prefs.solid", "prefs.solidHint")}
       </Group>
       <Group title={t("prefs.desktop")}>
@@ -289,7 +289,7 @@ function Shortcuts() {
   if (!view) return null;
   const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
   const needle = fold(query.trim());
-  const groups = SHORTCUT_GROUPS.map(([title, rows]) => [title, rows.filter(([, label]) => fold(t(label)).includes(needle))] as const).filter(([, rows]) => rows.length);
+  const groups = SHORTCUT_GROUPS.map(([title, rows]) => [title, rows.filter((action) => fold(actionLabel(action)).includes(needle))] as const).filter(([, rows]) => rows.length);
   const printScreen = view.rows.find((row) => row.keys.split("+").includes("PrintScreen") && row.on);
 
   return (
@@ -306,25 +306,26 @@ function Shortcuts() {
       {groups.length === 0 && <p className="mt-5 text-[14px] text-gc-muted">{t("shortcuts.none")}</p>}
       {groups.map(([title, rows]) => (
         <Group key={title} title={t(title)}>
-          {rows.map(([action, label]) => {
+          {rows.map((action) => {
+            const label = actionLabel(action);
             const row = view.rows.find((one) => one.action === action)!;
             const problem = refusal?.action === action ? refusal.text : row.refused && row.on && row.keys ? t("shortcuts.taken") : undefined;
             return (
               <Row
                 key={action}
-                label={t(label)}
+                label={label}
                 hint={problem && <span role="alert" className="text-gc-record">{problem}</span>}
               >
                 <div className="flex items-center gap-3">
                   <KeyField
-                    label={t(label)}
+                    label={label}
                     keys={listening === action ? held : row.keys}
                     listening={listening === action}
                     off={!row.on}
                     clash={!!problem}
                     onClick={() => setListening(listening === action ? undefined : action)}
                   />
-                  <Switch label={t(label)} checked={row.on && !!row.keys} disabled={!row.keys} onChange={(on) => save(action, row.keys, on)} />
+                  <Switch label={label} checked={row.on && !!row.keys} disabled={!row.keys} onChange={(on) => save(action, row.keys, on)} />
                 </div>
               </Row>
             );
@@ -372,7 +373,7 @@ export function PrintScreenHelp({ windows, onRetry }: { windows: boolean; onRetr
 }
 
 function After({ settings, change }: PageProps) {
-  const toggle = toggler(settings, change);
+  const { toggle } = rows(settings, change);
   return (
     <>
       <Group title={t("prefs.after")}>
@@ -420,15 +421,13 @@ function Recording({ settings, change }: PageProps) {
   const [mics, setMics] = useState<{ list: Microphone[]; default: string | null }>();
   useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
   const quality = settings.gifQuality >= 80 ? "prefs.gifHigh" : settings.gifQuality >= 50 ? "prefs.gifMedium" : "prefs.gifLow";
-  const toggle = toggler(settings, change);
+  const { toggle, choose } = rows(settings, change);
   return (
     <>
       <Group title={t("prefs.during")}>
         {toggle("recBar", "prefs.recBar", "prefs.recBarHint")}
         {toggle("recCountdown", "prefs.recCountdown")}
-        <Row label={t("prefs.recCountdownSeconds")} sub dim={!settings.recCountdown}>
-          <Choice label={t("prefs.recCountdownSeconds")} options={seconds(COUNTDOWNS)} value={settings.recCountdownSeconds} onChange={(recCountdownSeconds) => change({ recCountdownSeconds })} />
-        </Row>
+        {choose("recCountdownSeconds", "prefs.recCountdownSeconds", seconds(COUNTDOWNS), undefined, { sub: true, dim: !settings.recCountdown })}
         {toggle("recDim", "prefs.recDim", "prefs.recDimHint")}
         {toggle("recDimOnly", "prefs.recDimOnly", undefined, { sub: true, dim: !settings.recDim, disabled: !settings.recDim })}
         {toggle("recRemember", "prefs.recRemember")}
@@ -465,9 +464,7 @@ function Recording({ settings, change }: PageProps) {
         <Row label={t("prefs.keysContent")} sub dim={!settings.recKeys}>
           <Seg label={t("prefs.keysContent")} options={[["combos", t("prefs.keysCombos")], ["all", t("prefs.keysAll")]]} value={settings.keysAll ? "all" : "combos"} onChange={(content) => change({ keysAll: content === "all" })} />
         </Row>
-        <Row label={t("prefs.keysPosition")} sub dim={!settings.recKeys}>
-          <Choice label={t("prefs.keysPosition")} options={[["center", t("prefs.keysCenter")], ["left", t("prefs.keysLeft")], ["right", t("prefs.keysRight")]]} value={settings.keysPosition} onChange={(keysPosition) => change({ keysPosition })} />
-        </Row>
+        {choose("keysPosition", "prefs.keysPosition", [["center", t("prefs.keysCenter")], ["left", t("prefs.keysLeft")], ["right", t("prefs.keysRight")]], undefined, { sub: true, dim: !settings.recKeys })}
         <Row label={t("prefs.size")} sub dim={!settings.recKeys}>
           <Range label={t("prefs.size")} min={0} max={100} value={settings.keysSize} text={sizeName(settings.keysSize)} onChange={(keysSize) => change({ keysSize })} />
         </Row>
@@ -476,12 +473,8 @@ function Recording({ settings, change }: PageProps) {
         </Row>
       </Group>
       <Group title={t("prefs.video")}>
-        <Row label={t("prefs.videoFps")}>
-          <Choice label={t("prefs.videoFps")} options={[[60, "60"], [30, "30"]]} value={settings.videoFps} onChange={(videoFps) => change({ videoFps })} />
-        </Row>
-        <Row label={t("prefs.videoMax")}>
-          <Choice label={t("prefs.videoMax")} options={VIDEO_MAX.map(([value, key]) => [value, t(key)])} value={settings.videoMax} onChange={(videoMax) => change({ videoMax })} />
-        </Row>
+        {choose("videoFps", "prefs.videoFps", [[60, "60"], [30, "30"]])}
+        {choose("videoMax", "prefs.videoMax", VIDEO_MAX.map(([value, key]) => [value, t(key)]))}
         {toggle("videoDownscale", "prefs.downscale", "prefs.downscaleHint")}
       </Group>
       <Group title={t("prefs.sound")}>
@@ -499,12 +492,8 @@ function Recording({ settings, change }: PageProps) {
         </Row>
       </Group>
       <Group title={t("prefs.gif")}>
-        <Row label={t("prefs.gifFps")}>
-          <Choice label={t("prefs.gifFps")} options={GIF_FPS.map((fps) => [fps, String(fps)])} value={settings.gifFps} onChange={(gifFps) => change({ gifFps })} />
-        </Row>
-        <Row label={t("prefs.gifWidth")} hint={t("prefs.gifWidthHint")}>
-          <Choice label={t("prefs.gifWidth")} options={GIF_WIDTHS.map((width) => [width, width ? `${width} px` : t("prefs.videoOrigin")])} value={settings.gifWidth} onChange={(gifWidth) => change({ gifWidth })} />
-        </Row>
+        {choose("gifFps", "prefs.gifFps", GIF_FPS.map((fps) => [fps, String(fps)]))}
+        {choose("gifWidth", "prefs.gifWidth", GIF_WIDTHS.map((width) => [width, width ? `${width} px` : t("prefs.videoOrigin")]), "prefs.gifWidthHint")}
         {toggle("gifOptimize", "prefs.gifOptimize", "prefs.gifOptimizeHint")}
         <Row label={t("prefs.gifQuality")}>
           <Range label={t("prefs.gifQuality")} min={1} max={100} value={settings.gifQuality} text={t(quality)} onChange={(gifQuality) => change({ gifQuality })} />
@@ -516,7 +505,7 @@ function Recording({ settings, change }: PageProps) {
 }
 
 function Thumb({ settings, change }: PageProps) {
-  const toggle = toggler(settings, change);
+  const { toggle, choose } = rows(settings, change);
   return (
     <>
       <Group title={t("prefs.place")}>
@@ -541,9 +530,7 @@ function Thumb({ settings, change }: PageProps) {
       </Group>
       <Group title={t("prefs.closing")}>
         {toggle("thumbAutoClose", "prefs.autoClose")}
-        <Row label={t("prefs.delay")} sub dim={!settings.thumbAutoClose}>
-          <Choice label={t("prefs.delay")} options={seconds(DELAYS)} value={settings.thumbDelay} onChange={(thumbDelay) => change({ thumbDelay })} />
-        </Row>
+        {choose("thumbDelay", "prefs.delay", seconds(DELAYS), undefined, { sub: true, dim: !settings.thumbAutoClose })}
         {toggle("thumbDropClose", "prefs.dropClose", "prefs.dropCloseHint")}
       </Group>
     </>
@@ -552,7 +539,7 @@ function Thumb({ settings, change }: PageProps) {
 
 function Captures({ settings, change }: PageProps) {
   const lossless = settings.format === "png";
-  const toggle = toggler(settings, change);
+  const { toggle, choose } = rows(settings, change);
   return (
     <>
       <Group title={t("prefs.file")}>
@@ -567,15 +554,11 @@ function Captures({ settings, change }: PageProps) {
       </Group>
 
       <Group title={t("prefs.selection")}>
-        <Row label={t("prefs.crosshair")}>
-          <Choice label={t("prefs.crosshair")} options={CROSSHAIRS.map(([value, key]) => [value, t(key)])} value={settings.crosshair} onChange={(crosshair) => change({ crosshair })} />
-        </Row>
+        {choose("crosshair", "prefs.crosshair", CROSSHAIRS.map(([value, key]) => [value, t(key)]))}
         {toggle("loupe", "prefs.loupe", "prefs.loupeHint", { sub: true, dim: settings.crosshair === "off" })}
         {toggle("freeze", "prefs.freeze", "prefs.freezeHint")}
         {toggle("cursor", "prefs.cursor", "prefs.cursorHint")}
-        <Row label={t("prefs.timer")}>
-          <Choice label={t("prefs.timer")} options={seconds(COUNTDOWNS)} value={settings.timer} onChange={(timer) => change({ timer })} />
-        </Row>
+        {choose("timer", "prefs.timer", seconds(COUNTDOWNS))}
         {toggle("barRemember", "prefs.barRemember")}
       </Group>
 
@@ -622,9 +605,7 @@ function Captures({ settings, change }: PageProps) {
       </Group>
 
       <Group title={t("prefs.compatibility")}>
-        <Row label={t("prefs.method")} hint={t("prefs.methodHint")}>
-          <Choice label={t("prefs.method")} options={METHODS.map(([value, key]) => [value, t(key)])} value={settings.method} onChange={(method) => change({ method })} />
-        </Row>
+        {choose("method", "prefs.method", METHODS.map(([value, key]) => [value, t(key)]), "prefs.methodHint")}
       </Group>
     </>
   );
@@ -633,7 +614,7 @@ function Captures({ settings, change }: PageProps) {
 /** The editor's own preferences live with its other choices in the web view's storage; an open editor follows them. */
 function EditorPage({ settings, change }: PageProps) {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
-  const toggle = toggler(settings, change);
+  const { toggle } = rows(settings, change);
   const update = (patch: Partial<Prefs>) => {
     const next = { ...loadPrefs(), ...patch };
     localStorage.setItem(PREFS, JSON.stringify(next));
@@ -697,7 +678,7 @@ function Files({ settings, change }: PageProps) {
   const [template, setTemplate] = useState(settings.template);
   const [preview, setPreview] = useState("");
   const field = useRef<HTMLInputElement>(null);
-  const toggle = toggler(settings, change);
+  const { toggle, choose } = rows(settings, change);
 
   useEffect(() => void call("name_preview", { template }).then(setPreview), [template, settings.format]);
 
@@ -751,9 +732,7 @@ function Files({ settings, change }: PageProps) {
         </div>
       </Group>
       <Group title={t("history.title")}>
-        <Row label={t("prefs.keep")}>
-          <Choice label={t("prefs.keep")} options={KEEP.map(([days, key]) => [days, t(key)])} value={settings.historyDays} onChange={(historyDays) => change({ historyDays })} />
-        </Row>
+        {choose("historyDays", "prefs.keep", KEEP.map(([days, key]) => [days, t(key)]))}
         <Row label={t("prefs.clearHistory")} hint={t("prefs.clearHistoryHint")}>
           <button onClick={() => confirm(t("prefs.clearHistoryConfirm")) && call("history_clear").catch(console.error)} className={`${SECONDARY} text-gc-record`}>
             {t("prefs.clearHistoryButton")}
@@ -852,7 +831,7 @@ export function Row({ label, hint, sub, dim, children }: { label: string; hint?:
 }
 
 /** A segmented control: one choice among a few, all in sight. */
-export function Seg<T extends string | number>({
+export function Seg<T extends string | number | boolean>({
   label,
   options,
   value,
@@ -871,7 +850,7 @@ export function Seg<T extends string | number>({
     <div role="radiogroup" aria-label={label} className={`inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px] ${disabled ? "opacity-40" : ""}`}>
       {options.map(([option, text]) => (
         <button
-          key={option}
+          key={String(option)}
           role="radio"
           aria-checked={value === option}
           disabled={disabled}

@@ -693,20 +693,17 @@ function RecordPanel({
             {icons.mic}
             {settings.recMic && mic && <Level value={level} />}
           </button>
-          <button className={`${cell} border-l border-gc-line ${settings.recSystem ? on : ""}`} aria-pressed={settings.recSystem} title={t("record.system")} onClick={() => set({ recSystem: !settings.recSystem })}>
-            {icons.sound}
-          </button>
-          <button className={`${cell} border-l border-gc-line ${settings.recClicks ? on : ""}`} aria-pressed={settings.recClicks} title={t("record.clicks")} onClick={() => set({ recClicks: !settings.recClicks })}>
-            {icons.click}
-          </button>
-          <button
-            className={`${cell} border-l border-gc-line ${settings.recKeys ? on : ""}`}
-            aria-pressed={settings.recKeys}
-            title={`${t("record.keys")} · ${t("prefs.recKeysHint")}`}
-            onClick={() => set({ recKeys: !settings.recKeys })}
-          >
-            {icons.keys}
-          </button>
+          {(
+            [
+              ["recSystem", icons.sound, t("record.system")],
+              ["recClicks", icons.click, t("record.clicks")],
+              ["recKeys", icons.keys, `${t("record.keys")} · ${t("prefs.recKeysHint")}`],
+            ] as const
+          ).map(([key, icon, title]) => (
+            <button key={key} className={`${cell} border-l border-gc-line ${settings[key] ? on : ""}`} aria-pressed={settings[key]} title={title} onClick={() => set({ [key]: !settings[key] })}>
+              {icon}
+            </button>
+          ))}
         </div>
         {warning && (
           <p role="alert" className="border-t border-gc-line px-4 py-1.5 text-[12.5px] leading-[18px] text-gc-warn">
