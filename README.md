@@ -24,7 +24,7 @@ Left click on the tray icon also starts an area capture; right click opens the m
 
 ## How it is built
 
-- **Shell:** [Tauri 2](https://tauri.app). The app uses the WebView2 runtime that ships with Windows 11, so the installer stays around 2 MB.
+- **Shell:** [Tauri 2](https://tauri.app). The app uses the WebView2 runtime that ships with Windows 11, so the installer stays around 4 MB.
 - **Core** (`src-tauri/`): Rust. It owns the state and is the only layer that calls Windows APIs.
 - **UI** (`src/`): React 19, TypeScript, Vite and Tailwind CSS 4. One route per window; it renders and sends typed commands to the core (`src/commands.ts` ↔ `src-tauri/src/commands.rs`).
 
