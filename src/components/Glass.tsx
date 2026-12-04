@@ -8,6 +8,10 @@ export const GLASS = "rounded-2xl bg-(--gc-glass) shadow-[var(--gc-sh-panel),var
 export const anchoredBelow = (name: string): CSSProperties =>
   ({ positionAnchor: name, inset: "auto", top: "anchor(bottom)", left: "anchor(left)", margin: "6px 0", positionTryFallbacks: "flip-block, flip-inline, flip-block flip-inline" }) as CSSProperties;
 
+/** The shot under way: glass panels shown together share it, instead of each shooting the whole screen. */
+let taking: Promise<ArrayBuffer> | undefined;
+const shoot = () => (taking ??= call("glass_backdrop").finally(() => (taking = undefined)));
+
 type Props = {
   thickness: "standard" | "thick";
   className?: string;
@@ -35,7 +39,7 @@ export function Glass({ thickness, className = "", children }: Props) {
     let timer = 0;
     const refresh = async () => {
       try {
-        const bytes = await call("glass_backdrop");
+        const bytes = await shoot();
         setBackdrop((current) => {
           previous.current = current;
           return URL.createObjectURL(new Blob([bytes], { type: "image/bmp" }));
