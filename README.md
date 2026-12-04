@@ -101,13 +101,14 @@ The tray menu opens the history and the library.
 
 The preferences have nine pages: General (start with Windows, tray icon and its left click, theme, language, reduce transparency, desktop icons, update check), Shortcuts (every action, searchable), After capture, Thumbnail, Captures, Recording (control bar, countdown, dimming, clicks, keys, video, sound, GIF), Editor (pencil smoothing, the background panel, starting tools, pinned tools, pins), Files and history, About. Each change applies at once, in every open window, and is kept.
 
-Three environment variables help when checking a change in a development build:
+Four environment variables help when checking a change in a development build:
 
 - `KEENSHOT_DEV_OPEN=preferences,select,wait,window` opens surfaces and starts capture modes at launch, in that order: `overlay` dims the screens for three seconds, `select` opens a selection and leaves it open, `bar` opens the capture bar, `editor` opens a selection whose capture goes to the editor, `clipboard` opens the clipboard's image in the editor, `menu` opens the tray menu, `record` opens the recording's start panel, `recordscreen` records the screen under the pointer, `stop` stops the recording, `scroll` opens the selection of a scrolling capture, `done` ends the one in progress, `history`, `library` and `welcome` (the first launch) open them, `wait` pauses five seconds, and `fullscreen`, `previous`, `window`, `timer` or `icons` starts that mode.
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows, which are otherwise hidden from captures, but for the moments described above.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` in that folder. Each capture and each thumbnail action is printed to stderr.
+- `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts, as an unplugged one does.
 
-All three are ignored by release builds.
+All four are ignored by release builds.
 
 ### Link commands
 
