@@ -22,7 +22,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
@@ -271,6 +272,11 @@ fn file_list(file: &Path) -> Vec<u8> {
     let mut files = raw(&list);
     files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
     files
+}
+
+/// A number that changes whenever anything is copied: tells whether the clipboard still holds what we put.
+pub fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Empties the clipboard and gives it `formats`.
