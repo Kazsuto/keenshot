@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "drag",
+  "description": "Moving a window by its drag region: the surfaces that have one. A double-click there needs internal-toggle-maximize, which core:default grants.",
+  "windows": ["editor-*", "retouch-*", "pin-*", "library", "preferences", "welcome", "recbar-*"],
+  "permissions": ["core:window:allow-start-dragging"]
+}
