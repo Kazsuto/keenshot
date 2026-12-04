@@ -1618,7 +1618,10 @@ export function Editor() {
                     const current = (prefs.tools.mask?.style ?? "pixels") === style;
                     const pick = () => {
                       remember("mask", { style });
-                      if (one?.kind === "mask") restyle({ style });
+                      // The menu switches every mask of the capture at once; the floating settings switch one.
+                      if (items.some((item) => item.kind === "mask" && item.style !== style)) {
+                        commit(items.map((item) => (item.kind === "mask" ? { ...item, style } : item)));
+                      }
                       choose("mask");
                     };
                     return (
