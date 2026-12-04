@@ -266,12 +266,17 @@ export function paintCapture(ctx: Context, at: Layout, source: CanvasImageSource
   ctx.restore();
 }
 
-/** The image of a wallpaper or picture fill. The wallpaper is read again when `fresh`: it may have changed. */
+/** The image of a wallpaper or picture fill. When `fresh`, the wallpaper is read again if it changed; a picture never changes. */
 const loaded = new Map<string, Promise<ImageBitmap | null>>();
-export function pictureOf(fill: Fill, fresh = false): Promise<ImageBitmap | null> {
-  if (fill.kind !== "wallpaper" && fill.kind !== "picture") return Promise.resolve(null);
+let wallpaperStamp = "";
+export async function pictureOf(fill: Fill, fresh = false): Promise<ImageBitmap | null> {
+  if (fill.kind !== "wallpaper" && fill.kind !== "picture") return null;
   const key = fill.kind === "wallpaper" ? "wallpaper" : fill.id;
-  if (fresh) loaded.delete(key);
+  if (fresh && fill.kind === "wallpaper") {
+    const stamp = await call("wallpaper_stamp");
+    if (stamp !== wallpaperStamp) loaded.delete(key);
+    wallpaperStamp = stamp;
+  }
   if (!loaded.has(key)) {
     const reading = fill.kind === "wallpaper"
       ? call("wallpaper_image").then((bytes) => createImageBitmap(rawPixels(bytes)))

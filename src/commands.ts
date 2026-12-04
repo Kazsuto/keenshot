@@ -343,6 +343,8 @@ type Commands = {
   style_source: (job: { id: number }) => ArrayBuffer;
   /** The desktop's wallpaper: width and height as little-endian u32, then RGBA pixels. */
   wallpaper_image: () => ArrayBuffer;
+  /** Changes when the wallpaper does. */
+  wallpaper_stamp: () => string;
 };
 
 export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Commands[K]>) =>
