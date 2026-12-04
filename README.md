@@ -2,6 +2,8 @@
 
 Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
 
+<img src=".github/readme/area-capture.gif" alt="Animation of an area capture: the screen dims, an area is traced over a budget chart, its thumbnail lands in the bottom-right corner and a message says the capture is copied." width="880">
+
 **[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md)
 
 > [!NOTE]
@@ -17,6 +19,25 @@ Screen capture, annotation and recording for Windows 11. Open source, offline, n
 - **Find captures again** in a history of the last days and a library of the captures folder.
 - **Automate** any capture with [`keenshot://` links](USAGE.md#link-commands).
 - English or French, light or dark theme, every shortcut configurable.
+
+<table>
+  <tr>
+    <td width="50%"><img src=".github/readme/editor.png" alt="The KeenShot editor on a sample dashboard: the title highlighted with a party emoji, three cards numbered 1 to 3, a spotlight on the chart with a 'Launch day!' callout pointing at the tallest bar, and a column of email addresses blurred out."></td>
+    <td width="50%"><img src=".github/readme/capture.png" alt="The capture bar under an area traced over a chart, with the Area, Window, Screen, Scrolling and Video modes, the delay, the exact size and the Capture button."></td>
+  </tr>
+  <tr>
+    <td>Highlight, number, call out, spotlight and blur in the editor.</td>
+    <td>One bar for every kind of capture: area, window, screen, scrolling or video.</td>
+  </tr>
+  <tr>
+    <td><img src=".github/readme/background.png" alt="The editor's background panel: gradients, images or a solid colour, padding, inset, corners, shadow, background effect, position and format."></td>
+    <td><img src=".github/readme/recording.gif" alt="Animation of a recording: an area is set up in the capture bar's Video mode, the control bar counts the time while clicks leave rings and Ctrl+C shows in a pill, then the video lands as a thumbnail."></td>
+  </tr>
+  <tr>
+    <td>A background, margins and a shadow, saved as presets.</td>
+    <td>Record as MP4 or GIF, with clicks and keys shown in the video.</td>
+  </tr>
+</table>
 
 ## Install
 
