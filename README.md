@@ -1,6 +1,6 @@
 # KeenShot
 
-Screen capture, annotation and recording for Windows 11. Open source, offline, no account, no telemetry.
+Screen capture, annotation and recording for Windows 11. Source available, offline, no account, no telemetry.
 
 <img src=".github/readme/area-capture.gif" alt="Animation of an area capture: the screen dims, an area is traced over a budget chart, its thumbnail lands in the bottom-right corner and a message says the capture is copied." width="880">
 
@@ -106,4 +106,4 @@ KeenShot is a [Tauri 2](https://tauri.app) app. The core (`src-tauri/`, Rust) ow
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[Functional Source License 1.1, MIT Future License](LICENSE.md) (FSL-1.1-MIT). You may use, study, modify and share KeenShot for any purpose except offering a competing commercial product. Each version becomes available under the MIT license two years after its release.
