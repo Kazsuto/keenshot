@@ -3,7 +3,7 @@ name = "keenshot"
 version = "0.1.0"
 description = "Screen capture, annotation and recording for Windows 11"
 edition = "2021"
-license = "MIT"
+license = "FSL-1.1-MIT"
 publish = false
 
 [build-dependencies]

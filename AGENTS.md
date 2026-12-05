@@ -1,6 +1,6 @@
 # KeenShot
 
-Screen capture, annotation and recording app for Windows 11. Open source, offline, no account, no telemetry.
+Screen capture, annotation and recording app for Windows 11. Source available under FSL-1.1-MIT, offline, no account, no telemetry.
 
 ## Stack
 
