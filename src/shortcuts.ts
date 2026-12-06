@@ -4,7 +4,7 @@ import { type Key, t } from "./i18n";
 /** The actions of the shortcuts page, by group. */
 export const SHORTCUT_GROUPS: [Key, Action[]][] = [
   ["shortcuts.general", ["bar", "history", "reopen", "icons"]],
-  ["shortcuts.captures", ["area", "areaEditor", "areaText", "previous", "fullscreen", "window", "timer", "scrolling"]],
+  ["shortcuts.captures", ["area", "areaEditor", "areaText", "areaCopy", "areaSave", "areaPin", "previous", "fullscreen", "window", "timer", "scrolling"]],
   ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause"]],
   ["shortcuts.stack", ["thumbsHide", "saveAll", "closeAll", "pinsHide"]],
 ];

@@ -1,6 +1,9 @@
 {
   "action.area": "Area",
+  "action.areaCopy": "Area then copy",
   "action.areaEditor": "Area to the editor",
+  "action.areaPin": "Area then pin",
+  "action.areaSave": "Area then save",
   "action.areaText": "Area to text",
   "action.bar": "All-in-one bar",
   "action.closeAll": "Close all",

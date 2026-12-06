@@ -25,6 +25,9 @@ pub enum Action {
     Area,
     AreaEditor,
     AreaText,
+    AreaCopy,
+    AreaSave,
+    AreaPin,
     Previous,
     Fullscreen,
     Window,
@@ -41,7 +44,7 @@ pub enum Action {
 
 /// Every action, in the order of the preferences, with the keys it comes with. Ctrl+Alt+Shift keeps clear
 /// of the shortcuts of other applications.
-const DEFAULTS: [(Action, &str); 19] = [
+const DEFAULTS: [(Action, &str); 22] = [
     (Action::Bar, "Ctrl+Shift+Digit5"),
     (Action::History, ""),
     (Action::Reopen, "Ctrl+Shift+Digit6"),
@@ -49,6 +52,9 @@ const DEFAULTS: [(Action, &str); 19] = [
     (Action::Area, "Ctrl+Shift+Digit1"),
     (Action::AreaEditor, "Ctrl+Shift+Digit2"),
     (Action::AreaText, "Ctrl+Alt+Shift+KeyT"),
+    (Action::AreaCopy, ""),
+    (Action::AreaSave, ""),
+    (Action::AreaPin, ""),
     (Action::Previous, "Ctrl+Alt+Shift+Digit1"),
     (Action::Fullscreen, "Ctrl+Shift+Digit3"),
     (Action::Window, "Ctrl+Shift+Digit4"),
@@ -229,6 +235,9 @@ fn run(app: &AppHandle, action: Action) {
         Action::Area => selection(Start::Area, Then::Settings),
         Action::AreaEditor => selection(Start::Editor, Then::Settings),
         Action::AreaText => selection(Start::Area, Then::Text),
+        Action::AreaCopy => selection(Start::Area, Then::Copy),
+        Action::AreaSave => selection(Start::Area, Then::Save),
+        Action::AreaPin => selection(Start::Area, Then::Pin),
         Action::History => {
             let app = app.clone();
             thread::spawn(move || {

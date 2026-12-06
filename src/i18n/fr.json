@@ -1,6 +1,9 @@
 {
   "action.area": "Zone",
+  "action.areaCopy": "Zone puis copier",
   "action.areaEditor": "Zone vers l'éditeur",
+  "action.areaPin": "Zone puis épingler",
+  "action.areaSave": "Zone puis enregistrer",
   "action.areaText": "Zone vers le texte",
   "action.bar": "Barre tout-en-un",
   "action.closeAll": "Tout fermer",
