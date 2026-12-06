@@ -175,6 +175,8 @@ export type Prefs = {
   panelOpen: boolean;
 };
 export const PREFS = "keenshot.editor";
+/** Annotations copied with Ctrl+C or Ctrl+X, shared by every editor, with the clipboard's number at that copy. */
+const COPIED = "keenshot.annotations";
 export function loadPrefs(): Prefs {
   return {
     color: "#ff4f8b",
@@ -937,6 +939,25 @@ export function Editor() {
     commit([...items, ...copies]);
     setSelection(copies.map((item) => item.id));
   };
+  /** Copies the selected annotations for Ctrl+V in any editor; `cut` removes them too. */
+  const copyItems = async (cut: boolean) => {
+    localStorage.setItem(COPIED, JSON.stringify({ sequence: await call("clipboard_sequence"), items: chosen }));
+    if (cut) remove();
+  };
+  /** Pastes the copied annotations, offset like a duplicate and kept on the image, unless something was copied since. */
+  const paste = async () => {
+    const copied: { sequence: number; items: Item[] } | null = JSON.parse(localStorage.getItem(COPIED) ?? "null");
+    if (!copied?.items.length || !base || copied.sequence !== (await call("clipboard_sequence"))) return;
+    const shifted = copied.items.map((item) => moved(item, 12 * scale, 12 * scale));
+    const boxes = shifted.map((item) => bounds(item, scale));
+    // The shift that brings the group back on the image, its start first when it is larger than the image.
+    const back = (start: number, end: number, room: number) => Math.max(-start, Math.min(0, room - end));
+    const dx = back(Math.min(...boxes.map((box) => box.x)), Math.max(...boxes.map((box) => box.x + box.w)), base.width);
+    const dy = back(Math.min(...boxes.map((box) => box.y)), Math.max(...boxes.map((box) => box.y + box.h)), base.height);
+    const copies = shifted.map((item) => ({ ...moved(item, dx, dy), id: nextId.current++ }));
+    commit([...items, ...copies]);
+    setSelection(copies.map((item) => item.id));
+  };
   const nudge = (dx: number, dy: number) => {
     if (!selection.length) return;
     commit(items.map((item) => (selection.includes(item.id) ? moved(item, dx, dy) : item)));
@@ -1158,7 +1179,10 @@ export function Editor() {
           y: redo,
           a: () => setSelection(items.map((item) => item.id)),
           d: duplicate,
-          c: () => out("copy"),
+          // With a selection, the annotations; without, the image.
+          c: () => (selection.length ? copyItems(false) : out("copy")),
+          x: () => selection.length && copyItems(true),
+          v: paste,
           s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
           p: print,
           enter: () => out("done"),

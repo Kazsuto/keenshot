@@ -241,6 +241,8 @@ type Commands = {
   selection_start: (request: { start: Start; then?: Then }) => void;
   /** The bar's Text switch: its capture copies the text it reads. */
   overlay_text: (request: { on: boolean }) => void;
+  /** A number that changes whenever anything is copied, in KeenShot or elsewhere. */
+  clipboard_sequence: () => number;
   /** The OCR languages installed in Windows, as tags (`fr-FR`). */
   ocr_languages: () => string[];
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */

@@ -97,6 +97,12 @@ pub fn overlay_text(on: bool) {
     modes::expect(if on { modes::Then::Text } else { modes::Then::Settings });
 }
 
+/// A number that changes whenever anything is copied, in KeenShot or elsewhere.
+#[tauri::command]
+pub fn clipboard_sequence() -> u32 {
+    crate::shell::clipboard_sequence()
+}
+
 /// The OCR languages installed in Windows, as tags (`fr-FR`).
 #[tauri::command(async)]
 pub fn ocr_languages() -> Result<Vec<String>, String> {

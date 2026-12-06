@@ -93,6 +93,7 @@ fn main() {
             commands::selection_start,
             commands::overlay_text,
             commands::ocr_languages,
+            commands::clipboard_sequence,
             commands::editor_open,
             commands::editor_info,
             commands::editor_image,
