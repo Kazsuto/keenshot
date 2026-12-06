@@ -19,7 +19,7 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
 
 KeenShot has no main window: it lives in the notification area. Left click on its icon starts an area capture (the preferences can make it capture to the editor, open the menu or do nothing); right click opens the menu with every capture mode and the preferences. Only one KeenShot runs at a time: launching it again opens the preferences.
 
-Factory shortcuts work from any application. The preferences change each one, turn it off, and name the action that already uses a combination.
+Factory shortcuts work from any application. The preferences change each one, turn it off by erasing its keys, and name the action that already uses a combination.
 
 | Shortcut | Action |
 | --- | --- |
@@ -28,21 +28,34 @@ Factory shortcuts work from any application. The preferences change each one, tu
 | `Ctrl+Shift+3` | The screen under the pointer, pointer included if the preferences say so. |
 | `Ctrl+Shift+4` | A window, picked in a grid of every open window, covered ones included. |
 | `Ctrl+Shift+5` | The capture bar (below). |
-| `Ctrl+Alt+Shift+1` | The previous area again. |
-| `Ctrl+Alt+Shift+3` | The screen under the pointer after a countdown (5 s by default). A click on it, `Esc` or the shortcut cancels. |
-| `Ctrl+Alt+Shift+4` | [Scrolling capture](#scrolling-capture). The shortcut again ends it. |
-| `Ctrl+Alt+Shift+R` | [Record](#recording) an area or a window. While recording, stops and saves. |
-| `Ctrl+Alt+Shift+S` | Record the screen under the pointer at once. Pressed again, stops and saves. |
-| `Ctrl+Alt+Shift+P` | Pause or resume the recording. |
-| `Ctrl+Alt+Shift+D` | Hide or show the desktop icons. They also hide while a capture is taken. |
+| `Ctrl+Alt+T` | Area to text: drag an area, its [text](#text-capture) is copied. |
+| `Ctrl+Alt+R` | [Record](#recording) an area or a window. While recording, stops and saves. |
+| `Ctrl+Alt+F` | Record the screen under the pointer at once. Pressed again, stops and saves. |
+| `Ctrl+Alt+P` | Pause or resume the recording. |
+| `Ctrl+Alt+H` | Open the [history](#history-and-library). |
+| `Ctrl+Alt+D` | Hide or show the desktop icons. They also hide while a capture is taken. |
 
-**Capture bar.** It opens on the crosshair: drag an area, then adjust it with eight handles, an exact width and height, or a locked aspect ratio. Modes: Window lights up the window under the pointer, Screen the screen, and a click captures it; Video sets up a recording. A delay of 3, 5 or 10 s applies to the chosen mode. Keys `1` to `5` pick a mode, `Enter` captures, `Esc` cancels.
+`Ctrl+Alt` comes with letters only: Windows reads it as `AltGr`, which types `#`, `@` or `{` on a digit of many keyboards.
+
+More actions have no keys until you give them some in the preferences: the previous area again; the screen after a countdown (5 s by default, a click on it or `Esc` cancels); [scrolling capture](#scrolling-capture); Area then copy, Area then save, Area then pin, each opening the area selection, the capture only doing that. Shortcuts still on the three-modifier keys of version 0.1 move to these at the first launch of 0.2.
+
+**Capture bar.** It opens on the crosshair: drag an area, then adjust it with eight handles, an exact width and height, or a locked aspect ratio. Modes: Window lights up the window under the pointer, Screen the screen, and a click captures it; OCR copies the [text](#text-capture) of the area instead of the image; Video, last, sets up a recording, its format and sounds opening beside it. A delay of 3, 5 or 10 s, set between the modes, applies to the chosen one. Keys `1` to `6` pick a mode, `Enter` captures, `Esc` cancels.
 
 **Window captures** sit on the wallpaper with a margin, or on transparency, with or without a shadow. At the click, hold `Shift` for transparency and no preset, `Alt` for no shadow, `Ctrl` to only copy.
 
 **Precision.** The preferences add a crosshair (always, or while `Alt` is held) with a loupe showing the pixel grid, coordinates and colour; the arrow keys move the pointer by one pixel. Freezing the screen while tracing captures an open menu or a hover state.
 
 KeenShot's own windows never appear in a capture, a recording or a scrolling capture. Exception: an area, full screen, previous area or timed capture lets KeenShot's menu and application windows on that screen in.
+
+## Text capture
+
+KeenShot copies the text a capture holds instead of the image: from `Ctrl+Alt+T`, **Capture text** in the tray menu, the capture bar's **OCR** mode, or `action=text` in a [link](#link-commands). It also reads the text of a capture already taken: **Copy text** in the right-click menu of a thumbnail or a pin.
+
+- Windows reads the text, on this PC, in the OCR languages installed in Windows (Settings › Time & language › Language & region). The preferences (Captures › Text) pick one, or let Windows use your profile's languages. Without any, a message opens those settings.
+- A QR code is read first: its content is copied.
+- When the text holds a single web address, the message offers to open it in your browser.
+- Lines keep their breaks; the preferences can join them with spaces instead. `Shift` held at the capture does the other, for that capture (it no longer means "without the preset" there).
+- Nothing is saved: no thumbnail, no file, no history entry. A very long scrolling capture can take a few seconds to read.
 
 ## After a capture
 
@@ -61,10 +74,12 @@ Recordings follow their own column of these settings (thumbnail and folder by de
 
 A thumbnail sits in a corner of the screen under the pointer (bottom right by default), in one of five sizes. Up to three stack, the newest on top. It closes after five seconds unless the pointer is over it; the preferences change the delay or keep it open.
 
-- **Hover** shows Copy, Save, close, annotate, pin and delete. While the pointer is over it: `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes, `Ctrl+E` opens the editor, `Space` opens the default viewer.
+- **Hover** leads to the next step: **Annotate** (**Retouch** for a video). Next to it, **Save** while the capture is not saved yet, or **Copy** once it is saved but not copied; once saved, a corner button shows it in File Explorer. Close, pin and delete sit in the other corners. While the pointer is over it: `Ctrl+C` copies, `Ctrl+S` saves, `Ctrl+W` closes, `Ctrl+E` opens the editor, `Space` opens the default viewer.
 - **Drag** it into a folder, a document or a chat to drop the file. It then closes; hold `Ctrl` at the drop to keep it (or `Alt`, except in File Explorer, which reads `Alt` as "create a shortcut").
-- **Right click** to annotate, pin, rotate, flip, copy, save as, show in File Explorer, move to the Recycle Bin, hide for now, or close all.
-- `Ctrl+Shift+8` hides or shows the thumbnails, `Ctrl+Shift+9` saves them all, `Ctrl+Shift+0` closes them all, `Ctrl+Shift+6` reopens the last one closed.
+- **Right click** to annotate, pin, rotate, flip, copy, copy its text, save as, copy its path (saving it first if needed), show in File Explorer, move to the Recycle Bin, hide for now, or close all.
+- `Ctrl+Shift+0` closes them all, `Ctrl+Shift+6` reopens the last one closed.
+
+To never show a thumbnail, untick **Show the thumbnail** in Preferences › After capture, for images, recordings or both; the Thumbnail page says which and links there.
 
 A recording's thumbnail shows its length and weight; copying it puts the file on the clipboard.
 
@@ -85,11 +100,11 @@ Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2
 | `I` | Image | `K` | Crop |
 | `B` | Background panel | `X` | Cut out |
 
-**Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can be pinned to the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. `Shift` while drawing makes a perfect shape or holds the angle.
+**Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can stay always visible in the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. With a selection, `Ctrl+C` copies the annotations and `Ctrl+X` cuts them; `Ctrl+V` pastes them, slightly offset, in this editor or another one, as long as nothing else was copied since. `Shift` while drawing makes a perfect shape or holds the angle.
 
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
 
-**View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. `Ctrl+C` copies, `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.
+**View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. `Ctrl+C` copies the image (when no annotation is selected), `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.
 
 **Crop (`K`)** frames the image with eight handles and optional proportions. Edges snap to the image's long straight edges (`Alt` inverts the checkbox) and may reach past the image, filling with the border colour or transparency.
 
@@ -111,12 +126,12 @@ A pin keeps an image above every window, without a frame, until you close it. Pi
 - **Corners** (on hover) resize it proportionally.
 - **Wheel** changes its opacity; `Ctrl`+wheel, `+` or `-` changes its size by 10 %.
 - **Padlock** (on hover) lets clicks and the wheel through to the app below. Click it again to unlock.
-- **Middle click** or `Esc` closes it. **Right click** copies, saves, opens in the editor, locks or closes; `Ctrl+C`, `Ctrl+S` and `Ctrl+E` do the same.
-- `Ctrl+Shift+7` hides or shows every pin. The preferences round the corners and add a thin border.
+- **Middle click** or `Esc` closes it. **Right click** copies, copies its text, saves, opens in the editor, locks or closes; `Ctrl+C`, `Ctrl+S` and `Ctrl+E` do the same.
+- `Ctrl+Shift+7` hides or shows every pin. The preferences (Thumbnail page) round the corners and add a thin border.
 
 ## Scrolling capture
 
-Content longer than the screen. Start it from `Ctrl+Alt+Shift+4`, the tray menu or the capture bar's Scrolling mode.
+Content longer than the screen. Start it from the tray menu or the capture bar's Scrolling mode.
 
 1. Trace the area to scroll, then **Start** or `Enter`.
 2. Scroll by hand, or press **Auto-scroll** (`Enter`). Down or to the right; a fixed header or footer appears once.
@@ -126,7 +141,7 @@ A preview grows beside the area. KeenShot warns past 16,000 px (many apps shrink
 
 ## Recording
 
-Open the capture bar in Video mode (`Ctrl+Alt+Shift+R` or the tray menu), then drag an area or click a window. The bar offers:
+Open the capture bar in Video mode (`Ctrl+Alt+R` or **Record an area** in the tray menu), then drag an area or click a window. **Record the screen** in the tray menu, or `Ctrl+Alt+F`, records the whole screen under the pointer at once; while recording, the tray menu stops or pauses it. The bar offers:
 
 - MP4 or GIF (a GIF is silent);
 - the microphone (right click to choose one; its level shows live) and the PC's sound, nothing to install;
@@ -151,7 +166,7 @@ Opens MP4, MOV, WMV, AVI, MKV and WebM. Two audio tracks are mixed into one.
 
 Both open from the tray menu.
 
-**History** is a band at the top of the screen with the captures of the last week, filterable by kind. **Restore** (`Enter`) brings one back as a thumbnail, even if its file was deleted. Double click annotates, `Space` previews, `Ctrl+C` copies, `Delete` removes. KeenShot keeps a private copy of each capture and recording in `%APPDATA%\app.keenshot\history`. The preferences keep it from one day to one month, turn it off, or clear it; saved files are never touched.
+**History** is a band at the top of the screen with the captures of the last week, filterable by kind. **Restore** (`Enter`) brings one back as a thumbnail, even if its file was deleted. Double click annotates, `Space` previews, `Ctrl+C` copies, `Delete` removes; the right-click menu also copies the path of KeenShot's copy. KeenShot keeps a private copy of each capture and recording in `%APPDATA%\app.keenshot\history`. The preferences keep it from one day to one month, turn it off, or clear it; saved files are never touched.
 
 **Library** is a window over the captures folder (top level only): filter, search, sort by date, name or size, grid or list. Copy, edit, pin, convert a copy to another format, show in File Explorer, or move to the Recycle Bin; files drag out like thumbnails. `Space` previews, `Enter` opens in the editor, `Delete` sends to the Recycle Bin.
 
@@ -194,7 +209,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 
 - `x`, `y`, `width`, `height`: physical pixels from the screen's top-left corner, all four together. An area that leaves the screen is invalid.
 - `screen`: `1` for the main screen, then `2`, `3`… Default: the screen under the pointer.
-- `action`: `copy`, `save`, `annotate` or `pin`. Default: the "After capture" preferences.
+- `action`: `copy`, `save`, `annotate`, `pin` or `text` (copies the [text](#text-capture) it reads). Default: the "After capture" preferences.
 - `cursor`, `show`, `start`, `autoscroll`: `true` or `false`. `cursor` defaults to the preference.
 - `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`) are refused.
 

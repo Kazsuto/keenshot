@@ -12,6 +12,7 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 ## Features
 
 - **Capture** an area, a window, a screen, after a delay, or content longer than the screen by scrolling.
+- **Copy the text** of an area, a window or a screen, QR codes included, read offline by Windows.
 - **Keep each capture at hand** in a floating thumbnail: copy, save, drag into another app, or pin it above every window.
 - **Annotate**: shapes, arrows, text, callouts, counters, emojis, freehand, redaction, spotlight, magnifier.
 - **Edit**: crop, cut out, rotate, resize, join images, set the capture on a background, save an editable project.
@@ -23,15 +24,15 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 <table>
   <tr>
     <td width="50%"><img src=".github/readme/editor.png" alt="The KeenShot editor on a sample dashboard: the title highlighted with a party emoji, three cards numbered 1 to 3, a spotlight on the chart with a 'Launch day!' callout pointing at the tallest bar, and a column of email addresses blurred out."></td>
-    <td width="50%"><img src=".github/readme/capture.png" alt="The capture bar under an area traced over a chart, with the Area, Window, Screen, Scrolling and Video modes, the delay, the exact size and the Capture button."></td>
+    <td width="50%"><img src=".github/readme/capture.png" alt="The capture bar under an area traced over a chart, with the Area, Window, Screen, Scrolling, Delay, OCR and Video buttons, the exact size and the Capture button."></td>
   </tr>
   <tr>
     <td>Highlight, number, call out, spotlight and blur in the editor.</td>
-    <td>One bar for every kind of capture: area, window, screen, scrolling or video.</td>
+    <td>One bar for every kind of capture: area, window, screen, scrolling, text or video.</td>
   </tr>
   <tr>
     <td><img src=".github/readme/background.png" alt="The editor's background panel: gradients, images or a solid colour, padding, inset, corners, shadow, background effect, position and format."></td>
-    <td><img src=".github/readme/recording.gif" alt="Animation of a recording: an area is set up in the capture bar's Video mode, the control bar counts the time while clicks leave rings and Ctrl+C shows in a pill, then the video lands as a thumbnail."></td>
+    <td><img src=".github/readme/recording.gif" alt="Animation of a recording: an area is set up in the capture bar's Video mode, its format and sound switches framed beside it, the control bar counts the time while clicks leave rings and Ctrl+C shows in a pill, then the video lands as a thumbnail."></td>
   </tr>
   <tr>
     <td>A background, margins and a shadow, saved as presets.</td>
@@ -65,7 +66,8 @@ Left click on the tray icon also starts an area capture; right click opens every
 | `Ctrl+Shift+3` | Capture the screen |
 | `Ctrl+Shift+4` | Capture a window |
 | `Ctrl+Shift+5` | Open the capture bar (every mode, delay, video) |
-| `Ctrl+Alt+Shift+R` | Record an area; again to stop |
+| `Ctrl+Alt+T` | Copy the text of an area |
+| `Ctrl+Alt+R` | Record an area; again to stop |
 
 The [user guide](USAGE.md) covers every shortcut, the editor, pins, recording, history and link commands.
 
