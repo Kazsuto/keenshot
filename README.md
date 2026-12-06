@@ -4,7 +4,7 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 
 <img src=".github/readme/area-capture.gif" alt="Animation of an area capture: the screen dims, an area is traced over a budget chart, its thumbnail lands in the bottom-right corner and a message says the capture is copied." width="880">
 
-**[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md)
+**[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md) · [Website](https://keenshot.app)
 
 > [!NOTE]
 > KeenShot is in early development: 0.1.0 is its first release.

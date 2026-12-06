@@ -26,6 +26,10 @@ Debug builds only, to check a change without the tray icon (each surface command
 - `KEENSHOT_DEV_CAPTURABLE=1` makes the surfaces visible to screenshot tools.
 - `KEENSHOT_DEV_SAVE=<folder>` writes each capture to `capture.png` there. `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts, as an unplugged one does.
 
+## Website
+
+The showcase site (https://keenshot.app) lives in its own private repository, checked out next to this one at `../../keenshot-site`; its `AGENTS.md` and `README.md` say where each page's content is. A change to a user-facing feature, a shortcut or a release also needs the site updated: list what to change on the site at the end of the task, and edit the site only when asked.
+
 ## Universal Rules
 
 - This repository is public. Write code, comments, commit messages, `README.md`, this file and rule files in English.
