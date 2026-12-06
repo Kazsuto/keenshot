@@ -16,9 +16,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::{editor, settings, shell, surfaces, thumbs};
 
 /// Height of an entry's right-click menu: 3 rows of 28, one separator of 11, 5 of padding above and below.
-const MENU_HEIGHT: f64 = 105.0;
+const MENU_HEIGHT: f64 = 133.0;
 /// That of a recording, which has neither annotate nor pin: one row.
-const RECORDING_MENU_HEIGHT: f64 = 38.0;
+const RECORDING_MENU_HEIGHT: f64 = 66.0;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -70,6 +70,7 @@ pub enum Action {
     Annotate,
     Pin,
     Copy,
+    CopyPath,
     Preview,
     Delete,
     Menu,
@@ -247,6 +248,10 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default())?,
         Action::Copy if recording => shell::copy_file(&path)?,
         Action::Copy => shell::copy_image(&decode(&path)?, None)?,
+        Action::CopyPath => {
+            shell::copy_text(&path.to_string_lossy())?;
+            surfaces::toast(app, "pathCopied");
+        }
         Action::Preview => shell::open(&path)?,
         Action::Delete => remove(app, &[id]),
         Action::Menu => {

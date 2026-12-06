@@ -26,6 +26,7 @@ const thumbGroups = (id: number, recording: boolean, retouch: boolean): Entry[][
     [
       { icon: icons.copy, label: t("thumb.copy"), keys: "Ctrl C", run: one("copy") },
       ...(recording ? [] : [{ icon: icons.text, label: t("menu.copyText"), run: one("copy_text") }]),
+      { icon: icons.folder, label: t("menu.copyPath"), run: one("copy_path") },
       { icon: icons.save, label: t("menu.saveAs"), run: one("save_as") },
       { icon: icons.folder, label: t("menu.reveal"), run: one("reveal") },
       { icon: icons.trash, label: t("menu.trash"), run: one("delete") },
@@ -64,7 +65,10 @@ const historyGroups = (id: number, recording: boolean): Entry[][] => {
       { icon: icons.annotate, label: t("menu.annotate"), run: one("annotate") },
       { icon: icons.pin, label: t("menu.pin"), run: one("pin") },
     ]]),
-    [{ icon: icons.trash, label: t("history.delete"), keys: t("key.delete"), run: one("delete") }],
+    [
+      { icon: icons.folder, label: t("menu.copyPath"), run: one("copy_path") },
+      { icon: icons.trash, label: t("history.delete"), keys: t("key.delete"), run: one("delete") },
+    ],
   ];
 };
 

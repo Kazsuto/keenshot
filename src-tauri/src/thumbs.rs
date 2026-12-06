@@ -36,9 +36,9 @@ const TAB: f64 = 16.0;
 /// A new capture beyond this closes the oldest thumbnail.
 const MOST: usize = 3;
 /// Height of the right-click menu: 10 rows of 28, two separators of 11, 5 of padding above and below.
-const MENU_HEIGHT: f64 = 340.0;
+const MENU_HEIGHT: f64 = 368.0;
 /// That of a recording's, without the four rows on the image: 6 rows, two separators.
-const RECORDING_MENU_HEIGHT: f64 = 200.0;
+const RECORDING_MENU_HEIGHT: f64 = 228.0;
 
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
 const HOVER_KEYS: [(&str, Action); 5] =
@@ -194,6 +194,7 @@ pub enum Action {
     // On one thumbnail.
     Copy,
     CopyText,
+    CopyPath,
     Save,
     SaveAs,
     Close,
@@ -635,6 +636,10 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             done(app, one()?, "copied");
         }
         Action::CopyText => crate::modes::copy_text(app, &read(app, one()?)?.0, false),
+        Action::CopyPath => {
+            shell::copy_text(&save_told(app, one()?)?.to_string_lossy())?;
+            surfaces::toast(app, "pathCopied");
+        }
         Action::Save => {
             let id = one()?;
             save_told(app, id)?;

@@ -195,7 +195,7 @@ export type Kind = "image" | "video" | "gif";
 export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null };
 /** The history, newest first, and the folder of its copies. `enabled` is false when the settings keep none. */
 export type HistoryView = { folder: string; enabled: boolean; entries: HistoryEntry[] };
-export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "preview" | "delete" | "menu";
+export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "copy_path" | "preview" | "delete" | "menu";
 /** A file at the top of the captures folder; `created` in ms since 1970. */
 export type LibraryFile = { name: string; kind: Kind; bytes: number; created: number };
 export type Listing = { folder: string; files: LibraryFile[] };
@@ -215,6 +215,7 @@ export type Folder = { path: string; usable: boolean };
 export type ThumbAction =
   | "copy"
   | "copy_text"
+  | "copy_path"
   | "save"
   | "save_as"
   | "close"

@@ -25,6 +25,7 @@ const MESSAGES = {
   black: ["toast.black", "toast.blackDetail", "error"],
   noImage: ["toast.noImage", "toast.noImageDetail", "error"],
   textCopied: ["toast.textCopied", "toast.textCopiedDetail", "ok"],
+  pathCopied: ["toast.pathCopied", "toast.pathCopiedDetail", "ok"],
   linkFound: ["toast.linkFound", "toast.linkFoundDetail", "ok", "toast.linkFoundOpen"],
   noText: ["toast.noText", "toast.noTextDetail", "error"],
   noOcrLanguage: ["toast.noOcrLanguage", "toast.noOcrLanguageDetail", "error", "toast.noOcrLanguageOpen"],

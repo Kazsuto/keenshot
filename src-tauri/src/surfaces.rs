@@ -872,7 +872,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
     static ERROR_AT: Mutex<Option<Instant>> = Mutex::new(None);
     let mut error_at = ERROR_AT.lock().unwrap();
-    if matches!(key, "copied" | "saved" | "upToDate" | "retried" | "textCopied" | "linkFound") {
+    if matches!(key, "copied" | "saved" | "upToDate" | "retried" | "textCopied" | "linkFound" | "pathCopied") {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
