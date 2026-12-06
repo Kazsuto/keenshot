@@ -28,7 +28,7 @@ Debug builds only, to check a change without the tray icon (each surface command
 
 ## Website
 
-The showcase site (https://keenshot.app) lives in its own private repository, checked out next to this one at `../../keenshot-site`; its `AGENTS.md` and `README.md` say where each page's content is. A change to a user-facing feature, a shortcut or a release also needs the site updated: list what to change on the site at the end of the task, and edit the site only when asked.
+The showcase site (https://keenshot.app) lives in its own private repository, checked out next to this one at `../../keenshot-site`; its `AGENTS.md` and `README.md` say where each page's content is. A change to a user-facing feature, a shortcut or a release also needs the site updated, on every page it touches: end the task by asking the owner to update the site, with what to change page by page (`.agents/rules/release.md`, "Website"), and edit the site only after that yes.
 
 ## Universal Rules
 
@@ -52,3 +52,4 @@ Detailed rules live in `.agents/rules/`; read the relevant file before acting. L
 
 - **Tauri** - [.agents/rules/tauri.md](.agents/rules/tauri.md) - Official doc page to check before auditing or changing the Tauri layer, plus its security constraints
 - **Verify** - [.agents/rules/verify.md](.agents/rules/verify.md) - Launch, drive and restore the app when checking a change in it
+- **Release** - [.agents/rules/release.md](.agents/rules/release.md) - Where the version number lives, patch or minor, how a release is prepared, and which site pages to bring up to date
