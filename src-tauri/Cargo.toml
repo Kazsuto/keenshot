@@ -16,6 +16,10 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 windows-capture = "2.0.1"
 windows = { version = "0.62", features = [
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
@@ -49,6 +53,7 @@ webp = { version = "0.3", default-features = false }
 gif = "0.14"
 serde_json = "1"
 windows-core = "0.62"
+rqrr = { version = "0.11.0", default-features = false }
 
 # Encoding a full-screen PNG unoptimized takes seconds: keep dependencies fast in development builds.
 [profile.dev.package."*"]

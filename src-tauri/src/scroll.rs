@@ -114,7 +114,7 @@ pub fn toggle(app: &AppHandle) {
     if busy() {
         return act(Order::Done);
     }
-    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Scroll) {
+    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Scroll, crate::modes::Then::Settings) {
         eprintln!("scrolling capture: {error}");
     }
 }
@@ -159,7 +159,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         match result {
             Ok(Some(image)) => {
                 let how = Dress::of(&settings::get(&app), false, false);
-                modes::deliver(&app, image, request.scale, request.then, None, how);
+                modes::deliver(&app, image, request.scale, request.then, None, how, false);
             }
             Ok(None) => {}
             Err(error) => {

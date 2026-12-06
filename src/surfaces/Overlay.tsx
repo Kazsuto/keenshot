@@ -119,6 +119,8 @@ export function Overlay() {
   const [listing, setListing] = useState<"ratio" | "delay">();
   /** Seconds the bar waits before it captures or records, for as long as KeenShot runs. */
   const [delay, setDelay] = useState(0);
+  /** The bar's capture copies the text it reads, for this selection only. */
+  const [text, setText] = useState(false);
   /** The windows of this screen, front to back, for a click that captures or records one. */
   const [windows, setWindows] = useState<Aimed[]>([]);
   /** The pointer went down in the bar's Window or Screen mode: its release captures. */
@@ -158,6 +160,7 @@ export function Overlay() {
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
+        setText(false);
         setFollowed(undefined);
         setSession((count) => count + 1);
         if (role === "bar") setMode(start === "record" ? VIDEO : 0);
@@ -220,6 +223,12 @@ export function Overlay() {
     if (role === "bar") call("overlay_mode", { mode: MODES[mode].mode, delay }).catch(console.error);
   }, [role, session, mode, delay]);
 
+  /** Area, Window and Screen can copy their text instead of the image; the core keeps the choice for every screen. */
+  const textable = ["area", "window", "fullscreen"].includes(MODES[mode].mode);
+  useEffect(() => {
+    if (role === "bar") call("overlay_text", { on: text && textable }).catch(console.error);
+  }, [role, session, text, textable]);
+
   // The preview follows the image as it grows, each time the core makes a new one (a few times a second at most).
   useEffect(() => {
     if (role !== "scrolling" || !scrolled) return;
@@ -238,7 +247,7 @@ export function Overlay() {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain, delay }).catch(console.error);
     } else if (chosen === "fullscreen") call("screen_capture", { copy, plain, delay }).catch(console.error);
     // A window hidden behind others is picked from the grid.
-    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
+    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain, then: text ? "text" : undefined })).catch(console.error);
   };
 
   /** The window under a point of this screen, in physical pixels. */
@@ -461,6 +470,17 @@ export function Overlay() {
                 {icons.timer}
                 {delay > 0 && t("bar.seconds").replace("{n}", String(delay))}
               </button>
+              {textable && (
+                <button
+                  aria-pressed={text}
+                  title={t("bar.textHint")}
+                  onClick={() => setText(!text)}
+                  className={`flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold hover:bg-gc-fill-h ${text ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2"}`}
+                >
+                  {icons.text}
+                  {t("bar.text")}
+                </button>
+              )}
               {video && sounds.controls}
               {field("width")}
               <span className="text-gc-muted">×</span>

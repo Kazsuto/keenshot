@@ -16,7 +16,7 @@ import { Glass } from "../components/Glass";
 import { CloseButton, icons } from "../components/icon";
 import { FIXED } from "../editor/ColorPicker";
 import { DEFAULT_ID, loadSaved } from "../editor/style";
-import { type Key, type Language, t } from "../i18n";
+import { type Key, type Language, locale, t } from "../i18n";
 import { FORMATS } from "../files";
 import { useOn } from "../hooks";
 import { appSettings } from "../settings";
@@ -539,6 +539,9 @@ function Thumb({ settings, change }: PageProps) {
 function Captures({ settings, change }: PageProps) {
   const lossless = settings.format === "png";
   const { toggle, choose } = rows(settings, change);
+  const [languages, setLanguages] = useState<string[]>([]);
+  useEffect(() => void call("ocr_languages").then(setLanguages).catch(console.error), []);
+  const names = new Intl.DisplayNames([locale], { type: "language" });
   return (
     <>
       <Group title={t("prefs.file")}>
@@ -558,6 +561,18 @@ function Captures({ settings, change }: PageProps) {
         {toggle("freeze", "prefs.freeze", "prefs.freezeHint")}
         {toggle("cursor", "prefs.cursor", "prefs.cursorHint")}
         {choose("timer", "prefs.timer", seconds(COUNTDOWNS))}
+      </Group>
+
+      <Group title={t("prefs.text")}>
+        <Row label={t("prefs.textLanguage")} hint={t("prefs.textLanguageHint")}>
+          <Choice
+            label={t("prefs.textLanguage")}
+            options={[["", t("prefs.textLanguageAuto")], ...languages.map((tag): [string, string] => [tag, names.of(tag) ?? tag])]}
+            value={settings.textLanguage ?? ""}
+            onChange={(tag) => change({ textLanguage: tag || null })}
+          />
+        </Row>
+        {toggle("textLines", "prefs.textLines", "prefs.textLinesHint")}
       </Group>
 
       <Group title={t("prefs.windows")}>

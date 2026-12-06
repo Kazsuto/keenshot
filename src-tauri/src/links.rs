@@ -240,7 +240,8 @@ fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
         Some("save") => Ok(Then::Save),
         Some("annotate") => Ok(Then::Annotate),
         Some("pin") => Ok(Then::Pin),
-        Some(_) => Err(invalid("action must be copy, save, annotate or pin")),
+        Some("text") => Ok(Then::Text),
+        Some(_) => Err(invalid("action must be copy, save, annotate, pin or text")),
     }
 }
 
@@ -403,6 +404,7 @@ mod tests {
         let area = Place { screen: Some(2), area: Some((10, 20, 300, 200)) };
         assert_eq!(parse("keenshot://area?x=10&y=20&width=300&height=200&screen=2&action=PIN"), Ok(Command::Area(area, Then::Pin)));
         assert_eq!(parse("KEENSHOT:Area/"), Ok(Command::Area(Place::default(), Then::Settings)));
+        assert_eq!(parse("keenshot://area?action=text"), Ok(Command::Area(Place::default(), Then::Text)));
         assert_eq!(
             parse("keenshot://timer?seconds=3&cursor=false"),
             Ok(Command::Timer { place: Place::default(), seconds: Some(3), cursor: Some(false), then: Then::Settings })

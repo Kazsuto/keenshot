@@ -25,6 +25,7 @@ const thumbGroups = (id: number, recording: boolean, retouch: boolean): Entry[][
     ]]),
     [
       { icon: icons.copy, label: t("thumb.copy"), keys: "Ctrl C", run: one("copy") },
+      ...(recording ? [] : [{ icon: icons.text, label: t("menu.copyText"), run: one("copy_text") }]),
       { icon: icons.save, label: t("menu.saveAs"), run: one("save_as") },
       { icon: icons.folder, label: t("menu.reveal"), run: one("reveal") },
       { icon: icons.trash, label: t("menu.trash"), run: one("delete") },
@@ -42,6 +43,7 @@ const pinGroups = (id: number): Entry[][] => {
   return [
     [
       { icon: icons.copy, label: t("thumb.copy"), keys: "Ctrl C", run: one("copy") },
+      { icon: icons.text, label: t("menu.copyText"), run: one("copy_text") },
       { icon: icons.save, label: t("thumb.save"), keys: "Ctrl S", run: one("save") },
       { icon: icons.annotate, label: t("menu.annotate"), keys: "Ctrl E", run: one("annotate") },
     ],
@@ -86,6 +88,7 @@ export function Menu() {
     [
       { icon: icons.area, label: t("menu.captureArea"), keys: keysOf("area"), run: () => call("selection_start", { start: "area" }) },
       { icon: icons.annotate, label: t("menu.editArea"), keys: keysOf("areaEditor"), run: () => call("selection_start", { start: "editor" }) },
+      { icon: icons.text, label: t("menu.captureText"), keys: keysOf("areaText"), run: () => call("selection_start", { start: "area", then: "text" }) },
       { icon: icons.previous, label: t("menu.previous"), keys: keysOf("previous"), run: mode("previous") },
       { icon: icons.fullscreen, label: t("menu.fullscreen"), keys: keysOf("fullscreen"), run: mode("fullscreen") },
       { icon: icons.window, label: t("menu.window"), keys: keysOf("window"), run: mode("window") },

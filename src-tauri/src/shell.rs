@@ -27,7 +27,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY,
     DROPEFFECT_NONE,
 };
 use windows::Win32::System::Registry::{
@@ -264,6 +264,12 @@ pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> 
 /// Puts a file alone on the clipboard, as File Explorer does: a video pastes as a video.
 pub fn copy_file(file: &Path) -> Result<(), String> {
     put(vec![(CF_HDROP, global(&file_list(file))?)])
+}
+
+/// Puts text on the clipboard, its lines ending as Windows applications expect.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let bytes: Vec<u8> = text.replace('\n', "\r\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    put(vec![(CF_UNICODETEXT, global(&bytes)?)])
 }
 
 /// A list of wide paths, after the header that says where it starts.

@@ -1,0 +1,137 @@
+// Reading the text of an image with the OCR engine built into Windows: offline, in the OCR languages the user
+// installed in Windows, no model to ship.
+use image::imageops::{self, FilterType};
+use image::RgbaImage;
+use windows::core::HSTRING;
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::DataWriter;
+
+use crate::text;
+
+/// The error when Windows has no OCR for the language asked, or for any language of the user's profile.
+pub const NO_LANGUAGE: &str = "no OCR language";
+
+/// The engine for a language tag (`fr-FR`), or for the user's profile languages with `None`.
+fn engine(language: Option<&str>) -> Result<OcrEngine, String> {
+    match language {
+        Some(tag) => OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag)).map_err(text)?),
+        None => OcrEngine::TryCreateFromUserProfileLanguages(),
+    }
+    .map_err(|_| NO_LANGUAGE.to_string())
+}
+
+/// The lines of text of `image`, top to bottom. It is read twice as large, which screen text needs: Segoe UI at
+/// 7 pt reads as nothing at its size, at 8 or 9 pt with wrong digits. Taller than the engine takes, it is read in
+/// bands, cut on a blank row when there is one so no line is cut in two.
+pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, String> {
+    let engine = engine(language)?;
+    let max = OcrEngine::MaxImageDimension().map_err(text)? as f64;
+    let scale = (max / image.width() as f64).min(2.0);
+    let band = (max / scale) as u32;
+    let mut lines = Vec::new();
+    let mut top = 0;
+    while top < image.height() {
+        let mut bottom = (top + band).min(image.height());
+        if bottom < image.height() {
+            bottom = (top + band / 2..bottom).rev().find(|&y| blank(image, y)).unwrap_or(bottom);
+        }
+        let part = imageops::crop_imm(image, 0, top, image.width(), bottom - top).to_image();
+        let (width, height) = ((part.width() as f64 * scale) as u32, (part.height() as f64 * scale) as u32);
+        lines.extend(recognize(&engine, &imageops::resize(&part, width.max(1), height.max(1), FilterType::CatmullRom))?);
+        top = bottom;
+    }
+    Ok(lines)
+}
+
+/// The text of the first QR code found in `image`.
+pub fn qr(image: &RgbaImage) -> Option<String> {
+    let gray = imageops::grayscale(image);
+    let mut prepared =
+        rqrr::PreparedImage::prepare_from_greyscale(gray.width() as usize, gray.height() as usize, |x, y| gray.get_pixel(x as u32, y as u32)[0]);
+    prepared.detect_grids().into_iter().find_map(|grid| grid.decode().ok()).map(|(_, text)| text)
+}
+
+/// The web address `text` holds, when it holds exactly one (`www.` ones get `https://`).
+pub fn link(text: &str) -> Option<String> {
+    let mut links = text
+        .split_whitespace()
+        .map(|word| word.trim_start_matches(['(', '[', '{', '<', '"', '\'']).trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']))
+        .filter_map(|word| match word.to_ascii_lowercase() {
+            lower if lower.starts_with("https://") || lower.starts_with("http://") => Some(word.to_string()),
+            lower if lower.starts_with("www.") && lower.len() > 4 => Some(format!("https://{word}")),
+            _ => None,
+        });
+    let first = links.next()?;
+    links.all(|other| other == first).then_some(first)
+}
+
+/// The tags of the OCR languages installed in Windows (`fr-FR`, `en-US`).
+pub fn languages() -> Result<Vec<String>, String> {
+    OcrEngine::AvailableRecognizerLanguages()
+        .map_err(text)?
+        .into_iter()
+        .map(|language| language.LanguageTag().map(|tag| tag.to_string()).map_err(text))
+        .collect()
+}
+
+/// A row of one color, where a band may end.
+fn blank(image: &RgbaImage, y: u32) -> bool {
+    let first = image.get_pixel(0, y);
+    (1..image.width()).all(|x| image.get_pixel(x, y) == first)
+}
+
+fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<String>, String> {
+    let mut bgra = image.as_raw().clone();
+    bgra.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+    let writer = DataWriter::new().map_err(text)?;
+    writer.WriteBytes(&bgra).map_err(text)?;
+    let buffer = writer.DetachBuffer().map_err(text)?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, image.width() as i32, image.height() as i32)
+        .map_err(text)?;
+    let result = engine.RecognizeAsync(&bitmap).map_err(text)?.join().map_err(text)?;
+    result.Lines().map_err(text)?.into_iter().map(|line| line.Text().map(|text| text.to_string()).map_err(text)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> RgbaImage {
+        image::load_from_memory(include_bytes!("../fixtures/ocr.png")).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn reads_the_lines_of_a_capture() {
+        assert_eq!(lines(&fixture(), None).unwrap(), ["Capture the text", "of any screen 2026"]);
+    }
+
+    #[test]
+    fn reads_a_qr_code() {
+        let code = image::load_from_memory(include_bytes!("../fixtures/qr.png")).unwrap().to_rgba8();
+        assert_eq!(qr(&code).as_deref(), Some("https://keenshot.app"));
+        assert_eq!(qr(&fixture()), None);
+    }
+
+    #[test]
+    fn finds_a_single_link() {
+        assert_eq!(link("See https://keenshot.app/help.").as_deref(), Some("https://keenshot.app/help"));
+        assert_eq!(link("(www.example.org)").as_deref(), Some("https://www.example.org"));
+        assert_eq!(link("https://a.org and again https://a.org").as_deref(), Some("https://a.org"));
+        assert_eq!(link("https://a.org or https://b.org"), None);
+        assert_eq!(link("no address, nor www. alone"), None);
+        assert_eq!(link("file:///C:/Windows"), None);
+    }
+
+    #[test]
+    fn reads_a_capture_taller_than_the_engine_in_bands() {
+        let text = fixture();
+        let mut tall = RgbaImage::from_pixel(text.width(), 12_000, image::Rgba([255, 255, 255, 255]));
+        imageops::replace(&mut tall, &text, 0, 0);
+        imageops::replace(&mut tall, &text, 0, 4_980); // across the first band's end
+        imageops::replace(&mut tall, &text, 0, 11_800);
+        let read = lines(&tall, None).unwrap();
+        assert_eq!(read.iter().filter(|line| *line == "Capture the text").count(), 3, "{read:?}");
+    }
+}

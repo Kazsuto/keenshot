@@ -24,6 +24,10 @@ const MESSAGES = {
   noPrevious: ["toast.noPrevious", "toast.noPreviousDetail", "error"],
   black: ["toast.black", "toast.blackDetail", "error"],
   noImage: ["toast.noImage", "toast.noImageDetail", "error"],
+  textCopied: ["toast.textCopied", "toast.textCopiedDetail", "ok"],
+  linkFound: ["toast.linkFound", "toast.linkFoundDetail", "ok", "toast.linkFoundOpen"],
+  noText: ["toast.noText", "toast.noTextDetail", "error"],
+  noOcrLanguage: ["toast.noOcrLanguage", "toast.noOcrLanguageDetail", "error", "toast.noOcrLanguageOpen"],
   unusable: ["toast.unusable", "toast.unusableDetail", "error"],
   shortcutTaken: ["toast.shortcutTaken", "toast.shortcutTakenDetail", "error"],
   micMuted: ["toast.micMuted", "toast.micMutedDetail", "error"],
@@ -48,7 +52,10 @@ const close = () => getCurrentWindow().close();
 
 /** A short message at the bottom of the screen. */
 export function Toast() {
-  const key = new URLSearchParams(location.search).get("key") as keyof typeof MESSAGES;
+  const query = new URLSearchParams(location.search);
+  const key = query.get("key") as keyof typeof MESSAGES;
+  // How many lines a text capture copied.
+  const lines = query.get("n");
   const [title, detail, tone, action]: [Key, Key, Tone, Key?] = MESSAGES[key] ?? MESSAGES.black;
   const [held, setHeld] = useState(false);
 
@@ -68,7 +75,9 @@ export function Toast() {
           </span>
           <div className="min-w-0 flex-1">
             {t(title)}
-            <small className="block truncate text-[12.5px] font-[450] text-gc-ink-2">{t(detail)}</small>
+            <small className="block truncate text-[12.5px] font-[450] text-gc-ink-2">
+              {lines === "1" ? t("toast.textCopiedDetailOne") : t(detail).replace("{n}", lines ?? "")}
+            </small>
           </div>
           {action && (
             <button className={secondary} onClick={act}>

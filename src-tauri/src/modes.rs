@@ -30,13 +30,16 @@ pub enum Mode {
 }
 
 /// What a capture does once taken: what the settings want, or one action a link asked for (or Ctrl, a copy).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
 pub enum Then {
     Settings,
     Copy,
     Save,
     Annotate,
     Pin,
+    /// The text read in the shot, copied; no thumbnail, file or history entry.
+    Text,
 }
 
 /// What the next capture of a selection or of the window picker does, set when one opens.
@@ -66,23 +69,24 @@ static COUNTDOWNS: AtomicU64 = AtomicU64::new(0);
 static ICONS_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Runs a mode off the thread of a shortcut handler, which must not block and must not create windows.
-/// `plain`: Shift was held, the capture leaves without the preset of every capture.
-pub fn spawn(app: &AppHandle, mode: Mode, plain: bool) {
+/// `plain`: Shift was held, the capture leaves without the preset of every capture. `then` is what the previous area
+/// or the window picked does, what the settings want for the other modes.
+pub fn spawn(app: &AppHandle, mode: Mode, plain: bool, then: Then) {
     let app = app.clone();
     thread::spawn(move || {
-        if let Err(error) = run(&app, mode, plain) {
+        if let Err(error) = run(&app, mode, plain, then) {
             eprintln!("{mode:?}: {error}");
         }
     });
 }
 
-fn run(app: &AppHandle, mode: Mode, plain: bool) -> Result<(), String> {
+fn run(app: &AppHandle, mode: Mode, plain: bool, then: Then) -> Result<(), String> {
     crate::commands::trace(format_args!("mode {mode:?} plain={plain}"));
     match mode {
         Mode::Fullscreen => fullscreen(app, plain),
-        Mode::Previous => previous(app, plain, Then::Settings),
+        Mode::Previous => previous(app, plain, then),
         Mode::Window => {
-            expect(Then::Settings);
+            expect(then);
             surfaces::open_windows(app).map_err(crate::text)
         }
         Mode::Timer => timer(app, plain),
@@ -119,8 +123,9 @@ pub fn restore_icons() {
 }
 
 /// A shot leaves here: debug copy, message about a black shot, then dressed as `how` says and what the
-/// settings want after a capture, or what `then` asks: only copied or saved, opened in the editor, pinned.
-pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice: Option<Notice>, how: Dress) {
+/// settings want after a capture, or what `then` asks: only copied or saved, opened in the editor, pinned, its text
+/// copied. `plain`: Shift was held.
+pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice: Option<Notice>, how: Dress, plain: bool) {
     crate::commands::trace(format_args!("deliver {}x{} {notice:?} {then:?} {how:?}", image.width(), image.height()));
     // Debug builds only: KEENSHOT_DEV_SAVE=<folder> also writes the shot there, to look at it.
     if cfg!(debug_assertions) {
@@ -137,6 +142,10 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice
             let image = crate::output::finish(image, scale, &settings::get(app));
             crate::pins::open(app, crate::editor::Image::Raw(std::sync::Arc::new(image)), surfaces::source())
         }
+        Then::Text => {
+            copy_text(app, &image, plain);
+            Ok(())
+        }
         _ => {
             thumbs::push(app, image, scale, then, how);
             Ok(())
@@ -144,6 +153,33 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice
     };
     if let Err(error) = opened {
         eprintln!("deliver {then:?}: {error}");
+    }
+}
+
+/// Copies the text of an image, a QR code's first, and says how it went, offering to open the one web address it
+/// holds. `invert` (Shift held) flips the setting that keeps line breaks.
+pub fn copy_text(app: &AppHandle, image: &RgbaImage, invert: bool) {
+    let settings = settings::get(app);
+    let read = match crate::ocr::qr(image) {
+        Some(code) => Ok(code.lines().map(String::from).collect()),
+        None => crate::ocr::lines(image, settings.text_language.as_deref()),
+    };
+    let lines: Vec<String> = match read {
+        Err(error) if error == crate::ocr::NO_LANGUAGE => return surfaces::toast(app, "noOcrLanguage"),
+        Err(error) => {
+            eprintln!("read text: {error}");
+            return surfaces::toast(app, "noText");
+        }
+        Ok(lines) if lines.is_empty() => return surfaces::toast(app, "noText"),
+        Ok(lines) => lines,
+    };
+    let text = lines.join(if settings.text_lines != invert { "\n" } else { " " });
+    if let Err(error) = shell::copy_text(&text) {
+        return eprintln!("copy text: {error}");
+    }
+    match crate::ocr::link(&text) {
+        Some(link) => surfaces::toast_link(app, link),
+        None => surfaces::toast_lines(app, lines.len()),
     }
 }
 
@@ -224,7 +260,7 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
         return crate::editor::open_capture(app, image, scale, plain);
     }
     let how = Dress::of(&settings::get(app), plain, false);
-    deliver(app, image, scale, then(copy_only), notice, how);
+    deliver(app, image, scale, then(copy_only), notice, how, plain);
     Ok(())
 }
 
@@ -246,7 +282,7 @@ pub fn screen(app: &AppHandle, overlay: &WebviewWindow, copy_only: bool, plain: 
     restore_icons();
     let (image, notice) = shot?;
     crate::commands::trace(format_args!("screen_capture {} {}x{}", overlay.label(), image.width(), image.height()));
-    deliver(app, image, scale, then(copy_only), notice, Dress::of(&settings, plain, false));
+    deliver(app, image, scale, then(copy_only), notice, Dress::of(&settings, plain, false), plain);
     Ok(())
 }
 
@@ -271,7 +307,7 @@ pub fn shoot(app: &AppHandle, (monitor, scale): (isize, f64), rect: Rect, cursor
     if rect != WHOLE {
         *LAST.lock().unwrap() = Some((monitor, rect, scale));
     }
-    deliver(app, image, scale, then, notice, Dress::of(&settings, plain, false));
+    deliver(app, image, scale, then, notice, Dress::of(&settings, plain, false), plain);
     Ok(())
 }
 

@@ -13,6 +13,7 @@ mod links;
 mod marks;
 mod media;
 mod modes;
+mod ocr;
 mod output;
 mod pick;
 mod pins;
@@ -90,6 +91,8 @@ fn main() {
             commands::updates_check,
             commands::preferences_open,
             commands::selection_start,
+            commands::overlay_text,
+            commands::ocr_languages,
             commands::editor_open,
             commands::editor_info,
             commands::editor_image,
@@ -264,7 +267,7 @@ fn main() {
                             }
                             "wait" => pause(5),
                             _ => match serde_json::from_value(serde_json::Value::String(name.into())) {
-                                Ok(mode) => modes::spawn(&app, mode, false),
+                                Ok(mode) => modes::spawn(&app, mode, false, modes::Then::Settings),
                                 Err(_) => eprintln!("KEENSHOT_DEV_OPEN: unknown {name}"),
                             },
                         }

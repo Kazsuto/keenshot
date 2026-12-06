@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use crate::modes::{self, Mode};
+use crate::modes::{self, Mode, Then};
 use crate::surfaces::{self, Start};
 use crate::{pins, record, settings, shell, thumbs};
 
@@ -24,6 +24,7 @@ pub enum Action {
     Icons,
     Area,
     AreaEditor,
+    AreaText,
     Previous,
     Fullscreen,
     Window,
@@ -40,13 +41,14 @@ pub enum Action {
 
 /// Every action, in the order of the preferences, with the keys it comes with. Ctrl+Alt+Shift keeps clear
 /// of the shortcuts of other applications.
-const DEFAULTS: [(Action, &str); 18] = [
+const DEFAULTS: [(Action, &str); 19] = [
     (Action::Bar, "Ctrl+Shift+Digit5"),
     (Action::History, ""),
     (Action::Reopen, "Ctrl+Shift+Digit6"),
     (Action::Icons, "Ctrl+Alt+Shift+KeyD"),
     (Action::Area, "Ctrl+Shift+Digit1"),
     (Action::AreaEditor, "Ctrl+Shift+Digit2"),
+    (Action::AreaText, "Ctrl+Alt+Shift+KeyT"),
     (Action::Previous, "Ctrl+Alt+Shift+Digit1"),
     (Action::Fullscreen, "Ctrl+Shift+Digit3"),
     (Action::Window, "Ctrl+Shift+Digit4"),
@@ -215,17 +217,18 @@ pub fn view(app: &AppHandle) -> View {
 /// screen" this blocks the event loop for up to about 400 ms, while the overlays are about to cover
 /// every screen anyway.
 fn run(app: &AppHandle, action: Action) {
-    let mode = |mode| modes::spawn(app, mode, false);
+    let mode = |mode| modes::spawn(app, mode, false, Then::Settings);
     let stack = |action| thumbs::spawn(app, action, None);
-    let selection = |start| {
-        if let Err(error) = surfaces::toggle_overlays(app, start) {
+    let selection = |start, then| {
+        if let Err(error) = surfaces::toggle_overlays(app, start, then) {
             eprintln!("selection shortcut: {error}");
         }
     };
     match action {
-        Action::Bar => selection(Start::Bar),
-        Action::Area => selection(Start::Area),
-        Action::AreaEditor => selection(Start::Editor),
+        Action::Bar => selection(Start::Bar, Then::Settings),
+        Action::Area => selection(Start::Area, Then::Settings),
+        Action::AreaEditor => selection(Start::Editor, Then::Settings),
+        Action::AreaText => selection(Start::Area, Then::Text),
         Action::History => {
             let app = app.clone();
             thread::spawn(move || {

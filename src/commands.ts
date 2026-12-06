@@ -73,6 +73,10 @@ export type Settings = {
   /** The desktop icons hide while a capture is taken. */
   hideIcons: boolean;
   method: Method;
+  /** The OCR language of text captures (`fr-FR`); `null` reads in the languages of the user's profile. */
+  textLanguage: string | null;
+  /** Text captures keep their line breaks; Shift held at the capture does the other. */
+  textLines: boolean;
   /** The preset (its id in `keenshot.styles`) that dresses every capture; Shift held leaves a capture plain. */
   stylePreset: string | null;
   /** With that preset, each capture gets the next background instead of the preset's own. */
@@ -153,6 +157,8 @@ export type Settings = {
 export type TrayClick = "editor" | "area" | "menu" | "nothing";
 /** What a selection is for. */
 export type Start = "area" | "bar" | "editor" | "record" | "scroll";
+/** What a capture does instead of what the settings want. */
+export type Then = "copy" | "save" | "annotate" | "pin" | "text";
 export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
 /** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
 export type Action =
@@ -162,6 +168,7 @@ export type Action =
   | "icons"
   | "area"
   | "areaEditor"
+  | "areaText"
   | "previous"
   | "fullscreen"
   | "window"
@@ -207,6 +214,7 @@ export type Folder = { path: string; usable: boolean };
 /** Actions on one thumbnail; they need its `id`. */
 export type ThumbAction =
   | "copy"
+  | "copy_text"
   | "save"
   | "save_as"
   | "close"
@@ -220,7 +228,7 @@ export type ThumbAction =
 /** Actions on the whole stack the UI sends; the core also binds others to global shortcuts. `hide` hides it or shows it again. */
 export type StackAction = "hide" | "close_all";
 /** Actions on pin `id`; `close_all` closes every pin. */
-export type PinAction = "copy" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
+export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
 type Commands = {
   quit: () => void;
@@ -229,7 +237,11 @@ type Commands = {
   preferences_open: () => void;
   /** Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen;
    * for the editor, the area opens in an editor instead of a thumbnail. */
-  selection_start: (request: { start: Start }) => void;
+  selection_start: (request: { start: Start; then?: Then }) => void;
+  /** The bar's Text switch: its capture copies the text it reads. */
+  overlay_text: (request: { on: boolean }) => void;
+  /** The OCR languages installed in Windows, as tags (`fr-FR`). */
+  ocr_languages: () => string[];
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
   /** `delay`: seconds counted down first, instead of the settings' countdown. */
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
@@ -279,7 +291,7 @@ type Commands = {
   /** Moves the pointer by physical pixels. */
   cursor_nudge: (by: { dx: number; dy: number }) => void;
   /** `plain`: Shift was held, no preset dresses the capture. */
-  capture_mode: (request: { mode: Mode; plain: boolean }) => void;
+  capture_mode: (request: { mode: Mode; plain: boolean; then?: Then }) => void;
   timer_cancel: () => void;
   windows_list: () => Listed[];
   /** PNG of a window, for the picker's grid. */

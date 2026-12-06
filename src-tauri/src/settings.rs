@@ -47,6 +47,10 @@ pub struct Settings {
     /// The desktop icons hide while a capture is taken.
     pub hide_icons: bool,
     pub method: Method,
+    /// The OCR language of text captures, a tag such as `fr-FR`; `None` reads in the languages of the user's profile.
+    pub text_language: Option<String>,
+    /// Text captures keep their line breaks; Shift held at the capture does the other.
+    pub text_lines: bool,
     /// The preset (its id in the UI's store) that dresses every capture; Shift held leaves a capture plain.
     pub style_preset: Option<String>,
     /// With that preset, each capture gets the next background instead of the preset's own.
@@ -231,6 +235,8 @@ impl Default for Settings {
             window_shadow: true,
             hide_icons: true,
             method: Method::Auto,
+            text_language: None,
+            text_lines: true,
             style_preset: None,
             style_shuffle: false,
             history_days: 7,

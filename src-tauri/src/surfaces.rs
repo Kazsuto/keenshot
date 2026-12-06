@@ -32,7 +32,7 @@ const MARGIN: f64 = 60.0;
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
 /// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 7 × 28 + 11 + 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 552.0;
+pub const TRAY_MENU: f64 = 580.0;
 /// The recording's control bar, its glass in logical pixels, and its distance to the recorded area.
 const RECORD_BAR: (f64, f64) = (196.0, 40.0);
 const RECORD_BAR_GAP: f64 = 12.0;
@@ -651,15 +651,15 @@ pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
     app.emit("overlay:reset", ())
 }
 
-/// The selection shortcuts: start a selection, or cancel the one in progress.
-pub fn toggle_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
+/// The selection shortcuts: start a selection whose capture does `then`, or cancel the one in progress.
+pub fn toggle_overlays(app: &AppHandle, start: Start, then: modes::Then) -> tauri::Result<()> {
     if crate::record::busy() || crate::scroll::busy() {
         return Ok(());
     }
     if SELECTING.load(Ordering::SeqCst) {
         dismiss_overlays(app)
     } else {
-        show_overlays(app, start)
+        show_overlays_on(app, start, None, None, then)
     }
 }
 
@@ -852,15 +852,27 @@ pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
 
 /// The file the last "saved" message shows in File Explorer.
 static SAVED: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The web address the last "link found" message opens.
+static LINK: Mutex<Option<String>> = Mutex::new(None);
 
 /// A short message at the bottom of the screen (`Toast.tsx`), named by its key in the UI's languages.
 /// A confirmation closes itself; an error stays until it is closed. Never takes the keyboard.
 // ponytail: one message at a time, the next replaces it; a queue if two at once ever hide one another.
 pub fn toast(app: &AppHandle, key: &str) {
+    toast_route(app, key, "");
+}
+
+/// Says that the text of a capture was copied, and how many lines.
+pub fn toast_lines(app: &AppHandle, lines: usize) {
+    toast_route(app, "textCopied", &format!("&n={lines}"));
+}
+
+/// A message, `query` adding to its route what it shows.
+fn toast_route(app: &AppHandle, key: &str, query: &str) {
     // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
     static ERROR_AT: Mutex<Option<Instant>> = Mutex::new(None);
     let mut error_at = ERROR_AT.lock().unwrap();
-    if matches!(key, "copied" | "saved" | "upToDate" | "retried") {
+    if matches!(key, "copied" | "saved" | "upToDate" | "retried" | "textCopied" | "linkFound") {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
@@ -870,12 +882,18 @@ pub fn toast(app: &AppHandle, key: &str) {
     drop(error_at);
     let width = match key {
         "recovery" => 460.0,
-        "saved" | "update" => 400.0,
+        "saved" | "update" | "noOcrLanguage" | "linkFound" => 400.0,
         _ => 360.0,
     };
-    if let Err(error) = floating(app, "toast", &format!("toast&key={key}"), (width, 56.0), true, false) {
+    if let Err(error) = floating(app, "toast", &format!("toast&key={key}{query}"), (width, 56.0), true, false) {
         eprintln!("toast {key}: {error}");
     }
+}
+
+/// Says that the text copied holds one web address, with a button that opens it in the browser.
+pub fn toast_link(app: &AppHandle, link: String) {
+    *LINK.lock().unwrap() = Some(link);
+    toast(app, "linkFound");
 }
 
 /// Says that a capture was saved to `path`, with a button that shows the file.
@@ -884,11 +902,14 @@ pub fn toast_saved(app: &AppHandle, path: PathBuf) {
     toast(app, "saved");
 }
 
-/// The button of a message: shows the saved file, or opens the page of the new version.
+/// The button of a message: shows the saved file, opens the page of the new version, the link found in a text
+/// capture, or the language settings of Windows.
 pub fn toast_act(key: &str) -> Result<(), String> {
     match key {
         "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
         "update" => crate::shell::open(std::path::Path::new(crate::updates::PAGE)),
+        "linkFound" => crate::shell::open(std::path::Path::new(LINK.lock().unwrap().as_deref().ok_or("no link")?)),
+        "noOcrLanguage" => crate::shell::open(std::path::Path::new("ms-settings:regionlanguage")),
         _ => Err(format!("no action for {key}")),
     }
 }

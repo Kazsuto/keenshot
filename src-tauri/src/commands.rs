@@ -83,11 +83,24 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
     surfaces::open_preferences_on(&app, None)
 }
 
-/// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen.
+/// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen. Its capture does `then`,
+/// what the settings want without it.
 #[tauri::command]
-pub fn selection_start(app: AppHandle, start: surfaces::Start) -> tauri::Result<()> {
+pub fn selection_start(app: AppHandle, start: surfaces::Start, then: Option<modes::Then>) -> tauri::Result<()> {
     surfaces::hide_menu(&app);
-    surfaces::show_overlays(&app, start)
+    surfaces::show_overlays_on(&app, start, None, None, then.unwrap_or(modes::Then::Settings))
+}
+
+/// The bar's Text switch: the capture of the selection copies its text, or does what the settings want.
+#[tauri::command]
+pub fn overlay_text(on: bool) {
+    modes::expect(if on { modes::Then::Text } else { modes::Then::Settings });
+}
+
+/// The OCR languages installed in Windows, as tags (`fr-FR`).
+#[tauri::command(async)]
+pub fn ocr_languages() -> Result<Vec<String>, String> {
+    crate::ocr::languages()
 }
 
 /// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen, after `delay`
@@ -299,11 +312,12 @@ pub fn cursor_nudge(dx: i32, dy: i32) {
 
 /// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
 /// Hides the menu first, so the shot never shows it, and returns at once, so it closes during the timer's countdown.
-/// `plain`: Shift was held, the capture leaves without the preset of every capture.
+/// `plain`: Shift was held, the capture leaves without the preset of every capture. `then`: what the previous area or
+/// the window picked does, what the settings want without it.
 #[tauri::command]
-pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool) {
+pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool, then: Option<modes::Then>) {
     surfaces::hide_menu(&app);
-    modes::spawn(&app, mode, plain);
+    modes::spawn(&app, mode, plain, then.unwrap_or(modes::Then::Settings));
 }
 
 /// Cancels the countdown of the timer.

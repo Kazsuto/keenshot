@@ -93,7 +93,7 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     let transparent = !settings.window_wallpaper || held.shift || how == Dress::Window;
     let shadow = settings.window_shadow && !held.alt && how != Dress::Window;
     let image = output::frame_window(image, scale, &settings, transparent, shadow);
-    modes::deliver(app, image, scale, modes::then(held.ctrl), notice, how);
+    modes::deliver(app, image, scale, modes::then(held.ctrl), notice, how, held.shift);
     Ok(())
 }
 

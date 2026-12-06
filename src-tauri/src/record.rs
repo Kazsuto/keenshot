@@ -157,7 +157,7 @@ pub fn toggle_area(app: &AppHandle) {
     if busy() {
         return act(app, Action::Stop);
     }
-    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Record) {
+    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Record, crate::modes::Then::Settings) {
         eprintln!("record area: {error}");
     }
 }
