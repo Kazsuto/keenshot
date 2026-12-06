@@ -72,7 +72,11 @@ pub struct Settings {
     /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
     pub updates: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
+    #[serde(deserialize_with = "shortcuts::known")]
     pub shortcuts: BTreeMap<Action, Binding>,
+    /// The shortcuts left the keys of version 0.1 (`shortcuts::upgrade`); a file without it predates that.
+    #[serde(default)]
+    pub shortcuts_upgraded: bool,
     pub thumb_corner: Corner,
     /// 1 (smallest) to 5, 3 being the factory size.
     pub thumb_size: u8,
@@ -249,6 +253,7 @@ impl Default for Settings {
             links: false,
             updates: true,
             shortcuts: shortcuts::defaults(),
+            shortcuts_upgraded: true,
             thumb_corner: Corner::BottomRight,
             thumb_size: 3,
             thumb_auto_close: true,
@@ -321,7 +326,13 @@ pub fn load(app: &AppHandle) -> Store {
             })
             .ok()
     });
-    Store(Mutex::new(settings.unwrap_or_default()))
+    let mut settings: Settings = settings.unwrap_or_default();
+    // Once: a shortcut the user sets later on three modifiers stays there.
+    if !settings.shortcuts_upgraded {
+        shortcuts::upgrade(&mut settings.shortcuts);
+        settings.shortcuts_upgraded = true;
+    }
+    Store(Mutex::new(settings))
 }
 
 pub fn get(app: &AppHandle) -> Settings {

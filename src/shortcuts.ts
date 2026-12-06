@@ -6,7 +6,7 @@ export const SHORTCUT_GROUPS: [Key, Action[]][] = [
   ["shortcuts.general", ["bar", "history", "reopen", "icons"]],
   ["shortcuts.captures", ["area", "areaEditor", "areaText", "areaCopy", "areaSave", "areaPin", "previous", "fullscreen", "window", "timer", "scrolling"]],
   ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause"]],
-  ["shortcuts.stack", ["thumbsHide", "saveAll", "closeAll", "pinsHide"]],
+  ["shortcuts.stack", ["closeAll", "pinsHide"]],
 ];
 
 export const actionLabel = (action: Action) => t(`action.${action}`);

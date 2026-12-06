@@ -25,6 +25,7 @@ export const glyphs = {
   pin: glyph(<path d="M4.5 1.5h3l-.4 3.4L9 6.8H3l1.9-1.9zM6 6.8v3.7" />),
   annotate: glyph(<path d="M2 10l.6-2.4L8 2.2a1 1 0 0 1 1.4 0l.4.4a1 1 0 0 1 0 1.4L4.4 9.4zM7 3.2l1.8 1.8" />),
   trim: glyph(<path d="M3.5 2v8M8.5 2v8M3.5 6h5M1.5 4l2-2 2 2M6.5 8l2 2 2-2" />),
+  folder: glyph(<path d="M1.5 3h3l1 1.2h5v5.3h-9z" />),
 };
 
 /** The stack of thumbnails, newest on top, in a window the core sizes to it. */
@@ -51,14 +52,17 @@ export function Thumbs() {
   return (
     <div className={`flex h-full flex-col gap-2 p-8 ${top ? "justify-start" : "justify-end"}`}>
       {state.thumbs.map((thumb) => (
-        <Thumb key={thumb.id} id={thumb.id} rev={thumb.rev} held={state.menu === thumb.id || thumb.editing} recording={thumb.recording} />
+        <Thumb key={thumb.id} {...thumb} held={state.menu === thumb.id || thumb.editing} />
       ))}
     </div>
   );
 }
 
-/** One capture: bare at rest, its buttons on hover. `held` while its right-click menu or an editor is open on it. */
-function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: boolean; recording: RecordingInfo | null }) {
+type ThumbProps = { id: number; rev: number; held: boolean; saved: boolean; copied: boolean; recording: RecordingInfo | null };
+
+/** One capture: bare at rest, its buttons on hover. `held` while its right-click menu or an editor is open on it.
+ *  The hover leads to the next step, annotate or retouch, and offers a save or a copy only while it is left to do. */
+function Thumb({ id, rev, held, saved, copied, recording }: ThumbProps) {
   const [image, setImage] = useState<string>();
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -118,7 +122,11 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
     if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) >= DRAG_START) drag();
   };
 
-  const pill = "h-6 rounded-full bg-white/92 px-3 text-[12px] leading-6 text-[#161618] hover:bg-white";
+  // Annotate an image, retouch a video whose MP4 is at hand; a GIF without it has no next step here.
+  const edit = !recording ? { label: "menu.annotate", icon: glyphs.annotate } as const : recording.editable ? { label: "thumb.retouch", icon: glyphs.trim } as const : null;
+  // The two smallest sizes keep the corners clear: lower pills without icon, and the smallest the next step alone.
+  const compact = thumbSize <= 2;
+  const pill = `rounded-full bg-white/92 text-[#161618] hover:bg-white ${compact ? "h-[22px] px-2.5 text-[11.5px] leading-[22px]" : "h-6 px-3 text-[12px] leading-6"}`;
   const corner = "absolute grid size-[22px] place-items-center rounded-full bg-white/92 text-[#161618] hover:bg-white";
 
   return (
@@ -160,29 +168,35 @@ function Thumb({ id, rev, held, recording }: { id: number; rev: number; held: bo
           </>
         ) : (
           <>
-            <button className={pill} onClick={() => act("copy")}>
-              {t("thumb.copy")}
-            </button>
-            <button className={pill} onClick={() => act("save")}>
-              {t("thumb.save")}
-            </button>
-            <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={t("window.close")} onClick={() => act("close")}>
+            {edit && (
+              <button className={`${pill} flex items-center gap-1.5 bg-gc-primary! font-semibold text-white! hover:bg-(--gc-primary-h)!`} title={`${t(edit.label)} · Ctrl E`} onClick={() => act("annotate")}>
+                {!compact && edit.icon}
+                {t(edit.label)}
+              </button>
+            )}
+            {thumbSize === 1 ? null : !saved ? (
+              <button className={pill} title={`${t("thumb.save")} · Ctrl S`} onClick={() => act("save")}>
+                {t("thumb.save")}
+              </button>
+            ) : (
+              !copied && (
+                <button className={pill} title={`${t("thumb.copy")} · Ctrl C`} onClick={() => act("copy")}>
+                  {t("thumb.copy")}
+                </button>
+              )
+            )}
+            <button className={`${corner} top-[7px] left-[7px]`} aria-label={t("window.close")} title={`${t("window.close")} · Ctrl W`} onClick={() => act("close")}>
               {glyphs.close}
             </button>
-            {recording?.editable && (
-              <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.retouch")} title={`${t("menu.retouch")} · Ctrl E`} onClick={() => act("annotate")}>
-                {glyphs.trim}
+            {saved && (
+              <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.reveal")} title={t("menu.reveal")} onClick={() => act("reveal")}>
+                {glyphs.folder}
               </button>
             )}
             {!recording && (
-              <>
-                <button className={`${corner} top-[7px] right-[7px]`} aria-label={t("menu.annotate")} title={`${t("menu.annotate")} · Ctrl E`} onClick={() => act("annotate")}>
-                  {glyphs.annotate}
-                </button>
-                <button className={`${corner} bottom-[7px] left-[7px]`} aria-label={t("menu.pin")} title={t("menu.pin")} onClick={() => act("pin")}>
-                  {glyphs.pin}
-                </button>
-              </>
+              <button className={`${corner} bottom-[7px] left-[7px]`} aria-label={t("menu.pin")} title={t("menu.pin")} onClick={() => act("pin")}>
+                {glyphs.pin}
+              </button>
             )}
             <button className={`${corner} right-[7px] bottom-[7px]`} aria-label={t("thumb.delete")} title={t("thumb.delete")} onClick={() => act("delete")}>
               {glyphs.delete}

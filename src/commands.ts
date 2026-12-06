@@ -5,9 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./i18n";
 
 /** What the thumbnail window draws, newest first. `menu` is the thumbnail whose right-click menu is open. */
-/** `editing` while an editor has it open: it does not close itself. */
+/** `editing` while an editor has it open: it does not close itself. `saved` and `copied`: its hover no longer offers them. */
 export type ThumbsState = {
-  thumbs: { id: number; rev: number; editing: boolean; recording: RecordingInfo | null }[];
+  thumbs: { id: number; rev: number; editing: boolean; saved: boolean; copied: boolean; recording: RecordingInfo | null }[];
   hidden: boolean;
   menu: number | null;
 };
@@ -98,6 +98,7 @@ export type Settings = {
   updates: boolean;
   /** Changed through `shortcut_set` only. */
   shortcuts: Record<Action, Binding>;
+  shortcutsUpgraded: boolean;
   thumbCorner: Corner;
   /** 1 (smallest) to 5, 3 being the factory size. */
   thumbSize: number;
@@ -180,8 +181,6 @@ export type Action =
   | "recordScreen"
   | "recordArea"
   | "recordPause"
-  | "thumbsHide"
-  | "saveAll"
   | "closeAll"
   | "pinsHide";
 /** Keys as the core reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty for none; `on` false gives them back. */
@@ -299,7 +298,7 @@ type Commands = {
   /** Moves the pointer by physical pixels. */
   cursor_nudge: (by: { dx: number; dy: number }) => void;
   /** `plain`: Shift was held, no preset dresses the capture. */
-  capture_mode: (request: { mode: Mode; plain: boolean; then?: Then }) => void;
+  capture_mode: (request: { mode: Mode; plain: boolean }) => void;
   timer_cancel: () => void;
   windows_list: () => Listed[];
   /** PNG of a window, for the picker's grid. */

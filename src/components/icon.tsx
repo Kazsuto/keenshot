@@ -76,6 +76,8 @@ export const icons = {
   rect: icon(<path d="M3.5 3.5h9a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" />),
   arrow: icon(<path d="M3 13L13 3M6.5 3H13v6.5" />),
   text: icon(<path d="M3 3.5h10M8 3.5v10M6 13.5h4" />),
+  /** The area's corners around a T: the text of an area. */
+  ocr: icon(<path d="M2 5.5V3a1 1 0 0 1 1-1h2.5M10.5 2H13a1 1 0 0 1 1 1v2.5M14 10.5V13a1 1 0 0 1-1 1h-2.5M5.5 14H3a1 1 0 0 1-1-1v-2.5M5.5 5.5h5M8 5.5v5" />),
   undo: icon(<path d="M5 3L2.5 5.5 5 8M2.5 5.5h7a3.5 3.5 0 0 1 0 7H7" />),
   redo: icon(<path d="M11 3l2.5 2.5L11 8M13.5 5.5h-7a3.5 3.5 0 0 0 0 7H9" />),
   grip: icon(<path strokeWidth={2.2} d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" />),

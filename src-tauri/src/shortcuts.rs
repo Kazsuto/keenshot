@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 use std::thread;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -36,35 +36,32 @@ pub enum Action {
     RecordScreen,
     RecordArea,
     RecordPause,
-    ThumbsHide,
-    SaveAll,
     CloseAll,
     PinsHide,
 }
 
-/// Every action, in the order of the preferences, with the keys it comes with. Ctrl+Alt+Shift keeps clear
-/// of the shortcuts of other applications.
-const DEFAULTS: [(Action, &str); 22] = [
+/// Every action, in the order of the preferences, with the keys it comes with: two modifiers at most.
+/// Ctrl+Alt takes letters only: Windows reads Ctrl+Alt as AltGr, which types `#`, `@` or `{` on a digit of
+/// many layouts, and the letters here type nothing with AltGr on the common ones (not E: `€`).
+const DEFAULTS: [(Action, &str); 20] = [
     (Action::Bar, "Ctrl+Shift+Digit5"),
-    (Action::History, ""),
+    (Action::History, "Ctrl+Alt+KeyH"),
     (Action::Reopen, "Ctrl+Shift+Digit6"),
-    (Action::Icons, "Ctrl+Alt+Shift+KeyD"),
+    (Action::Icons, "Ctrl+Alt+KeyD"),
     (Action::Area, "Ctrl+Shift+Digit1"),
     (Action::AreaEditor, "Ctrl+Shift+Digit2"),
-    (Action::AreaText, "Ctrl+Alt+Shift+KeyT"),
+    (Action::AreaText, "Ctrl+Alt+KeyT"),
     (Action::AreaCopy, ""),
     (Action::AreaSave, ""),
     (Action::AreaPin, ""),
-    (Action::Previous, "Ctrl+Alt+Shift+Digit1"),
+    (Action::Previous, ""),
     (Action::Fullscreen, "Ctrl+Shift+Digit3"),
     (Action::Window, "Ctrl+Shift+Digit4"),
-    (Action::Timer, "Ctrl+Alt+Shift+Digit3"),
-    (Action::Scrolling, "Ctrl+Alt+Shift+Digit4"),
-    (Action::RecordScreen, "Ctrl+Alt+Shift+KeyS"),
-    (Action::RecordArea, "Ctrl+Alt+Shift+KeyR"),
-    (Action::RecordPause, "Ctrl+Alt+Shift+KeyP"),
-    (Action::ThumbsHide, "Ctrl+Shift+Digit8"),
-    (Action::SaveAll, "Ctrl+Shift+Digit9"),
+    (Action::Timer, ""),
+    (Action::Scrolling, ""),
+    (Action::RecordScreen, "Ctrl+Alt+KeyF"),
+    (Action::RecordArea, "Ctrl+Alt+KeyR"),
+    (Action::RecordPause, "Ctrl+Alt+KeyP"),
     (Action::CloseAll, "Ctrl+Shift+Digit0"),
     (Action::PinsHide, "Ctrl+Shift+Digit7"),
 ];
@@ -90,6 +87,37 @@ impl Default for Binding {
 /// The keys each action comes with.
 pub fn defaults() -> BTreeMap<Action, Binding> {
     DEFAULTS.into_iter().map(|(action, keys)| (action, Binding { keys: keys.into(), on: true })).collect()
+}
+
+/// The shortcuts of a settings file, without those of actions KeenShot no longer has (hiding the thumbnails,
+/// saving them all): one of them must not make the whole file unreadable.
+pub fn known<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Action, Binding>, D::Error> {
+    let all = BTreeMap::<String, Binding>::deserialize(deserializer)?;
+    Ok(all.into_iter().filter_map(|(action, binding)| Some((serde_json::from_value(action.into()).ok()?, binding))).collect())
+}
+
+/// The keys version 0.1 came with, on three modifiers, that its successor's defaults replace.
+const RETIRED: [(Action, &str); 7] = [
+    (Action::Icons, "Ctrl+Alt+Shift+KeyD"),
+    (Action::Previous, "Ctrl+Alt+Shift+Digit1"),
+    (Action::Timer, "Ctrl+Alt+Shift+Digit3"),
+    (Action::Scrolling, "Ctrl+Alt+Shift+Digit4"),
+    (Action::RecordScreen, "Ctrl+Alt+Shift+KeyS"),
+    (Action::RecordArea, "Ctrl+Alt+Shift+KeyR"),
+    (Action::RecordPause, "Ctrl+Alt+Shift+KeyP"),
+];
+
+/// Moves the shortcuts still on the keys of version 0.1 to today's defaults, keeping their switch. Keys the
+/// user gave another action stay with it: that shortcut keeps its old keys rather than sharing them.
+pub fn upgrade(shortcuts: &mut BTreeMap<Action, Binding>) {
+    let defaults = defaults();
+    for (action, old) in RETIRED {
+        let new = &defaults[&action].keys;
+        let taken = !new.is_empty() && shortcuts.iter().any(|(other, binding)| *other != action && binding.keys == *new);
+        if let Some(binding) = shortcuts.get_mut(&action).filter(|binding| binding.keys == old && !taken) {
+            binding.keys = new.clone();
+        }
+    }
 }
 
 /// The shortcuts KeenShot holds now.
@@ -247,8 +275,6 @@ fn run(app: &AppHandle, action: Action) {
             });
         }
         Action::Reopen => stack(thumbs::Action::Reopen),
-        Action::ThumbsHide => stack(thumbs::Action::Hide),
-        Action::SaveAll => stack(thumbs::Action::SaveAll),
         Action::CloseAll => stack(thumbs::Action::CloseAll),
         Action::Icons => mode(Mode::Icons),
         Action::Previous => mode(Mode::Previous),
@@ -282,6 +308,35 @@ mod tests {
         assert!(check("Escape").is_err());
         assert!(check("Ctrl+ShiftLeft").is_err(), "a modifier is no key");
         assert!(check("Ctrl+Nonsense").is_err());
+    }
+
+    #[test]
+    fn old_defaults_move_unless_their_new_keys_are_taken() {
+        let mut shortcuts = defaults();
+        for (action, old) in RETIRED {
+            shortcuts.insert(action, Binding { keys: old.into(), on: false });
+        }
+        shortcuts.insert(Action::Window, Binding { keys: "Ctrl+Alt+KeyR".into(), on: true });
+        shortcuts.insert(Action::Area, Binding { keys: "Ctrl+Alt+Digit1".into(), on: true });
+        upgrade(&mut shortcuts);
+        assert_eq!(shortcuts[&Action::Icons], Binding { keys: "Ctrl+Alt+KeyD".into(), on: false }, "the switch stays");
+        assert_eq!(shortcuts[&Action::Timer].keys, "", "no default now");
+        assert_eq!(shortcuts[&Action::RecordArea].keys, "Ctrl+Alt+Shift+KeyR", "Window took its new keys");
+        assert_eq!(shortcuts[&Action::Area].keys, "Ctrl+Alt+Digit1", "the user's own keys stay");
+        assert!(defaults().values().all(|binding| !binding.keys.contains("Alt+Shift")));
+    }
+
+    #[test]
+    fn retired_actions_are_dropped_from_the_file() {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(deserialize_with = "known")]
+            shortcuts: BTreeMap<Action, Binding>,
+        }
+        let text = r#"{"shortcuts":{"bar":{"keys":"Ctrl+Shift+Digit5","on":true},"thumbsHide":{"keys":"Ctrl+Shift+Digit8","on":true}}}"#;
+        let file: File = serde_json::from_str(text).unwrap();
+        assert_eq!(file.shortcuts.len(), 1);
+        assert_eq!(file.shortcuts[&Action::Bar].keys, "Ctrl+Shift+Digit5");
     }
 
     #[test]

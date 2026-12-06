@@ -154,7 +154,7 @@ export function Preferences() {
               {page === "general" && <General settings={settings} change={change} />}
               {page === "shortcuts" && <Shortcuts />}
               {page === "after" && <After settings={settings} change={change} />}
-              {page === "thumb" && <Thumb settings={settings} change={change} />}
+              {page === "thumb" && <Thumb settings={settings} change={change} goTo={setPage} />}
               {page === "captures" && <Captures settings={settings} change={change} />}
               {page === "recording" && <Recording settings={settings} change={change} />}
               {page === "editor" && <EditorPage settings={settings} change={change} />}
@@ -230,7 +230,7 @@ function General({ settings, change }: PageProps) {
   );
 }
 
-/** Each action's shortcut: a field that listens for keys when clicked, and a switch that gives them back. */
+/** Each action's shortcut: a field that listens for keys when clicked; erasing them gives them back. */
 function Shortcuts() {
   const [view, setView] = useState<ShortcutsView>();
   const [query, setQuery] = useState("");
@@ -316,17 +316,14 @@ function Shortcuts() {
                 label={label}
                 hint={problem && <span role="alert" className="text-gc-record">{problem}</span>}
               >
-                <div className="flex items-center gap-3">
-                  <KeyField
-                    label={label}
-                    keys={listening === action ? held : row.keys}
-                    listening={listening === action}
-                    off={!row.on}
-                    clash={!!problem}
-                    onClick={() => setListening(listening === action ? undefined : action)}
-                  />
-                  <Switch label={label} checked={row.on && !!row.keys} disabled={!row.keys} onChange={(on) => save(action, row.keys, on)} />
-                </div>
+                <KeyField
+                  label={label}
+                  keys={listening === action ? held : row.keys}
+                  listening={listening === action}
+                  off={!row.on}
+                  clash={!!problem}
+                  onClick={() => setListening(listening === action ? undefined : action)}
+                />
               </Row>
             );
           })}
@@ -373,7 +370,6 @@ export function PrintScreenHelp({ windows, onRetry }: { windows: boolean; onRetr
 }
 
 function After({ settings, change }: PageProps) {
-  const { toggle } = rows(settings, change);
   return (
     <>
       <Group title={t("prefs.after")}>
@@ -409,9 +405,6 @@ function After({ settings, change }: PageProps) {
             ))}
           </tbody>
         </table>
-      </Group>
-      <Group title={t("prefs.behaviour")}>
-        {toggle("editorHideAfterCopy", "prefs.hideEditor")}
       </Group>
     </>
   );
@@ -503,12 +496,24 @@ function Recording({ settings, change }: PageProps) {
   );
 }
 
-function Thumb({ settings, change }: PageProps) {
+/** When a thumbnail shows, as the After capture page sets it for images and recordings. */
+const SHOWN: Record<string, Key> = { "true,true": "prefs.thumbShowBoth", "true,false": "prefs.thumbShowImage", "false,true": "prefs.thumbShowRecording", "false,false": "prefs.thumbShowNever" };
+
+/** The thumbnail, and the pins a thumbnail becomes. Whether it shows is set with the rest of After capture, linked from here. */
+function Thumb({ settings, change, goTo }: PageProps & { goTo: (page: Page) => void }) {
   const { toggle, choose } = rows(settings, change);
+  const never = !settings.after.thumbnail && !settings.afterRecording.thumbnail;
   return (
     <>
+      <Group title={t("prefs.display")}>
+        <Row label={t("prefs.thumbShow")} hint={t(SHOWN[`${settings.after.thumbnail},${settings.afterRecording.thumbnail}`])}>
+          <button onClick={() => goTo("after")} className={SECONDARY}>
+            {t("prefs.thumbShowChange")}
+          </button>
+        </Row>
+      </Group>
       <Group title={t("prefs.place")}>
-        <Row label={t("prefs.corner")}>
+        <Row label={t("prefs.corner")} dim={never}>
           <div role="radiogroup" aria-label={t("prefs.corner")} className="grid grid-cols-[26px_26px] gap-[3px] rounded-lg bg-gc-fill p-[3px]">
             {CORNERS.map(([corner, label]) => (
               <button
@@ -523,14 +528,18 @@ function Thumb({ settings, change }: PageProps) {
             ))}
           </div>
         </Row>
-        <Row label={t("prefs.size")}>
+        <Row label={t("prefs.size")} dim={never}>
           <Range label={t("prefs.size")} min={1} max={5} value={settings.thumbSize} text={t(SIZE_NAMES[settings.thumbSize - 1])} onChange={(thumbSize) => change({ thumbSize })} />
         </Row>
       </Group>
       <Group title={t("prefs.closing")}>
-        {toggle("thumbAutoClose", "prefs.autoClose")}
-        {choose("thumbDelay", "prefs.delay", seconds(DELAYS), undefined, { sub: true, dim: !settings.thumbAutoClose })}
-        {toggle("thumbDropClose", "prefs.dropClose", "prefs.dropCloseHint")}
+        {toggle("thumbAutoClose", "prefs.autoClose", undefined, { dim: never })}
+        {choose("thumbDelay", "prefs.delay", seconds(DELAYS), undefined, { sub: true, dim: never || !settings.thumbAutoClose })}
+        {toggle("thumbDropClose", "prefs.dropClose", "prefs.dropCloseHint", { dim: never })}
+      </Group>
+      <Group title={t("prefs.pins")}>
+        {toggle("pinRound", "prefs.pinRound")}
+        {toggle("pinBorder", "prefs.pinBorder")}
       </Group>
     </>
   );
@@ -650,6 +659,7 @@ function EditorPage({ settings, change }: PageProps) {
         <Row label={t("prefs.reopenPanel")} hint={t("prefs.reopenPanelHint")}>
           <Switch label={t("prefs.reopenPanel")} checked={prefs.reopenPanel} onChange={(reopenPanel) => update({ reopenPanel })} />
         </Row>
+        {toggle("editorHideAfterCopy", "prefs.hideEditor")}
       </Group>
       <Group title={t("prefs.toolbar")}>
         <Row label={t("prefs.startShape")}>
@@ -678,10 +688,6 @@ function EditorPage({ settings, change }: PageProps) {
             })}
           </div>
         </Row>
-      </Group>
-      <Group title={t("prefs.pins")}>
-        {toggle("pinRound", "prefs.pinRound")}
-        {toggle("pinBorder", "prefs.pinBorder")}
       </Group>
     </>
   );

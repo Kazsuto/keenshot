@@ -54,6 +54,8 @@ struct Thumb {
     name: String,
     /// Where the user saved it, if they did.
     saved: Option<PathBuf>,
+    /// Put on the clipboard as it is now: its hover then offers no copy.
+    copied: bool,
     /// Open in an editor: it stays on screen until the editor closes.
     editing: bool,
     /// The capture before a preset dressed it, and that look: the editor opens on them, the look still free.
@@ -120,7 +122,7 @@ impl Stack {
         anchor: Option<(f64, f64)>,
     ) -> (u64, Arc<RgbaImage>, PathBuf) {
         self.next += 1;
-        let thumb = Thumb { id: self.next, rev: 0, image: Arc::new(image), name, saved: None, editing: false, plain, recording };
+        let thumb = Thumb { id: self.next, rev: 0, image: Arc::new(image), name, saved: None, copied: false, editing: false, plain, recording };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         match anchor {
             Some(anchor) => {
@@ -168,6 +170,8 @@ struct ThumbView {
     id: u64,
     rev: u32,
     editing: bool,
+    saved: bool,
+    copied: bool,
     recording: Option<RecordingView>,
 }
 
@@ -209,7 +213,6 @@ pub enum Action {
     // On the stack.
     Hide,
     CloseAll,
-    SaveAll,
     Reopen,
 }
 
@@ -384,7 +387,12 @@ fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<u32>)
             }
             _ => copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok(),
         };
-    if !after.thumbnail {
+    if copied {
+        set_copied(app, id);
+    }
+    if after.thumbnail {
+        refresh(app); // the hover offers only what is left to do
+    } else {
         match saved {
             Some(path) => surfaces::toast_saved(app, path),
             None if copied => surfaces::toast(app, "copied"),
@@ -463,6 +471,8 @@ pub fn view(app: &AppHandle) -> View {
                 id: thumb.id,
                 rev: thumb.rev,
                 editing: thumb.editing,
+                saved: thumb.saved.is_some(),
+                copied: thumb.copied,
                 recording: thumb.recording.as_ref().map(|recording| RecordingView {
                     duration_ms: recording.duration_ms,
                     bytes: fs::metadata(&recording.file).map_or(0, |meta| meta.len()),
@@ -617,6 +627,15 @@ pub(crate) fn set_saved(app: &AppHandle, id: u64, path: &Path) {
             thumb.saved = Some(path.to_path_buf());
         }
     });
+    refresh(app); // its hover offers the folder instead of saving
+}
+
+fn set_copied(app: &AppHandle, id: u64) {
+    with(app, |stack| {
+        if let Ok(thumb) = stack.find(id) {
+            thumb.copied = true;
+        }
+    });
 }
 
 fn done(app: &AppHandle, id: u64, what: &'static str) {
@@ -633,6 +652,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
     match action {
         Action::Copy => {
             copy(app, one()?)?;
+            set_copied(app, one()?);
             done(app, one()?, "copied");
         }
         Action::CopyText => crate::modes::copy_text(app, &read(app, one()?)?.0, false),
@@ -685,6 +705,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 let thumb = stack.find(id)?;
                 thumb.image = Arc::new(turned);
                 thumb.rev += 1;
+                thumb.copied = false;
                 thumb.plain = None;
                 Ok::<_, String>((thumb.image.clone(), thumb.file(), thumb.saved.clone()))
             })?;
@@ -753,12 +774,6 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             // The message too: it never takes the keyboard, so the close-all shortcut is how the keyboard closes it.
             surfaces::close(app, "toast");
         }
-        Action::SaveAll => {
-            for id in with(app, |stack| stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>()) {
-                save_told(app, id)?;
-                done(app, id, "saved");
-            }
-        }
         Action::Reopen => with(app, |stack| {
             if let Some(thumb) = stack.closed.take() {
                 stack.push(thumb);
@@ -780,6 +795,7 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         thumb.image = Arc::new(image);
         thumb.rev += 1;
         thumb.saved = None;
+        thumb.copied = false;
         thumb.plain = None;
         thumb.editing = false;
         Some((thumb.image.clone(), thumb.file()))
@@ -811,6 +827,7 @@ pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, p
             thumb.image = Arc::new(poster);
             thumb.rev += 1;
             thumb.saved = saved.then(|| file.clone());
+            thumb.copied = false;
             thumb.editing = false;
             thumb.recording = Some(Recording { file, raw: None, duration_ms });
         }
@@ -851,7 +868,7 @@ mod tests {
     use super::*;
 
     fn thumb(id: u64) -> Thumb {
-        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, editing: false, plain: None, recording: None }
+        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, copied: false, editing: false, plain: None, recording: None }
     }
 
     #[test]

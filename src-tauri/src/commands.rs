@@ -325,12 +325,11 @@ pub fn cursor_nudge(dx: i32, dy: i32) {
 
 /// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
 /// Hides the menu first, so the shot never shows it, and returns at once, so it closes during the timer's countdown.
-/// `plain`: Shift was held, the capture leaves without the preset of every capture. `then`: what the previous area or
-/// the window picked does, what the settings want without it.
+/// `plain`: Shift was held, the capture leaves without the preset of every capture.
 #[tauri::command]
-pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool, then: Option<modes::Then>) {
+pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool) {
     surfaces::hide_menu(&app);
-    modes::spawn(&app, mode, plain, then.unwrap_or(modes::Then::Settings));
+    modes::spawn(&app, mode, plain, modes::Then::Settings);
 }
 
 /// Cancels the countdown of the timer.

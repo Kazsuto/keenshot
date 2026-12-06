@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type Mics, type Mode, type ScrollState, type Settings, call, on } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
@@ -34,13 +34,14 @@ const RATIOS: [string, number][] = [
   ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
   ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
 ];
-/** Modes of the bar, keys 1 to 5 in this order. Scrolling starts on the bar's area; video turns the right of the
- * bar into the recording's settings, on the same area. */
-const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record"; hint: Key }[] = [
+/** Modes of the bar, keys 1 to 6 in this order. Scrolling starts on the bar's area; OCR copies the text of the area
+ * instead of the image; video, last, opens the recording's settings beside it, on the same area. */
+const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record" | "ocr"; hint: Key }[] = [
   { label: "bar.area", icon: icons.area, mode: "area", hint: "bar.hintArea" },
   { label: "bar.window", icon: icons.window, mode: "window", hint: "bar.hintWindow" },
   { label: "bar.fullscreen", icon: icons.fullscreen, mode: "fullscreen", hint: "bar.hintScreen" },
   { label: "bar.scrolling", icon: icons.scroll, mode: "scroll", hint: "bar.hintScrolling" },
+  { label: "bar.ocr", icon: icons.ocr, mode: "ocr", hint: "bar.hintOcr" },
   { label: "bar.video", icon: icons.record, mode: "record", hint: "bar.hintVideo" },
 ];
 const VIDEO = MODES.findIndex((entry) => entry.mode === "record");
@@ -119,8 +120,6 @@ export function Overlay() {
   const [listing, setListing] = useState<"ratio" | "delay">();
   /** Seconds the bar waits before it captures or records, for as long as KeenShot runs. */
   const [delay, setDelay] = useState(0);
-  /** The bar's capture copies the text it reads, for this selection only. */
-  const [text, setText] = useState(false);
   /** The windows of this screen, front to back, for a click that captures or records one. */
   const [windows, setWindows] = useState<Aimed[]>([]);
   /** The pointer went down in the bar's Window or Screen mode: its release captures. */
@@ -160,7 +159,6 @@ export function Overlay() {
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
-        setText(false);
         setFollowed(undefined);
         setSession((count) => count + 1);
         if (role === "bar") setMode(start === "record" ? VIDEO : 0);
@@ -223,11 +221,11 @@ export function Overlay() {
     if (role === "bar") call("overlay_mode", { mode: MODES[mode].mode, delay }).catch(console.error);
   }, [role, session, mode, delay]);
 
-  /** Area, Window and Screen can copy their text instead of the image; the core keeps the choice for every screen. */
-  const textable = ["area", "window", "fullscreen"].includes(MODES[mode].mode);
+  /** OCR captures the area like Area, and the core delivers its text. */
+  const ocr = MODES[mode].mode === "ocr";
   useEffect(() => {
-    if (role === "bar") call("overlay_text", { on: text && textable }).catch(console.error);
-  }, [role, session, text, textable]);
+    if (role === "bar") call("overlay_text", { on: ocr }).catch(console.error);
+  }, [role, session, ocr]);
 
   // The preview follows the image as it grows, each time the core makes a new one (a few times a second at most).
   useEffect(() => {
@@ -243,11 +241,11 @@ export function Overlay() {
     const chosen = MODES[mode].mode;
     if (chosen === "record") record();
     else if (chosen === "scroll") scroll();
-    else if (chosen === "area") {
+    else if (chosen === "area" || chosen === "ocr") {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain, delay }).catch(console.error);
     } else if (chosen === "fullscreen") call("screen_capture", { copy, plain, delay }).catch(console.error);
     // A window hidden behind others is picked from the grid.
-    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain, then: text ? "text" : undefined })).catch(console.error);
+    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
   };
 
   /** The window under a point of this screen, in physical pixels. */
@@ -267,7 +265,8 @@ export function Overlay() {
 
   keys.current = (event) => {
     // Escape closes the list of ratios or delays first, then the selection.
-    if (event.key === "Escape") listing ? setListing(undefined) : call("overlay_dismiss");
+    // On the press only: the release would then find the list closed and close the selection too.
+    if (event.key === "Escape" && event.type === "keydown") listing ? setListing(undefined) : call("overlay_dismiss");
     if (event.key === "Alt") {
       event.preventDefault(); // the web view would move the focus to a menu bar it does not have
       setAlt(event.type === "keydown");
@@ -343,7 +342,8 @@ export function Overlay() {
     else {
       const [width, height] = screenSize();
       const { from, move } = grip;
-      setArea({ ...from, x: clamp(from.x + px - move.x, 0, width - from.width), y: clamp(from.y + py - move.y, 0, height - from.height) });
+      // Whole pixels: at a scale of 125 or 150 %, the pointer's physical position has a fraction the core refuses.
+      setArea({ ...from, x: Math.round(clamp(from.x + px - move.x, 0, width - from.width)), y: Math.round(clamp(from.y + py - move.y, 0, height - from.height)) });
     }
   };
   const onUp = (event: PointerEvent) => {
@@ -447,41 +447,49 @@ export function Overlay() {
         <div className="absolute bottom-12 left-1/2 -translate-x-1/2 cursor-default" onPointerDown={(event) => event.stopPropagation()}>
           <Glass thickness="standard" className="rounded-[17px]">
             <div className="flex items-center gap-1 p-[7px]">
-              {MODES.map((entry, index) => (
-                <button
-                  key={entry.label}
-                  aria-pressed={index === mode}
-                  title={`${t(entry.label)} · ${index + 1}`}
-                  onClick={() => setMode(index)}
-                  className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
-                >
-                  {entry.icon}
-                  {t(entry.label)}
-                </button>
-              ))}
+              {MODES.map((entry, index) => {
+                const button = (
+                  <button
+                    aria-pressed={index === mode}
+                    title={`${t(entry.label)} · ${index + 1}`}
+                    onClick={() => setMode(index)}
+                    className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
+                  >
+                    {entry.icon}
+                    {t(entry.label)}
+                  </button>
+                );
+                return (
+                <Fragment key={entry.label}>
+                  {/* Among the modes, before OCR, but it applies to the chosen one: its label gives the delay once set. */}
+                  {entry.mode === "ocr" && (
+                    <button
+                      aria-label={t("bar.delay")}
+                      title={t("bar.delay")}
+                      aria-expanded={listing === "delay"}
+                      onClick={() => setListing(listing === "delay" ? undefined : "delay")}
+                      className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold tabular-nums hover:bg-gc-fill-h hover:text-gc-ink ${delay || listing === "delay" ? "text-gc-ink" : "text-gc-ink-2"} ${listing === "delay" ? "bg-gc-fill-h" : ""}`}
+                    >
+                      {icons.timer}
+                      {delay > 0 ? t("bar.seconds").replace("{n}", String(delay)) : t("bar.delay")}
+                    </button>
+                  )}
+                  {entry.mode === "record" ? (
+                    <>
+                      <span className="mx-1 h-[18px] w-px bg-gc-line" />
+                      {/* Video and, once chosen, its settings: one block, the bar's height unchanged. */}
+                      <div className={`-my-1 flex items-center gap-1 rounded-[12px] p-1 ${video ? "bg-gc-fill shadow-[inset_0_0_0_1px_var(--gc-line)]" : ""}`}>
+                        {button}
+                        {video && sounds.controls}
+                      </div>
+                    </>
+                  ) : (
+                    button
+                  )}
+                </Fragment>
+                );
+              })}
               <span className="mx-1 h-[18px] w-px bg-gc-line" />
-              <button
-                aria-label={t("bar.delay")}
-                title={t("bar.delay")}
-                aria-expanded={listing === "delay"}
-                onClick={() => setListing(listing === "delay" ? undefined : "delay")}
-                className={`flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold tabular-nums hover:bg-gc-fill-h ${delay ? "text-gc-ink" : "text-gc-ink-2"}`}
-              >
-                {icons.timer}
-                {delay > 0 && t("bar.seconds").replace("{n}", String(delay))}
-              </button>
-              {textable && (
-                <button
-                  aria-pressed={text}
-                  title={t("bar.textHint")}
-                  onClick={() => setText(!text)}
-                  className={`flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold hover:bg-gc-fill-h ${text ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2"}`}
-                >
-                  {icons.text}
-                  {t("bar.text")}
-                </button>
-              )}
-              {video && sounds.controls}
               {field("width")}
               <span className="text-gc-muted">×</span>
               {field("height")}
@@ -540,7 +548,7 @@ export function Overlay() {
           )}
           {video && sounds.menu}
           {listing === "delay" && (
-            <div className="absolute bottom-full left-[300px] mb-2 w-[132px]">
+            <div className="absolute bottom-full left-[209px] mb-2 w-[132px]">
               <Glass thickness="standard" className="rounded-xl">
                 <div role="menu" className="p-[5px]">
                   {DELAYS.map((value) => (
@@ -821,13 +829,12 @@ function useSounds(on: boolean) {
           {icon}
         </button>
       ))}
-      <span className="mx-1 h-[18px] w-px bg-gc-line" />
     </>
   );
 
   // In a box of its own: the glass is always positioned relative.
   const menu = picking && mics && (
-    <div className="absolute bottom-full left-[300px] mb-2 w-[290px]">
+    <div className="absolute bottom-full left-[486px] mb-2 w-[290px]">
       <Glass thickness="standard" className="rounded-xl">
         <div role="menu" className="p-[5px] font-medium">
           {[{ id: null as string | null, name: t("record.micDefault") }, ...mics.list].map((one) => (
