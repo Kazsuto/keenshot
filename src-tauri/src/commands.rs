@@ -162,6 +162,13 @@ pub fn scroll_preview() -> Response {
     Response::new(crate::scroll::preview())
 }
 
+/// Records the whole screen under the pointer, from the tray menu, hidden first so the video never shows it.
+#[tauri::command(async)]
+pub fn record_screen(app: AppHandle) {
+    surfaces::hide_menu(&app);
+    record::toggle_screen(&app);
+}
+
 /// Stops, pauses or resumes, restarts or abandons the recording in progress.
 #[tauri::command]
 pub fn record_do(app: AppHandle, action: record::Action) {

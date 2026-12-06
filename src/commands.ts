@@ -248,6 +248,8 @@ type Commands = {
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
   /** `delay`: seconds counted down first, instead of the settings' countdown. */
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
+  /** Records the whole screen under the pointer at once. */
+  record_screen: () => void;
   record_do: (request: { action: RecordAction }) => void;
   record_state: () => RecordState;
   /** Starts a scrolling capture of this rectangle of the calling overlay's screen, in physical pixels. */

@@ -106,6 +106,7 @@ fn main() {
             commands::retouch_output,
             commands::selection_capture,
             commands::record_start,
+            commands::record_screen,
             commands::record_do,
             commands::record_state,
             commands::record_microphones,

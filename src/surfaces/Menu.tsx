@@ -99,12 +99,16 @@ export function Menu() {
       { icon: icons.scroll, label: t("menu.scrolling"), keys: keysOf("scrolling"), run: () => call("selection_start", { start: "scroll" }) },
       { icon: icons.timer, label: `${t("menu.timer")} · ${route.get("timer")} s`, keys: keysOf("timer"), run: mode("timer") },
     ],
-    [
-      // While a recording runs, the entry stops it.
-      recording
-        ? { icon: icons.record, label: t("menu.recordStop"), keys: keysOf("recordArea"), run: () => call("record_do", { action: "stop" }) }
-        : { icon: icons.record, label: t("menu.record"), keys: keysOf("recordArea"), run: () => call("selection_start", { start: "record" }) },
-    ],
+    // While a recording runs, the group stops it or pauses it.
+    recording
+      ? [
+          { icon: icons.record, label: t("menu.recordStop"), keys: keysOf("recordArea"), run: () => call("record_do", { action: "stop" }) },
+          { icon: icons.pause, label: t("action.recordPause"), keys: keysOf("recordPause"), run: () => call("record_do", { action: "pause" }) },
+        ]
+      : [
+          { icon: icons.record, label: t("menu.record"), keys: keysOf("recordArea"), run: () => call("selection_start", { start: "record" }) },
+          { icon: icons.fullscreen, label: t("menu.recordScreen"), keys: keysOf("recordScreen"), run: () => call("record_screen") },
+        ],
     [
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
       { icon: icons.paste, label: t("menu.openClipboard"), run: () => call("editor_open", { from: "clipboard" }) },
