@@ -802,22 +802,39 @@ pub fn close(app: &AppHandle, kind: &str) {
     }
 }
 
-/// Opens a glass surface of a `kind` (one at a time) of `size` logical pixels, its margin added, on the
-/// screen under the pointer: centered, or at the bottom when `bottom`. Only a `focus` surface takes the
-/// keyboard. Each one gets a label of its own: the one it replaces may still be closing.
-fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), bottom: bool, focus: bool) -> tauri::Result<()> {
+/// Where a floating surface opens: in the middle of the screen under the pointer, at the bottom of it, or in the
+/// bottom right corner of the main screen, by the clock, where Windows shows its notifications.
+#[derive(Clone, Copy)]
+enum At {
+    Center,
+    Bottom,
+    Corner,
+}
+
+/// Opens a glass surface of a `kind` (one at a time) of `size` logical pixels, its margin added, where `at` says.
+/// Only a `focus` surface takes the keyboard. Each one gets a label of its own: the one it replaces may still be
+/// closing.
+fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), at: At, focus: bool) -> tauri::Result<()> {
     static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     close(app, kind);
     let label = format!("{kind}-{}", OPENED.fetch_add(1, Ordering::SeqCst));
-    let monitor = pointer_monitor(app)?;
+    let monitor = match (at, app.primary_monitor()?) {
+        (At::Corner, Some(primary)) => primary,
+        _ => pointer_monitor(app)?,
+    };
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
     let (width, height) = (size.0 + 2.0 * MARGIN, size.1 + 2.0 * MARGIN);
     let (left, top) = (area.position.x as f64, area.position.y as f64);
-    let x = left + (area.size.width as f64 - width * scale) / 2.0;
-    let y = match bottom {
-        // The glass, not the window, sits 24 px above the bottom of the work area.
-        true => top + area.size.height as f64 - (height - MARGIN + 24.0) * scale,
-        false => top + (area.size.height as f64 - height * scale) / 2.0,
+    let x = match at {
+        // The glass, not the window, sits 12 px from the right edge of the work area.
+        At::Corner => left + area.size.width as f64 - (width - MARGIN + 12.0) * scale,
+        _ => left + (area.size.width as f64 - width * scale) / 2.0,
+    };
+    let y = match at {
+        // The glass sits 24 px above the bottom of the work area, 12 in the corner.
+        At::Bottom => top + area.size.height as f64 - (height - MARGIN + 24.0) * scale,
+        At::Corner => top + area.size.height as f64 - (height - MARGIN + 12.0) * scale,
+        At::Center => top + (area.size.height as f64 - height * scale) / 2.0,
     };
     let window =
         surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(focus).build()?;
@@ -841,13 +858,13 @@ pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
     if let Some((_, open)) = app.webview_windows().into_iter().find(|(label, _)| label.starts_with("windows-")) {
         return open.set_focus();
     }
-    floating(app, "windows", "windows", (560.0, 452.0), false, true)
+    floating(app, "windows", "windows", (560.0, 452.0), At::Center, true)
 }
 
 /// The countdown of the timer (`Countdown.tsx`), starting at `seconds`. It never takes the keyboard,
 /// so a menu opened during the countdown stays open for the capture.
 pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
-    floating(app, "countdown", &format!("countdown&n={seconds}"), (112.0, 112.0), false, false)
+    floating(app, "countdown", &format!("countdown&n={seconds}"), (112.0, 112.0), At::Center, false)
 }
 
 /// The file the last "saved" message shows in File Explorer.
@@ -872,7 +889,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
     static ERROR_AT: Mutex<Option<Instant>> = Mutex::new(None);
     let mut error_at = ERROR_AT.lock().unwrap();
-    if matches!(key, "copied" | "saved" | "upToDate" | "retried" | "textCopied" | "linkFound" | "pathCopied") {
+    if matches!(key, "copied" | "saved" | "retried" | "textCopied" | "linkFound" | "pathCopied") {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
@@ -882,10 +899,10 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     drop(error_at);
     let width = match key {
         "recovery" => 460.0,
-        "saved" | "update" | "noOcrLanguage" | "linkFound" => 400.0,
+        "saved" | "noOcrLanguage" | "linkFound" => 400.0,
         _ => 360.0,
     };
-    if let Err(error) = floating(app, "toast", &format!("toast&key={key}{query}"), (width, 56.0), true, false) {
+    if let Err(error) = floating(app, "toast", &format!("toast&key={key}{query}"), (width, 56.0), At::Bottom, false) {
         eprintln!("toast {key}: {error}");
     }
 }
@@ -896,18 +913,31 @@ pub fn toast_link(app: &AppHandle, link: String) {
     toast(app, "linkFound");
 }
 
+/// The card that says a new version is out (`Update.tsx`), in the corner by the clock, without the keyboard.
+/// Its height follows its `notes`, each on one line or two.
+pub fn open_update(app: &AppHandle, notes: &[String]) -> tauri::Result<()> {
+    // ponytail: two lines past 46 characters, a guess for 13 px text 298 px wide; measure in the page if one clips.
+    let lines: usize = notes.iter().map(|note| if note.chars().count() > 46 { 2 } else { 1 }).sum();
+    let height = 115.0 + if notes.is_empty() { 0.0 } else { 10.0 + 19.0 * lines as f64 };
+    floating(app, "update", "update", (380.0, height), At::Corner, false)
+}
+
+/// The height of the tray menu: `TRAY_MENU`, and the download of a new version on top when one is out.
+pub fn tray_menu_height() -> f64 {
+    TRAY_MENU + if crate::updates::available().is_some() { 39.0 } else { 0.0 }
+}
+
 /// Says that a capture was saved to `path`, with a button that shows the file.
 pub fn toast_saved(app: &AppHandle, path: PathBuf) {
     *SAVED.lock().unwrap() = Some(path);
     toast(app, "saved");
 }
 
-/// The button of a message: shows the saved file, opens the page of the new version, the link found in a text
-/// capture, or the language settings of Windows.
+/// The button of a message: shows the saved file, opens the link found in a text capture, or the language
+/// settings of Windows.
 pub fn toast_act(key: &str) -> Result<(), String> {
     match key {
         "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
-        "update" => crate::shell::open(std::path::Path::new(crate::updates::PAGE)),
         "linkFound" => crate::shell::open(std::path::Path::new(LINK.lock().unwrap().as_deref().ok_or("no link")?)),
         "noOcrLanguage" => crate::shell::open(std::path::Path::new("ms-settings:regionlanguage")),
         _ => Err(format!("no action for {key}")),

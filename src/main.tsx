@@ -15,6 +15,7 @@ import { Retouch } from "./surfaces/Retouch";
 import { ScrollBar } from "./surfaces/ScrollBar";
 import { Thumbs } from "./surfaces/Thumbs";
 import { Toast } from "./surfaces/Toast";
+import { Update } from "./surfaces/Update";
 import { Welcome } from "./surfaces/Welcome";
 import { Windows } from "./surfaces/Windows";
 
@@ -33,6 +34,7 @@ const surfaces: Record<string, ComponentType> = {
   scrollbar: ScrollBar,
   thumbs: Thumbs,
   toast: Toast,
+  update: Update,
   welcome: Welcome,
   windows: Windows,
 };

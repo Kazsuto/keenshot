@@ -233,10 +233,17 @@ export type StackAction = "hide" | "close_all";
 /** Actions on pin `id`; `close_all` closes every pin. */
 export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
+/** The version running and the newer one found since launch, if any, with the first items of its notes. */
+export type UpdateState = { current: string; available: { version: string; notes: string[] } | null };
+
 type Commands = {
   quit: () => void;
   toast_act: (request: { key: string }) => void;
-  updates_check: () => void;
+  /** Fails when GitHub does not answer. */
+  updates_check: () => UpdateState;
+  updates_state: () => UpdateState;
+  /** Downloads the installer of the newer version in the browser. */
+  updates_get: () => void;
   preferences_open: () => void;
   /** Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen;
    * for the editor, the area opens in an editor instead of a thumbnail. */
@@ -441,6 +448,8 @@ export type Events = {
   "preferences:page": string;
   /** The settings changed; every surface follows. */
   "settings:changed": Settings;
+  /** A newer version was found. */
+  "updates:changed": null;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

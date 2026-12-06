@@ -99,7 +99,8 @@ fn run(app: &AppHandle, mode: Mode, plain: bool, then: Then) -> Result<(), Strin
 
 /// The route of the tray menu, which shows the icons entry by what it will do and the timer's duration.
 pub fn tray_route(app: &AppHandle) -> String {
-    format!("menu&icons={}&timer={}&recording={}", shell::icons_shown() as u8, settings::get(app).timer, crate::record::busy() as u8)
+    let update = crate::updates::available().map(|update| format!("&update={}", update.version)).unwrap_or_default();
+    format!("menu&icons={}&timer={}&recording={}{update}", shell::icons_shown() as u8, settings::get(app).timer, crate::record::busy() as u8)
 }
 
 /// Hides the desktop icons for a capture when the settings ask for it. `settle` waits for the desktop

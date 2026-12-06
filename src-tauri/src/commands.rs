@@ -72,10 +72,22 @@ pub fn toast_act(key: String) -> Result<(), String> {
     surfaces::toast_act(&key)
 }
 
-/// "Check now" in the preferences: a message says the outcome.
+/// "Check now" in the preferences, which show the outcome.
 #[tauri::command(async)]
-pub fn updates_check(app: AppHandle) {
-    crate::updates::check(&app, true);
+pub fn updates_check(app: AppHandle) -> Result<crate::updates::State, String> {
+    crate::updates::check(&app, true)
+}
+
+/// The version running and the newer one found, if any.
+#[tauri::command]
+pub fn updates_state(app: AppHandle) -> crate::updates::State {
+    crate::updates::state(&app)
+}
+
+/// Downloads the installer of the newer version in the browser.
+#[tauri::command]
+pub fn updates_get() -> Result<(), String> {
+    crate::updates::get()
 }
 
 #[tauri::command(async)]

@@ -174,6 +174,10 @@ Both open from the tray menu.
 
 Nine pages: General, Shortcuts, After capture, Thumbnail, Captures, Recording, Editor, Files and history, About. Changes apply at once in every open window. Settings live in `%APPDATA%\app.keenshot\settings.json`.
 
+## Updates
+
+Ten seconds after launch, then once a day, KeenShot asks GitHub for the latest release (**Preferences › General › Updates** turns this off). When a newer version is out, a card by the clock names it with the first items of its release notes, once per launch: **Download** opens its installer in the browser, **Later** closes the card. Until you install it, the tray icon wears a dot, the tray menu starts with its download, and **Preferences › About** shows it. **Check now**, on that page, answers in its row.
+
 ## Link commands
 
 Scripts and other tools start KeenShot's features with `keenshot://<command>?<parameter>=<value>&…` links. KeenShot registers the scheme for the current user at each launch and starts if needed.

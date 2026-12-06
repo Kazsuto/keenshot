@@ -89,6 +89,8 @@ fn main() {
             commands::quit,
             commands::toast_act,
             commands::updates_check,
+            commands::updates_state,
+            commands::updates_get,
             commands::preferences_open,
             commands::selection_start,
             commands::overlay_text,
@@ -192,7 +194,7 @@ fn main() {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
                             thread::spawn(move || {
-                                report("open menu", surfaces::open_menu(&app, position, &modes::tray_route(&app), surfaces::TRAY_MENU))
+                                report("open menu", surfaces::open_menu(&app, position, &modes::tray_route(&app), surfaces::tray_menu_height()))
                             });
                         }
                         TrayClick::Nothing => {}
@@ -265,7 +267,7 @@ fn main() {
                             "menu" => {
                                 let cursor = app.cursor_position().unwrap_or_default();
                                 let route = modes::tray_route(&app);
-                                report("open menu", surfaces::open_menu(&app, cursor, &route, surfaces::TRAY_MENU));
+                                report("open menu", surfaces::open_menu(&app, cursor, &route, surfaces::tray_menu_height()));
                             }
                             "wait" => pause(5),
                             _ => match serde_json::from_value(serde_json::Value::String(name.into())) {

@@ -18,9 +18,7 @@ type Tone = "ok" | "notice" | "error" | "ask";
 const MESSAGES = {
   copied: ["toast.copied", "toast.copiedDetail", "ok"],
   saved: ["toast.saved", "toast.savedDetail", "ok", "toast.savedShow"],
-  upToDate: ["toast.upToDate", "toast.upToDateDetail", "ok"],
   retried: ["toast.retried", "toast.retriedDetail", "notice"],
-  update: ["toast.update", "toast.updateDetail", "error", "toast.updateGet"],
   noPrevious: ["toast.noPrevious", "toast.noPreviousDetail", "error"],
   black: ["toast.black", "toast.blackDetail", "error"],
   noImage: ["toast.noImage", "toast.noImageDetail", "error"],
@@ -36,7 +34,6 @@ const MESSAGES = {
   micStopped: ["toast.micStopped", "toast.micStoppedDetail", "error"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
   scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],
-  updateFailed: ["toast.updateFailed", "toast.updateFailedDetail", "error"],
   linksOff: ["toast.linksOff", "toast.linksOffDetail", "error"],
   linkUnknown: ["toast.linkUnknown", "toast.linkUnknownDetail", "error"],
   linkInvalid: ["toast.linkInvalid", "toast.linkInvalidDetail", "error"],

@@ -1,61 +1,132 @@
-//! The only request KeenShot sends over the network: while the setting allows it, once a day, it asks
-//! GitHub for the latest published release and says when it is newer than the version running.
+//! The only request KeenShot sends over the network: while the setting allows it, ten seconds after launch and
+//! then every day, it asks GitHub for the latest published release. When it is newer than the version running, a
+//! card by the clock says so once per launch (`Update.tsx`); until KeenShot is updated, the tray icon wears a dot,
+//! the tray menu starts with the download and the preferences show it. The download itself is the browser's.
 //! It goes through the `curl.exe` that ships with Windows, so no HTTP stack is built in.
 
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::AppHandle;
+use serde::Serialize;
+use tauri::image::Image;
+use tauri::{AppHandle, Emitter};
 
 use crate::{settings, surfaces};
 
 const LATEST: &str = "https://api.github.com/repos/Kazsuto/keenshot/releases/latest";
-/// Where the "new version" message leads.
-pub const PAGE: &str = "https://github.com/Kazsuto/keenshot/releases/latest";
+/// Where the download leads when the release has no installer.
+const PAGE: &str = "https://github.com/Kazsuto/keenshot/releases/latest";
 
-/// The version a message already announced, so the daily check says it once.
-static TOLD: Mutex<Option<String>> = Mutex::new(None);
+/// A version newer than the one running: its number (`0.2.0`), the first lines of its release notes, and the
+/// address of its installer.
+#[derive(Clone, Serialize)]
+pub struct Update {
+    pub version: String,
+    pub notes: Vec<String>,
+    #[serde(skip)]
+    installer: Option<String>,
+}
 
-/// Checks a minute after launch, then every day, each time only if the setting is on.
+/// What the preferences show: the version running and the newer one, if any.
+#[derive(Serialize)]
+pub struct State {
+    current: String,
+    available: Option<Update>,
+}
+
+/// The newer version found since launch.
+static AVAILABLE: Mutex<Option<Update>> = Mutex::new(None);
+
+/// Checks ten seconds after launch, then every day, each time only if the setting is on.
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_secs(10));
         if settings::get(&app).updates {
-            check(&app, false);
+            if let Err(error) = check(&app, false) {
+                eprintln!("update check: {error}");
+            }
         }
-        std::thread::sleep(Duration::from_secs(24 * 60 * 60 - 60));
+        std::thread::sleep(Duration::from_secs(24 * 60 * 60 - 10));
     });
 }
 
-/// Asks for the latest release. `asked` (the "Check now" button): every outcome gets a message;
-/// otherwise only a new version does, once.
-pub fn check(app: &AppHandle, asked: bool) {
-    let current = app.package_info().version.to_string();
-    match latest() {
-        Ok(Some(tag)) if newer(&tag, &current) => {
-            let mut told = TOLD.lock().unwrap();
-            if asked || told.as_deref() != Some(tag.as_str()) {
-                *told = Some(tag);
-                surfaces::toast(app, "update");
-            }
-        }
-        Ok(_) if asked => surfaces::toast(app, "upToDate"),
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("update check: {error}");
-            if asked {
-                surfaces::toast(app, "updateFailed");
+/// Asks for the latest release and keeps it when it is newer. The first time a version is found, the tray icon
+/// and the preferences show it, and the card announces it unless the preferences `asked`.
+pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
+    if let Some(update) = latest()?.filter(|update| newer(&update.version, &current(app))) {
+        let mut available = AVAILABLE.lock().unwrap();
+        let first = available.as_ref().is_none_or(|known| known.version != update.version);
+        *available = Some(update.clone());
+        drop(available);
+        if first {
+            badge(app);
+            let _ = app.emit("updates:changed", ());
+            if !asked {
+                if let Err(error) = surfaces::open_update(app, &update.notes) {
+                    eprintln!("update card: {error}");
+                }
             }
         }
     }
+    Ok(state(app))
 }
 
-/// The tag of the latest release, `None` while none is published.
-fn latest() -> Result<Option<String>, String> {
+pub fn state(app: &AppHandle) -> State {
+    State { current: current(app), available: available() }
+}
+
+/// The newer version found since launch, if any.
+pub fn available() -> Option<Update> {
+    AVAILABLE.lock().unwrap().clone()
+}
+
+/// Opens the installer of the newer version in the browser, which downloads it; its page when it has none.
+pub fn get() -> Result<(), String> {
+    let installer = available().and_then(|update| update.installer);
+    crate::shell::open(Path::new(installer.as_deref().unwrap_or(PAGE)))
+}
+
+/// The version running. Debug builds take `KEENSHOT_DEV_VERSION` instead, to see an older one offered the latest.
+fn current(app: &AppHandle) -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(version) = std::env::var("KEENSHOT_DEV_VERSION") {
+        return version;
+    }
+    app.package_info().version.to_string()
+}
+
+/// A dot in the top right corner of the tray icon, in the color of notices, cut out of the icon by a clear ring.
+fn badge(app: &AppHandle) {
+    let (Some(tray), Some(icon)) = (app.tray_by_id(crate::TRAY), app.default_window_icon()) else {
+        return;
+    };
+    let (width, height) = (icon.width(), icon.height());
+    let mut rgba = icon.rgba().to_vec();
+    let radius = width as f64 * 0.21;
+    let ring = radius + width as f64 * 0.07;
+    let (center_x, center_y) = (width as f64 - ring, ring);
+    for y in 0..height {
+        for x in 0..width {
+            let distance = (x as f64 + 0.5 - center_x).hypot(y as f64 + 0.5 - center_y);
+            let pixel = ((y * width + x) * 4) as usize;
+            if distance <= radius {
+                rgba[pixel..pixel + 4].copy_from_slice(&[0xff, 0xb0, 0x20, 0xff]);
+            } else if distance <= ring {
+                rgba[pixel + 3] = 0;
+            }
+        }
+    }
+    if let Err(error) = tray.set_icon(Some(Image::new_owned(rgba, width, height))) {
+        eprintln!("tray badge: {error}");
+    }
+}
+
+/// The latest release, `None` while none is published.
+fn latest() -> Result<Option<Update>, String> {
     let root = std::env::var_os("SystemRoot").ok_or("no SystemRoot")?;
     // CREATE_NO_WINDOW: no console flashes on the screen.
     let output = Command::new(PathBuf::from(root).join(r"System32\curl.exe"))
@@ -67,13 +138,23 @@ fn latest() -> Result<Option<String>, String> {
     let text = String::from_utf8_lossy(&output.stdout);
     let (body, status) = text.rsplit_once('\n').ok_or("no answer")?;
     match status {
-        "200" => {
-            let release: serde_json::Value = serde_json::from_str(body).map_err(crate::text)?;
-            Ok(release["tag_name"].as_str().map(str::to_owned))
-        }
+        "200" => Ok(release(&serde_json::from_str(body).map_err(crate::text)?)),
         "404" => Ok(None),
         other => Err(format!("HTTP {other}")),
     }
+}
+
+/// The update a GitHub release describes: its tag without the `v`, the first three items of its notes, and its
+/// installer, the asset ending in `-setup.exe`.
+fn release(release: &serde_json::Value) -> Option<Update> {
+    let version = release["tag_name"].as_str()?.trim_start_matches(['v', 'V']).to_owned();
+    let notes = release["body"].as_str().unwrap_or_default().lines();
+    let notes = notes.filter_map(|line| line.trim().strip_prefix("- ")).map(|note| note.replace('`', "")).take(3).collect();
+    let assets = release["assets"].as_array().into_iter().flatten();
+    let installer = assets
+        .filter(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with("-setup.exe")))
+        .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned));
+    Some(Update { version, notes, installer })
 }
 
 /// Whether the release `tag` (`v1.2.0`) is a later version than `current` (`1.1.3`).
@@ -88,7 +169,7 @@ fn newer(tag: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, release};
 
     #[test]
     fn compares_versions_by_number() {
@@ -98,5 +179,22 @@ mod tests {
         assert!(!newer("v0.1.0", "0.1.0"));
         assert!(!newer("v0.1.0-beta", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn reads_a_release() {
+        let json = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "body": "## Added\n\n- Text capture (OCR).\n- Copy the `path`.\n\n## Improved\n\n- One.\n- Two.",
+            "assets": [
+                { "name": "notes.txt", "browser_download_url": "https://example.com/notes.txt" },
+                { "name": "KeenShot_0.2.0_x64-setup.exe", "browser_download_url": "https://example.com/setup.exe" },
+            ],
+        });
+        let update = release(&json).unwrap();
+        assert_eq!(update.version, "0.2.0");
+        assert_eq!(update.notes, ["Text capture (OCR).", "Copy the path.", "One."]);
+        assert_eq!(update.installer.as_deref(), Some("https://example.com/setup.exe"));
+        assert!(release(&serde_json::json!({})).is_none(), "no tag, no update");
     }
 }

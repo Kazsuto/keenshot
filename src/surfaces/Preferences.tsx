@@ -1,4 +1,3 @@
-import { getName, getVersion } from "@tauri-apps/api/app";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type Action,
@@ -10,6 +9,7 @@ import {
   type Settings,
   type ShortcutsView,
   type TrayClick,
+  type UpdateState,
   call,
 } from "../commands";
 import { Glass } from "../components/Glass";
@@ -115,6 +115,11 @@ export function Preferences() {
   useOn("preferences:page", (name) => setPage(pageOf(name)));
   const [settings, setSettings] = useState<Settings>(appSettings);
   useOn("settings:changed", setSettings);
+  // The version running, and the newer one the daily check or "Check now" found.
+  const [update, setUpdate] = useState<UpdateState>();
+  const loadUpdate = () => void call("updates_state").then(setUpdate);
+  useEffect(loadUpdate, []);
+  useOn("updates:changed", loadUpdate);
 
   // Applied at once, without a button: the core writes the settings at each change and every surface follows.
   const change = (patch: Partial<Settings>) => {
@@ -145,6 +150,9 @@ export function Preferences() {
                 >
                   {icon}
                   {t(label)}
+                  {name === "about" && update?.available && (
+                    <i aria-label={t("update.title").replace("{version}", update.available.version)} className="ml-auto size-[7px] rounded-full bg-gc-warn" />
+                  )}
                 </button>
               ))}
             </nav>
@@ -159,7 +167,7 @@ export function Preferences() {
               {page === "recording" && <Recording settings={settings} change={change} />}
               {page === "editor" && <EditorPage settings={settings} change={change} />}
               {page === "files" && <Files settings={settings} change={change} />}
-              {page === "about" && <About />}
+              {page === "about" && update && <About update={update} setUpdate={setUpdate} />}
             </main>
           </div>
         </div>
@@ -800,17 +808,60 @@ export function FolderRow() {
   );
 }
 
-function About() {
-  const [info, setInfo] = useState("");
-  useEffect(() => void Promise.all([getName(), getVersion()]).then((info) => setInfo(info.join(" "))), []);
+/** What "Check now" says in its row: searching, the time it found nothing newer, or that GitHub did not answer. */
+type Checked = { state: "busy" } | { state: "latest"; at: string } | { state: "failed" };
+
+function About({ update, setUpdate }: { update: UpdateState; setUpdate: (update: UpdateState) => void }) {
+  const [checked, setChecked] = useState<Checked>();
+  const check = () => {
+    setChecked({ state: "busy" });
+    call("updates_check")
+      .then((found) => {
+        setUpdate(found);
+        setChecked({ state: "latest", at: new Date().toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) });
+      })
+      .catch((error) => {
+        console.error(error);
+        setChecked({ state: "failed" });
+      });
+  };
+  const available = update.available;
   return (
     <>
+      {available && (
+        <div role="status" className="mt-4 flex items-center gap-3 rounded-xl bg-gc-primary/20 px-3.5 py-3 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--gc-primary-text)_40%,transparent)]">
+          <span className="grid size-[26px] flex-none place-items-center rounded-full bg-gc-primary text-white">{icons.save}</span>
+          <div className="min-w-0 flex-1 text-[14px] leading-5 font-semibold">
+            {t("update.title").replace("{version}", available.version)}
+            <small className="block text-[12.5px] leading-[17px] font-normal text-gc-ink-2">
+              {t("update.current").replace("{version}", update.current)}
+            </small>
+          </div>
+          <button
+            onClick={() => call("updates_get").catch(console.error)}
+            className="h-7 shrink-0 rounded-lg bg-gc-primary px-3 text-[13px] font-semibold text-white hover:bg-(--gc-primary-h)"
+          >
+            {t("prefs.updateGet")}
+          </button>
+        </div>
+      )}
       <Group title={t("prefs.application")}>
         <Row label={t("preferences.version")}>
-          <span className="font-mono text-[12px] text-gc-muted tabular-nums">{info}</span>
+          <span className="font-mono text-[12px] text-gc-muted tabular-nums">KeenShot {update.current}</span>
         </Row>
         <Row label={t("prefs.updates")}>
-          <button onClick={() => call("updates_check")} className={SECONDARY}>
+          <span role="status" className="text-right text-[12.5px] leading-[17px]">
+            {checked?.state === "busy" && <span className="text-gc-muted">{t("prefs.updatesChecking")}</span>}
+            {checked?.state === "latest" && (
+              <span className={available ? "text-gc-primary-text" : "text-gc-success"}>
+                {available
+                  ? t("prefs.updateFound").replace("{version}", available.version).replace("{time}", checked.at)
+                  : t("prefs.upToDate").replace("{time}", checked.at)}
+              </span>
+            )}
+            {checked?.state === "failed" && <span className="text-gc-warn">{t("prefs.updatesFailed")}</span>}
+          </span>
+          <button onClick={check} disabled={checked?.state === "busy"} className={`${SECONDARY} disabled:opacity-50`}>
             {t("prefs.checkNow")}
           </button>
         </Row>
