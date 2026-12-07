@@ -38,7 +38,6 @@ The showcase site (https://keenshot.app) lives in its own private repository, ch
 - **NEVER** run `git add -f` on anything under `docs/`, and never copy its content into a tracked file.
 - **NEVER** write an absolute local path, a personal name or a personal email address into a tracked file.
 - **NEVER** commit, in this repository or in `docs/`, until the owner asks for it once the changes are finished; this overrides the workspace rule to commit at the end of a task and any skill that commits each finished step. Leave the changes in the working tree and say what is ready to commit.
-- Commit task progress (ticked checkboxes in `tasks.md`, rows in `trace.md`) with `git -C docs`, never in this repository.
 - Never leave the shell inside `docs/` (`cd docs`): reach it with `git -C docs` and full paths. `docs/` is a Git repository of its own, so the session trace hook would write its ledger to `docs/.claude/` instead of the project's `.claude/`.
 - Do not delete a finished brief folder, and do not work on a brief in a Git worktree: a worktree has no `docs/`.
 - Commit with the repository's local Git identity: never override `user.name` or `user.email`, never add `Co-Authored-By` or AI attribution.
