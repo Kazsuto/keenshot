@@ -3,7 +3,7 @@
 //! ring where a button went down and, at the bottom, a pill with the keys just pressed. Nothing is kept
 //! anywhere else: what the hooks note lives in memory until the recording ends.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -35,17 +35,47 @@ enum Modifier {
 }
 
 impl Modifier {
-    fn name(self, french: bool) -> &'static str {
-        match (self, french) {
-            (Modifier::Win, _) => "Win",
-            (Modifier::Ctrl, _) => "Ctrl",
-            (Modifier::Alt, _) => "Alt",
-            (Modifier::AltGr, _) => "Alt Gr",
-            (Modifier::Shift, true) => "Maj",
-            (Modifier::Shift, false) => "Shift",
+    fn id(self) -> &'static str {
+        match self {
+            Modifier::Win => "win",
+            Modifier::Ctrl => "ctrl",
+            Modifier::Alt => "alt",
+            Modifier::AltGr => "altGr",
+            Modifier::Shift => "shift",
         }
     }
 }
+
+/// The interface's texts, English then French, for the names of the keys (`key.<id>`).
+static TEXTS: LazyLock<[serde_json::Map<String, serde_json::Value>; 2]> = LazyLock::new(|| {
+    let parse = |json: &str| serde_json::from_str(json).expect("the interface's texts are JSON");
+    [parse(include_str!("../../src/i18n/en.json")), parse(include_str!("../../src/i18n/fr.json"))]
+});
+
+fn lookup(id: &str, french: bool) -> Option<String> {
+    TEXTS[french as usize].get(&format!("key.{id}"))?.as_str().map(str::to_string)
+}
+
+/// A key's name in the app's language; its id if the text were missing, which a test rules out.
+fn label(id: &str, french: bool) -> String {
+    lookup(id, french).unwrap_or_else(|| id.to_string())
+}
+
+/// The keys shown under a name, by their id in the interface's texts.
+const NAMED: [(VIRTUAL_KEY, &str); 12] = [
+    (VK_RETURN, "enter"),
+    (VK_ESCAPE, "escape"),
+    (VK_TAB, "tab"),
+    (VK_BACK, "backspace"),
+    (VK_DELETE, "delete"),
+    (VK_INSERT, "insert"),
+    (VK_HOME, "home"),
+    (VK_END, "end"),
+    (VK_PRIOR, "pageUp"),
+    (VK_NEXT, "pageDown"),
+    (VK_SNAPSHOT, "printScreen"),
+    (VK_APPS, "menu"),
+];
 
 /// How long typed keys stay, then how long they take to fade.
 const KEYS_HOLD: Duration = Duration::from_millis(1500);
@@ -74,7 +104,7 @@ impl Keys {
     }
 
     fn show(&mut self, key: Option<String>, now: Instant) {
-        self.shown = self.held.iter().map(|held| held.name(self.french).to_string()).chain(key).collect();
+        self.shown = self.held.iter().map(|held| label(held.id(), self.french)).chain(key).collect();
         (self.at, self.typing) = (Some(now), false);
     }
 
@@ -217,25 +247,16 @@ fn note_key(input: &mut Input, vk: u32, scan: u32, down: bool, now: Instant) {
 
 /// The name a key shows under, and whether it types a character.
 fn name(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<(String, bool)> {
-    let named = |fr: &str, en: &str| Some((if keys.french { fr } else { en }.to_string(), false));
+    let named = |text: &str| Some((text.to_string(), false));
+    if let Some((_, id)) = NAMED.iter().find(|(named, _)| *named == key) {
+        return Some((label(id, keys.french), false));
+    }
     match key {
-        VK_RETURN => named("Entrée", "Enter"),
-        VK_ESCAPE => named("Échap", "Esc"),
-        VK_TAB => named("Tab", "Tab"),
-        VK_BACK => named("Retour arrière", "Backspace"),
-        VK_DELETE => named("Suppr", "Del"),
-        VK_INSERT => named("Inser", "Ins"),
-        VK_HOME => named("Début", "Home"),
-        VK_END => named("Fin", "End"),
-        VK_PRIOR => named("Pg préc", "PgUp"),
-        VK_NEXT => named("Pg suiv", "PgDn"),
-        VK_LEFT => named("←", "←"),
-        VK_UP => named("↑", "↑"),
-        VK_RIGHT => named("→", "→"),
-        VK_DOWN => named("↓", "↓"),
-        VK_SNAPSHOT => named("Impr. écran", "PrtSc"),
-        VK_APPS => named("Menu", "Menu"),
-        VK_SPACE if keys.combining() || !keys.typing => named("Espace", "Space"),
+        VK_LEFT => named("←"),
+        VK_UP => named("↑"),
+        VK_RIGHT => named("→"),
+        VK_DOWN => named("↓"),
+        VK_SPACE if keys.combining() || !keys.typing => Some((label("space", keys.french), false)),
         VK_SPACE => Some((" ".into(), true)),
         _ if (VK_F1.0..=VK_F24.0).contains(&key.0) => Some((format!("F{}", key.0 - VK_F1.0 + 1), false)),
         // In a combination, the key as printed on it: Ctrl + 1 and Ctrl + A, whatever the layout types.
@@ -360,6 +381,8 @@ impl Marks {
         if !settings.rec_clicks && !settings.rec_keys {
             return None;
         }
+        // The names are read here rather than in the keyboard hook, which Windows gives little time.
+        LazyLock::force(&TEXTS);
         *INPUT.lock().unwrap() = Some(Input {
             clicks: Vec::new(),
             keys: Keys { all: settings.keys_all, french: settings.french(), ..Default::default() },
@@ -696,6 +719,16 @@ mod tests {
         assert_eq!(named(VK_ESCAPE, false).as_deref(), Some("Esc"));
         assert_eq!(named(VK_SNAPSHOT, false).as_deref(), Some("PrtSc"));
         assert_eq!(named(VK_RETURN, true).as_deref(), Some("Entrée"), "French when the app is");
+    }
+
+    #[test]
+    fn every_key_name_is_in_the_interface_texts_of_both_languages() {
+        let modifiers = [Modifier::Win, Modifier::Ctrl, Modifier::Alt, Modifier::AltGr, Modifier::Shift].map(Modifier::id);
+        for id in NAMED.iter().map(|(_, id)| *id).chain(modifiers).chain(["space"]) {
+            for french in [false, true] {
+                assert!(lookup(id, french).is_some_and(|text| !text.is_empty()), "key.{id} in {}", if french { "fr" } else { "en" });
+            }
+        }
     }
 
     #[test]

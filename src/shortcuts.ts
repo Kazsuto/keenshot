@@ -21,7 +21,7 @@ export function keyNames(keys: string): string[] {
     .filter(Boolean)
     .map((key) => {
       if (key === "Shift") return t("key.shift");
-      if (key === "Super") return "Win";
+      if (key === "Super") return t("key.win");
       if (key === "PrintScreen") return t("key.printScreen");
       if (key.startsWith("Key") || key.startsWith("Digit")) return key.replace(/^(Key|Digit)/, "");
       if (key.startsWith("Numpad")) return `Num ${key.slice(6)}`;
