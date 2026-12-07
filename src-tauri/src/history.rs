@@ -174,9 +174,13 @@ fn changed(app: &AppHandle) {
 }
 
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
-/// the capture's thumbnail, copy and file do not wait for it.
-pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String) {
-    keep(app, Kind::Image, name, None, move |app, path| thumbs::write(app, &image, path));
+/// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
+/// copied instead; the image is encoded if that copy fails.
+pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<PathBuf>) {
+    keep(app, Kind::Image, name, None, move |app, path| match png.map(|file| fs::copy(file, path)) {
+        Some(Ok(_)) => Ok(()),
+        _ => thumbs::write(app, &image, path),
+    });
 }
 
 /// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.

@@ -362,30 +362,39 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
         refresh(app); // the thumbnail shows first, then its file is written
     }
     // The pixels go to the clipboard at once: a paste right after the capture must not wait for the file,
-    // whose encoding takes seconds in AVIF. `deliver` adds the file once it is written.
-    let early = after.copy.then(|| shell::copy_image(&image, None).inspect_err(|error| eprintln!("copy: {error}")).ok()).flatten();
-    let early = early.map(|()| shell::clipboard_sequence());
-    crate::history::record(app, image.clone(), name);
+    // whose encoding takes seconds in AVIF. `deliver` adds the file once it is written, with the same bytes.
+    let early = after.copy.then(|| {
+        let clip = shell::clip(&image).and_then(|clip| shell::copy_clip(&clip, None).map(|()| clip));
+        clip.inspect_err(|error| eprintln!("copy: {error}")).ok().map(|clip| (shell::clipboard_sequence(), clip))
+    });
+    // The history keeps a PNG: the temporary file once written, when it is one, rather than the same encoding twice.
+    let png = (Format::of(&file) == Format::Png).then(|| file.clone());
+    if png.is_none() {
+        crate::history::record(app, image.clone(), name.clone(), None);
+    }
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
-    deliver(app, id, after, early);
+    if png.is_some() {
+        crate::history::record(app, image.clone(), name, png);
+    }
+    deliver(app, id, after, early.flatten());
     id
 }
 
 /// Saves then copies a new thumbnail as `after` says, saved first so the file on the clipboard is the
 /// saved one. A capture without a thumbnail says what became of it in a message; a folder that refuses
 /// the file is said either way. `early` is the clipboard's sequence number after its pixels were copied
-/// alone: the copy with the file replaces them only if nothing else was copied since.
-fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<u32>) {
+/// alone, and their bytes: the copy with the file replaces them only if nothing else was copied since.
+fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<(u32, shell::Clip)>) {
     let saved = after.save.then(|| save_told(app, id).inspect_err(|error| eprintln!("save: {error}")).ok()).flatten();
     let copied = after.copy
-        && match early {
-            Some(sequence) if shell::clipboard_sequence() != sequence => {
+        && match &early {
+            Some((sequence, _)) if shell::clipboard_sequence() != *sequence => {
                 crate::commands::trace(format_args!("copy {id}: the clipboard changed, its file is not added"));
                 true
             }
-            _ => copy(app, id).inspect_err(|error| eprintln!("copy: {error}")).is_ok(),
+            _ => copy(app, id, early.as_ref().map(|(_, clip)| clip)).inspect_err(|error| eprintln!("copy: {error}")).is_ok(),
         };
     if copied {
         set_copied(app, id);
@@ -608,12 +617,14 @@ fn current_file(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf), S
     }
 }
 
-/// Puts the image and its file on the clipboard; a recording's file alone, which applications paste as a video.
-fn copy(app: &AppHandle, id: u64) -> Result<(), String> {
+/// Puts the image and its file on the clipboard, from `clip` when its bytes are made already; a recording's
+/// file alone, which applications paste as a video.
+fn copy(app: &AppHandle, id: u64, clip: Option<&shell::Clip>) -> Result<(), String> {
     let (image, file) = current_file(app, id)?;
-    match is_recording(app, id) {
-        true => shell::copy_file(&file),
-        false => shell::copy_image(&image, Some(&file)),
+    match (is_recording(app, id), clip) {
+        (true, _) => shell::copy_file(&file),
+        (false, Some(clip)) => shell::copy_clip(clip, Some(&file)),
+        (false, None) => shell::copy_image(&image, Some(&file)),
     }
 }
 
@@ -651,7 +662,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
     }
     match action {
         Action::Copy => {
-            copy(app, one()?)?;
+            copy(app, one()?, None)?;
             set_copied(app, one()?);
             done(app, one()?, "copied");
         }

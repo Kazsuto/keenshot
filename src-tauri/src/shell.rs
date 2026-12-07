@@ -238,6 +238,16 @@ fn raw<T>(value: &T) -> Vec<u8> {
 /// which browsers and office applications paste with its transparency, and the file if there is one,
 /// which File Explorer pastes as a copy of that file.
 pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> {
+    copy_clip(&clip(image)?, file)
+}
+
+/// An image as the clipboard takes it: its bitmap and its PNG, made once and put as often as needed.
+pub struct Clip {
+    bitmap: Vec<u8>,
+    png: Vec<u8>,
+}
+
+pub fn clip(image: &RgbaImage) -> Result<Clip, String> {
     let header = BITMAPINFOHEADER {
         biSize: 40,
         biWidth: image.width() as i32,
@@ -253,8 +263,13 @@ pub fn copy_image(image: &RgbaImage, file: Option<&Path>) -> Result<(), String> 
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
         .write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)
         .map_err(crate::text)?;
+    Ok(Clip { bitmap, png })
+}
+
+/// `copy_image` with the clipboard's bytes already made.
+pub fn copy_clip(clip: &Clip, file: Option<&Path>) -> Result<(), String> {
     let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
-    let mut formats = vec![(CF_DIB, global(&bitmap)?), (png_format, global(&png)?)];
+    let mut formats = vec![(CF_DIB, global(&clip.bitmap)?), (png_format, global(&clip.png)?)];
     if let Some(file) = file {
         formats.push((CF_HDROP, global(&file_list(file))?));
     }
