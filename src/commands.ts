@@ -233,8 +233,9 @@ export type StackAction = "hide" | "close_all";
 /** Actions on pin `id`; `close_all` closes every pin. */
 export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
-/** The version running and the newer one found since launch, if any, with the first items of its notes. */
-export type UpdateState = { current: string; available: { version: string; notes: string[] } | null };
+/** The version running and the newer one found since launch, if any, with the first items of its notes in English
+ * and in French (empty when the release has none). */
+export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null };
 
 type Commands = {
   quit: () => void;

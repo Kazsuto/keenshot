@@ -20,12 +20,14 @@ const LATEST: &str = "https://api.github.com/repos/Kazsuto/keenshot/releases/lat
 /// Where the download leads when the release has no installer.
 const PAGE: &str = "https://github.com/Kazsuto/keenshot/releases/latest";
 
-/// A version newer than the one running: its number (`0.2.0`), the first lines of its release notes, and the
-/// address of its installer.
+/// A version newer than the one running: its number (`0.2.0`), the first lines of its release notes in English
+/// and in French (empty when the release has none), and the address of its installer. The card picks the notes
+/// in the language it shows its labels in, so that both follow a change of language together.
 #[derive(Clone, Serialize)]
 pub struct Update {
     pub version: String,
     pub notes: Vec<String>,
+    french: Vec<String>,
     #[serde(skip)]
     installer: Option<String>,
 }
@@ -66,7 +68,9 @@ pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
             badge(app);
             let _ = app.emit("updates:changed", ());
             if !asked {
-                if let Err(error) = surfaces::open_update(app, &update.notes) {
+                // The card's height counts the lines of the notes it will most likely show.
+                let french = settings::get(app).french() && !update.french.is_empty();
+                if let Err(error) = surfaces::open_update(app, if french { &update.french } else { &update.notes }) {
                     eprintln!("update card: {error}");
                 }
             }
@@ -145,16 +149,22 @@ fn latest() -> Result<Option<Update>, String> {
 }
 
 /// The update a GitHub release describes: its tag without the `v`, the first three items of its notes, and its
-/// installer, the asset ending in `-setup.exe`.
+/// installer, the asset ending in `-setup.exe`. The English items start with `- `; the French ones start with `* `
+/// inside a `<!-- fr … -->` comment, which the release page does not show (`pnpm release-notes` on the website).
 fn release(release: &serde_json::Value) -> Option<Update> {
     let version = release["tag_name"].as_str()?.trim_start_matches(['v', 'V']).to_owned();
-    let notes = release["body"].as_str().unwrap_or_default().lines();
-    let notes = notes.filter_map(|line| line.trim().strip_prefix("- ")).map(|note| note.replace('`', "")).take(3).collect();
+    let body = release["body"].as_str().unwrap_or_default();
+    let (english, french) = body.split_once("<!-- fr").unwrap_or((body, ""));
+    let french = french.split_once("-->").map_or(french, |(block, _)| block);
+    let items = |text: &str, bullet: &str| -> Vec<String> {
+        text.lines().filter_map(|line| line.trim().strip_prefix(bullet)).map(|note| note.replace('`', "")).take(3).collect()
+    };
+    let (notes, french) = (items(english, "- "), items(french, "* "));
     let assets = release["assets"].as_array().into_iter().flatten();
     let installer = assets
         .filter(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with("-setup.exe")))
         .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned));
-    Some(Update { version, notes, installer })
+    Some(Update { version, notes, french, installer })
 }
 
 /// Whether the release `tag` (`v1.2.0`) is a later version than `current` (`1.1.3`).
@@ -194,7 +204,22 @@ mod tests {
         let update = release(&json).unwrap();
         assert_eq!(update.version, "0.2.0");
         assert_eq!(update.notes, ["Text capture (OCR).", "Copy the path.", "One."]);
+        assert!(update.french.is_empty(), "a release without a French block, as 0.2.0");
         assert_eq!(update.installer.as_deref(), Some("https://example.com/setup.exe"));
         assert!(release(&serde_json::json!({})).is_none(), "no tag, no update");
+    }
+
+    /// The body `pnpm release-notes` writes on the website, with the CRLF GitHub may return.
+    #[test]
+    fn reads_the_french_notes() {
+        let body = "## Added\r\n\r\n- Text capture.\r\n- Copy the path.\r\n- Record the screen.\r\n\r\n## Improved\r\n\r\n- One.\r\n\r\n## Install\r\n\r\nDownload it.\r\n\r\n<!-- fr\r\n* Capture de texte.\r\n* Copier le chemin.\r\n* Enregistrer l\u{2019}écran.\r\n* Un.\r\n-->\r\n";
+        let update = release(&serde_json::json!({ "tag_name": "v0.3.0", "body": body })).unwrap();
+        assert_eq!(update.notes, ["Text capture.", "Copy the path.", "Record the screen."]);
+        assert_eq!(update.french, ["Capture de texte.", "Copier le chemin.", "Enregistrer l\u{2019}écran."]);
+
+        let short = "## Fixed\n\n- One fix.\n- Another.\n\n<!-- fr\n* Une correction.\n* Une autre.\n-->\n";
+        let update = release(&serde_json::json!({ "tag_name": "v0.3.1", "body": short })).unwrap();
+        assert_eq!(update.notes, ["One fix.", "Another."], "no French item among the English ones");
+        assert_eq!(update.french, ["Une correction.", "Une autre."]);
     }
 }

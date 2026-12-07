@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { type UpdateState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton, icons } from "../components/icon";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 
 const close = () => getCurrentWindow().close();
 
@@ -14,6 +14,8 @@ export function Update() {
   useEffect(() => void call("updates_state").then(setState), []);
   const update = state?.available;
   if (!update) return null;
+  // In the language of the labels, read at each render: a change of language moves both together.
+  const notes = locale === "fr" && update.french.length > 0 ? update.french : update.notes;
   const get = () => call("updates_get").catch(console.error).finally(close);
 
   const button = "h-7 shrink-0 rounded-lg px-3 text-[13px] transition-[background,scale] duration-150 ease-gc active:scale-[.96]";
@@ -30,11 +32,11 @@ export function Update() {
           </div>
           <p className="mt-1 pl-8 text-gc-ink-2">
             {t("update.current").replace("{version}", state.current)}
-            {update.notes.length > 0 && ` ${t("update.news")}`}
+            {notes.length > 0 && ` ${t("update.news")}`}
           </p>
-          {update.notes.length > 0 && (
+          {notes.length > 0 && (
             <ul className="mt-2.5 min-h-0 list-disc overflow-hidden pl-[50px] text-gc-ink-2 marker:text-gc-muted">
-              {update.notes.map((note) => (
+              {notes.map((note) => (
                 // The clamp on an inner span: on the item itself it would drop the bullet.
                 <li key={note}>
                   <span className="line-clamp-2">{note}</span>

@@ -344,6 +344,15 @@ impl Settings {
     pub fn binding(&self, action: Action) -> Binding {
         self.shortcuts.get(&action).cloned().unwrap_or_else(|| shortcuts::defaults().remove(&action).unwrap_or_default())
     }
+
+    /// Whether the interface speaks French: the setting, or Windows' language.
+    pub fn french(&self) -> bool {
+        match self.language {
+            Language::Fr => true,
+            Language::En => false,
+            Language::System => (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF) == 0x0C,
+        }
+    }
 }
 
 /// Changes the settings, keeps them within bounds and writes them. Returns what is now in force.
