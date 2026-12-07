@@ -19,6 +19,8 @@ use crate::{settings, surfaces};
 const LATEST: &str = "https://api.github.com/repos/Kazsuto/keenshot/releases/latest";
 /// Where the download leads when the release has no installer.
 const PAGE: &str = "https://github.com/Kazsuto/keenshot/releases/latest";
+/// Where the installers of the releases are.
+const DOWNLOADS: &str = "https://github.com/Kazsuto/keenshot/releases/download/";
 
 /// A version newer than the one running: its number (`0.2.0`), the first lines of its release notes in English
 /// and in French (empty when the release has none), and the address of its installer. The card picks the notes
@@ -163,7 +165,9 @@ fn release(release: &serde_json::Value) -> Option<Update> {
     let assets = release["assets"].as_array().into_iter().flatten();
     let installer = assets
         .filter(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with("-setup.exe")))
-        .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned));
+        .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned))
+        // Only an installer of this project's releases goes to File Explorer, whatever the answer says.
+        .filter(|url| url.starts_with(DOWNLOADS) && crate::shell::plain_url(url));
     Some(Update { version, notes, french, installer })
 }
 
@@ -198,14 +202,19 @@ mod tests {
             "body": "## Added\n\n- Text capture (OCR).\n- Copy the `path`.\n\n## Improved\n\n- One.\n- Two.",
             "assets": [
                 { "name": "notes.txt", "browser_download_url": "https://example.com/notes.txt" },
-                { "name": "KeenShot_0.2.0_x64-setup.exe", "browser_download_url": "https://example.com/setup.exe" },
+                { "name": "KeenShot_0.2.0_x64-setup.exe", "browser_download_url": "https://github.com/Kazsuto/keenshot/releases/download/v0.2.0/KeenShot_0.2.0_x64-setup.exe" },
             ],
         });
         let update = release(&json).unwrap();
         assert_eq!(update.version, "0.2.0");
         assert_eq!(update.notes, ["Text capture (OCR).", "Copy the path.", "One."]);
         assert!(update.french.is_empty(), "a release without a French block, as 0.2.0");
-        assert_eq!(update.installer.as_deref(), Some("https://example.com/setup.exe"));
+        assert_eq!(update.installer.as_deref(), Some("https://github.com/Kazsuto/keenshot/releases/download/v0.2.0/KeenShot_0.2.0_x64-setup.exe"));
+        // An installer anywhere else, or that File Explorer would read as switches, is not offered: the page is.
+        for url in [r"\\host\share\KeenShot-setup.exe", "https://example.com/KeenShot-setup.exe", "https://github.com/Kazsuto/keenshot/releases/download/v1/a,/root,C:\\-setup.exe"] {
+            let json = serde_json::json!({ "tag_name": "v0.2.0", "assets": [{ "name": "a-setup.exe", "browser_download_url": url }] });
+            assert_eq!(release(&json).unwrap().installer, None, "{url}");
+        }
         assert!(release(&serde_json::json!({})).is_none(), "no tag, no update");
     }
 

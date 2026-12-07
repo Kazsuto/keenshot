@@ -26,7 +26,7 @@ const SIZES: [f64; 5] = [0.667, 0.833, 1.0, 1.25, 1.5];
 
 /// A thumbnail at the size of the settings, in logical pixels.
 fn size(settings: &settings::Settings) -> (f64, f64) {
-    let k = SIZES[(settings.thumb_size.clamp(1, 5) - 1) as usize];
+    let k = SIZES[(settings.thumb_size - 1) as usize];
     ((SIZE.0 * k).round(), (SIZE.1 * k).round())
 }
 const GAP: f64 = 8.0;
@@ -438,6 +438,9 @@ pub fn add_file(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
     match crate::retouch::is_video(path) {
         true => restore_recording(app, path, &name),
         false => {
+            // The thumbnail's file is written in the format its name says (`Format::of`), PNG for a BMP or GIF:
+            // the name follows, so a saved copy is what its extension says.
+            let name = Path::new(&name).with_extension(Format::of(path).extension()).to_string_lossy().into_owned();
             restore(app, crate::history::decode(path)?, name);
             Ok(())
         }

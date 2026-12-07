@@ -333,10 +333,6 @@ fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
     if cancel_timer(app) {
         return Ok(());
     }
-    // The scrolling capture holds Escape too: whichever ended first would take it from the other.
-    if crate::scroll::busy() {
-        return Err("a scrolling capture is in progress".into());
-    }
     match count_down(app, settings::get(app).timer) {
         true => fullscreen(app, plain),
         false => Ok(()),
@@ -344,10 +340,15 @@ fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
 }
 
 /// Counts `seconds` down on screen, the timer's way; false when Escape, a click on the countdown or
-/// `cancel_timer` stopped it. Blocks until then.
+/// `cancel_timer` stopped it, or when it could not start. Blocks until then.
 pub fn count_down(app: &AppHandle, seconds: u8) -> bool {
     let id = COUNTDOWNS.fetch_add(1, Ordering::SeqCst) + 1;
-    COUNTDOWN.store(id, Ordering::SeqCst);
+    // One countdown at a time, and none during a scrolling capture: each holds Escape, and whichever ended
+    // first would take it from the other; a second countdown would also cancel the first.
+    if crate::scroll::busy() || COUNTDOWN.compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        eprintln!("countdown: another countdown or a scrolling capture is in progress");
+        return false;
+    }
     if let Err(error) = surfaces::open_countdown(app, seconds) {
         eprintln!("countdown: {error}");
     }

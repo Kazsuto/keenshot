@@ -431,6 +431,12 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     Command::new("explorer").raw_arg(argument).spawn().map(|_| ()).map_err(crate::text)
 }
 
+/// Whether File Explorer can be given `url` to open as it is: it reads commas as switches (`/root,`) and could be
+/// led to a local or network path, so an address with a comma, a quote or a backslash is not.
+pub fn plain_url(url: &str) -> bool {
+    !url.contains([',', '"', '\\'])
+}
+
 /// Opens the file in the application Windows associates with it.
 pub fn open(path: &Path) -> Result<(), String> {
     Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(crate::text)
@@ -495,7 +501,12 @@ pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
 pub const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "avif", "bmp", "gif"];
 
 pub fn is_image(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| IMAGES.contains(&extension.to_ascii_lowercase().as_str()))
+    has_extension(path, &IMAGES)
+}
+
+/// Whether the extension of `path` is one of `extensions`, whatever its case.
+pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extensions.iter().any(|known| extension.eq_ignore_ascii_case(known)))
 }
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of

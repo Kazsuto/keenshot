@@ -639,6 +639,11 @@ pub fn init(app: &AppHandle) {
 /// Recovers the interrupted recordings (`keep`), or puts them in the recycle bin. One that fails does not
 /// stop the others; the first error is returned once all were tried.
 pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
+    // The recording in progress writes to the same folder: its file is no leftover. The interrupted ones are
+    // offered again at the next launch.
+    if busy() {
+        return Err("a recording is in progress".into());
+    }
     let settings = settings::get(app);
     let mut failed = Ok(());
     for work in leftovers(app) {

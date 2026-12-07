@@ -50,8 +50,8 @@ static TARGET: Mutex<Option<String>> = Mutex::new(None);
 /// The extension of a KeenShot project, which the editor opens with its annotations still editable (`FORMAT.md`).
 pub const PROJECT: &str = "keenshot";
 
-fn is_project(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(PROJECT))
+pub fn is_project(path: &Path) -> bool {
+    shell::has_extension(path, &[PROJECT])
 }
 
 /// Room the editor's bars and the canvas padding take around the image, in logical pixels, with a margin.
@@ -198,8 +198,7 @@ pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64, plain: bool) 
 /// Asks for an image or a video file and opens it, a video in the retouch.
 pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
     match shell::pick_image(true)? {
-        Some(path) if crate::retouch::is_video(&path) => crate::retouch::open(app, path, None),
-        Some(path) => open(app, Image::File(path), None, Default::default(), Default::default()),
+        Some(path) => open_path(app, path),
         None => Ok(()),
     }
 }
@@ -226,10 +225,10 @@ pub fn file_arg(args: &[String]) -> Option<&String> {
 }
 
 /// The file the command line names (`file_arg`) opens, a video in the retouch. A second launch hands its
-/// arguments to the running KeenShot, which comes here.
-pub fn from_args(app: &AppHandle, args: &[String]) {
+/// arguments to the running KeenShot, which comes here. False when they name no file.
+pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
     let Some(path) = file_arg(args) else {
-        return;
+        return false;
     };
     let (app, path) = (app.clone(), PathBuf::from(path));
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
@@ -238,6 +237,7 @@ pub fn from_args(app: &AppHandle, args: &[String]) {
             eprintln!("edit: {error}");
         }
     });
+    true
 }
 
 /// Opens a file: an image or a project in the editor, a video in the retouch.

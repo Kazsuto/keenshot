@@ -348,7 +348,7 @@
   "prefs.language": "Langue",
   "prefs.languageSystem": "Langue de Windows",
   "prefs.links": "Autoriser les commandes par lien",
-  "prefs.linksHint": "Pour lancer une capture depuis un script ou un autre outil, par un lien keenshot://.",
+  "prefs.linksHint": "Pour lancer une capture depuis un script ou un autre outil, par un lien keenshot://. Une page web peut aussi s'en servir, et la capture peut alors arriver dans le presse-papiers.",
   "prefs.loupe": "Loupe",
   "prefs.loupeHint": "Demande le réticule.",
   "prefs.method": "Méthode de capture",

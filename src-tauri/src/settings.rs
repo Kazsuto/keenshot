@@ -332,6 +332,8 @@ pub fn load(app: &AppHandle) -> Store {
         shortcuts::upgrade(&mut settings.shortcuts);
         settings.shortcuts_upgraded = true;
     }
+    // `USAGE.md` says where the file is, so a hand edit may leave the bounds.
+    bound(&mut settings);
     Store(Mutex::new(settings))
 }
 
@@ -360,6 +362,15 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     let store = app.state::<Store>();
     let mut settings = store.0.lock().unwrap();
     change(&mut settings);
+    bound(&mut settings);
+    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?)?;
+    // Every page follows at once: language, theme, sizes.
+    let _ = app.emit("settings:changed", &*settings);
+    Ok(settings.clone())
+}
+
+/// Brings every setting back within its bounds, so no reader has to check them again.
+fn bound(settings: &mut Settings) {
     settings.quality = settings.quality.clamp(1, 100);
     settings.timer = settings.timer.clamp(1, 99);
     settings.window_margin = settings.window_margin.clamp(1, 7);
@@ -381,10 +392,6 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
-    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?)?;
-    // Every page follows at once: language, theme, sizes.
-    let _ = app.emit("settings:changed", &*settings);
-    Ok(settings.clone())
 }
 
 /// Where captures are saved.

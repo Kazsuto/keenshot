@@ -4,7 +4,7 @@
 //! off, unknown or invalid does nothing and says so. Nothing goes back to the caller. `USAGE.md` lists them.
 
 use std::collections::BTreeMap;
-use std::path::{Component, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
@@ -160,11 +160,11 @@ fn parse(link: &str) -> Result<Command, Problem> {
         }
         "pin" => {
             takes(&["file"])?;
-            Command::Pin(file(&params)?)
+            Command::Pin(file(&params, shell::is_image)?)
         }
         "edit" => {
             takes(&["file"])?;
-            Command::Edit(file(&params)?)
+            Command::Edit(file(&params, |path| shell::is_image(path) || crate::retouch::is_video(path) || editor::is_project(path))?)
         }
         "clipboard" => {
             takes(&[])?;
@@ -172,7 +172,8 @@ fn parse(link: &str) -> Result<Command, Problem> {
         }
         "thumbnail" => {
             takes(&["file"])?;
-            Command::Thumbnail(file(&params)?.ok_or_else(|| invalid("thumbnail needs a file"))?)
+            let file = file(&params, |path| shell::is_image(path) || crate::retouch::is_video(path))?;
+            Command::Thumbnail(file.ok_or_else(|| invalid("thumbnail needs a file"))?)
         }
         "history" => {
             takes(&[])?;
@@ -245,10 +246,11 @@ fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
     }
 }
 
-/// A file that exists, on a drive of this PC. Without one, the command asks for it. A link may come from any web
+/// A file that exists, on a drive of this PC, of a kind the command opens (`kind`, from its extension: the editor
+/// reads its file whole). Without one, the command asks for it. A link may come from any web
 /// page, so a network path (`\\host\share`, WebDAV, a device) is refused before anything touches it: even
 /// checking that it exists would reach the host.
-fn file(params: &BTreeMap<String, String>) -> Result<Option<PathBuf>, Problem> {
+fn file(params: &BTreeMap<String, String>, kind: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, Problem> {
     let Some(path) = params.get("file") else {
         return Ok(None);
     };
@@ -256,6 +258,9 @@ fn file(params: &BTreeMap<String, String>) -> Result<Option<PathBuf>, Problem> {
     let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
     if !on_a_drive || !path.is_absolute() {
         return Err(invalid(format!("{} is not a whole path on a drive of this PC", path.display())));
+    }
+    if !kind(&path) {
+        return Err(invalid(format!("{} is not a file this command opens", path.display())));
     }
     match path.is_file() {
         true => Ok(Some(path)),
@@ -377,7 +382,6 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
             };
             modes::shoot(app, (on.monitor, on.scale), rect, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
         }
-        Command::Pin(Some(path)) if !shell::is_image(&path) => Err(invalid(format!("{} is not an image", path.display()))),
         Command::Pin(Some(path)) => pins::open(app, editor::Image::File(path), Default::default()).or_else(failed),
         Command::Pin(None) => pins::open_file_dialog(app).or_else(failed),
         Command::Edit(Some(path)) => editor::open_path(app, path).or_else(failed),
@@ -447,7 +451,11 @@ mod tests {
         for link in elsewhere {
             assert!(matches!(parse(link), Err(Problem::Invalid(why)) if why.contains("drive of this PC")), "{link}");
         }
-        let here = std::env::current_exe().unwrap();
-        assert_eq!(parse(&format!("keenshot://edit?file={}", here.display())), Ok(Command::Edit(Some(here))));
+        // A file of a kind the command does not open is refused: the editor would read any file whole.
+        let program = std::env::current_exe().unwrap();
+        assert!(matches!(parse(&format!("keenshot://edit?file={}", program.display())), Err(Problem::Invalid(why)) if why.contains("not a file")));
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("qr.png");
+        assert_eq!(parse(&format!("keenshot://edit?file={}", image.display())), Ok(Command::Edit(Some(image.clone()))));
+        assert_eq!(parse(&format!("keenshot://pin?file={}", image.display())), Ok(Command::Pin(Some(image))));
     }
 }

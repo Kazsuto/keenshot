@@ -253,21 +253,39 @@ impl Frames {
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     return Ok(None);
                 }
+                // The rows below are copied at the size `open` read: a video whose frames change size midway
+                // would have them read past its buffers.
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    let current = self.reader.GetCurrentMediaType(VIDEO_STREAM).map_err(text)?;
+                    if unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?) != (self.width, self.height) {
+                        return Err("the video changes size midway".into());
+                    }
+                }
                 let Some(read) = read.filter(|_| time >= from) else { continue };
+                let line = self.width as usize * 4;
+                let short = || "the frame is truncated".to_string();
                 // A 2D buffer tells where its first row is and the step to the next, negative when they
                 // run bottom-up; a plain one follows the stride of the media type.
                 let buffer = read.GetBufferByIndex(0).map_err(text)?;
                 let flat = buffer.cast::<IMF2DBuffer>().ok();
                 let (first, pitch, plain) = match &flat {
                     Some(flat) => {
+                        if (flat.GetContiguousLength().map_err(text)? as usize) < line * self.height as usize {
+                            return Err(short());
+                        }
                         let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
                         flat.Lock2D(&mut first, &mut pitch).map_err(text)?;
                         (first, pitch as isize, None)
                     }
                     None => {
                         let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
-                        let mut data = std::ptr::null_mut();
-                        buffer.Lock(&mut data, None, None).map_err(text)?;
+                        let (mut data, mut length) = (std::ptr::null_mut(), 0);
+                        buffer.Lock(&mut data, None, Some(&mut length)).map_err(text)?;
+                        let needed = self.stride.unsigned_abs() as usize * (self.height as usize).saturating_sub(1) + line;
+                        if (length as usize) < needed || (self.stride.unsigned_abs() as usize) < line {
+                            let _ = buffer.Unlock();
+                            return Err(short());
+                        }
                         let first = if self.stride < 0 { data.offset(-(self.stride as isize) * (self.height as isize - 1)) } else { data };
                         (first, self.stride as isize, Some(buffer))
                     }

@@ -112,7 +112,12 @@ pub fn init(app: &AppHandle) {
             eprintln!("history index: {error}");
             rebuilt(&folder)
         }),
-        Err(_) => Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // Locked or unreadable, the index still names copies: read them back rather than clean them all away.
+        Err(error) => {
+            eprintln!("history index: {error}");
+            rebuilt(&folder)
+        }
     };
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);

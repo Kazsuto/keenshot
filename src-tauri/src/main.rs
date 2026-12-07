@@ -60,25 +60,33 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(part, path).map_err(text)
 }
 
+/// Runs the arguments of a launch, this one's or a second one's (`cwd`: its folder): a `keenshot://` link, or else
+/// the file to edit. False when they name neither.
+fn open_args(app: &tauri::AppHandle, args: &[String], cwd: &std::path::Path, at_launch: bool) -> bool {
+    // The link first, before anything looks at the disk: a launcher that left its quotes unescaped could slip
+    // an `--edit <path>`, or a network path that checking would reach, past the checks of the link commands.
+    if let Some(link) = links::find(args) {
+        links::open(app, link, at_launch);
+        return true;
+    }
+    // A relative path names a file of the launch's folder, not of this one's.
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| match cwd.join(arg) {
+            path if !arg.starts_with('-') && path.is_file() => path.to_string_lossy().into_owned(),
+            _ => arg.clone(),
+        })
+        .collect();
+    editor::from_args(app, &args)
+}
+
 fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
         // A second launch only hands over its arguments: a `keenshot://` link runs its command, a file (alone or
         // after `--edit`) opens in the editor; without one, the preferences open, the way back when the tray icon is hidden.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            // A relative path names a file of the second launch's folder, not of this one's.
-            let args: Vec<String> = args
-                .into_iter()
-                .map(|arg| match std::path::Path::new(&cwd).join(&arg) {
-                    path if !arg.starts_with('-') && path.is_file() => path.to_string_lossy().into_owned(),
-                    _ => arg,
-                })
-                .collect();
-            if let Some(link) = links::find(&args) {
-                links::open(app, link, false);
-            } else if editor::file_arg(&args).is_some() {
-                editor::from_args(app, &args);
-            } else {
+            if !open_args(app, &args, std::path::Path::new(&cwd), false) {
                 let app = app.clone();
                 thread::spawn(move || report("open preferences", surfaces::open_preferences_on(&app, None)));
             }
@@ -215,12 +223,8 @@ fn main() {
             if let Err(error) = shell::register_links() {
                 eprintln!("register links: {error}");
             }
-            // A link first, as a second launch reads it: a launcher that left its quotes unescaped could
-            // otherwise slip an `--edit <path>` past the checks of the link commands.
-            match links::find(&args) {
-                Some(link) => links::open(app.handle(), link, true),
-                None => editor::from_args(app.handle(), &args),
-            }
+            let cwd = std::env::current_dir().unwrap_or_default();
+            open_args(app.handle(), &args, &cwd, true);
             shortcuts::apply(app.handle());
             if shortcuts::refused_any() {
                 surfaces::toast(app.handle(), "shortcutTaken");

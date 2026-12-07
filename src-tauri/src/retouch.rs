@@ -17,7 +17,7 @@ use crate::{settings, shell, surfaces, text, thumbs};
 pub const VIDEOS: [&str; 7] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
 
 pub fn is_video(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| VIDEOS.contains(&extension.to_ascii_lowercase().as_str()))
+    shell::has_extension(path, &VIDEOS)
 }
 
 struct Doc {

@@ -182,7 +182,7 @@ Ten seconds after launch, then once a day, KeenShot asks GitHub for the latest r
 
 Scripts and other tools start KeenShot's features with `keenshot://<command>?<parameter>=<value>&…` links. KeenShot registers the scheme for the current user at each launch and starts if needed.
 
-Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
+Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link, and a capture it starts follows **After capture**, so it may land on the clipboard (`action=copy` and `action=text` copy in any case). A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
 
 ```powershell
 Start-Process "keenshot://fullscreen?screen=2"
@@ -205,7 +205,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 | `pin` | `file` | Pins an image file, or asks for one |
 | `edit` | `file` | Opens an image, a project or a video, or asks for one |
 | `clipboard` | | Opens the clipboard's image in the editor |
-| `thumbnail` | `file` (required) | Adds a thumbnail for a PNG or JPEG image, or a video |
+| `thumbnail` | `file` (required) | Adds a thumbnail for an image or a video; a BMP or GIF comes as a PNG |
 | `history` | | Opens the history |
 | `reopen` | | Brings back the last thumbnail closed |
 | `icons` | `show` | Shows or hides the desktop icons; without `show`, switches them |
@@ -215,7 +215,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 - `screen`: `1` for the main screen, then `2`, `3`… Default: the screen under the pointer.
 - `action`: `copy`, `save`, `annotate`, `pin` or `text` (copies the [text](#text-capture) it reads). Default: the "After capture" preferences.
 - `cursor`, `show`, `start`, `autoscroll`: `true` or `false`. `cursor` defaults to the preference.
-- `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`) are refused.
+- `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`) are refused, and so is a file the command does not open, by its extension: an image for `pin`, an image or a video for `thumbnail`, an image, a project or a video for `edit`.
 
 ## Troubleshooting
 
