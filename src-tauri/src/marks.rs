@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor,
     TextOutW, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, HDC, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
@@ -23,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
-use crate::settings::{KeysPosition, Language, Settings};
+use crate::settings::{KeysPosition, Settings};
 
 /// A held key that changes the others.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Debug)]
@@ -62,6 +61,10 @@ struct Keys {
     at: Option<Instant>,
     /// `shown` is a run of typed characters, which the next ones extend.
     typing: bool,
+    /// Every key shows, not only the combinations.
+    all: bool,
+    /// The names are in French.
+    french: bool,
 }
 
 impl Keys {
@@ -70,13 +73,13 @@ impl Keys {
         self.held.iter().any(|held| matches!(held, Modifier::Win | Modifier::Ctrl | Modifier::Alt))
     }
 
-    fn show(&mut self, key: Option<String>, now: Instant, french: bool) {
-        self.shown = self.held.iter().map(|held| held.name(french).to_string()).chain(key).collect();
+    fn show(&mut self, key: Option<String>, now: Instant) {
+        self.shown = self.held.iter().map(|held| held.name(self.french).to_string()).chain(key).collect();
         (self.at, self.typing) = (Some(now), false);
     }
 
-    /// A modifier goes down or up. `all`: every key shows, not only the combinations.
-    fn modifier(&mut self, modifier: Modifier, down: bool, now: Instant, all: bool, french: bool) {
+    /// A modifier goes down or up.
+    fn modifier(&mut self, modifier: Modifier, down: bool, now: Instant) {
         match down {
             true if !self.held.contains(&modifier) => {
                 self.held.push(modifier);
@@ -84,8 +87,8 @@ impl Keys {
                 // Shift and AltGr in the middle of typed text make its next character, not a key of their own.
                 let typing = self.typing && self.at.is_some_and(|at| now.duration_since(at) < KEYS_HOLD);
                 let writes = matches!(modifier, Modifier::Shift | Modifier::AltGr) && typing;
-                if (all && !writes) || self.combining() {
-                    self.show(None, now, french);
+                if (self.all && !writes) || self.combining() {
+                    self.show(None, now);
                 }
             }
             true => {}
@@ -100,11 +103,11 @@ impl Keys {
     }
 
     /// Another key goes down: `text` is its name, `typed` when it writes a character.
-    fn key(&mut self, text: String, typed: bool, now: Instant, all: bool, french: bool) {
-        if self.combining() || (all && !typed) {
-            return self.show(Some(text), now, french);
+    fn key(&mut self, text: String, typed: bool, now: Instant) {
+        if self.combining() || (self.all && !typed) {
+            return self.show(Some(text), now);
         }
-        if !all {
+        if !self.all {
             return;
         }
         let recent = self.at.is_some_and(|at| now.duration_since(at) < KEYS_HOLD);
@@ -138,8 +141,6 @@ struct Click {
 struct Input {
     clicks: Vec<Click>,
     keys: Keys,
-    all: bool,
-    french: bool,
     /// The left Ctrl that Windows sends before AltGr on the layouts that have it.
     fake_ctrl: bool,
 }
@@ -191,7 +192,6 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 fn note_key(input: &mut Input, vk: u32, scan: u32, down: bool, now: Instant) {
-    let (all, french) = (input.all, input.french);
     let key = VIRTUAL_KEY(vk as u16);
     let modifier = match key {
         VK_LCONTROL if scan == ALTGR_CTRL => {
@@ -205,19 +205,19 @@ fn note_key(input: &mut Input, vk: u32, scan: u32, down: bool, now: Instant) {
         VK_LWIN | VK_RWIN => Modifier::Win,
         _ => {
             if down {
-                if let Some((text, typed)) = name(key, scan, &input.keys, french) {
-                    input.keys.key(text, typed, now, all, french);
+                if let Some((text, typed)) = name(key, scan, &input.keys) {
+                    input.keys.key(text, typed, now);
                 }
             }
             return;
         }
     };
-    input.keys.modifier(modifier, down, now, all, french);
+    input.keys.modifier(modifier, down, now);
 }
 
 /// The name a key shows under, and whether it types a character.
-fn name(key: VIRTUAL_KEY, scan: u32, keys: &Keys, french: bool) -> Option<(String, bool)> {
-    let named = |fr: &str, en: &str| Some((if french { fr } else { en }.to_string(), false));
+fn name(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<(String, bool)> {
+    let named = |fr: &str, en: &str| Some((if keys.french { fr } else { en }.to_string(), false));
     match key {
         VK_RETURN => named("Entrée", "Enter"),
         VK_ESCAPE => named("Échap", "Esc"),
@@ -348,15 +348,6 @@ pub struct Marks {
     pill: Option<(Vec<String>, Sprite)>,
 }
 
-/// The language of the names on the keys: the settings', or Windows'.
-fn french(settings: &Settings) -> bool {
-    match settings.language {
-        Language::Fr => true,
-        Language::En => false,
-        Language::System => (unsafe { GetUserDefaultUILanguage() } & 0x3FF) == 0x0C,
-    }
-}
-
 fn hex(color: &str) -> [f64; 3] {
     let channel = |at: usize| color.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok()).unwrap_or(255) as f64;
     [channel(5), channel(3), channel(1)] // BGR
@@ -371,9 +362,7 @@ impl Marks {
         }
         *INPUT.lock().unwrap() = Some(Input {
             clicks: Vec::new(),
-            keys: Keys::default(),
-            all: settings.keys_all,
-            french: french(settings),
+            keys: Keys { all: settings.keys_all, french: settings.french(), ..Default::default() },
             fake_ctrl: false,
         });
         let listener = match Listener::start(settings.rec_keys) {
@@ -648,8 +637,9 @@ impl Font {
 impl Drop for Font {
     fn drop(&mut self) {
         unsafe {
-            let _ = DeleteObject(self.font.into());
+            // The DC first: an object still selected in a DC must not be deleted.
             let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.font.into());
         }
     }
 }
@@ -663,33 +653,33 @@ mod tests {
         let now = Instant::now();
         let later = |ms: u64| now + Duration::from_millis(ms);
         // Combinations only: a plain letter shows nothing, Ctrl + Shift + S shows all three.
-        let mut keys = Keys::default();
-        keys.key("a".into(), true, now, false, true);
+        let mut keys = Keys { french: true, ..Default::default() };
+        keys.key("a".into(), true, now);
         assert_eq!(keys.opacity(now), 0.0);
-        keys.modifier(Modifier::Shift, true, now, false, true);
+        keys.modifier(Modifier::Shift, true, now);
         assert!(keys.shown.is_empty(), "Shift alone is no combination");
-        keys.modifier(Modifier::Ctrl, true, now, false, true);
-        keys.key("S".into(), false, now, false, true);
+        keys.modifier(Modifier::Ctrl, true, now);
+        keys.key("S".into(), false, now);
         assert_eq!(keys.shown, ["Ctrl", "Maj", "S"]);
         // Held, it stays; released, it fades after its time.
         assert_eq!(keys.opacity(later(5000)), 1.0);
-        keys.modifier(Modifier::Ctrl, false, later(5000), false, true);
-        keys.modifier(Modifier::Shift, false, later(5000), false, true);
+        keys.modifier(Modifier::Ctrl, false, later(5000));
+        keys.modifier(Modifier::Shift, false, later(5000));
         assert_eq!(keys.opacity(later(6000)), 1.0);
         assert_eq!(keys.opacity(later(7000)), 0.0);
         // Every key: typed characters make a run, a named key replaces it.
-        let mut keys = Keys::default();
+        let mut keys = Keys { all: true, ..Default::default() };
         for (index, letter) in ["h", "i", " ", "!"].into_iter().enumerate() {
-            keys.key(letter.into(), true, later(index as u64 * 100), true, false);
+            keys.key(letter.into(), true, later(index as u64 * 100));
         }
         assert_eq!(keys.shown, ["hi !"]);
-        keys.modifier(Modifier::Shift, true, later(350), true, false);
-        keys.key("A".into(), true, later(400), true, false);
-        keys.modifier(Modifier::Shift, false, later(450), true, false);
+        keys.modifier(Modifier::Shift, true, later(350));
+        keys.key("A".into(), true, later(400));
+        keys.modifier(Modifier::Shift, false, later(450));
         assert_eq!(keys.shown, ["hi !A"], "Shift while typing writes, it does not show");
-        keys.key("Enter".into(), false, later(500), true, false);
+        keys.key("Enter".into(), false, later(500));
         assert_eq!(keys.shown, ["Enter"]);
-        keys.key("x".into(), true, later(3000), true, false);
+        keys.key("x".into(), true, later(3000));
         assert_eq!(keys.shown, ["x"], "a run starts again after a pause");
     }
 
@@ -697,11 +687,11 @@ mod tests {
     fn keys_are_named_in_english_when_the_app_is() {
         let now = Instant::now();
         let mut keys = Keys::default();
-        keys.modifier(Modifier::Ctrl, true, now, false, false);
-        keys.modifier(Modifier::Shift, true, now, false, false);
-        keys.key("S".into(), false, now, false, false);
+        keys.modifier(Modifier::Ctrl, true, now);
+        keys.modifier(Modifier::Shift, true, now);
+        keys.key("S".into(), false, now);
         assert_eq!(keys.shown, ["Ctrl", "Shift", "S"]);
-        let named = |key, french| name(key, 0, &Keys::default(), french).map(|(text, _)| text);
+        let named = |key, french| name(key, 0, &Keys { french, ..Default::default() }).map(|(text, _)| text);
         assert_eq!(named(VK_RETURN, false).as_deref(), Some("Enter"));
         assert_eq!(named(VK_ESCAPE, false).as_deref(), Some("Esc"));
         assert_eq!(named(VK_SNAPSHOT, false).as_deref(), Some("PrtSc"));

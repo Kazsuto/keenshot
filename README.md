@@ -7,7 +7,7 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 **[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md) · [Website](https://keenshot.app)
 
 > [!NOTE]
-> KeenShot is in early development: 0.1.0 is its first release.
+> KeenShot is in early development.
 
 ## Features
 
@@ -103,6 +103,7 @@ KeenShot is a [Tauri 2](https://tauri.app) app. The core (`src-tauri/`, Rust) ow
 - `KEENSHOT_DEV_CAPTURABLE=1` lets screenshot tools see KeenShot's windows.
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` there. Captures and thumbnail actions are printed to stderr.
 - `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts.
+- `KEENSHOT_DEV_VERSION=<version>` makes the update check compare the latest release with that version instead of the running one, so `0.1.0` gets the update offered.
 
 </details>
 

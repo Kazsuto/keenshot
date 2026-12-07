@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Physical
 
 use crate::{editor, shell, surfaces, text, thumbs};
 
-/// Height of the right-click menu: 6 rows of 28, two separators of 11, 5 of padding above and below.
+/// Height of the right-click menu: 7 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 228.0;
 /// The lock badge of `Pin.tsx`, in logical pixels: its size and its distance to the top and right edges,
 /// clear of the corner grip.

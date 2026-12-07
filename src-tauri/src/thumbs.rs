@@ -35,10 +35,10 @@ const EDGE: f64 = 16.0;
 const TAB: f64 = 16.0;
 /// A new capture beyond this closes the oldest thumbnail.
 const MOST: usize = 3;
-/// Height of the right-click menu: 10 rows of 28, two separators of 11, 5 of padding above and below.
+/// Height of the right-click menu: 12 rows of 28, two separators of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 368.0;
-/// That of a recording's, without the four rows on the image: 6 rows, two separators.
-const RECORDING_MENU_HEIGHT: f64 = 228.0;
+/// That of a recording's, without the five rows on the image: 7 rows, one separator.
+const RECORDING_MENU_HEIGHT: f64 = 217.0;
 
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
 const HOVER_KEYS: [(&str, Action); 5] =
@@ -816,23 +816,30 @@ pub fn saved(app: &AppHandle, id: u64) -> Option<PathBuf> {
 }
 
 /// Puts the retouched video `file` (saved there if `saved`) into thumbnail `id`, which shows again if it
-/// was closed. The MP4 a GIF came from no longer goes with it.
+/// was closed. The MP4 a GIF came from no longer goes with it. A thumbnail gone from the stack meanwhile
+/// leaves the video to a new one, as the image editor does.
 pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, poster: RgbaImage, duration_ms: u64) {
+    let mut poster = Some(poster);
     with(app, |stack| {
         if let Some(thumb) = stack.closed.take_if(|thumb| thumb.id == id) {
             stack.push(thumb);
         }
         if let Ok(thumb) = stack.find(id) {
             thumb.name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            thumb.image = Arc::new(poster);
+            thumb.image = Arc::new(poster.take().expect("taken once"));
             thumb.rev += 1;
             thumb.saved = saved.then(|| file.clone());
             thumb.copied = false;
             thumb.editing = false;
-            thumb.recording = Some(Recording { file, raw: None, duration_ms });
+            thumb.recording = Some(Recording { file: file.clone(), raw: None, duration_ms });
         }
     });
-    refresh(app);
+    match poster {
+        Some(poster) => {
+            add_recording(app, file, None, poster, duration_ms, false);
+        }
+        None => refresh(app),
+    }
 }
 
 /// The editor of thumbnail `id` closed: the thumbnail may close itself again.

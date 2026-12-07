@@ -58,6 +58,9 @@ pub fn link(text: &str) -> Option<String> {
     let mut links = text
         .split_whitespace()
         .map(|word| word.trim_start_matches(['(', '[', '{', '<', '"', '\'']).trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']))
+        // The link goes to File Explorer, which reads commas as switches (`/root,`) and could be led to a local or
+        // network path: an address with a comma, a quote or a backslash is not taken.
+        .filter(|word| !word.contains([',', '"', '\\']))
         .filter_map(|word| match word.to_ascii_lowercase() {
             lower if lower.starts_with("https://") || lower.starts_with("http://") => Some(word.to_string()),
             lower if lower.starts_with("www.") && lower.len() > 4 => Some(format!("https://{word}")),
@@ -122,6 +125,8 @@ mod tests {
         assert_eq!(link("https://a.org or https://b.org"), None);
         assert_eq!(link("no address, nor www. alone"), None);
         assert_eq!(link("file:///C:/Windows"), None);
+        assert_eq!(link(r"https://a.org,/root,\\host\share"), None, "no switch for File Explorer");
+        assert_eq!(link(r#"https://a.org/"x"#), None);
     }
 
     #[test]

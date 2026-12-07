@@ -747,6 +747,12 @@ function Loupe({ shot, x, y }: { shot: ImageData; x: number; y: number }) {
  * PC's sound, the clicks and the keys, each kept in the settings. A GIF is silent: its sound switches grey out.
  * Gives the bar's buttons, the list of microphones, and a warning when the chosen one is missing or muted.
  */
+// One `record_meter` at a time, in order: an `off` sent while its `on` still opens the microphone
+// would otherwise land first, and leave the microphone on.
+let metering = Promise.resolve();
+const meter = (on: boolean, device: string | null) =>
+  (metering = metering.then(() => call("record_meter", { on, device })).catch(console.error));
+
 function useSounds(on: boolean) {
   const settings = appSettings();
   const [mics, setMics] = useState<Mics>();
@@ -767,13 +773,13 @@ function useSounds(on: boolean) {
   useEffect(() => {
     if (!listening) return;
     let live = true;
-    call("record_meter", { on: true, device: settings.recMicDevice }).catch(console.error);
+    meter(true, settings.recMicDevice);
     const timer = setInterval(() => call("record_level").then((value) => live && setLevel(value)), 100);
     return () => {
       live = false;
       clearInterval(timer);
       setLevel(0);
-      call("record_meter", { on: false, device: null }).catch(console.error);
+      meter(false, null);
     };
   }, [listening, settings.recMicDevice, mic?.id]);
 

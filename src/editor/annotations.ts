@@ -816,6 +816,8 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   const reads = images.length && items.some((item) => item.kind === "mask" || item.kind === "zoom");
   const under = reads ? withPictures(scene, images) : scene;
   for (const item of items) if (item.kind === "mask") paint(ctx, item, under, true);
+  // A mask gone (deleted, or a copy dragged off with an id of its own) leaves the cache with it.
+  for (const id of masks.keys()) if (!items.some((item) => item.id === id && item.kind === "mask")) masks.delete(id);
   for (const item of items) if (item.kind === "zoom") paint(ctx, item, under, true);
   const spots = items.filter((item) => item.kind === "spot");
   if (spots.length) {

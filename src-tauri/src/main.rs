@@ -212,12 +212,14 @@ fn main() {
             history::init(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
-            editor::from_args(app.handle(), &args);
             if let Err(error) = shell::register_links() {
                 eprintln!("register links: {error}");
             }
-            if let Some(link) = links::find(&args) {
-                links::open(app.handle(), link, true);
+            // A link first, as a second launch reads it: a launcher that left its quotes unescaped could
+            // otherwise slip an `--edit <path>` past the checks of the link commands.
+            match links::find(&args) {
+                Some(link) => links::open(app.handle(), link, true),
+                None => editor::from_args(app.handle(), &args),
             }
             shortcuts::apply(app.handle());
             if shortcuts::refused_any() {

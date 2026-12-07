@@ -125,7 +125,8 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     let (orders, inbox) = mpsc::channel();
     {
         let mut live = LIVE.lock().unwrap();
-        if live.is_some() || crate::record::busy() {
+        // A countdown holds Escape, as this capture does: whichever ended first would take it from the other.
+        if live.is_some() || crate::record::busy() || modes::counting() {
             return Err("a capture is in progress".into());
         }
         *live = Some(Live { orders: orders.clone(), state: State { running: true, ..Default::default() }, preview: Vec::new() });
@@ -191,7 +192,7 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let preview_box = ((PREVIEW_WIDTH * request.scale) as u32, height as u32);
 
     let Some(first) = first_frame(&latest) else {
-        let _ = grabbing.stop();
+        drop(grabbing);
         return Err("the screen capture did not answer".into());
     };
     let mut seen = first.0;
@@ -262,7 +263,7 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
             }
         }
     };
-    let _ = grabbing.stop();
+    drop(grabbing);
     crate::commands::trace(format_args!(
         "scroll end {}x{} after {frames} frames, {:.0} ms each",
         state.width,

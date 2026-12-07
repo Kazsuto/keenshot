@@ -122,10 +122,11 @@ export function Preferences() {
   useOn("updates:changed", loadUpdate);
 
   // Applied at once, without a button: the core writes the settings at each change and every surface follows.
-  const change = (patch: Partial<Settings>) => {
+  // `save` false only shows it, for a slider being dragged: it is saved once let go.
+  const change = (patch: Partial<Settings>, save = true) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    return call("settings_set", { settings: next }).catch(console.error);
+    return save ? call("settings_set", { settings: next }).catch(console.error) : undefined;
   };
   const lead = PAGES.find(([name]) => name === page)!;
 
@@ -176,7 +177,14 @@ export function Preferences() {
   );
 }
 
-type PageProps = { settings: Settings; change: (patch: Partial<Settings>) => unknown };
+type PageProps = { settings: Settings; change: (patch: Partial<Settings>, save?: boolean) => unknown };
+
+/** The props of a `Range` over a numeric setting: shown while dragged, saved once let go. */
+const slide = <K extends keyof Settings>(settings: Settings, change: PageProps["change"], key: K) => ({
+  value: settings[key] as number,
+  onChange: (value: number) => change({ [key]: value } as Partial<Settings>, false),
+  onCommit: (value: number) => change({ [key]: value } as Partial<Settings>),
+});
 type Flag = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
 type Picked = { [K in keyof Settings]: Settings[K] extends string | number ? K : never }[keyof Settings];
 type More = { sub?: boolean; dim?: boolean; disabled?: boolean };
@@ -452,7 +460,7 @@ function Recording({ settings, change }: PageProps) {
           </div>
         </Row>
         <Row label={t("prefs.size")} sub dim={!settings.recClicks}>
-          <Range label={t("prefs.size")} min={0} max={100} value={settings.clickSize} text={sizeName(settings.clickSize)} onChange={(clickSize) => change({ clickSize })} />
+          <Range label={t("prefs.size")} min={0} max={100} {...slide(settings, change, "clickSize")} text={sizeName(settings.clickSize)} />
         </Row>
         <Row label={t("prefs.clickStyle")} sub dim={!settings.recClicks}>
           <Seg label={t("prefs.clickStyle")} options={[["outline", t("prefs.clickOutline")], ["fill", t("prefs.clickFill")]]} value={settings.clickFill ? "fill" : "outline"} onChange={(style) => change({ clickFill: style === "fill" })} />
@@ -466,7 +474,7 @@ function Recording({ settings, change }: PageProps) {
         </Row>
         {choose("keysPosition", "prefs.keysPosition", [["center", t("prefs.keysCenter")], ["left", t("prefs.keysLeft")], ["right", t("prefs.keysRight")]], undefined, { sub: true, dim: !settings.recKeys })}
         <Row label={t("prefs.size")} sub dim={!settings.recKeys}>
-          <Range label={t("prefs.size")} min={0} max={100} value={settings.keysSize} text={sizeName(settings.keysSize)} onChange={(keysSize) => change({ keysSize })} />
+          <Range label={t("prefs.size")} min={0} max={100} {...slide(settings, change, "keysSize")} text={sizeName(settings.keysSize)} />
         </Row>
         <Row label={t("prefs.keysStyle")} sub dim={!settings.recKeys}>
           <Seg label={t("prefs.keysStyle")} options={[["dark", t("prefs.keysDark")], ["light", t("prefs.keysLight")]]} value={settings.keysLight ? "light" : "dark"} onChange={(style) => change({ keysLight: style === "light" })} />
@@ -496,7 +504,7 @@ function Recording({ settings, change }: PageProps) {
         {choose("gifWidth", "prefs.gifWidth", GIF_WIDTHS.map((width) => [width, width ? `${width} px` : t("prefs.videoOrigin")]), "prefs.gifWidthHint")}
         {toggle("gifOptimize", "prefs.gifOptimize", "prefs.gifOptimizeHint")}
         <Row label={t("prefs.gifQuality")}>
-          <Range label={t("prefs.gifQuality")} min={1} max={100} value={settings.gifQuality} text={t(quality)} onChange={(gifQuality) => change({ gifQuality })} />
+          <Range label={t("prefs.gifQuality")} min={1} max={100} {...slide(settings, change, "gifQuality")} text={t(quality)} />
         </Row>
         {toggle("gifKeepMp4", "prefs.gifKeepMp4", "prefs.gifKeepMp4Hint")}
       </Group>
@@ -537,7 +545,7 @@ function Thumb({ settings, change, goTo }: PageProps & { goTo: (page: Page) => v
           </div>
         </Row>
         <Row label={t("prefs.size")} dim={never}>
-          <Range label={t("prefs.size")} min={1} max={5} value={settings.thumbSize} text={t(SIZE_NAMES[settings.thumbSize - 1])} onChange={(thumbSize) => change({ thumbSize })} />
+          <Range label={t("prefs.size")} min={1} max={5} {...slide(settings, change, "thumbSize")} text={t(SIZE_NAMES[settings.thumbSize - 1])} />
         </Row>
       </Group>
       <Group title={t("prefs.closing")}>
@@ -566,7 +574,7 @@ function Captures({ settings, change }: PageProps) {
           <Seg label={t("prefs.format")} options={FORMATS.map(([format, name]) => [format, name])} value={settings.format} onChange={(format) => change({ format })} />
         </Row>
         <Row label={t("prefs.quality")} hint={t("prefs.qualityHint")} sub dim={lossless}>
-          <Range label={t("prefs.quality")} min={1} max={100} value={settings.quality} text={`${settings.quality} %`} disabled={lossless} onChange={(quality) => change({ quality })} />
+          <Range label={t("prefs.quality")} min={1} max={100} {...slide(settings, change, "quality")} text={`${settings.quality} %`} disabled={lossless} />
         </Row>
         {toggle("downscale", "prefs.downscale", "prefs.downscaleHint")}
         {toggle("border", "prefs.border")}
@@ -609,10 +617,9 @@ function Captures({ settings, change }: PageProps) {
             label={t("prefs.windowMargin")}
             min={1}
             max={7}
-            value={settings.windowMargin}
+            {...slide(settings, change, "windowMargin")}
             text={t("prefs.windowMarginValue").replace("{n}", String(settings.windowMargin))}
             disabled={!settings.windowWallpaper}
-            onChange={(windowMargin) => change({ windowMargin })}
           />
         </Row>
         {toggle("windowShadow", "prefs.windowShadow")}
@@ -952,10 +959,22 @@ export function Choice<T extends string | number>({ label, options, value, onCha
   );
 }
 
-export function Range({ label, min, max, value, text, disabled, onChange }: { label: string; min: number; max: number; value: number; text: string; disabled?: boolean; onChange: (value: number) => void }) {
+/** A slider: `onChange` at each step of a drag, `onCommit` once the thumb is let go (or at each key press). */
+export function Range({ label, min, max, value, text, disabled, onChange, onCommit }: { label: string; min: number; max: number; value: number; text: string; disabled?: boolean; onChange: (value: number) => void; onCommit?: (value: number) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  // The DOM's `change`, which React does not expose: it fires on release, not during the drag.
+  useEffect(() => {
+    const element = input.current!;
+    const released = () => commit.current?.(Number(element.value));
+    element.addEventListener("change", released);
+    return () => element.removeEventListener("change", released);
+  }, []);
   return (
     <div className="flex w-[220px] items-center gap-2.5">
       <input
+        ref={input}
         type="range"
         min={min}
         max={max}

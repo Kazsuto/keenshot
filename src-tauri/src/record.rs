@@ -284,15 +284,22 @@ pub(crate) fn first_frame(latest: &Latest) -> Option<(u64, Vec<u8>)> {
     }
 }
 
+/// A grab running; dropped, it stops. The capture's own control has no `Drop`: an early return would
+/// otherwise leave the screen captured until KeenShot quits.
+pub(crate) struct Grabbing(Option<windows_capture::capture::CaptureControl<Grab, Error>>);
+
+impl Drop for Grabbing {
+    fn drop(&mut self) {
+        if let Some(control) = self.0.take() {
+            let _ = control.stop();
+        }
+    }
+}
+
 impl Grab {
     /// Starts grabbing `rect` of a screen, with the pointer if `cursor`, a frame every `interval` at most
-    /// (as the screen draws them without one). Returns the grab, to `stop`, and where its frames go.
-    pub(crate) fn open(
-        monitor: isize,
-        rect: Rect,
-        cursor: bool,
-        interval: Option<Duration>,
-    ) -> Result<(windows_capture::capture::CaptureControl<Grab, Error>, Latest), String> {
+    /// (as the screen draws them without one). Returns the grab, which stops when dropped, and where its frames go.
+    pub(crate) fn open(monitor: isize, rect: Rect, cursor: bool, interval: Option<Duration>) -> Result<(Grabbing, Latest), String> {
         let latest = Latest::default();
         let capture = CaptureSettings::new(
             Monitor::from_raw_hmonitor(monitor as *mut c_void),
@@ -304,7 +311,7 @@ impl Grab {
             ColorFormat::Bgra8,
             (rect, latest.clone()),
         );
-        Ok((Grab::start_free_threaded(capture).map_err(crate::text)?, latest))
+        Ok((Grabbing(Some(Grab::start_free_threaded(capture).map_err(crate::text)?)), latest))
     }
 }
 
@@ -521,10 +528,11 @@ fn take(app: &AppHandle, request: &Request, mic: bool, settings: &Settings, work
         }
         if now >= next * interval {
             {
-                let latest = latest.lock().unwrap();
+                // Swapped, not copied: the capture thread waits on this lock, and gets the old buffer to refill.
+                let mut latest = latest.lock().unwrap();
                 if latest.0 != seen {
                     seen = latest.0;
-                    frame.clone_from(&latest.1);
+                    std::mem::swap(&mut frame, &mut latest.1);
                 }
             }
             if !frame.is_empty() {
@@ -536,7 +544,7 @@ fn take(app: &AppHandle, request: &Request, mic: bool, settings: &Settings, work
         }
         sound_written = write_sound(&mut writer, &mut sources, separate, channels, sound_written, now - SOUND_LAG)?;
     };
-    let _ = grabbing.stop();
+    drop(grabbing);
     if order == Action::Stop {
         write_sound(&mut writer, &mut sources, separate, channels, sound_written, clock.active())?;
     }
@@ -579,23 +587,21 @@ fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Res
     fs::create_dir_all(&folder).map_err(crate::text)?;
     let stem = Path::new(&meta.name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
     let mp4 = folder.join(format!("{stem}.mp4"));
-    // The recording is the MP4 already, complete, or readable up to the crash that cut it short.
+    // The recording is the MP4 already, complete, or readable up to the crash that cut it short. It leaves the
+    // work folder only once it is read: one that fails stays there, offered for recovery at the next launch.
+    let (poster, duration) = media::probe(work)?;
+    let gif = meta.gif.then(|| folder.join(format!("{stem}.gif")));
+    if let Some(gif) = &gif {
+        let options = GifOptions {
+            fps: settings.gif_fps as u32,
+            width: settings.gif_width as u32,
+            optimize: settings.gif_optimize,
+            quality: settings.gif_quality,
+        };
+        media::gif(work, gif, options)?;
+    }
     crate::retouch::move_file(work, &mp4)?;
-    let (poster, duration) = media::probe(&mp4)?;
-    let file = match meta.gif {
-        true => {
-            let gif = folder.join(format!("{stem}.gif"));
-            let options = GifOptions {
-                fps: settings.gif_fps as u32,
-                width: settings.gif_width as u32,
-                optimize: settings.gif_optimize,
-                quality: settings.gif_quality,
-            };
-            media::gif(&mp4, &gif, options)?;
-            gif
-        }
-        false => mp4.clone(),
-    };
+    let file = gif.unwrap_or_else(|| mp4.clone());
     crate::commands::trace(format_args!(
         "record finish {} {}x{} {duration} ms in {:.1} s",
         file.display(),
@@ -630,22 +636,27 @@ pub fn init(app: &AppHandle) {
     }
 }
 
-/// Recovers the interrupted recordings (`keep`), or puts them in the recycle bin.
+/// Recovers the interrupted recordings (`keep`), or puts them in the recycle bin. One that fails does not
+/// stop the others; the first error is returned once all were tried.
 pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
     let settings = settings::get(app);
+    let mut failed = Ok(());
     for work in leftovers(app) {
         let note = work.with_extension("json");
         let meta = fs::read(&note).ok().and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
         let meta = meta.unwrap_or_else(|| Meta { name: thumbs::next_name(app, Default::default()), gif: false });
-        match keep {
-            true => finish(app, &work, &meta, &settings)?,
-            false => {
-                shell::recycle(&work)?;
+        let done = match keep {
+            true => finish(app, &work, &meta, &settings),
+            false => shell::recycle(&work).map(|_| {
                 let _ = fs::remove_file(&note);
-            }
+            }),
+        };
+        if let Err(error) = done {
+            eprintln!("recover {}: {error}", work.display());
+            failed = failed.and(Err(error));
         }
     }
-    Ok(())
+    failed
 }
 
 /// The microphone heard by the capture bar in Video mode, for its level.
@@ -661,9 +672,13 @@ pub fn meter(on: bool, device: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// The loudest sound the panel's microphone heard since the last call, 0 to 1.
+/// The loudest sound the panel's microphone heard since the last call, 0 to 1. Its samples are thrown
+/// away, or they would pile up for as long as the panel listens.
 pub fn level() -> f32 {
-    METER.lock().unwrap().as_ref().map_or(0.0, Source::level)
+    METER.lock().unwrap().as_ref().map_or(0.0, |source| {
+        source.take();
+        source.level()
+    })
 }
 
 #[cfg(test)]

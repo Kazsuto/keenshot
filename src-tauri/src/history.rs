@@ -15,9 +15,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{editor, settings, shell, surfaces, thumbs};
 
-/// Height of an entry's right-click menu: 3 rows of 28, one separator of 11, 5 of padding above and below.
+/// Height of an entry's right-click menu: 4 rows of 28, one separator of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 133.0;
-/// That of a recording, which has neither annotate nor pin: one row.
+/// That of a recording, which has neither annotate nor pin: two rows, no separator.
 const RECORDING_MENU_HEIGHT: f64 = 66.0;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -106,8 +106,14 @@ pub fn init(app: &AppHandle) {
     let Ok(folder) = folder(app) else {
         return;
     };
-    let read = fs::read_to_string(folder.join("index.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
-    let read: Vec<Entry> = read.unwrap_or_default();
+    let read: Vec<Entry> = match fs::read_to_string(folder.join("index.json")) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+            // Read back from the copies rather than lose them all to an index that will not read.
+            eprintln!("history index: {error}");
+            rebuilt(&folder)
+        }),
+        Err(_) => Vec::new(),
+    };
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     prune(app);
@@ -118,6 +124,29 @@ pub fn init(app: &AppHandle) {
         }
     }
     let _ = app.asset_protocol_scope().allow_directory(&folder, false);
+}
+
+/// The entries the copies in `folder` stand for, oldest first, named after their copy: what is left when the index is lost.
+fn rebuilt(folder: &Path) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| {
+            let path = file.path();
+            let id = path.file_stem()?.to_str()?.parse().ok()?;
+            let kind = match path.extension()?.to_str()? {
+                "png" => Kind::Image,
+                "mp4" => Kind::Video,
+                "gif" => Kind::Gif,
+                _ => return None,
+            };
+            let bytes = file.metadata().map_or(0, |meta| meta.len());
+            Some(Entry { id, name: file.file_name().to_string_lossy().into_owned(), kind, bytes, duration_ms: None })
+        })
+        .collect();
+    entries.sort_by_key(|entry| entry.id);
+    entries
 }
 
 /// The entries older than the retention, all of them when the history is off.
@@ -133,10 +162,11 @@ fn prune(app: &AppHandle) {
     }
 }
 
-/// Writes the index next to the copies.
+/// Writes the index next to the copies, under the index's lock: two captures kept at once would
+/// otherwise write the same `.part` file together.
 fn save(app: &AppHandle) -> Result<(), String> {
-    let text = with(|entries| serde_json::to_vec(entries)).map_err(crate::text)?;
-    crate::write_whole(&folder(app)?.join("index.json"), &text)
+    let path = folder(app)?.join("index.json");
+    with(|entries| crate::write_whole(&path, &serde_json::to_vec(entries).map_err(crate::text)?))
 }
 
 fn changed(app: &AppHandle) {

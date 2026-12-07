@@ -13,6 +13,8 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt64;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
+use crate::text;
+
 /// Audio samples per second, of every track.
 pub const RATE: u32 = 48_000;
 /// Media Foundation counts time in 100 ns units.
@@ -33,10 +35,6 @@ pub fn bitrate((width, height): (u32, u32), fps: u32, bpp: f64) -> u32 {
 /// Bytes per second of an AAC track of `channels`.
 pub fn aac_bytes(channels: u32) -> u32 {
     if channels == 1 { 16_000 } else { 24_000 }
-}
-
-pub(crate) fn text(error: windows::core::Error) -> String {
-    error.message()
 }
 
 /// Joins the calling thread to COM and starts Media Foundation, once for the process.
@@ -512,35 +510,38 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
     // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
     let step = 100.0 / options.fps.max(1) as f64;
     let (mut due, mut shown) = (0.0f64, 0u64);
-    let mut previous: Option<RgbaImage> = None;
+    // What the GIF shows so far, when optimized: a pixel is compared to it, not to the previous frame, or a
+    // slow fade would stay transparent frame after frame and never be painted.
+    let mut drawn: Vec<u8> = Vec::new();
     let mut pending: Option<RgbaImage> = None;
-    let mut write = |image: RgbaImage, delay: u16, previous: &mut Option<RgbaImage>| -> Result<(), String> {
-        let mut pixels = image.clone().into_raw();
-        if let (true, Some(before)) = (options.optimize, previous.as_ref()) {
-            for (pixel, old) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(before.as_raw().as_chunks::<4>().0) {
-                if pixel.iter().zip(old).take(3).all(|(a, b)| a.abs_diff(*b) <= 2) {
-                    pixel[3] = 0;
+    let mut write = |image: RgbaImage, delay: u16, drawn: &mut Vec<u8>| -> Result<(), String> {
+        let mut pixels = image.into_raw();
+        if options.optimize && drawn.is_empty() {
+            drawn.clone_from(&pixels);
+        } else if options.optimize {
+            for (pixel, old) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(drawn.as_chunks_mut::<4>().0) {
+                match pixel.iter().zip(old.iter()).take(3).all(|(a, b)| a.abs_diff(*b) <= 2) {
+                    true => pixel[3] = 0,
+                    false => *old = *pixel,
                 }
             }
         }
         let mut frame = gif::Frame::from_rgba_speed(w, h, &mut pixels, speed);
         frame.delay = delay.max(2);
         frame.dispose = gif::DisposalMethod::Keep;
-        encoder.write_frame(&frame).map_err(crate::text)?;
-        *previous = Some(image);
-        Ok(())
+        encoder.write_frame(&frame).map_err(crate::text)
     };
     // A frame counts for the time it is due when it shows less than half a centisecond before.
     while let Some((_, image)) = frames.next_from(((due - 0.5) * 100_000.0) as i64)? {
         if let Some(before) = pending.replace(image) {
             let delay = (due.round() as u64).saturating_sub(shown);
             shown += delay;
-            write(before, delay as u16, &mut previous)?;
+            write(before, delay as u16, &mut drawn)?;
         }
         due += step;
     }
     if let Some(last) = pending {
-        write(last, step.round() as u16, &mut previous)?;
+        write(last, step.round() as u16, &mut drawn)?;
     }
     Ok(())
 }

@@ -333,6 +333,10 @@ fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
     if cancel_timer(app) {
         return Ok(());
     }
+    // The scrolling capture holds Escape too: whichever ended first would take it from the other.
+    if crate::scroll::busy() {
+        return Err("a scrolling capture is in progress".into());
+    }
     match count_down(app, settings::get(app).timer) {
         true => fullscreen(app, plain),
         false => Ok(()),
@@ -370,6 +374,11 @@ pub fn count_down(app: &AppHandle, seconds: u8) -> bool {
     }
     end_countdown(app);
     true
+}
+
+/// True while a countdown runs, the timer's or a recording's.
+pub fn counting() -> bool {
+    COUNTDOWN.load(Ordering::SeqCst) != 0
 }
 
 /// Stops the countdown running, if any; true when there was one.
