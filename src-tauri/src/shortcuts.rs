@@ -427,9 +427,6 @@ mod tests {
             "Ctrl+Alt+Digit1",
             "the user's own keys stay"
         );
-        assert!(defaults()
-            .values()
-            .all(|binding| !binding.keys.contains("Alt+Shift")));
     }
 
     #[test]
@@ -446,9 +443,15 @@ mod tests {
     }
 
     #[test]
-    fn every_action_has_a_default_and_no_two_share_keys() {
+    fn defaults_are_valid_distinct_and_off_the_keys_of_version_0_1() {
         let defaults = defaults();
-        assert_eq!(defaults.len(), DEFAULTS.len());
+        assert_eq!(defaults.len(), DEFAULTS.len(), "no action listed twice");
+        assert!(
+            defaults
+                .values()
+                .all(|binding| !binding.keys.contains("Alt+Shift")),
+            "Ctrl+Alt+Shift is retired"
+        );
         let ids: Vec<u32> = defaults
             .values()
             .filter(|b| !b.keys.is_empty())

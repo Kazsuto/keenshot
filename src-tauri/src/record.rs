@@ -448,21 +448,18 @@ struct Pending {
     samples: Vec<i16>,
 }
 
-impl Pending {
-    /// Exactly `frames` frames: what came, then silence if the source gave less (the PC's sound gives
-    /// nothing while nothing plays). A source far ahead loses its oldest samples, to stay in sync.
-    fn give(&mut self, frames: usize) -> Vec<i16> {
-        let wanted = frames * CHANNELS;
-        let ahead = self
-            .samples
-            .len()
-            .saturating_sub(wanted + RATE as usize * CHANNELS / 2);
-        self.samples.drain(..ahead);
-        let taken = wanted.min(self.samples.len());
-        let mut out: Vec<i16> = self.samples.drain(..taken).collect();
-        out.resize(wanted, 0);
-        out
-    }
+/// Exactly `frames` frames of `samples`: what came, then silence if the source gave less (the PC's sound
+/// gives nothing while nothing plays). A source far ahead loses its oldest samples, to stay in sync.
+fn give(samples: &mut Vec<i16>, frames: usize) -> Vec<i16> {
+    let wanted = frames * CHANNELS;
+    let ahead = samples
+        .len()
+        .saturating_sub(wanted + RATE as usize * CHANNELS / 2);
+    samples.drain(..ahead);
+    let taken = wanted.min(samples.len());
+    let mut out: Vec<i16> = samples.drain(..taken).collect();
+    out.resize(wanted, 0);
+    out
 }
 
 /// Mixes stereo tracks into one, in mono if `channels` is 1.
@@ -705,7 +702,7 @@ fn write_sound(
     let at = written * SECOND / RATE as i64;
     let given: Vec<Vec<i16>> = sources
         .iter_mut()
-        .map(|pending| pending.give(frames))
+        .map(|pending| give(&mut pending.samples, frames))
         .collect();
     if separate {
         for (track, samples) in given.iter().enumerate() {
@@ -888,5 +885,23 @@ mod tests {
             "no wrap around"
         );
         assert_eq!(mix(&[vec![100, 300, 10, 20]], 1), [200, 15]);
+
+        let mut short = vec![1, 2];
+        assert_eq!(give(&mut short, 2), [1, 2, 0, 0], "silence after what came");
+        let mut on_time = vec![1, 2, 3, 4, 5, 6];
+        assert_eq!(give(&mut on_time, 2), [1, 2, 3, 4]);
+        assert_eq!(on_time, [5, 6], "the rest waits");
+        // Half a second ahead is kept; beyond, the oldest samples go.
+        let mut edge = vec![1];
+        edge.resize(4 + RATE as usize, 2);
+        assert_eq!(
+            give(&mut edge, 2),
+            [1, 2, 2, 2],
+            "nothing dropped at the limit"
+        );
+        let mut ahead = vec![1; 10];
+        ahead.resize(4 + RATE as usize + 10, 2);
+        assert_eq!(give(&mut ahead, 2), [2, 2, 2, 2], "the 10 oldest dropped");
+        assert_eq!(ahead.len(), RATE as usize);
     }
 }
