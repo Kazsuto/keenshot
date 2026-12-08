@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type Format, type Kind, type LibraryAction, type LibraryFile, type Listing, call, fileUrl, libraryImage } from "../commands";
+import { type Format, type Kind, type LibraryAction, type LibraryFile, type Listing, call, fileUrl, libraryImage, tileUrl } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton, icons } from "../components/icon";
 import { FORMATS, age, decode, weight, when } from "../files";
@@ -229,7 +229,7 @@ export function Library() {
                       };
                       return layout === "grid" ? (
                         <figure key={file.name} {...pick} className="grid min-w-0 gap-[5px] text-[12px] leading-4 text-gc-muted">
-                          <Tile file={file} url={url(file.name)} chosen={chosen} />
+                          <Tile file={file} url={tileUrl("library", file.name)} chosen={chosen} />
                           <figcaption className="truncate text-gc-ink-2">{file.name}</figcaption>
                           {age(file.created)}
                         </figure>
@@ -239,7 +239,7 @@ export function Library() {
                           {...pick}
                           className={`grid grid-cols-[44px_minmax(0,1fr)_auto_64px] items-center gap-3 rounded-lg px-2 py-1 text-[13px] ${chosen ? "bg-gc-fill-h" : "hover:bg-gc-fill"}`}
                         >
-                          <Tile file={file} url={url(file.name)} chosen={false} />
+                          <Tile file={file} url={tileUrl("library", file.name)} chosen={false} />
                           <span className="truncate">{file.name}</span>
                           <span className="text-[12px] text-gc-muted">{age(file.created)}</span>
                           <span className="text-right text-[12px] text-gc-muted tabular-nums">{weight(file.bytes)}</span>

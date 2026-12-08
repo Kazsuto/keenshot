@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 use image::RgbaImage;
@@ -91,6 +92,56 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
         Action::Reveal => shell::reveal(&path),
         Action::Trash => shell::recycle(&path),
         Action::Drag => drag(app, path),
+    }
+}
+
+/// The picture of a tile, for a `tile://` address: `?library=<name>` names a file of the captures folder,
+/// `?history=<id>` a copy of the history. Shrunk to cover twice a tile of 120 × 80, as PNG, so the page never
+/// decodes a whole capture for a tile; a video gives its first frame. A file the core does not decode (WebP,
+/// AVIF, GIF) is sent whole, for the page to decode as before.
+pub fn tile(app: &AppHandle, address: &str) -> Result<Vec<u8>, String> {
+    let address = tauri::Url::parse(address).map_err(crate::text)?;
+    let path = match address.query_pairs().next() {
+        Some((key, name)) if key == "library" => path(app, &name)?,
+        Some((key, id)) if key == "history" => {
+            crate::history::copy_of(app, id.parse().map_err(crate::text)?)?
+        }
+        _ => return Err(format!("{address} names no file")),
+    };
+    let _turn = Turn::take();
+    let image = match crate::retouch::is_video(&path) {
+        true => crate::media::probe(&path)?.0,
+        false => match crate::history::decode(&path) {
+            Ok(image) => image,
+            Err(_) => return fs::read(&path).map_err(crate::text),
+        },
+    };
+    let cover = (240.0 / image.width() as f64).max(160.0 / image.height() as f64);
+    crate::output::encode(&thumbs::scaled(&image, cover), Format::Png, 100)
+}
+
+/// A place among the few tiles made at once: a page opening on a hundred 4K captures would otherwise decode
+/// them all together, each taking its 33 MB. Given back when dropped.
+struct Turn;
+
+const AT_ONCE: usize = 4;
+static MAKING: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+
+impl Turn {
+    fn take() -> Turn {
+        let mut making = FREED
+            .wait_while(MAKING.lock().unwrap(), |making| *making >= AT_ONCE)
+            .unwrap();
+        *making += 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *MAKING.lock().unwrap() -= 1;
+        FREED.notify_one();
     }
 }
 

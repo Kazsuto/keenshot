@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type HistoryAction, type HistoryView, type Kind, call, fileUrl } from "../commands";
+import { type HistoryAction, type HistoryView, type Kind, call, tileUrl } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton } from "../components/icon";
 import { age, weight } from "../files";
@@ -100,23 +100,14 @@ export function History() {
                     className="grid w-[118px] flex-none justify-items-center gap-1.5 text-[12px] text-gc-muted"
                   >
                     <span className="relative">
-                    {entry.kind === "video" ? (
-                      <video
-                        src={fileUrl(view!.folder, `${entry.id}.mp4`)}
-                        preload="metadata"
-                        muted
-                        className={`aspect-[1.5] w-[118px] rounded-[9px] bg-[#1b1c24] object-cover ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
-                      />
-                    ) : (
-                      <img
-                        src={fileUrl(view!.folder, `${entry.id}.${entry.kind === "gif" ? "gif" : "png"}`)}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        className={`aspect-[1.5] w-[118px] rounded-[9px] bg-gc-fill object-cover ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
-                      />
-                    )}
+                    <img
+                      src={tileUrl("history", entry.id)}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      draggable={false}
+                      className={`aspect-[1.5] w-[118px] rounded-[9px] object-cover ${entry.kind === "video" ? "bg-[#1b1c24]" : "bg-gc-fill"} ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
+                    />
                     {entry.kind !== "image" && (
                       <em className="pointer-events-none absolute inset-x-1.5 bottom-1 flex justify-between font-mono text-[10px] text-white not-italic [text-shadow:0_1px_2px_rgba(0,0,0,.6)]">
                         <span>{entry.kind === "gif" ? "GIF" : t("library.video")}</span>

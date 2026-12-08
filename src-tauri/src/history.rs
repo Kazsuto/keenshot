@@ -210,7 +210,7 @@ fn changed(app: &AppHandle) {
 /// copied instead; the image is encoded if that copy fails.
 pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<PathBuf>) {
     keep(app, Kind::Image, name, None, move |app, path| {
-        match png.map(|file| fs::copy(file, path)) {
+        match png.map(|file| crate::link_or_copy(&file, path)) {
             Some(Ok(_)) => Ok(()),
             _ => thumbs::write(app, &image, path),
         }
@@ -225,7 +225,7 @@ pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u6
         Kind::Video
     };
     keep(app, kind, name, Some(duration_ms), move |_, path| {
-        fs::copy(&file, path).map(|_| ()).map_err(crate::text)
+        crate::link_or_copy(&file, path)
     });
 }
 
@@ -307,6 +307,11 @@ fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
     let entry = with(|entries| entries.iter().find(|entry| entry.id == id).cloned())
         .ok_or("this capture left the history")?;
     Ok((folder(app)?.join(entry.file()), entry))
+}
+
+/// The copy of entry `id`.
+pub fn copy_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
+    find(app, id).map(|(path, _)| path)
 }
 
 pub(crate) fn decode(path: &PathBuf) -> Result<RgbaImage, String> {

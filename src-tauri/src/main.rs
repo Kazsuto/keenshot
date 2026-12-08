@@ -63,6 +63,16 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(part, path).map_err(text)
 }
 
+/// `to` as a second name of the file `from` (a hard link), or a copy where the volume refuses one (another
+/// drive, FAT): a recording kept in the temporary folder, the history and the captures folder then takes its
+/// room on the disk once. Safe because KeenShot never writes a kept file in place: `write_whole` and the
+/// retouch replace a file by renaming another over it, which leaves the other names on the old content.
+pub fn link_or_copy(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::hard_link(from, to)
+        .or_else(|_| std::fs::copy(from, to).map(|_| ()))
+        .map_err(text)
+}
+
 /// Runs the arguments of a launch, this one's or a second one's (`cwd`: its folder): a `keenshot://` link, or else
 /// the file to edit. False when they name neither.
 fn open_args(
@@ -106,6 +116,23 @@ fn main() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(thumbs::Thumbs::default())
+        // The small pictures of the library and history tiles (`library::tile`), made off the main thread.
+        .register_asynchronous_uri_scheme_protocol("tile", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let address = request.uri().to_string();
+            thread::spawn(move || {
+                let (status, body) = match library::tile(&app, &address) {
+                    Ok(body) => (200, body),
+                    Err(error) => {
+                        eprintln!("tile: {error}");
+                        (404, Vec::new())
+                    }
+                };
+                if let Ok(response) = tauri::http::Response::builder().status(status).body(body) {
+                    responder.respond(response);
+                }
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             commands::quit,
             commands::toast_act,

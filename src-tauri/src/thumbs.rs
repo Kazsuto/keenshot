@@ -510,7 +510,7 @@ pub fn restore_recording(app: &AppHandle, path: &Path, name: &str) -> Result<(),
     let folder = temp().join(format!("rec-{}", crate::history::now_id()));
     fs::create_dir_all(&folder).map_err(crate::text)?;
     let file = folder.join(name);
-    fs::copy(path, &file).map_err(crate::text)?;
+    crate::link_or_copy(path, &file)?;
     let (poster, duration) = crate::media::probe(&file)?;
     add_recording(app, file, None, poster, duration, false);
     Ok(())
@@ -724,7 +724,12 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     fs::create_dir_all(&folder).map_err(crate::text)?;
     ensure(app, &image, &file)?;
     let path = free_path(&folder, &name);
-    fs::copy(&file, &path).map_err(crate::text)?;
+    // A recording is linked, as it takes gigabytes. An image is copied: an image editor may rewrite the saved
+    // file in place, which would change the history's copy too.
+    match is_recording(app, id) {
+        true => crate::link_or_copy(&file, &path)?,
+        false => fs::copy(&file, &path).map(|_| ()).map_err(crate::text)?,
+    }
     // The MP4 a GIF was made from goes next to it, under the same name.
     if let Some(raw) = with(app, |stack| {
         stack
@@ -736,7 +741,7 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        fs::copy(raw, free_path(&folder, &format!("{stem}.mp4"))).map_err(crate::text)?;
+        crate::link_or_copy(&raw, &free_path(&folder, &format!("{stem}.mp4")))?;
     }
     set_saved(app, id, &path);
     Ok(path)
@@ -1110,6 +1115,20 @@ mod tests {
         assert_eq!(free_path(&folder, "a.png"), folder.join("a.png"));
         fs::write(folder.join("a.png"), "").unwrap();
         assert_eq!(free_path(&folder, "a.png"), folder.join("a (2).png"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_linked_file_keeps_its_content_when_the_other_name_is_rewritten() {
+        let folder = std::env::temp_dir().join(format!("keenshot-link-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (first, second) = (folder.join("a.mp4"), folder.join("b.mp4"));
+        fs::write(&first, "one").unwrap();
+        crate::link_or_copy(&first, &second).unwrap();
+        crate::write_whole(&first, b"two").unwrap();
+        assert_eq!(fs::read(&second).unwrap(), b"one");
+        fs::remove_file(&first).unwrap();
+        assert_eq!(fs::read(&second).unwrap(), b"one");
         fs::remove_dir_all(folder).unwrap();
     }
 

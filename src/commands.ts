@@ -207,6 +207,10 @@ export type LibraryAction = "annotate" | "pin" | "reveal" | "trash" | "drag";
 /** What a page loads file `name` of `folder` from: the core lets the pages read the captures and history folders. */
 export const fileUrl = (folder: string, name: string) => convertFileSrc(`${folder}\\${name}`);
 
+/** A tile's small picture, made by the core: file `key` of the captures folder, or the history entry of id `key`. */
+export const tileUrl = (from: "library" | "history", key: string | number) =>
+  `${convertFileSrc("", "tile")}?${from}=${encodeURIComponent(key)}`;
+
 /** A window the picker offers; `id` is its handle. */
 export type Listed = { id: number; title: string };
 
