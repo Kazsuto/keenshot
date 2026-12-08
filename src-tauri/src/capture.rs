@@ -393,7 +393,8 @@ pub(crate) fn gdi(
             .and_then(|bitmap| {
                 let previous = SelectObject(memory, bitmap.into());
                 let drawn = draw(memory);
-                let length = (width * height * 4) as usize;
+                // In usize: the product overflows i32 past about 23,170 pixels a side.
+                let length = width as usize * height as usize * 4;
                 let mut rgba = std::slice::from_raw_parts(bits as *const u8, length).to_vec();
                 opaque_rgba(&mut rgba);
                 SelectObject(memory, previous);
