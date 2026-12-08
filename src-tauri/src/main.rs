@@ -102,15 +102,21 @@ fn main() {
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
         // A second launch only hands over its arguments: a `keenshot://` link runs its command, a file (alone or
-        // after `--edit`) opens in the editor; without one, the preferences open, the way back when the tray icon is hidden.
+        // after `--edit`) opens in the editor; without one, the preferences open, the way back when the tray icon is hidden
+        // (the control bar during a recording).
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if !open_args(app, &args, std::path::Path::new(&cwd), false) {
                 let app = app.clone();
                 thread::spawn(move || {
-                    report(
-                        "open preferences",
-                        surfaces::open_preferences_on(&app, None),
-                    )
+                    // During a recording, its control bar: the preferences would show in the video.
+                    if record::busy() {
+                        report("record bar", surfaces::show_record_bar(&app))
+                    } else {
+                        report(
+                            "open preferences",
+                            surfaces::open_preferences_on(&app, None),
+                        )
+                    }
                 });
             }
         }))
@@ -121,14 +127,19 @@ fn main() {
             let app = context.app_handle().clone();
             let address = request.uri().to_string();
             thread::spawn(move || {
-                let (status, body) = match library::tile(&app, &address) {
-                    Ok(body) => (200, body),
+                let (status, body, kind) = match library::tile(&app, &address) {
+                    Ok((body, kind)) => (200, body, kind),
                     Err(error) => {
                         eprintln!("tile: {error}");
-                        (404, Vec::new())
+                        (404, Vec::new(), "text/plain")
                     }
                 };
-                if let Ok(response) = tauri::http::Response::builder().status(status).body(body) {
+                let response = tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", kind)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(body);
+                if let Ok(response) = response {
                     responder.respond(response);
                 }
             });

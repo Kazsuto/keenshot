@@ -98,8 +98,8 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
 /// The picture of a tile, for a `tile://` address: `?library=<name>` names a file of the captures folder,
 /// `?history=<id>` a copy of the history. Shrunk to cover twice a tile of 120 × 80, as PNG, so the page never
 /// decodes a whole capture for a tile; a video gives its first frame. A file the core does not decode (WebP,
-/// AVIF, GIF) is sent whole, for the page to decode as before.
-pub fn tile(app: &AppHandle, address: &str) -> Result<Vec<u8>, String> {
+/// AVIF, GIF) is sent whole, for the page to decode as before. Returns the bytes and their content type.
+pub fn tile(app: &AppHandle, address: &str) -> Result<(Vec<u8>, &'static str), String> {
     let address = tauri::Url::parse(address).map_err(crate::text)?;
     let path = match address.query_pairs().next() {
         Some((key, name)) if key == "library" => path(app, &name)?,
@@ -113,11 +113,26 @@ pub fn tile(app: &AppHandle, address: &str) -> Result<Vec<u8>, String> {
         true => crate::media::probe(&path)?.0,
         false => match crate::history::decode(&path) {
             Ok(image) => image,
-            Err(_) => return fs::read(&path).map_err(crate::text),
+            Err(_) => return Ok((fs::read(&path).map_err(crate::text)?, image_type(&path))),
         },
     };
     let cover = (240.0 / image.width() as f64).max(160.0 / image.height() as f64);
-    crate::output::encode(&thumbs::scaled(&image, cover), Format::Png, 100)
+    let png = crate::output::encode(&thumbs::scaled(&image, cover), Format::Png, 100)?;
+    Ok((png, "image/png"))
+}
+
+/// The content type of an image file sent whole, by its extension (`shell::IMAGES`).
+fn image_type(path: &Path) -> &'static str {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("gif") => "image/gif",
+        _ => "application/octet-stream",
+    }
 }
 
 /// A place among the few tiles made at once: a page opening on a hundred 4K captures would otherwise decode

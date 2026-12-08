@@ -54,6 +54,8 @@ export function Toast() {
   const key = query.get("key") as keyof typeof MESSAGES;
   // How many lines a text capture copied.
   const lines = query.get("n");
+  // The host a found link opens, shown for the reader to judge before opening it.
+  const host = key === "linkFound" ? query.get("host") : null;
   const [title, detail, tone, action]: [Key, Key, Tone, Key?] = MESSAGES[key] ?? MESSAGES.black;
   const [held, setHeld] = useState(false);
 
@@ -73,9 +75,16 @@ export function Toast() {
           </span>
           <div className="min-w-0 flex-1">
             {t(title)}
-            <small className="block truncate text-[12.5px] font-[450] text-gc-ink-2">
-              {lines === "1" ? t("toast.textCopiedDetailOne") : t(detail).replace("{n}", lines ?? "")}
-            </small>
+            {host ? (
+              // Cut from the start when too long: the end of a host names who owns it.
+              <small dir="rtl" className="block truncate text-left text-[12.5px] font-[450] text-gc-ink-2">
+                <bdi dir="ltr">{t("toast.linkFoundHost").replace("{host}", host)}</bdi>
+              </small>
+            ) : (
+              <small className="block truncate text-[12.5px] font-[450] text-gc-ink-2">
+                {lines === "1" ? t("toast.textCopiedDetailOne") : t(detail).replace("{n}", lines ?? "")}
+              </small>
+            )}
           </div>
           {action && (
             <button className={secondary} onClick={act}>

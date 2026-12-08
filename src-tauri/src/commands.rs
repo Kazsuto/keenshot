@@ -482,6 +482,9 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     })?;
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
+    // A shorter history, or none, lets its old copies go now rather than when the band next opens.
+    let pruned = app.clone();
+    std::thread::spawn(move || crate::history::prune(&pruned));
     if let Some(tray) = app.tray_by_id(crate::TRAY) {
         tray.set_visible(saved.tray_icon).map_err(crate::text)?;
     }

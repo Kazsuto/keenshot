@@ -43,7 +43,7 @@ export function History() {
     } else if (event.key === "Escape") close();
     else if (event.key === "Enter") act("restore");
     else if (event.key === " ") act("preview");
-    else if (event.key === "Delete" || event.key === "Backspace") act("delete");
+    else if (event.key === "Delete") act("delete");
     else if (event.ctrlKey && event.key.toLowerCase() === "c") act("copy");
     else return;
     event.preventDefault();

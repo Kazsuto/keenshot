@@ -415,6 +415,16 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
         rect(&on, place.area)?;
         surfaces::show_overlays_on(app, start, Some(&on.overlay), place.area, then).or_else(window)
     };
+    // An open selection owns the screens: no countdown or scrolling capture starts over it. The other captures
+    // refuse it where they start (`show_overlays_on`, `open_windows`, `modes::shoot`).
+    if surfaces::selecting()
+        && matches!(
+            command,
+            Command::Timer { .. } | Command::Scrolling { start: true, .. }
+        )
+    {
+        return failed("a selection is open".into());
+    }
     match command {
         Command::Bar(place) => select(Start::Bar, place, Then::Settings),
         Command::Record(place) => select(Start::Record, place, Then::Settings),
@@ -473,10 +483,7 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
             )
             .or_else(failed)
         }
-        Command::Window(then) => {
-            modes::expect(then);
-            surfaces::open_windows(app).or_else(window)
-        }
+        Command::Window(then) => surfaces::open_windows(app, then).or_else(window),
         Command::Timer {
             place,
             seconds,
@@ -518,7 +525,7 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
         Command::Edit(None) => editor::open_file_dialog(app).or_else(failed),
         Command::Clipboard => editor::open_clipboard(app).or_else(failed),
         Command::Thumbnail(path) => thumbs::add_file(app, &path).map_err(Problem::Invalid),
-        Command::History => surfaces::open_history(app).or_else(window),
+        Command::History => surfaces::history_band(app, false).or_else(window),
         Command::Reopen => thumbs::act(app, thumbs::Action::Reopen, None).or_else(failed),
         Command::Icons(show) => {
             shell::show_icons(show.unwrap_or(!shell::icons_shown()));

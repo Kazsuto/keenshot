@@ -85,10 +85,7 @@ fn run(app: &AppHandle, mode: Mode, plain: bool, then: Then) -> Result<(), Strin
     match mode {
         Mode::Fullscreen => fullscreen(app, plain),
         Mode::Previous => previous(app, plain, then),
-        Mode::Window => {
-            expect(then);
-            surfaces::open_windows(app).map_err(crate::text)
-        }
+        Mode::Window => surfaces::open_windows(app, then).map_err(crate::text),
         Mode::Timer => timer(app, plain),
         Mode::Icons => {
             shell::show_icons(!shell::icons_shown());
@@ -412,6 +409,11 @@ pub fn shoot(
     plain: bool,
     then: Then,
 ) -> Result<(), String> {
+    // An open selection owns the screens: this shot would name its source and bring the icons it hid back.
+    // ponytail: a countdown ending over a selection started meanwhile loses its shot; queue it if that matters.
+    if surfaces::selecting() {
+        return Err("a selection is open".into());
+    }
     let settings = settings::get(app);
     surfaces::set_source(shell::foreground());
     hide_icons(&settings, true);
@@ -462,6 +464,9 @@ pub fn previous(app: &AppHandle, plain: bool, then: Then) -> Result<(), String> 
 fn timer(app: &AppHandle, plain: bool) -> Result<(), String> {
     if cancel_timer(app) {
         return Ok(());
+    }
+    if surfaces::selecting() {
+        return Err("a selection is open".into());
     }
     match count_down(app, settings::get(app).timer) {
         true => fullscreen(app, plain),

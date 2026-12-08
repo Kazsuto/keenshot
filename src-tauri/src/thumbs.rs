@@ -980,15 +980,17 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         thumb.copied = false;
         thumb.plain = None;
         thumb.editing = false;
-        Some((thumb.image.clone(), thumb.file()))
+        Some((thumb.image.clone(), thumb.file(), thumb.name.clone()))
     });
-    let Some((image, file)) = replaced else {
+    let Some((image, file, name)) = replaced else {
         return false;
     };
     refresh(app);
-    if let Err(error) = ensure(app, &image, &file) {
-        eprintln!("thumbnail file: {error}");
-    }
+    let written =
+        ensure(app, &image, &file).inspect_err(|error| eprintln!("thumbnail file: {error}"));
+    // The history keeps the annotated image too: once the thumbnail leaves the stack, nothing else holds it.
+    let png = (written.is_ok() && Format::of(&file) == Format::Png).then_some(file);
+    crate::history::record(app, image, name, png);
     true
 }
 

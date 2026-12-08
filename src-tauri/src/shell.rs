@@ -54,8 +54,8 @@ use windows::Win32::UI::Shell::{
     IFileOpenDialog, IFolderView2, IShellBrowser, IShellItem, IShellWindows,
     SHCreateItemFromParsingName, SHFileOperationW, SID_STopLevelBrowser, ShellWindows, DROPFILES,
     FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-    FOLDERFLAGS, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, FWF_NOICONS, HDROP, SHDRAGIMAGE,
-    SHFILEOPSTRUCTW, SIGDN_FILESYSPATH, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    FOF_WANTNUKEWARNING, FOLDERFLAGS, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, FWF_NOICONS,
+    HDROP, SHDRAGIMAGE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
@@ -576,17 +576,22 @@ fn from_dib(bytes: &[u8]) -> Result<RgbaImage, String> {
     Ok(image)
 }
 
-/// Moves a file to the recycle bin, without asking.
+/// Moves a file to the recycle bin, without asking. Where it cannot go there (a drive without a recycle bin, a
+/// file too large for it), Windows asks before deleting it for good, and an answer of no keeps it.
 pub fn recycle(path: &Path) -> Result<(), String> {
     let from = wide(path);
+    let flags =
+        FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_NOERRORUI | FOF_SILENT;
     let mut operation = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: windows::core::PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        fFlags: flags.0 as u16,
         ..Default::default()
     };
     // SAFETY: `operation.pFrom` points to `from`, a double null-terminated list alive for the call.
     match unsafe { SHFileOperationW(&mut operation) } {
+        // A no to the warning still returns 0.
+        0 if operation.fAnyOperationsAborted.as_bool() => Err("the file was kept".into()),
         0 => Ok(()),
         code => Err(format!("the recycle bin refused the file (code {code})")),
     }
@@ -598,11 +603,17 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let mut argument = std::ffi::OsString::from("/select,\"");
     argument.push(path);
     argument.push("\"");
-    Command::new("explorer")
+    explorer()?
         .raw_arg(argument)
         .spawn()
         .map(|_| ())
         .map_err(crate::text)
+}
+
+/// File Explorer by its full path: a bare name is looked for in the current folder and the `PATH` first.
+fn explorer() -> Result<Command, String> {
+    let root = std::env::var_os("SystemRoot").ok_or("no SystemRoot")?;
+    Ok(Command::new(PathBuf::from(root).join("explorer.exe")))
 }
 
 /// Whether File Explorer can be given `url` to open as it is: it reads commas as switches (`/root,`) and could be
@@ -613,8 +624,12 @@ pub fn plain_url(url: &str) -> bool {
 
 /// Opens the file in the application Windows associates with it.
 pub fn open(path: &Path) -> Result<(), String> {
-    Command::new("explorer")
-        .arg(path)
+    // Quoted whole, as `reveal` does: unquoted, Explorer reads a comma of the name as a switch and opens a folder.
+    let mut argument = std::ffi::OsString::from("\"");
+    argument.push(path);
+    argument.push("\"");
+    explorer()?
+        .raw_arg(argument)
         .spawn()
         .map(|_| ())
         .map_err(crate::text)

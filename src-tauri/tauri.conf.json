@@ -11,7 +11,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' blob: asset: http://asset.localhost http://tile.localhost; media-src asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost http://asset.localhost",
+      "csp": "default-src 'self'; img-src 'self' blob: asset: http://asset.localhost http://tile.localhost; media-src asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost http://asset.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
       "assetProtocol": { "enable": true, "scope": [] }
     }
   },

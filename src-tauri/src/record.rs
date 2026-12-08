@@ -4,8 +4,9 @@
 
 use std::ffi::c_void;
 use std::fs;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -112,7 +113,9 @@ fn set_state(app: &AppHandle, change: impl FnOnce(&mut State)) {
 
 /// The recording leaves: the screens and the bar come back to normal, and the record shortcuts start a new one.
 fn end(app: &AppHandle) {
-    *LIVE.lock().unwrap() = None;
+    // Even after a panic poisoned the lock: `busy()` would refuse every capture until a restart.
+    *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    LIVE.clear_poison();
     let _ = app.emit("record:state", State::default());
     surfaces::end_recording(app);
     modes::restore_icons();
@@ -247,11 +250,14 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
             0 if settings.rec_countdown => settings.rec_countdown_seconds,
             delay => delay,
         };
-        let counted = seconds == 0 || modes::count_down(&app, seconds);
-        let result = match counted {
-            true => record(&app, request, mic, &settings),
-            false => Ok(()),
-        };
+        // A panic still ends the recording below: otherwise `busy()` would refuse every capture until a restart.
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            match seconds == 0 || modes::count_down(&app, seconds) {
+                true => record(&app, request, mic, &settings),
+                false => Ok(()),
+            }
+        }))
+        .unwrap_or_else(|_| Err("the recording thread panicked".into()));
         if let Err(error) = result {
             eprintln!("recording: {error}");
             surfaces::toast(&app, "recordFailed");
@@ -535,6 +541,8 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
             }
         }
     };
+    // The hooks go now, not after the GIF's conversion.
+    drop(marks);
     // What this thread held until now: the proof the screen stayed awake (`powercfg /requests` needs an administrator).
     // SAFETY: flags only: clears what this thread asked for above.
     let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
@@ -617,6 +625,11 @@ fn take(
             Ok(Action::Pause) => {
                 clock.toggle();
                 let paused = clock.paused_at.is_some();
+                if !paused {
+                    if let Some(marks) = marks.as_ref() {
+                        marks.clear();
+                    }
+                }
                 set_state(app, |state| state.paused = paused);
             }
             Ok(order) => break order,

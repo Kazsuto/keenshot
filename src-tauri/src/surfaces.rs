@@ -196,13 +196,18 @@ fn in_the_shot(app: &AppHandle, screens: &[RECT]) -> Vec<String> {
 
 /// Runs `shoot` with the open surfaces of `shown_in_captures` over the `monitors` it shoots let into
 /// captures, and shut out again after, even if it panics. Meanwhile, any other capture running sees
-/// them too: the protection is the window's, not the capturer's.
+/// them too: the protection is the window's, not the capturer's. So while a recording or a scrolling
+/// capture runs, nothing is let in and `shoot` runs as is.
 pub fn with_surfaces_shown<T>(app: &AppHandle, monitors: &[isize], shoot: impl FnOnce() -> T) -> T {
     struct Shown<'a>(&'a AppHandle, Vec<String>);
     impl Drop for Shown<'_> {
         fn drop(&mut self) {
             let_in(self.0, std::mem::take(&mut self.1), false);
         }
+    }
+    if crate::record::busy() || crate::scroll::busy() {
+        crate::commands::trace(format_args!("shot without the surfaces: a recording runs"));
+        return shoot();
     }
     let screens: Vec<RECT> = monitors
         .iter()
@@ -254,6 +259,24 @@ pub fn surface<'a>(
         .shadow(false)
         .resizable(false)
         .content_protected(!capturable())
+        .on_navigation(|url| {
+            let own = own_page(url);
+            if !own {
+                crate::commands::trace(format_args!("navigation refused: {url}"));
+            }
+            own
+        })
+}
+
+/// Whether a surface may go to `url`: the app's own pages only, and the dev server in a debug build. A link
+/// dropped on a page before its own drop guard is ready would otherwise replace the page.
+fn own_page(url: &tauri::Url) -> bool {
+    let at = (url.scheme(), url.host_str(), url.port());
+    let dev = cfg!(debug_assertions) && at == ("http", Some("localhost"), Some(1420));
+    dev || matches!(
+        at,
+        ("http" | "https", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None)
+    )
 }
 
 /// The glass windows that are open (label, handle), each with whether it takes the pointer now.
@@ -527,8 +550,10 @@ pub fn show_overlays_on(
     area: Option<(u32, u32, u32, u32)>,
     then: modes::Then,
 ) -> tauri::Result<()> {
-    // A recording or a scrolling capture owns the screens until it ends.
-    if crate::record::busy() || crate::scroll::busy() {
+    // A recording or a scrolling capture owns the screens until it ends, and an open selection keeps its
+    // action, mode and area: a link or the taskbar never takes it over (the selection shortcuts dismiss it first).
+    if crate::record::busy() || crate::scroll::busy() || selecting() {
+        crate::commands::trace(format_args!("selection refused: the screens are taken"));
         return Ok(());
     }
     // An overlay closed by something else (a WM_CLOSE from another program) is made again for the next
@@ -588,6 +613,7 @@ pub fn start_recording(
         only: settings.rec_dim_only,
     };
     let _ = app.emit("overlay:record", showing);
+    *RECORDED.lock().unwrap() = Some((monitor, rect));
     if settings.rec_bar {
         if let Err(error) = open_bar_under(app, monitor, rect, "recbar", RECORD_BAR) {
             eprintln!("record bar: {error}");
@@ -654,8 +680,32 @@ pub fn undim(app: &AppHandle) {
 
 /// The recording is over: the screens come back and the control bar closes.
 pub fn end_recording(app: &AppHandle) {
+    *RECORDED.lock().unwrap() = None;
     undim(app);
     close(app, "recbar");
+}
+
+/// The screen and area of the recording in progress, for `show_record_bar`.
+static RECORDED: Mutex<Option<(isize, capture::Rect)>> = Mutex::new(None);
+
+/// Opens the recording's control bar, if it is not open already (the settings can leave it out).
+pub fn show_record_bar(app: &AppHandle) -> tauri::Result<()> {
+    if app
+        .webview_windows()
+        .keys()
+        .any(|label| label.starts_with("recbar-"))
+    {
+        return Ok(());
+    }
+    let Some((monitor, rect)) = *RECORDED.lock().unwrap() else {
+        return Ok(());
+    };
+    open_bar_under(app, monitor, rect, "recbar", RECORD_BAR)?;
+    // The recording ended while the bar was built: `end_recording` could not close it.
+    if RECORDED.lock().unwrap().is_none() {
+        close(app, "recbar");
+    }
+    Ok(())
 }
 
 /// A control bar (`RecordBar.tsx`, `ScrollBar.tsx`: `route`, its glass `bar` in logical pixels) under the area,
@@ -879,8 +929,14 @@ pub fn open_welcome(app: &AppHandle) -> tauri::Result<()> {
 /// Opens the history band at the top of the screen under the pointer, or brings it forward. The rest of the
 /// screen stays usable: it keeps its place until it is closed, so several captures can be restored.
 pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
+    history_band(app, true)
+}
+
+/// The history band, with the keyboard or not. A `keenshot://` link opens it without: keys typed for the
+/// application in use must not reach the band, where `Delete` removes a copy for good.
+pub fn history_band(app: &AppHandle, focus: bool) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("history") {
-        return window.set_focus();
+        return if focus { window.set_focus() } else { Ok(()) };
     }
     let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
@@ -894,6 +950,9 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
+        // Shown unfocusable, as the thumbnails are, `show` cannot activate it (`focused(false)` lasts only
+        // while the window is built); focusable again once shown, so a click gives it the keyboard.
+        .focusable(focus)
         .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
@@ -903,7 +962,10 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
         HISTORY.1 + 2.0 * MARGIN,
     ))?;
     window.show()?;
-    window.set_focus()
+    match focus {
+        true => window.set_focus(),
+        false => window.set_focusable(true),
+    }
 }
 
 /// Opens the library window, or brings it forward. Destroyed when closed.
@@ -1052,9 +1114,14 @@ fn floating(
     Ok(())
 }
 
-/// The window picker (`Windows.tsx`): it takes the keyboard for Escape and closes when it loses it.
-/// Asked again while it is open, it only comes forward.
-pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
+/// The window picker (`Windows.tsx`), whose capture does `then`: it takes the keyboard for Escape and closes when
+/// it loses it. Asked again while it is open, it only comes forward and keeps its action. Never over an open selection,
+/// whose pending action it would replace.
+pub fn open_windows(app: &AppHandle, then: modes::Then) -> tauri::Result<()> {
+    if selecting() {
+        crate::commands::trace(format_args!("window picker refused: a selection is open"));
+        return Ok(());
+    }
     if let Some((_, open)) = app
         .webview_windows()
         .into_iter()
@@ -1062,6 +1129,7 @@ pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
     {
         return open.set_focus();
     }
+    modes::expect(then);
     floating(app, "windows", "windows", (560.0, 452.0), At::Center, true)
 }
 
@@ -1107,7 +1175,8 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
-    } else {
+    } else if !matches!(key, "linksOff" | "linkUnknown" | "linkInvalid") {
+        // A link's refusal never holds back a confirmation: any page can open a link.
         *error_at = Some(Instant::now());
     }
     drop(error_at);
@@ -1130,8 +1199,24 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
 
 /// Says that the text copied holds one web address, with a button that opens it in the browser.
 pub fn toast_link(app: &AppHandle, link: String) {
+    // The message names the host the button opens, so that the reader judges it first.
+    let host = tauri::Url::parse(&link)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
     *LINK.lock().unwrap() = Some(link);
-    toast(app, "linkFound");
+    toast_route(app, "linkFound", &format!("&host={}", query_value(&host)));
+}
+
+/// `value` for a query string: letters, digits, `.` and `-` as they are, every other byte as `%XX`.
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// The card that says a new version is out (`Update.tsx`), in the corner by the clock, without the keyboard.
@@ -1183,6 +1268,33 @@ pub fn toast_act(key: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_s_host_goes_into_the_toast_route_encoded() {
+        assert_eq!(query_value("www.example-site.com"), "www.example-site.com");
+        assert_eq!(query_value("a&key=x#y"), "a%26key%3Dx%23y");
+        assert_eq!(query_value("[::1]"), "%5B%3A%3A1%5D");
+    }
+
+    #[test]
+    fn a_surface_stays_on_the_app_s_own_pages() {
+        let own = |url: &str| own_page(&url.parse().unwrap());
+        assert!(own("http://tauri.localhost/index.html?surface=editor"));
+        assert!(own("tauri://localhost/index.html"));
+        assert_eq!(
+            own("http://localhost:1420/index.html"),
+            cfg!(debug_assertions)
+        );
+        for url in [
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "file:///C:/a.png",
+            "http://asset.localhost/C%3A/a.png",
+        ] {
+            assert!(!own(url), "{url}");
+        }
+    }
 
     #[test]
     fn only_the_glass_of_a_window_takes_the_pointer() {

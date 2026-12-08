@@ -169,11 +169,17 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     }
     let app = app.clone();
     thread::spawn(move || {
-        let result = run(&app, &request, &inbox);
+        // A panic still releases Enter and Escape, which stay taken system-wide otherwise.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&app, &request, &inbox)))
+                .unwrap_or_else(|_| Err("the capture thread panicked".into()));
         for keys in ["Enter", "Escape"] {
             let _ = app.global_shortcut().unregister(keys);
         }
-        *LIVE.lock().unwrap() = None;
+        *LIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        LIVE.clear_poison();
         let _ = app.emit("scroll:state", State::default());
         surfaces::end_scrolling(&app);
         match result {

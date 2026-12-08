@@ -3,7 +3,7 @@
 //! ring where a button went down and, at the bottom, a pill with the keys just pressed. Nothing is kept
 //! anywhere else: what the hooks note lives in memory until the recording ends.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -164,6 +164,11 @@ impl Keys {
         (self.at, self.typing) = (Some(now), true);
     }
 
+    /// Nothing shows until the next key; held modifiers stay held.
+    fn forget(&mut self) {
+        (self.shown, self.at, self.typing) = (Vec::new(), None, false);
+    }
+
     /// 1 while in sight, down to 0 as it fades.
     fn opacity(&self, now: Instant) -> f64 {
         let Some(at) = self.at else { return 0.0 };
@@ -193,6 +198,11 @@ struct Input {
 
 static INPUT: Mutex<Option<Input>> = Mutex::new(None);
 
+/// What the hooks note, even after a panic poisoned the lock: a panic in a hook would abort the app.
+fn input() -> MutexGuard<'static, Option<Input>> {
+    INPUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The scan code of the left Ctrl that comes with AltGr.
 const ALTGR_CTRL: u32 = 0x21D;
 
@@ -211,7 +221,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let now = Instant::now();
         let message = wparam.0 as u32;
-        if let Some(input) = INPUT.lock().unwrap().as_mut() {
+        if let Some(input) = input().as_mut() {
             match message {
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
                     if !ours(info.pt) =>
@@ -249,7 +259,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for `code >= 0`, `lparam` points to the KBDLLHOOKSTRUCT Windows passes for this call.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-        if let Some(input) = INPUT.lock().unwrap().as_mut() {
+        if let Some(input) = input().as_mut() {
             note_key(input, info.vkCode, info.scanCode, down, Instant::now());
         }
     }
@@ -389,7 +399,7 @@ impl Drop for Listener {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        *INPUT.lock().unwrap() = None;
+        *input() = None;
     }
 }
 
@@ -445,7 +455,7 @@ impl Marks {
         }
         // The names are read here rather than in the keyboard hook, which Windows gives little time.
         LazyLock::force(&TEXTS);
-        *INPUT.lock().unwrap() = Some(Input {
+        *input() = Some(Input {
             clicks: Vec::new(),
             keys: Keys {
                 all: settings.keys_all,
@@ -458,7 +468,7 @@ impl Marks {
             Ok(listener) => listener,
             Err(error) => {
                 eprintln!("marks: {error}");
-                *INPUT.lock().unwrap() = None;
+                *input() = None;
                 return None;
             }
         };
@@ -484,6 +494,14 @@ impl Marks {
         })
     }
 
+    /// Forgets the clicks and keys noted so far: what was typed during a pause stays out of the video.
+    pub fn clear(&self) {
+        if let Some(input) = input().as_mut() {
+            input.clicks.clear();
+            input.keys.forget();
+        }
+    }
+
     /// Copies `frame` (BGRA rows of `width` by `height`) into `out` with the marks of the moment drawn on it.
     /// False, and `out` untouched, when there is nothing to draw.
     pub fn draw(
@@ -494,7 +512,7 @@ impl Marks {
         now: Instant,
     ) -> bool {
         let (rings, keys, opacity) = {
-            let input = INPUT.lock().unwrap();
+            let input = input();
             let Some(input) = input.as_ref() else {
                 return false;
             };
@@ -893,6 +911,12 @@ mod tests {
         assert_eq!(keys.shown, ["Enter"]);
         keys.key("x".into(), true, later(3000));
         assert_eq!(keys.shown, ["x"], "a run starts again after a pause");
+        // Forgotten at a resume: what was typed while paused never shows, the next key starts afresh.
+        keys.key("y".into(), true, later(3100));
+        keys.forget();
+        assert_eq!(keys.opacity(later(3100)), 0.0);
+        keys.key("z".into(), true, later(3200));
+        assert_eq!(keys.shown, ["z"]);
     }
 
     #[test]

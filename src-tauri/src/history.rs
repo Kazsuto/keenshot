@@ -187,7 +187,8 @@ fn expired(entries: &[Entry], days: u16, now: u64) -> Vec<u64> {
         .collect()
 }
 
-fn prune(app: &AppHandle) {
+/// Drops the copies the retention no longer keeps: all of them when the history is off.
+pub fn prune(app: &AppHandle) {
     let gone = with(|entries| expired(entries, settings::get(app).history_days, now()));
     if !gone.is_empty() {
         remove(app, &gone);

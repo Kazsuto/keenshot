@@ -394,6 +394,11 @@ impl Frames {
                         }
                         let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
                         flat.Lock2D(&mut first, &mut pitch).map_err(text)?;
+                        // Rows closer than a line overlap: the frame would be read wrong, the plain branch refuses it too.
+                        if (pitch.unsigned_abs() as usize) < line {
+                            let _ = flat.Unlock2D();
+                            return Err(short());
+                        }
                         (first, pitch as isize, None)
                     }
                     None => {

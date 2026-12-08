@@ -17,7 +17,7 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
 
 ## Capture
 
-KeenShot has no main window: it lives in the notification area. Left click on its icon starts an area capture (the preferences can make it capture to the editor, open the menu or do nothing); right click opens the menu with every capture mode and the preferences. Only one KeenShot runs at a time: launching it again opens the preferences.
+KeenShot has no main window: it lives in the notification area. Left click on its icon starts an area capture (the preferences can make it capture to the editor, open the menu or do nothing); right click opens the menu with every capture mode and the preferences. Only one KeenShot runs at a time: launching it again opens the preferences, or the control bar during a recording.
 
 Factory shortcuts work from any application. The preferences change each one, turn it off by erasing its keys, and name the action that already uses a combination.
 
@@ -45,7 +45,7 @@ More actions have no keys until you give them some in the preferences: the previ
 
 **Precision.** The preferences add a crosshair (always, or while `Alt` is held) with a loupe showing the pixel grid, coordinates and colour; the arrow keys move the pointer by one pixel. Freezing the screen while tracing captures an open menu or a hover state.
 
-KeenShot's own windows never appear in a capture, a recording or a scrolling capture. Exception: an area, full screen, previous area or timed capture lets KeenShot's menu and application windows on that screen in.
+KeenShot's own windows never appear in a capture, a recording or a scrolling capture. Exception: an area, full screen, previous area or timed capture lets KeenShot's menu and application windows on that screen in, unless a recording or a scrolling capture is running.
 
 ## Text capture
 
@@ -53,7 +53,7 @@ KeenShot copies the text a capture holds instead of the image: from `Ctrl+Alt+T`
 
 - Windows reads the text, on this PC, in the OCR languages installed in Windows (Settings › Time & language › Language & region). The preferences (Captures › Text) pick one, or let Windows use your profile's languages. Without any, a message opens those settings.
 - A QR code is read first: its content is copied.
-- When the text holds a single web address, the message offers to open it in your browser.
+- When the text holds a single web address, the message names its host and offers to open it in your browser.
 - Lines keep their breaks; the preferences can join them with spaces instead. `Shift` held at the capture does the other, for that capture (it no longer means "without the preset" there).
 - Nothing is saved: no thumbnail, no file, no history entry. A very long scrolling capture can take a few seconds to read.
 
@@ -166,9 +166,9 @@ Opens MP4, MOV, WMV, AVI, MKV and WebM. Two audio tracks are mixed into one.
 
 Both open from the tray menu.
 
-**History** is a band at the top of the screen with the captures of the last week, filterable by kind. **Restore** (`Enter`) brings one back as a thumbnail, even if its file was deleted. Double click annotates, `Space` previews, `Ctrl+C` copies, `Delete` removes; the right-click menu also copies the path of KeenShot's copy. KeenShot keeps a private copy of each capture and recording in `%APPDATA%\app.keenshot\history`. The preferences keep it from one day to one month, turn it off, or clear it; saved files are never touched.
+**History** is a band at the top of the screen with the captures of the last week, filterable by kind. **Restore** (`Enter`) brings one back as a thumbnail, even if its file was deleted. Double click annotates, `Space` previews, `Ctrl+C` copies, `Delete` removes; the right-click menu also copies the path of KeenShot's copy. KeenShot keeps a private copy of each capture and recording in `%APPDATA%\app.keenshot\history`, and of each capture annotated from its thumbnail. The preferences keep it from one day to one month, turn it off, or clear it; a shorter time, or none, removes the older copies at once. Saved files are never touched.
 
-**Library** is a window over the captures folder (top level only): filter, search, sort by date, name or size, grid or list. Copy, edit, pin, convert a copy to another format, show in File Explorer, or move to the Recycle Bin; files drag out like thumbnails. `Space` previews, `Enter` opens in the editor, `Delete` sends to the Recycle Bin.
+**Library** is a window over the captures folder (top level only): filter, search, sort by date, name or size, grid or list. Copy, edit, pin, convert a copy to another format, show in File Explorer, or move to the Recycle Bin; files drag out like thumbnails. `Space` previews, `Enter` opens in the editor, `Delete` sends to the Recycle Bin. A file that cannot go there (a drive without one, a file too large for it) is deleted for good only after Windows asks.
 
 ## Preferences
 
@@ -182,7 +182,7 @@ Ten seconds after launch, then once a day, KeenShot asks GitHub for the latest r
 
 Scripts and other tools start KeenShot's features with `keenshot://<command>?<parameter>=<value>&…` links. KeenShot registers the scheme for the current user at each launch and starts if needed.
 
-Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link, and a capture it starts follows **After capture**, so it may land on the clipboard (`action=copy` and `action=text` copy in any case). A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller.
+Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link, and a capture it starts follows **After capture**, so it may land on the clipboard (`action=copy` and `action=text` copy in any case). A link can also open the capture bar in Video mode, start a scrolling capture that scrolls the window in front, hide or show the desktop icons (a File Explorer setting), and open images, videos and projects on this PC, the history and the preferences. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller. While an area selection is open, a link that captures or selects does nothing, so it never changes the selection in progress; neither do the full screen, previous area, window and timer shortcuts.
 
 ```powershell
 Start-Process "keenshot://fullscreen?screen=2"
@@ -206,7 +206,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 | `edit` | `file` | Opens an image, a project or a video, or asks for one |
 | `clipboard` | | Opens the clipboard's image in the editor |
 | `thumbnail` | `file` (required) | Adds a thumbnail for an image or a video; a BMP or GIF comes as a PNG |
-| `history` | | Opens the history |
+| `history` | | Opens the history, without taking the keyboard from the application in use |
 | `reopen` | | Brings back the last thumbnail closed |
 | `icons` | `show` | Shows or hides the desktop icons; without `show`, switches them |
 | `preferences` | `page`: `general`, `shortcuts`, `after`, `thumb`, `captures`, `recording`, `editor`, `files`, `about` | Opens the preferences on that page |
