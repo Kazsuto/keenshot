@@ -9,18 +9,28 @@ use tauri::{AppHandle, Emitter, WebviewWindow};
 use crate::modes::{self, Mode};
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
-use crate::{audio, editor, glass, history, library, output, pick, pins, record, retouch, shortcuts, surfaces};
+use crate::{
+    audio, editor, glass, history, library, output, pick, pins, record, retouch, shortcuts,
+    surfaces,
+};
 
 /// A header of a raw request, empty when it is missing.
 fn header<'a>(request: &'a Request, name: &str) -> &'a str {
-    request.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or("")
+    request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
 }
 
 /// The image of a raw request: its RGBA pixels, as many across as the `width` header says.
 fn pixels(request: &Request, rgba: &[u8]) -> Result<image::RgbaImage, String> {
-    let width: u32 = header(request, "width").parse().map_err(|_| "the image has no width")?;
+    let width: u32 = header(request, "width")
+        .parse()
+        .map_err(|_| "the image has no width")?;
     let height = rgba.len() as u32 / 4 / width.max(1);
-    image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("the image does not match its size".into())
+    image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or("the image does not match its size".into())
 }
 
 /// The capture the thumbnails' window is asked to dress: width and height as little-endian `u32`, then RGBA.
@@ -33,9 +43,14 @@ pub fn style_source(id: u64) -> Result<Response, String> {
 /// an empty body when it could not be dressed. The `id` header names the capture.
 #[tauri::command(async)]
 pub fn style_result(request: Request) -> Result<(), String> {
-    let id = header(&request, "id").parse().map_err(|_| "the capture has no id")?;
+    let id = header(&request, "id")
+        .parse()
+        .map_err(|_| "the capture has no id")?;
     let result = match request.body() {
-        InvokeBody::Raw(rgba) if !rgba.is_empty() => Some((pixels(&request, rgba)?, header(&request, "style").to_string())),
+        InvokeBody::Raw(rgba) if !rgba.is_empty() => Some((
+            pixels(&request, rgba)?,
+            header(&request, "style").to_string(),
+        )),
         _ => None,
     };
     crate::style::answer(id, result);
@@ -98,15 +113,29 @@ pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
 /// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen. Its capture does `then`,
 /// what the settings want without it.
 #[tauri::command]
-pub fn selection_start(app: AppHandle, start: surfaces::Start, then: Option<modes::Then>) -> tauri::Result<()> {
+pub fn selection_start(
+    app: AppHandle,
+    start: surfaces::Start,
+    then: Option<modes::Then>,
+) -> tauri::Result<()> {
     surfaces::hide_menu(&app);
-    surfaces::show_overlays_on(&app, start, None, None, then.unwrap_or(modes::Then::Settings))
+    surfaces::show_overlays_on(
+        &app,
+        start,
+        None,
+        None,
+        then.unwrap_or(modes::Then::Settings),
+    )
 }
 
 /// The bar's Text switch: the capture of the selection copies its text, or does what the settings want.
 #[tauri::command]
 pub fn overlay_text(on: bool) {
-    modes::expect(if on { modes::Then::Text } else { modes::Then::Settings });
+    modes::expect(if on {
+        modes::Then::Text
+    } else {
+        modes::Then::Settings
+    });
 }
 
 /// A number that changes whenever anything is copied, in KeenShot or elsewhere.
@@ -139,21 +168,42 @@ pub fn record_start(
 ) -> Result<(), String> {
     let monitor = surfaces::monitor_of(&window)?;
     let scale = window.scale_factor().map_err(crate::text)?;
-    let request = record::Request { monitor, rect: (x, y, x + width, y + height), scale, gif, mic, system, delay: delay.unwrap_or(0) };
+    let request = record::Request {
+        monitor,
+        rect: (x, y, x + width, y + height),
+        scale,
+        gif,
+        mic,
+        system,
+        delay: delay.unwrap_or(0),
+    };
     record::start(&app, request, Some(window.label().to_string()))
 }
 
 /// Starts a scrolling capture of the area chosen on the overlay `window`, in physical pixels of its screen.
 /// Its image does what the selection was opened for (a link's action), or what the settings want.
 #[tauri::command(async)]
-pub fn scroll_start(app: AppHandle, window: WebviewWindow, x: u32, y: u32, width: u32, height: u32) -> Result<(), String> {
+pub fn scroll_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
     if width < 2 || height < 2 {
         return Err("the area is empty".into());
     }
     let monitor = surfaces::monitor_of(&window)?;
     let scale = window.scale_factor().map_err(crate::text)?;
     let rect = (x, y, x + width, y + height);
-    let request = crate::scroll::Request { monitor, rect, scale, then: modes::then(false), auto: false };
+    let request = crate::scroll::Request {
+        monitor,
+        rect,
+        scale,
+        then: modes::then(false),
+        auto: false,
+    };
     crate::scroll::start(&app, request, Some(window.label().to_string()))
 }
 
@@ -246,7 +296,11 @@ pub fn editor_image(window: WebviewWindow) -> Result<Response, String> {
 /// The calling editor's flat image, as raw RGBA in the body, goes where the `action` header says;
 /// the `width` header gives its width. Returns the file written, if any.
 #[tauri::command(async)]
-pub fn editor_output(app: AppHandle, window: WebviewWindow, request: Request) -> Result<Option<PathBuf>, String> {
+pub fn editor_output(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request,
+) -> Result<Option<PathBuf>, String> {
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };
@@ -269,7 +323,11 @@ pub fn editor_added(window: WebviewWindow) -> Result<Response, String> {
 /// Saves the calling editor's project, the JSON of `FORMAT.md` in the body, where the user chooses.
 /// Returns the file written, if any.
 #[tauri::command(async)]
-pub fn editor_project(app: AppHandle, window: WebviewWindow, request: Request) -> Result<Option<PathBuf>, String> {
+pub fn editor_project(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request,
+) -> Result<Option<PathBuf>, String> {
     let InvokeBody::Raw(project) = request.body() else {
         return Err("the project is missing".into());
     };
@@ -284,13 +342,22 @@ pub fn retouch_info(window: WebviewWindow) -> Result<retouch::Info, String> {
 
 /// The weight the calling retouch's result would have, in bytes.
 #[tauri::command(async)]
-pub fn retouch_estimate(app: AppHandle, window: WebviewWindow, request: retouch::Request) -> Result<u64, String> {
+pub fn retouch_estimate(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: retouch::Request,
+) -> Result<u64, String> {
     retouch::estimate(&app, window.label(), request)
 }
 
 /// Makes the calling retouch's result, puts it in place of its video or next to it, and closes the window.
 #[tauri::command(async)]
-pub fn retouch_output(app: AppHandle, window: WebviewWindow, request: retouch::Request, place: retouch::Place) -> Result<PathBuf, String> {
+pub fn retouch_output(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: retouch::Request,
+    place: retouch::Place,
+) -> Result<PathBuf, String> {
     retouch::output(&app, &window, request, place)
 }
 
@@ -310,13 +377,26 @@ pub fn selection_capture(
     plain: bool,
     delay: Option<u8>,
 ) -> Result<(), String> {
-    modes::area(&app, &window, (x, y, x + width, y + height), copy, plain, delay.unwrap_or(0))
+    modes::area(
+        &app,
+        &window,
+        (x, y, x + width, y + height),
+        copy,
+        plain,
+        delay.unwrap_or(0),
+    )
 }
 
 /// Ends the selection and captures the whole screen of the calling overlay. `copy`: Ctrl was held at the click;
 /// `plain`: Shift was, and the preset of every capture is left out. `delay`: seconds counted down first.
 #[tauri::command(async)]
-pub fn screen_capture(app: AppHandle, window: WebviewWindow, copy: bool, plain: bool, delay: Option<u8>) -> Result<(), String> {
+pub fn screen_capture(
+    app: AppHandle,
+    window: WebviewWindow,
+    copy: bool,
+    plain: bool,
+    delay: Option<u8>,
+) -> Result<(), String> {
     modes::screen(&app, &window, copy, plain, delay.unwrap_or(0))
 }
 
@@ -325,7 +405,11 @@ pub fn screen_capture(app: AppHandle, window: WebviewWindow, copy: bool, plain: 
 pub fn overlay_shot(app: AppHandle, window: WebviewWindow) -> Result<Response, String> {
     let start = std::time::Instant::now();
     let bytes = surfaces::overlay_shot(&app, &window)?;
-    trace(format_args!("overlay_shot {} {:.1} ms", window.label(), start.elapsed().as_secs_f64() * 1000.0));
+    trace(format_args!(
+        "overlay_shot {} {:.1} ms",
+        window.label(),
+        start.elapsed().as_secs_f64() * 1000.0
+    ));
     Ok(Response::new(bytes))
 }
 
@@ -364,7 +448,12 @@ pub fn window_image(app: AppHandle, id: isize) -> Result<Response, String> {
 /// Captures the window picked in the grid or in the bar, with the modifier keys held at the click; from the
 /// bar, after `delay` seconds if it asks for them.
 #[tauri::command(async)]
-pub fn window_capture(app: AppHandle, id: isize, held: pick::Held, delay: Option<u8>) -> Result<(), String> {
+pub fn window_capture(
+    app: AppHandle,
+    id: isize,
+    held: pick::Held,
+    delay: Option<u8>,
+) -> Result<(), String> {
     if let Some(seconds @ 1..) = delay {
         modes::delayed(&app, seconds, move |app| pick::capture(app, id, held));
         return Ok(());
@@ -407,7 +496,12 @@ pub fn shortcuts_get(app: AppHandle) -> shortcuts::View {
 
 /// Sets the keys and switch of one shortcut; keys another action has come back as `conflict:<action>`.
 #[tauri::command(async)]
-pub fn shortcut_set(app: AppHandle, action: shortcuts::Action, keys: String, on: bool) -> Result<shortcuts::View, String> {
+pub fn shortcut_set(
+    app: AppHandle,
+    action: shortcuts::Action,
+    keys: String,
+    on: bool,
+) -> Result<shortcuts::View, String> {
     shortcuts::set(&app, action, shortcuts::Binding { keys, on })?;
     Ok(shortcuts::view(&app))
 }
@@ -449,7 +543,12 @@ pub fn welcome_done(app: AppHandle) -> Result<(), String> {
 pub fn name_preview(app: AppHandle, template: String) -> String {
     let current = settings::get(&app);
     let (app_name, title) = crate::shell::foreground();
-    output::name(&template, &crate::shell::moment(app_name, title), current.counter, current.format)
+    output::name(
+        &template,
+        &crate::shell::moment(app_name, title),
+        current.counter,
+        current.format,
+    )
 }
 
 #[derive(Serialize)]
@@ -462,7 +561,9 @@ pub struct Folder {
 #[tauri::command(async)]
 pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
     let path = settings::folder(&app)?;
-    let usable = settings::usable(&path).inspect_err(|error| eprintln!("folder {path:?}: {error}")).is_ok();
+    let usable = settings::usable(&path)
+        .inspect_err(|error| eprintln!("folder {path:?}: {error}"))
+        .is_ok();
     Ok(Folder { path, usable })
 }
 
@@ -477,7 +578,10 @@ pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folde
     };
     if let Err(error) = settings::usable(&path) {
         eprintln!("folder {path:?}: {error}");
-        return Ok(Some(Folder { path, usable: false }));
+        return Ok(Some(Folder {
+            path,
+            usable: false,
+        }));
     }
     settings::update(&app, |settings| settings.folder = Some(path.clone()))?;
     Ok(Some(Folder { path, usable: true }))
@@ -491,7 +595,11 @@ pub fn pin_open(app: AppHandle) -> Result<(), String> {
 
 /// The pin a window shows, by its label `pin-<id>`.
 fn pin_id(window: &WebviewWindow) -> Result<u64, String> {
-    window.label().strip_prefix("pin-").and_then(|id| id.parse().ok()).ok_or("not a pin".into())
+    window
+        .label()
+        .strip_prefix("pin-")
+        .and_then(|id| id.parse().ok())
+        .ok_or("not a pin".into())
 }
 
 /// The calling pin's image: width and height as little-endian `u32` then RGBA, or the bytes of its file.
@@ -504,12 +612,17 @@ pub fn pin_image(window: WebviewWindow) -> Result<Response, String> {
 /// decoded from a file, or nothing.
 #[tauri::command(async)]
 pub fn pin_ready(app: AppHandle, window: WebviewWindow, request: Request) -> Result<(), String> {
-    let width: u32 = header(&request, "width").parse().map_err(|_| "the image has no width")?;
-    let height: u32 = header(&request, "height").parse().map_err(|_| "the image has no height")?;
+    let width: u32 = header(&request, "width")
+        .parse()
+        .map_err(|_| "the image has no width")?;
+    let height: u32 = header(&request, "height")
+        .parse()
+        .map_err(|_| "the image has no height")?;
     let decoded = match request.body() {
-        InvokeBody::Raw(rgba) if !rgba.is_empty() => {
-            Some(image::RgbaImage::from_raw(width, height, rgba.clone()).ok_or("the image does not match its size")?)
-        }
+        InvokeBody::Raw(rgba) if !rgba.is_empty() => Some(
+            image::RgbaImage::from_raw(width, height, rgba.clone())
+                .ok_or("the image does not match its size")?,
+        ),
         _ => None,
     };
     pins::ready(&app, &window, pin_id(&window)?, (width, height), decoded)
@@ -524,7 +637,12 @@ pub fn pin_zoom(window: WebviewWindow, steps: i32) -> Result<(), String> {
 /// Starts (`begin`) or follows the drag of a corner of the calling pin, which keeps its proportions.
 // Not async: the moves of a drag must run in the order the pointer made them.
 #[tauri::command]
-pub fn pin_resize(app: AppHandle, window: WebviewWindow, corner: pins::Corner, begin: bool) -> Result<(), String> {
+pub fn pin_resize(
+    app: AppHandle,
+    window: WebviewWindow,
+    corner: pins::Corner,
+    begin: bool,
+) -> Result<(), String> {
     pins::resize(&app, &window, pin_id(&window)?, corner, begin)
 }
 
@@ -593,7 +711,8 @@ pub fn library_image(app: AppHandle, request: Request) -> Result<Option<String>,
     match header(&request, "action") {
         "copy" => library::copy(&app, &name, &image).map(|_| None),
         "convert" => {
-            let format = serde_json::from_value(header(&request, "format").into()).map_err(crate::text)?;
+            let format =
+                serde_json::from_value(header(&request, "format").into()).map_err(crate::text)?;
             library::convert(&app, &name, &image, format).map(Some)
         }
         other => Err(format!("unknown library output {other}")),
@@ -606,7 +725,10 @@ fn decode_uri(text: &str) -> Option<String> {
     let mut rest = text.bytes();
     while let Some(byte) = rest.next() {
         bytes.push(match byte {
-            b'%' => u8::from_str_radix(std::str::from_utf8(&[rest.next()?, rest.next()?]).ok()?, 16).ok()?,
+            b'%' => {
+                u8::from_str_radix(std::str::from_utf8(&[rest.next()?, rest.next()?]).ok()?, 16)
+                    .ok()?
+            }
             other => other,
         });
     }
@@ -655,7 +777,10 @@ pub fn overlay_ready(window: WebviewWindow) -> tauri::Result<()> {
 /// up and capture the window or the screen under the pointer too.
 #[tauri::command]
 pub fn overlay_mode(app: AppHandle, mode: String, delay: u8) -> tauri::Result<()> {
-    app.emit("overlay:mode", serde_json::json!({ "mode": mode, "delay": delay }))
+    app.emit(
+        "overlay:mode",
+        serde_json::json!({ "mode": mode, "delay": delay }),
+    )
 }
 
 #[tauri::command]
@@ -676,7 +801,11 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
     surfaces::wait_all_shut_out();
     let start = std::time::Instant::now();
     let shot = glass::backdrop(origin.x, origin.y, size.width as i32, size.height as i32);
-    trace(format_args!("glass_backdrop {} {:.1} ms", window.label(), start.elapsed().as_secs_f64() * 1000.0));
+    trace(format_args!(
+        "glass_backdrop {} {:.1} ms",
+        window.label(),
+        start.elapsed().as_secs_f64() * 1000.0
+    ));
     shot.map(Response::new)
 }
 
@@ -684,7 +813,10 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
 mod tests {
     #[test]
     fn a_uri_encoded_name_decodes_and_a_broken_one_is_refused() {
-        assert_eq!(super::decode_uri("%C3%89cran%20(2).png").as_deref(), Some("Écran (2).png"));
+        assert_eq!(
+            super::decode_uri("%C3%89cran%20(2).png").as_deref(),
+            Some("Écran (2).png")
+        );
         assert_eq!(super::decode_uri("bad%2"), None);
     }
 }

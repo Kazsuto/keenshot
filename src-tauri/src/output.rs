@@ -33,7 +33,10 @@ impl Format {
 
     /// The format a path's extension names; PNG for any other.
     pub fn of(path: &Path) -> Format {
-        let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("");
         match extension.to_ascii_lowercase().as_str() {
             "jpg" | "jpeg" => Format::Jpeg,
             "webp" => Format::Webp,
@@ -54,13 +57,17 @@ pub fn encode(image: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>,
     let (width, height) = image.dimensions();
     let mut bytes = Vec::new();
     match format {
-        Format::Png => image.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png).map_err(text)?,
+        Format::Png => image
+            .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
+            .map_err(text)?,
         Format::Jpeg => {
             // JPEG has no transparency: transparent pixels come out white.
             let rgb: Vec<u8> = image
                 .pixels()
                 .flat_map(|Rgba([r, g, b, a])| {
-                    let over_white = |value: u8| ((value as u16 * *a as u16 + 255 * (255 - *a as u16)) / 255) as u8;
+                    let over_white = |value: u8| {
+                        ((value as u16 * *a as u16 + 255 * (255 - *a as u16)) / 255) as u8
+                    };
                     [over_white(*r), over_white(*g), over_white(*b)]
                 })
                 .collect();
@@ -85,7 +92,12 @@ pub fn encode(image: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>,
 pub fn finish(mut image: RgbaImage, scale: f64, settings: &Settings) -> RgbaImage {
     if settings.downscale && scale > 1.0 {
         let side = |length: u32| ((length as f64 / scale).round() as u32).max(1);
-        image = imageops::resize(&image, side(image.width()), side(image.height()), imageops::FilterType::Lanczos3);
+        image = imageops::resize(
+            &image,
+            side(image.width()),
+            side(image.height()),
+            imageops::FilterType::Lanczos3,
+        );
     }
     if settings.border {
         let mut framed = RgbaImage::from_pixel(image.width() + 2, image.height() + 2, BORDER);
@@ -100,7 +112,13 @@ const SHADOW_REACH: f64 = 48.0;
 
 /// A window capture made ready: on the wallpaper, `settings.window_margin` notches of 16 px from its edges,
 /// or on transparency; with a shadow under it or not. `scale` is that of the window's screen.
-pub fn frame_window(window: RgbaImage, scale: f64, settings: &Settings, transparent: bool, shadow: bool) -> RgbaImage {
+pub fn frame_window(
+    window: RgbaImage,
+    scale: f64,
+    settings: &Settings,
+    transparent: bool,
+    shadow: bool,
+) -> RgbaImage {
     let px = |logical: f64| (logical * scale).round() as u32;
     let margin = match (transparent, shadow) {
         (false, _) => px(16.0 * settings.window_margin as f64),
@@ -114,7 +132,10 @@ pub fn frame_window(window: RgbaImage, scale: f64, settings: &Settings, transpar
     };
     if shadow {
         let reach = px(SHADOW_REACH);
-        let (x, y) = (margin as i64 - reach as i64, margin as i64 - reach as i64 + px(8.0) as i64);
+        let (x, y) = (
+            margin as i64 - reach as i64,
+            margin as i64 - reach as i64 + px(8.0) as i64,
+        );
         imageops::overlay(&mut canvas, &shadow_of(&window, reach, scale), x, y);
     }
     imageops::overlay(&mut canvas, &window, margin as i64, margin as i64);
@@ -127,8 +148,17 @@ fn shadow_of(window: &RgbaImage, reach: u32, scale: f64) -> RgbaImage {
     const SHRINK: u32 = 4;
     let (width, height) = (window.width() + 2 * reach, window.height() + 2 * reach);
     let mut mask = RgbaImage::new((width / SHRINK).max(1), (height / SHRINK).max(1));
-    let small = imageops::thumbnail(window, (window.width() / SHRINK).max(1), (window.height() / SHRINK).max(1));
-    imageops::replace(&mut mask, &small, (reach / SHRINK) as i64, (reach / SHRINK) as i64);
+    let small = imageops::thumbnail(
+        window,
+        (window.width() / SHRINK).max(1),
+        (window.height() / SHRINK).max(1),
+    );
+    imageops::replace(
+        &mut mask,
+        &small,
+        (reach / SHRINK) as i64,
+        (reach / SHRINK) as i64,
+    );
     for pixel in mask.pixels_mut() {
         *pixel = Rgba([0, 0, 0, (pixel[3] as u16 * 115 / 255) as u8]); // 45 % black where the window is
     }
@@ -141,7 +171,10 @@ fn wallpaper(width: u32, height: u32) -> RgbaImage {
     let image = crate::shell::wallpaper();
     let cover = (width as f64 / image.width() as f64).max(height as f64 / image.height() as f64);
     let side = |length: u32| ((length as f64 * cover).ceil() as u32).max(1);
-    let (w, h) = (side(image.width()).max(width), side(image.height()).max(height));
+    let (w, h) = (
+        side(image.width()).max(width),
+        side(image.height()).max(height),
+    );
     let resized = imageops::resize(&image, w, h, imageops::FilterType::Triangle);
     imageops::crop_imm(&resized, (w - width) / 2, (h - height) / 2, width, height).to_image()
 }
@@ -164,7 +197,12 @@ pub struct Moment {
 
 /// The file name the settings give a capture taken from `source` (application and window title).
 pub fn name_for(settings: &Settings, source: (String, String)) -> String {
-    name(&settings.template, &crate::shell::moment(source.0, source.1), settings.counter, settings.format)
+    name(
+        &settings.template,
+        &crate::shell::moment(source.0, source.1),
+        settings.counter,
+        settings.format,
+    )
 }
 
 /// The file name `template` gives, extension included: each `{token}` replaced, the rest kept as written,
@@ -192,7 +230,9 @@ pub fn name(template: &str, moment: &Moment, counter: u64, format: Format) -> St
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
-        let token = rest.find('}').and_then(|end| value(&rest[1..end]).map(|value| (value, end)));
+        let token = rest
+            .find('}')
+            .and_then(|end| value(&rest[1..end]).map(|value| (value, end)));
         match token {
             Some((value, end)) => {
                 out.push_str(&value);
@@ -226,16 +266,28 @@ fn random() -> String {
 /// no reserved device name, at most 200 characters, never empty.
 fn valid(stem: &str) -> String {
     const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
-        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
-    let replaced: String =
-        stem.chars().map(|c| if c < ' ' || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).take(200).collect();
+    let replaced: String = stem
+        .chars()
+        .map(|c| {
+            if c < ' ' || r#"<>:"/\|?*"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(200)
+        .collect();
     let stem = replaced.trim_start().trim_end_matches(['.', ' ']);
     let device = stem.split('.').next().unwrap_or("").trim_end();
     if stem.is_empty() {
         "KeenShot".into()
-    } else if RESERVED.iter().any(|reserved| device.eq_ignore_ascii_case(reserved)) {
+    } else if RESERVED
+        .iter()
+        .any(|reserved| device.eq_ignore_ascii_case(reserved))
+    {
         format!("_{stem}")
     } else {
         stem.into()
@@ -265,8 +317,14 @@ mod tests {
     fn tokens_are_replaced_and_the_name_is_always_valid() {
         let now = moment("Docs: a/b?");
         let name = |template| name(template, &now, 7, Format::Jpeg);
-        assert_eq!(name("{year}-{month}-{day} {hour}.{minute}.{second} {monthName}"), "2026-03-04 09.05.07 mars.jpg");
-        assert_eq!(name("{app} {title} n{counter} {nope} {"), "explorer Docs- a-b- n7 {nope} {.jpg");
+        assert_eq!(
+            name("{year}-{month}-{day} {hour}.{minute}.{second} {monthName}"),
+            "2026-03-04 09.05.07 mars.jpg"
+        );
+        assert_eq!(
+            name("{app} {title} n{counter} {nope} {"),
+            "explorer Docs- a-b- n7 {nope} {.jpg"
+        );
         assert_eq!(name("{title}"), "Docs- a-b-.jpg");
         assert_eq!(name(""), "KeenShot.jpg");
         assert_eq!(name(" ... "), "KeenShot.jpg");
@@ -287,31 +345,59 @@ mod tests {
         let small = encode(&image, Format::Jpeg, 10).unwrap();
         assert!(small.len() < jpeg.len(), "quality changes the JPEG size");
         assert_eq!(&encode(&image, Format::Webp, 85).unwrap()[8..12], b"WEBP");
-        assert_eq!(&encode(&image, Format::Avif, 85).unwrap()[4..12], b"ftypavif");
+        assert_eq!(
+            &encode(&image, Format::Avif, 85).unwrap()[4..12],
+            b"ftypavif"
+        );
     }
 
     #[test]
     fn finish_scales_back_to_100_percent_then_frames() {
-        let settings = Settings { downscale: true, border: true, ..Settings::default() };
+        let settings = Settings {
+            downscale: true,
+            border: true,
+            ..Settings::default()
+        };
         let framed = finish(RgbaImage::new(600, 450), 1.5, &settings);
         assert_eq!(framed.dimensions(), (402, 302));
         assert_eq!(*framed.get_pixel(0, 0), BORDER);
         assert_eq!(*framed.get_pixel(1, 1), Rgba([0, 0, 0, 0]));
-        assert_eq!(finish(RgbaImage::new(600, 450), 1.5, &Settings::default()).dimensions(), (600, 450));
+        assert_eq!(
+            finish(RgbaImage::new(600, 450), 1.5, &Settings::default()).dimensions(),
+            (600, 450)
+        );
     }
 
     #[test]
     fn a_window_gets_its_margin_its_background_and_its_shadow() {
         let window = RgbaImage::from_pixel(200, 100, Rgba([250, 250, 250, 255]));
-        let settings = Settings { window_margin: 3, ..Settings::default() };
-        assert_eq!(frame_window(window.clone(), 1.5, &settings, true, false), window, "nothing to add");
+        let settings = Settings {
+            window_margin: 3,
+            ..Settings::default()
+        };
+        assert_eq!(
+            frame_window(window.clone(), 1.5, &settings, true, false),
+            window,
+            "nothing to add"
+        );
 
         // On transparency, the margin is the reach of the shadow; under the window, the shadow shows.
         let shadowed = frame_window(window.clone(), 1.0, &settings, true, true);
         assert_eq!(shadowed.dimensions(), (200 + 96, 100 + 96));
-        assert_eq!(shadowed.get_pixel(0, 0)[3], 0, "the corner stays transparent");
-        assert!(shadowed.get_pixel(148, 48 + 100 + 6)[3] > 40, "a shadow under the window");
-        assert_eq!(*shadowed.get_pixel(100, 60), Rgba([250, 250, 250, 255]), "the window is on top");
+        assert_eq!(
+            shadowed.get_pixel(0, 0)[3],
+            0,
+            "the corner stays transparent"
+        );
+        assert!(
+            shadowed.get_pixel(148, 48 + 100 + 6)[3] > 40,
+            "a shadow under the window"
+        );
+        assert_eq!(
+            *shadowed.get_pixel(100, 60),
+            Rgba([250, 250, 250, 255]),
+            "the window is on top"
+        );
 
         // On the wallpaper, 3 notches of 16 px at 150 %, every pixel opaque.
         let framed = frame_window(window, 1.5, &settings, false, false);

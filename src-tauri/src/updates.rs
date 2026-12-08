@@ -63,7 +63,9 @@ pub fn start(app: &AppHandle) {
 pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
     if let Some(update) = latest()?.filter(|update| newer(&update.version, &current(app))) {
         let mut available = AVAILABLE.lock().unwrap();
-        let first = available.as_ref().is_none_or(|known| known.version != update.version);
+        let first = available
+            .as_ref()
+            .is_none_or(|known| known.version != update.version);
         *available = Some(update.clone());
         drop(available);
         if first {
@@ -72,7 +74,14 @@ pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
             if !asked {
                 // The card's height counts the lines of the notes it will most likely show.
                 let french = settings::get(app).french() && !update.french.is_empty();
-                if let Err(error) = surfaces::open_update(app, if french { &update.french } else { &update.notes }) {
+                if let Err(error) = surfaces::open_update(
+                    app,
+                    if french {
+                        &update.french
+                    } else {
+                        &update.notes
+                    },
+                ) {
                     eprintln!("update card: {error}");
                 }
             }
@@ -82,7 +91,10 @@ pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
 }
 
 pub fn state(app: &AppHandle) -> State {
-    State { current: current(app), available: available() }
+    State {
+        current: current(app),
+        available: available(),
+    }
 }
 
 /// The newer version found since launch, if any.
@@ -136,7 +148,15 @@ fn latest() -> Result<Option<Update>, String> {
     let root = std::env::var_os("SystemRoot").ok_or("no SystemRoot")?;
     // CREATE_NO_WINDOW: no console flashes on the screen.
     let output = Command::new(PathBuf::from(root).join(r"System32\curl.exe"))
-        .args(["--silent", "--max-time", "20", "--write-out", "\n%{http_code}", "--user-agent", "KeenShot"])
+        .args([
+            "--silent",
+            "--max-time",
+            "20",
+            "--write-out",
+            "\n%{http_code}",
+            "--user-agent",
+            "KeenShot",
+        ])
         .args(["--header", "Accept: application/vnd.github+json", LATEST])
         .creation_flags(0x0800_0000)
         .output()
@@ -154,21 +174,37 @@ fn latest() -> Result<Option<Update>, String> {
 /// installer, the asset ending in `-setup.exe`. The English items start with `- `; the French ones start with `* `
 /// inside a `<!-- fr … -->` comment, which the release page does not show (`pnpm release-notes` on the website).
 fn release(release: &serde_json::Value) -> Option<Update> {
-    let version = release["tag_name"].as_str()?.trim_start_matches(['v', 'V']).to_owned();
+    let version = release["tag_name"]
+        .as_str()?
+        .trim_start_matches(['v', 'V'])
+        .to_owned();
     let body = release["body"].as_str().unwrap_or_default();
     let (english, french) = body.split_once("<!-- fr").unwrap_or((body, ""));
     let french = french.split_once("-->").map_or(french, |(block, _)| block);
     let items = |text: &str, bullet: &str| -> Vec<String> {
-        text.lines().filter_map(|line| line.trim().strip_prefix(bullet)).map(|note| note.replace('`', "")).take(3).collect()
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix(bullet))
+            .map(|note| note.replace('`', ""))
+            .take(3)
+            .collect()
     };
     let (notes, french) = (items(english, "- "), items(french, "* "));
     let assets = release["assets"].as_array().into_iter().flatten();
     let installer = assets
-        .filter(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with("-setup.exe")))
+        .filter(|asset| {
+            asset["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with("-setup.exe"))
+        })
         .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned))
         // Only an installer of this project's releases goes to File Explorer, whatever the answer says.
         .filter(|url| url.starts_with(DOWNLOADS) && crate::shell::plain_url(url));
-    Some(Update { version, notes, french, installer })
+    Some(Update {
+        version,
+        notes,
+        french,
+        installer,
+    })
 }
 
 /// Whether the release `tag` (`v1.2.0`) is a later version than `current` (`1.1.3`).
@@ -176,7 +212,10 @@ fn newer(tag: &str, current: &str) -> bool {
     let parts = |version: &str| -> Vec<u64> {
         let version = version.trim_start_matches(['v', 'V']);
         let version = version.split(['-', '+']).next().unwrap_or_default();
-        version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
+        version
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
     };
     parts(tag) > parts(current)
 }
@@ -207,15 +246,28 @@ mod tests {
         });
         let update = release(&json).unwrap();
         assert_eq!(update.version, "0.2.0");
-        assert_eq!(update.notes, ["Text capture (OCR).", "Copy the path.", "One."]);
-        assert!(update.french.is_empty(), "a release without a French block, as 0.2.0");
+        assert_eq!(
+            update.notes,
+            ["Text capture (OCR).", "Copy the path.", "One."]
+        );
+        assert!(
+            update.french.is_empty(),
+            "a release without a French block, as 0.2.0"
+        );
         assert_eq!(update.installer.as_deref(), Some("https://github.com/Kazsuto/keenshot/releases/download/v0.2.0/KeenShot_0.2.0_x64-setup.exe"));
         // An installer anywhere else, or that File Explorer would read as switches, is not offered: the page is.
-        for url in [r"\\host\share\KeenShot-setup.exe", "https://example.com/KeenShot-setup.exe", "https://github.com/Kazsuto/keenshot/releases/download/v1/a,/root,C:\\-setup.exe"] {
+        for url in [
+            r"\\host\share\KeenShot-setup.exe",
+            "https://example.com/KeenShot-setup.exe",
+            "https://github.com/Kazsuto/keenshot/releases/download/v1/a,/root,C:\\-setup.exe",
+        ] {
             let json = serde_json::json!({ "tag_name": "v0.2.0", "assets": [{ "name": "a-setup.exe", "browser_download_url": url }] });
             assert_eq!(release(&json).unwrap().installer, None, "{url}");
         }
-        assert!(release(&serde_json::json!({})).is_none(), "no tag, no update");
+        assert!(
+            release(&serde_json::json!({})).is_none(),
+            "no tag, no update"
+        );
     }
 
     /// The body `pnpm release-notes` writes on the website, with the CRLF GitHub may return.
@@ -223,12 +275,27 @@ mod tests {
     fn reads_the_french_notes() {
         let body = "## Added\r\n\r\n- Text capture.\r\n- Copy the path.\r\n- Record the screen.\r\n\r\n## Improved\r\n\r\n- One.\r\n\r\n## Install\r\n\r\nDownload it.\r\n\r\n<!-- fr\r\n* Capture de texte.\r\n* Copier le chemin.\r\n* Enregistrer l\u{2019}écran.\r\n* Un.\r\n-->\r\n";
         let update = release(&serde_json::json!({ "tag_name": "v0.3.0", "body": body })).unwrap();
-        assert_eq!(update.notes, ["Text capture.", "Copy the path.", "Record the screen."]);
-        assert_eq!(update.french, ["Capture de texte.", "Copier le chemin.", "Enregistrer l\u{2019}écran."]);
+        assert_eq!(
+            update.notes,
+            ["Text capture.", "Copy the path.", "Record the screen."]
+        );
+        assert_eq!(
+            update.french,
+            [
+                "Capture de texte.",
+                "Copier le chemin.",
+                "Enregistrer l\u{2019}écran."
+            ]
+        );
 
-        let short = "## Fixed\n\n- One fix.\n- Another.\n\n<!-- fr\n* Une correction.\n* Une autre.\n-->\n";
+        let short =
+            "## Fixed\n\n- One fix.\n- Another.\n\n<!-- fr\n* Une correction.\n* Une autre.\n-->\n";
         let update = release(&serde_json::json!({ "tag_name": "v0.3.1", "body": short })).unwrap();
-        assert_eq!(update.notes, ["One fix.", "Another."], "no French item among the English ones");
+        assert_eq!(
+            update.notes,
+            ["One fix.", "Another."],
+            "no French item among the English ones"
+        );
         assert_eq!(update.french, ["Une correction.", "Une autre."]);
     }
 }

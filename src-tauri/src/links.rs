@@ -19,7 +19,17 @@ use crate::surfaces::{self, Start};
 use crate::{pins, settings, shell, thumbs};
 
 /// The pages of the preferences, as `PAGES` in `Preferences.tsx` names them.
-const PAGES: [&str; 9] = ["general", "shortcuts", "after", "thumb", "captures", "recording", "editor", "files", "about"];
+const PAGES: [&str; 9] = [
+    "general",
+    "shortcuts",
+    "after",
+    "thumb",
+    "captures",
+    "recording",
+    "editor",
+    "files",
+    "about",
+];
 
 /// A screen, numbered from 1 (the main one), and an area on it (x, y, width, height in physical pixels
 /// from its top-left corner). Without a number, the screen under the pointer.
@@ -34,12 +44,26 @@ enum Command {
     Bar(Place),
     Area(Place, Then),
     Previous(Then),
-    Fullscreen { screen: Option<u32>, cursor: Option<bool>, then: Then },
+    Fullscreen {
+        screen: Option<u32>,
+        cursor: Option<bool>,
+        then: Then,
+    },
     Window(Then),
-    Timer { place: Place, seconds: Option<u8>, cursor: Option<bool>, then: Then },
+    Timer {
+        place: Place,
+        seconds: Option<u8>,
+        cursor: Option<bool>,
+        then: Then,
+    },
     Record(Place),
     /// `start`: at once, on the area given or the whole screen, without the selection; `auto`: scrolling by itself.
-    Scrolling { place: Place, start: bool, auto: bool, then: Then },
+    Scrolling {
+        place: Place,
+        start: bool,
+        auto: bool,
+        then: Then,
+    },
     Pin(Option<PathBuf>),
     Edit(Option<PathBuf>),
     Clipboard,
@@ -58,7 +82,10 @@ enum Problem {
 
 /// The link among the arguments of a launch, if any.
 pub fn find(args: &[String]) -> Option<&String> {
-    args.iter().skip(1).find(|arg| arg.get(..9).is_some_and(|scheme| scheme.eq_ignore_ascii_case("keenshot:")))
+    args.iter().skip(1).find(|arg| {
+        arg.get(..9)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("keenshot:"))
+    })
 }
 
 /// Runs a link on a thread of its own: windows cannot be built from an event handler. A link that started
@@ -112,7 +139,8 @@ fn parse(link: &str) -> Result<Command, Problem> {
             return Err(invalid(format!("{key} given twice")));
         }
     }
-    let takes = |allowed: &[&str]| match params.keys().find(|key| !allowed.contains(&key.as_str())) {
+    let takes = |allowed: &[&str]| match params.keys().find(|key| !allowed.contains(&key.as_str()))
+    {
         Some(key) => Err(invalid(format!("{name} takes no {key}"))),
         None => Ok(()),
     };
@@ -132,7 +160,11 @@ fn parse(link: &str) -> Result<Command, Problem> {
         }
         "fullscreen" => {
             takes(&["screen", "cursor", "action"])?;
-            Command::Fullscreen { screen: number(&params, "screen", 1, 16)?, cursor: switch(&params, "cursor")?, then: action(&params)? }
+            Command::Fullscreen {
+                screen: number(&params, "screen", 1, 16)?,
+                cursor: switch(&params, "cursor")?,
+                then: action(&params)?,
+            }
         }
         "window" => {
             takes(&["action"])?;
@@ -156,7 +188,12 @@ fn parse(link: &str) -> Result<Command, Problem> {
             let auto = switch(&params, "autoscroll")?.unwrap_or(false);
             // Scrolling by itself starts at once.
             let start = switch(&params, "start")?.unwrap_or(false) || auto;
-            Command::Scrolling { place: place(&params)?, start, auto, then: action(&params)? }
+            Command::Scrolling {
+                place: place(&params)?,
+                start,
+                auto,
+                then: action(&params)?,
+            }
         }
         "pin" => {
             takes(&["file"])?;
@@ -164,7 +201,9 @@ fn parse(link: &str) -> Result<Command, Problem> {
         }
         "edit" => {
             takes(&["file"])?;
-            Command::Edit(file(&params, |path| shell::is_image(path) || crate::retouch::is_video(path) || editor::is_project(path))?)
+            Command::Edit(file(&params, |path| {
+                shell::is_image(path) || crate::retouch::is_video(path) || editor::is_project(path)
+            })?)
         }
         "clipboard" => {
             takes(&[])?;
@@ -172,7 +211,9 @@ fn parse(link: &str) -> Result<Command, Problem> {
         }
         "thumbnail" => {
             takes(&["file"])?;
-            let file = file(&params, |path| shell::is_image(path) || crate::retouch::is_video(path))?;
+            let file = file(&params, |path| {
+                shell::is_image(path) || crate::retouch::is_video(path)
+            })?;
             Command::Thumbnail(file.ok_or_else(|| invalid("thumbnail needs a file"))?)
         }
         "history" => {
@@ -200,18 +241,29 @@ fn parse(link: &str) -> Result<Command, Problem> {
     Ok(command)
 }
 
-fn number(params: &BTreeMap<String, String>, name: &str, low: u32, high: u32) -> Result<Option<u32>, Problem> {
+fn number(
+    params: &BTreeMap<String, String>,
+    name: &str,
+    low: u32,
+    high: u32,
+) -> Result<Option<u32>, Problem> {
     let Some(text) = params.get(name) else {
         return Ok(None);
     };
     match text.parse::<u32>() {
         Ok(value) if (low..=high).contains(&value) => Ok(Some(value)),
-        _ => Err(invalid(format!("{name} must be a whole number from {low} to {high}"))),
+        _ => Err(invalid(format!(
+            "{name} must be a whole number from {low} to {high}"
+        ))),
     }
 }
 
 fn switch(params: &BTreeMap<String, String>, name: &str) -> Result<Option<bool>, Problem> {
-    match params.get(name).map(|text| text.to_ascii_lowercase()).as_deref() {
+    match params
+        .get(name)
+        .map(|text| text.to_ascii_lowercase())
+        .as_deref()
+    {
         None => Ok(None),
         Some("1" | "true" | "yes" | "on") => Ok(Some(true)),
         Some("0" | "false" | "no" | "off") => Ok(Some(false)),
@@ -235,7 +287,11 @@ fn place(params: &BTreeMap<String, String>) -> Result<Place, Problem> {
 }
 
 fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
-    match params.get("action").map(|text| text.to_ascii_lowercase()).as_deref() {
+    match params
+        .get("action")
+        .map(|text| text.to_ascii_lowercase())
+        .as_deref()
+    {
         None => Ok(Then::Settings),
         Some("copy") => Ok(Then::Copy),
         Some("save") => Ok(Then::Save),
@@ -250,17 +306,26 @@ fn action(params: &BTreeMap<String, String>) -> Result<Then, Problem> {
 /// reads its file whole). Without one, the command asks for it. A link may come from any web
 /// page, so a network path (`\\host\share`, WebDAV, a device) is refused before anything touches it: even
 /// checking that it exists would reach the host.
-fn file(params: &BTreeMap<String, String>, kind: impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, Problem> {
+fn file(
+    params: &BTreeMap<String, String>,
+    kind: impl Fn(&Path) -> bool,
+) -> Result<Option<PathBuf>, Problem> {
     let Some(path) = params.get("file") else {
         return Ok(None);
     };
     let path = PathBuf::from(path);
     let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
     if !on_a_drive || !path.is_absolute() {
-        return Err(invalid(format!("{} is not a whole path on a drive of this PC", path.display())));
+        return Err(invalid(format!(
+            "{} is not a whole path on a drive of this PC",
+            path.display()
+        )));
     }
     if !kind(&path) {
-        return Err(invalid(format!("{} is not a file this command opens", path.display())));
+        return Err(invalid(format!(
+            "{} is not a file this command opens",
+            path.display()
+        )));
     }
     match path.is_file() {
         true => Ok(Some(path)),
@@ -285,17 +350,30 @@ fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
         Some(number) => {
             // The main screen is the one at the origin of the desktop.
             let mut order: Vec<usize> = (0..monitors.len()).collect();
-            order.sort_by_key(|&index| *monitors[index].position() != tauri::PhysicalPosition::new(0, 0));
-            *order.get(number as usize - 1).ok_or_else(|| invalid(format!("no screen {number}")))?
+            order.sort_by_key(|&index| {
+                *monitors[index].position() != tauri::PhysicalPosition::new(0, 0)
+            });
+            *order
+                .get(number as usize - 1)
+                .ok_or_else(|| invalid(format!("no screen {number}")))?
         }
         None => {
             let cursor = app.cursor_position().map_err(failed)?;
-            let under = app.monitor_from_point(cursor.x, cursor.y).map_err(failed)?.ok_or_else(|| invalid("no screen"))?;
-            monitors.iter().position(|monitor| monitor.position() == under.position()).ok_or_else(|| invalid("no screen"))?
+            let under = app
+                .monitor_from_point(cursor.x, cursor.y)
+                .map_err(failed)?
+                .ok_or_else(|| invalid("no screen"))?;
+            monitors
+                .iter()
+                .position(|monitor| monitor.position() == under.position())
+                .ok_or_else(|| invalid("no screen"))?
         }
     };
     let monitor = &monitors[index];
-    let corner = POINT { x: monitor.position().x, y: monitor.position().y };
+    let corner = POINT {
+        x: monitor.position().x,
+        y: monitor.position().y,
+    };
     Ok(Screen {
         overlay: format!("overlay-{index}"),
         monitor: unsafe { MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST) }.0 as isize,
@@ -312,8 +390,13 @@ fn rect(screen: &Screen, area: Option<(u32, u32, u32, u32)>) -> Result<Rect, Pro
     };
     let (right, bottom) = (x.checked_add(width), y.checked_add(height));
     match (right, bottom) {
-        (Some(right), Some(bottom)) if right <= screen.size.0 && bottom <= screen.size.1 => Ok((x, y, right, bottom)),
-        _ => Err(invalid(format!("the area leaves the screen of {} x {}", screen.size.0, screen.size.1))),
+        (Some(right), Some(bottom)) if right <= screen.size.0 && bottom <= screen.size.1 => {
+            Ok((x, y, right, bottom))
+        }
+        _ => Err(invalid(format!(
+            "the area leaves the screen of {} x {}",
+            screen.size.0, screen.size.1
+        ))),
     }
 }
 
@@ -334,35 +417,71 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
     match command {
         Command::Bar(place) => select(Start::Bar, place, Then::Settings),
         Command::Record(place) => select(Start::Record, place, Then::Settings),
-        Command::Scrolling { place, start: true, auto, then } => {
+        Command::Scrolling {
+            place,
+            start: true,
+            auto,
+            then,
+        } => {
             let on = screen(app, place.screen)?;
             let rect = match rect(&on, place.area)? {
                 WHOLE => (0, 0, on.size.0, on.size.1),
                 rect => rect,
             };
-            let request = crate::scroll::Request { monitor: on.monitor, rect, scale: on.scale, then, auto };
+            let request = crate::scroll::Request {
+                monitor: on.monitor,
+                rect,
+                scale: on.scale,
+                then,
+                auto,
+            };
             // Without a selection to read it, the window in front names the capture, once it is sure to start: the
             // name is read when the capture is delivered, so a refused start leaves the one in progress its own.
             let source = shell::foreground();
-            crate::scroll::start(app, request, Some(on.overlay)).map(|()| surfaces::set_source(source)).or_else(failed)
+            crate::scroll::start(app, request, Some(on.overlay))
+                .map(|()| surfaces::set_source(source))
+                .or_else(failed)
         }
         Command::Scrolling { place, then, .. } => select(Start::Scroll, place, then),
-        Command::Area(Place { screen: number, area: Some(area) }, then) => {
+        Command::Area(
+            Place {
+                screen: number,
+                area: Some(area),
+            },
+            then,
+        ) => {
             let on = screen(app, number)?;
             let rect = rect(&on, Some(area))?;
             modes::shoot(app, (on.monitor, on.scale), rect, false, false, then).or_else(failed)
         }
         Command::Area(place, then) => select(Start::Area, place, then),
         Command::Previous(then) => modes::previous(app, false, then).or_else(failed),
-        Command::Fullscreen { screen: number, cursor, then } => {
+        Command::Fullscreen {
+            screen: number,
+            cursor,
+            then,
+        } => {
             let on = screen(app, number)?;
-            modes::shoot(app, (on.monitor, on.scale), WHOLE, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
+            modes::shoot(
+                app,
+                (on.monitor, on.scale),
+                WHOLE,
+                cursor.unwrap_or(settings.cursor),
+                false,
+                then,
+            )
+            .or_else(failed)
         }
         Command::Window(then) => {
             modes::expect(then);
             surfaces::open_windows(app).or_else(window)
         }
-        Command::Timer { place, seconds, cursor, then } => {
+        Command::Timer {
+            place,
+            seconds,
+            cursor,
+            then,
+        } => {
             // A screen named or an area is checked before the countdown; otherwise the screen under the
             // pointer at its end, as the timer does.
             let fixed = match place.screen.is_some() || place.area.is_some() {
@@ -380,9 +499,19 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
                 Some(on) => on,
                 None => screen(app, None)?,
             };
-            modes::shoot(app, (on.monitor, on.scale), rect, cursor.unwrap_or(settings.cursor), false, then).or_else(failed)
+            modes::shoot(
+                app,
+                (on.monitor, on.scale),
+                rect,
+                cursor.unwrap_or(settings.cursor),
+                false,
+                then,
+            )
+            .or_else(failed)
         }
-        Command::Pin(Some(path)) => pins::open(app, editor::Image::File(path), Default::default()).or_else(failed),
+        Command::Pin(Some(path)) => {
+            pins::open(app, editor::Image::File(path), Default::default()).or_else(failed)
+        }
         Command::Pin(None) => pins::open_file_dialog(app).or_else(failed),
         Command::Edit(Some(path)) => editor::open_path(app, path).or_else(failed),
         Command::Edit(None) => editor::open_file_dialog(app).or_else(failed),
@@ -395,7 +524,9 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
             crate::commands::trace(format_args!("icons shown={}", shell::icons_shown()));
             Ok(())
         }
-        Command::Preferences(page) => surfaces::open_preferences_on(app, page.as_deref()).or_else(window),
+        Command::Preferences(page) => {
+            surfaces::open_preferences_on(app, page.as_deref()).or_else(window)
+        }
     }
 }
 
@@ -405,24 +536,52 @@ mod tests {
 
     #[test]
     fn links_read_into_commands_or_say_why_not() {
-        let area = Place { screen: Some(2), area: Some((10, 20, 300, 200)) };
-        assert_eq!(parse("keenshot://area?x=10&y=20&width=300&height=200&screen=2&action=PIN"), Ok(Command::Area(area, Then::Pin)));
-        assert_eq!(parse("KEENSHOT:Area/"), Ok(Command::Area(Place::default(), Then::Settings)));
-        assert_eq!(parse("keenshot://area?action=text"), Ok(Command::Area(Place::default(), Then::Text)));
+        let area = Place {
+            screen: Some(2),
+            area: Some((10, 20, 300, 200)),
+        };
+        assert_eq!(
+            parse("keenshot://area?x=10&y=20&width=300&height=200&screen=2&action=PIN"),
+            Ok(Command::Area(area, Then::Pin))
+        );
+        assert_eq!(
+            parse("KEENSHOT:Area/"),
+            Ok(Command::Area(Place::default(), Then::Settings))
+        );
+        assert_eq!(
+            parse("keenshot://area?action=text"),
+            Ok(Command::Area(Place::default(), Then::Text))
+        );
         assert_eq!(
             parse("keenshot://timer?seconds=3&cursor=false"),
-            Ok(Command::Timer { place: Place::default(), seconds: Some(3), cursor: Some(false), then: Then::Settings })
+            Ok(Command::Timer {
+                place: Place::default(),
+                seconds: Some(3),
+                cursor: Some(false),
+                then: Then::Settings
+            })
         );
-        assert_eq!(parse("keenshot://preferences?page=files"), Ok(Command::Preferences(Some("files".into()))));
-        assert_eq!(parse("keenshot://icons?show=0"), Ok(Command::Icons(Some(false))));
+        assert_eq!(
+            parse("keenshot://preferences?page=files"),
+            Ok(Command::Preferences(Some("files".into())))
+        );
+        assert_eq!(
+            parse("keenshot://icons?show=0"),
+            Ok(Command::Icons(Some(false)))
+        );
         assert_eq!(
             parse("keenshot://scrolling?autoscroll=true&action=copy"),
-            Ok(Command::Scrolling { place: Place::default(), start: true, auto: true, then: Then::Copy })
+            Ok(Command::Scrolling {
+                place: Place::default(),
+                start: true,
+                auto: true,
+                then: Then::Copy
+            })
         );
         assert_eq!(parse("keenshot://scan"), Err(Problem::Unknown));
         assert_eq!(parse("keenshot://area/more"), Err(Problem::Unknown));
         let refused = [
-            "keenshot://area?x=10&y=20",                // half an area
+            "keenshot://area?x=10&y=20",                 // half an area
             "keenshot://area?x=-1&y=0&width=5&height=5", // a negative side
             "keenshot://area?x=0&y=0&width=0&height=5",  // an empty area
             "keenshot://area?action=upload",
@@ -449,13 +608,26 @@ mod tests {
             "keenshot://edit?file=C:a.png",
         ];
         for link in elsewhere {
-            assert!(matches!(parse(link), Err(Problem::Invalid(why)) if why.contains("drive of this PC")), "{link}");
+            assert!(
+                matches!(parse(link), Err(Problem::Invalid(why)) if why.contains("drive of this PC")),
+                "{link}"
+            );
         }
         // A file of a kind the command does not open is refused: the editor would read any file whole.
         let program = std::env::current_exe().unwrap();
-        assert!(matches!(parse(&format!("keenshot://edit?file={}", program.display())), Err(Problem::Invalid(why)) if why.contains("not a file")));
-        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("qr.png");
-        assert_eq!(parse(&format!("keenshot://edit?file={}", image.display())), Ok(Command::Edit(Some(image.clone()))));
-        assert_eq!(parse(&format!("keenshot://pin?file={}", image.display())), Ok(Command::Pin(Some(image))));
+        assert!(
+            matches!(parse(&format!("keenshot://edit?file={}", program.display())), Err(Problem::Invalid(why)) if why.contains("not a file"))
+        );
+        let image = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join("qr.png");
+        assert_eq!(
+            parse(&format!("keenshot://edit?file={}", image.display())),
+            Ok(Command::Edit(Some(image.clone())))
+        );
+        assert_eq!(
+            parse(&format!("keenshot://pin?file={}", image.display())),
+            Ok(Command::Pin(Some(image)))
+        );
     }
 }

@@ -99,8 +99,15 @@ fn run(app: &AppHandle, mode: Mode, plain: bool, then: Then) -> Result<(), Strin
 
 /// The route of the tray menu, which shows the icons entry by what it will do and the timer's duration.
 pub fn tray_route(app: &AppHandle) -> String {
-    let update = crate::updates::available().map(|update| format!("&update={}", update.version)).unwrap_or_default();
-    format!("menu&icons={}&timer={}&recording={}{update}", shell::icons_shown() as u8, settings::get(app).timer, crate::record::busy() as u8)
+    let update = crate::updates::available()
+        .map(|update| format!("&update={}", update.version))
+        .unwrap_or_default();
+    format!(
+        "menu&icons={}&timer={}&recording={}{update}",
+        shell::icons_shown() as u8,
+        settings::get(app).timer,
+        crate::record::busy() as u8
+    )
 }
 
 /// Hides the desktop icons for a capture when the settings ask for it. `settle` waits for the desktop
@@ -126,8 +133,20 @@ pub fn restore_icons() {
 /// A shot leaves here: debug copy, message about a black shot, then dressed as `how` says and what the
 /// settings want after a capture, or what `then` asks: only copied or saved, opened in the editor, pinned, its text
 /// copied. `plain`: Shift was held.
-pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice: Option<Notice>, how: Dress, plain: bool) {
-    crate::commands::trace(format_args!("deliver {}x{} {notice:?} {then:?} {how:?}", image.width(), image.height()));
+pub fn deliver(
+    app: &AppHandle,
+    image: RgbaImage,
+    scale: f64,
+    then: Then,
+    notice: Option<Notice>,
+    how: Dress,
+    plain: bool,
+) {
+    crate::commands::trace(format_args!(
+        "deliver {}x{} {notice:?} {then:?} {how:?}",
+        image.width(),
+        image.height()
+    ));
     // Debug builds only: KEENSHOT_DEV_SAVE=<folder> also writes the shot there, to look at it.
     if cfg!(debug_assertions) {
         if let Some(folder) = std::env::var_os("KEENSHOT_DEV_SAVE") {
@@ -141,7 +160,11 @@ pub fn deliver(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, notice
         Then::Annotate => crate::editor::open_capture(app, image, scale, how == Dress::Plain),
         Then::Pin => {
             let image = crate::output::finish(image, scale, &settings::get(app));
-            crate::pins::open(app, crate::editor::Image::Raw(std::sync::Arc::new(image)), surfaces::source())
+            crate::pins::open(
+                app,
+                crate::editor::Image::Raw(std::sync::Arc::new(image)),
+                surfaces::source(),
+            )
         }
         Then::Text => {
             copy_text(app, &image, plain);
@@ -166,7 +189,9 @@ pub fn copy_text(app: &AppHandle, image: &RgbaImage, invert: bool) {
         None => crate::ocr::lines(image, settings.text_language.as_deref()),
     };
     let lines: Vec<String> = match read {
-        Err(error) if error == crate::ocr::NO_LANGUAGE => return surfaces::toast(app, "noOcrLanguage"),
+        Err(error) if error == crate::ocr::NO_LANGUAGE => {
+            return surfaces::toast(app, "noOcrLanguage")
+        }
         Err(error) => {
             eprintln!("read text: {error}");
             return surfaces::toast(app, "noText");
@@ -174,7 +199,11 @@ pub fn copy_text(app: &AppHandle, image: &RgbaImage, invert: bool) {
         Ok(lines) if lines.is_empty() => return surfaces::toast(app, "noText"),
         Ok(lines) => lines,
     };
-    let text = lines.join(if settings.text_lines != invert { "\n" } else { " " });
+    let text = lines.join(if settings.text_lines != invert {
+        "\n"
+    } else {
+        " "
+    });
     if let Err(error) = shell::copy_text(&text) {
         return eprintln!("copy text: {error}");
     }
@@ -195,7 +224,11 @@ fn tell(app: &AppHandle, notice: Option<Notice>) {
 
 /// Counts `seconds` down, then runs `capture`, on a thread of its own; nothing but the desktop icons coming
 /// back when the countdown is cancelled. The selection is over already.
-pub fn delayed(app: &AppHandle, seconds: u8, capture: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static) {
+pub fn delayed(
+    app: &AppHandle,
+    seconds: u8,
+    capture: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) {
     let app = app.clone();
     thread::spawn(move || {
         crate::commands::trace(format_args!("delay {seconds} s"));
@@ -214,17 +247,37 @@ pub fn delayed(app: &AppHandle, seconds: u8, capture: impl FnOnce(&AppHandle) ->
 
 /// The selection ends, then the screen of `overlay` (`rect` of it, or `WHOLE`) is shot as it is after `seconds`
 /// of countdown: a delay is there to show what changed meanwhile, even with the screen frozen.
-fn after(app: &AppHandle, overlay: &WebviewWindow, seconds: u8, rect: Rect, cursor: bool, plain: bool, then: Then) -> Result<(), String> {
-    let target = (surfaces::monitor_of(overlay)?, overlay.scale_factor().map_err(crate::text)?);
+fn after(
+    app: &AppHandle,
+    overlay: &WebviewWindow,
+    seconds: u8,
+    rect: Rect,
+    cursor: bool,
+    plain: bool,
+    then: Then,
+) -> Result<(), String> {
+    let target = (
+        surfaces::monitor_of(overlay)?,
+        overlay.scale_factor().map_err(crate::text)?,
+    );
     surfaces::end_selection(app).map_err(crate::text)?;
-    delayed(app, seconds, move |app| shoot(app, target, rect, cursor, plain, then));
+    delayed(app, seconds, move |app| {
+        shoot(app, target, rect, cursor, plain, then)
+    });
     Ok(())
 }
 
 /// Captures the area traced on `overlay`, in physical pixels of its screen. `copy_only` (Ctrl held at
 /// the release) only copies the shot; `plain` (Shift held) leaves it without the preset of every capture.
 /// With the screen frozen, the shot is cut from what the overlay showed, unless `delay` seconds come first.
-pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: bool, plain: bool, delay: u8) -> Result<(), String> {
+pub fn area(
+    app: &AppHandle,
+    overlay: &WebviewWindow,
+    rect: Rect,
+    copy_only: bool,
+    plain: bool,
+    delay: u8,
+) -> Result<(), String> {
     if delay > 0 {
         return after(app, overlay, delay, rect, false, plain, then(copy_only));
     }
@@ -237,10 +290,22 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
     let start = std::time::Instant::now();
     let shot = match frozen {
         Some((image, notice)) => {
-            let (w, h) = (width.min(image.width().saturating_sub(x)), height.min(image.height().saturating_sub(y)));
-            Ok((image::imageops::crop_imm(&*image, x, y, w, h).to_image(), notice))
+            let (w, h) = (
+                width.min(image.width().saturating_sub(x)),
+                height.min(image.height().saturating_sub(y)),
+            );
+            Ok((
+                image::imageops::crop_imm(&*image, x, y, w, h).to_image(),
+                notice,
+            ))
         }
-        None => surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, rect), false, settings::get(app).method)),
+        None => surfaces::with_surfaces_shown(app, &[monitor], || {
+            capture::shot(
+                Target::Monitor(monitor, rect),
+                false,
+                settings::get(app).method,
+            )
+        }),
     };
     restore_icons();
     // An editor that asked for this capture shows again, even without it.
@@ -267,9 +332,23 @@ pub fn area(app: &AppHandle, overlay: &WebviewWindow, rect: Rect, copy_only: boo
 
 /// Captures the whole screen of `overlay`, clicked in the bar's Screen mode: what it showed when the screen is
 /// frozen, else the screen now, with the pointer if the settings want it. `copy_only`, `plain` and `delay` as for `area`.
-pub fn screen(app: &AppHandle, overlay: &WebviewWindow, copy_only: bool, plain: bool, delay: u8) -> Result<(), String> {
+pub fn screen(
+    app: &AppHandle,
+    overlay: &WebviewWindow,
+    copy_only: bool,
+    plain: bool,
+    delay: u8,
+) -> Result<(), String> {
     if delay > 0 {
-        return after(app, overlay, delay, WHOLE, settings::get(app).cursor, plain, then(copy_only));
+        return after(
+            app,
+            overlay,
+            delay,
+            WHOLE,
+            settings::get(app).cursor,
+            plain,
+            then(copy_only),
+        );
     }
     let frozen = surfaces::take_frozen(overlay.label());
     surfaces::end_selection(app).map_err(crate::text)?;
@@ -278,43 +357,93 @@ pub fn screen(app: &AppHandle, overlay: &WebviewWindow, copy_only: bool, plain: 
     let settings = settings::get(app);
     let shot = match frozen {
         Some((image, notice)) => Ok((Arc::unwrap_or_clone(image), notice)),
-        None => surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, WHOLE), settings.cursor, settings.method)),
+        None => surfaces::with_surfaces_shown(app, &[monitor], || {
+            capture::shot(
+                Target::Monitor(monitor, WHOLE),
+                settings.cursor,
+                settings.method,
+            )
+        }),
     };
     restore_icons();
     let (image, notice) = shot?;
-    crate::commands::trace(format_args!("screen_capture {} {}x{}", overlay.label(), image.width(), image.height()));
-    deliver(app, image, scale, then(copy_only), notice, Dress::of(&settings, plain, false), plain);
+    crate::commands::trace(format_args!(
+        "screen_capture {} {}x{}",
+        overlay.label(),
+        image.width(),
+        image.height()
+    ));
+    deliver(
+        app,
+        image,
+        scale,
+        then(copy_only),
+        notice,
+        Dress::of(&settings, plain, false),
+        plain,
+    );
     Ok(())
 }
 
 /// The screen under the pointer: its monitor (`HMONITOR`) and its scale.
 pub(crate) fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), String> {
     let cursor = app.cursor_position().map_err(crate::text)?;
-    let point = POINT { x: cursor.x as i32, y: cursor.y as i32 };
+    let point = POINT {
+        x: cursor.x as i32,
+        y: cursor.y as i32,
+    };
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;
-    let scale = app.monitor_from_point(cursor.x, cursor.y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
+    let scale = app
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()
+        .map_or(1.0, |monitor| monitor.scale_factor());
     Ok((monitor, scale))
 }
 
 /// Captures `rect` (physical pixels, `WHOLE` for all of it) of a screen without a selection, with the
 /// pointer if `cursor`, and delivers it as `then` says. A part of the screen becomes the previous area.
-pub fn shoot(app: &AppHandle, (monitor, scale): (isize, f64), rect: Rect, cursor: bool, plain: bool, then: Then) -> Result<(), String> {
+pub fn shoot(
+    app: &AppHandle,
+    (monitor, scale): (isize, f64),
+    rect: Rect,
+    cursor: bool,
+    plain: bool,
+    then: Then,
+) -> Result<(), String> {
     let settings = settings::get(app);
     surfaces::set_source(shell::foreground());
     hide_icons(&settings, true);
-    let shot = surfaces::with_surfaces_shown(app, &[monitor], || capture::shot(Target::Monitor(monitor, rect), cursor, settings.method));
+    let shot = surfaces::with_surfaces_shown(app, &[monitor], || {
+        capture::shot(Target::Monitor(monitor, rect), cursor, settings.method)
+    });
     restore_icons();
     let (image, notice) = shot?;
     if rect != WHOLE {
         *LAST.lock().unwrap() = Some((monitor, rect, scale));
     }
-    deliver(app, image, scale, then, notice, Dress::of(&settings, plain, false), plain);
+    deliver(
+        app,
+        image,
+        scale,
+        then,
+        notice,
+        Dress::of(&settings, plain, false),
+        plain,
+    );
     Ok(())
 }
 
 /// Captures the whole screen under the pointer, with the pointer if the settings want it.
 fn fullscreen(app: &AppHandle, plain: bool) -> Result<(), String> {
-    shoot(app, screen_under_pointer(app)?, WHOLE, settings::get(app).cursor, plain, Then::Settings)
+    shoot(
+        app,
+        screen_under_pointer(app)?,
+        WHOLE,
+        settings::get(app).cursor,
+        plain,
+        Then::Settings,
+    )
 }
 
 /// Captures the last area again, without a selection; says so when there is none yet.
@@ -345,19 +474,25 @@ pub fn count_down(app: &AppHandle, seconds: u8) -> bool {
     let id = COUNTDOWNS.fetch_add(1, Ordering::SeqCst) + 1;
     // One countdown at a time, and none during a scrolling capture: each holds Escape, and whichever ended
     // first would take it from the other; a second countdown would also cancel the first.
-    if crate::scroll::busy() || COUNTDOWN.compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    if crate::scroll::busy()
+        || COUNTDOWN
+            .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+    {
         eprintln!("countdown: another countdown or a scrolling capture is in progress");
         return false;
     }
     if let Err(error) = surfaces::open_countdown(app, seconds) {
         eprintln!("countdown: {error}");
     }
-    let escape = app.global_shortcut().on_shortcut("Escape", |app, _, event| {
-        if event.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            thread::spawn(move || cancel_timer(&app));
-        }
-    });
+    let escape = app
+        .global_shortcut()
+        .on_shortcut("Escape", |app, _, event| {
+            if event.state() == ShortcutState::Pressed {
+                let app = app.clone();
+                thread::spawn(move || cancel_timer(&app));
+            }
+        });
     if let Err(error) = escape {
         eprintln!("timer escape: {error}");
     }
@@ -370,7 +505,10 @@ pub fn count_down(app: &AppHandle, seconds: u8) -> bool {
             }
         }
     }
-    if COUNTDOWN.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    if COUNTDOWN
+        .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return false;
     }
     end_countdown(app);

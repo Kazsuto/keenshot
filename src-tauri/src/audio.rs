@@ -54,7 +54,9 @@ unsafe fn take(text: PWSTR) -> String {
 unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
     let id = take(device.GetId()?);
     let store = device.OpenPropertyStore(STGM_READ)?;
-    let name = take(PropVariantToStringAlloc(&store.GetValue(&PKEY_Device_FriendlyName)?)?);
+    let name = take(PropVariantToStringAlloc(
+        &store.GetValue(&PKEY_Device_FriendlyName)?,
+    )?);
     let muted = device
         .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
         .and_then(|volume| volume.GetMute())
@@ -67,7 +69,9 @@ pub fn microphones() -> Result<Microphones, String> {
     init_thread();
     unsafe {
         let enumerator = enumerator().map_err(text)?;
-        let all = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).map_err(text)?;
+        let all = enumerator
+            .EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+            .map_err(text)?;
         let mut found = Vec::new();
         for index in 0..all.GetCount().map_err(text)? {
             match all.Item(index).and_then(|device| describe(&device)) {
@@ -75,8 +79,15 @@ pub fn microphones() -> Result<Microphones, String> {
                 Err(error) => eprintln!("microphone {index}: {error}"),
             }
         }
-        let default = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok().and_then(|device| device.GetId().ok()).map(|id| take(id));
-        Ok(Microphones { list: found, default })
+        let default = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .ok()
+            .and_then(|device| device.GetId().ok())
+            .map(|id| take(id));
+        Ok(Microphones {
+            list: found,
+            default,
+        })
     }
 }
 
@@ -99,7 +110,8 @@ impl Source {
         let stop = Arc::new(AtomicBool::new(false));
         let lost = Arc::new(AtomicBool::new(false));
         let (ready, started) = mpsc::channel();
-        let (into, high, halt, failed) = (samples.clone(), peak.clone(), stop.clone(), lost.clone());
+        let (into, high, halt, failed) =
+            (samples.clone(), peak.clone(), stop.clone(), lost.clone());
         let thread = thread::spawn(move || {
             if let Err(error) = capture(input, &into, &high, &halt, &ready) {
                 eprintln!("sound: {error}");
@@ -107,8 +119,16 @@ impl Source {
                 let _ = ready.send(Err(error));
             }
         });
-        started.recv().map_err(|_| "the sound did not start".to_string())??;
-        Ok(Source { samples, peak, stop, lost, thread: Some(thread) })
+        started
+            .recv()
+            .map_err(|_| "the sound did not start".to_string())??;
+        Ok(Source {
+            samples,
+            peak,
+            stop,
+            lost,
+            thread: Some(thread),
+        })
     }
 
     /// True once, at the first call after the capture stopped on an error.
@@ -164,11 +184,14 @@ fn capture(
             cbSize: 0,
         };
         // Windows converts from the device's format to this one.
-        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut flags =
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         if matches!(input, Input::System) {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None).map_err(text)?;
+        client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None)
+            .map_err(text)?;
         let reader: IAudioCaptureClient = client.GetService().map_err(text)?;
         client.Start().map_err(text)?;
         let _ = ready.send(Ok(()));
@@ -186,7 +209,9 @@ fn capture(
             }
             while reader.GetNextPacketSize().map_err(text)? > 0 {
                 let (mut data, mut frames, mut state) = (std::ptr::null_mut(), 0, 0);
-                reader.GetBuffer(&mut data, &mut frames, &mut state, None, None).map_err(text)?;
+                reader
+                    .GetBuffer(&mut data, &mut frames, &mut state, None, None)
+                    .map_err(text)?;
                 let count = frames as usize * CHANNELS;
                 let mut samples = into.lock().unwrap();
                 if state & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
@@ -194,7 +219,11 @@ fn capture(
                     samples.resize(length, 0);
                 } else {
                     let read = std::slice::from_raw_parts(data as *const i16, count);
-                    let loudest = read.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+                    let loudest = read
+                        .iter()
+                        .map(|sample| sample.unsigned_abs())
+                        .max()
+                        .unwrap_or(0);
                     peak.fetch_max(loudest.min(i16::MAX as u16), Ordering::SeqCst);
                     samples.extend_from_slice(read);
                 }
@@ -213,8 +242,14 @@ mod tests {
 
     #[test]
     fn the_pc_sound_and_the_microphones_can_be_read() {
-        let Microphones { list: microphones, default } = microphones().unwrap();
-        println!("{} microphone(s), default {default:?}: {microphones:?}", microphones.len());
+        let Microphones {
+            list: microphones,
+            default,
+        } = microphones().unwrap();
+        println!(
+            "{} microphone(s), default {default:?}: {microphones:?}",
+            microphones.len()
+        );
         let system = Source::start(Input::System).unwrap();
         thread::sleep(Duration::from_millis(300));
         // Loopback gives nothing while the PC plays nothing: only check that it runs.
@@ -223,7 +258,10 @@ mod tests {
             let mic = Source::start(Input::Mic(None)).unwrap();
             thread::sleep(Duration::from_millis(300));
             let taken = mic.take().len();
-            assert!(taken > RATE as usize * CHANNELS / 10, "{taken} samples in 300 ms");
+            assert!(
+                taken > RATE as usize * CHANNELS / 10,
+                "{taken} samples in 300 ms"
+            );
         }
     }
 }

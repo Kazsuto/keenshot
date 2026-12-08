@@ -10,16 +10,18 @@ use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor,
-    TextOutW, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, HDC, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W, SelectObject,
+    SetBkMode, SetTextColor, TextOutW, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    HDC, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, WindowFromPoint, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PostThreadMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    WM_XBUTTONUP,
 };
 
 use crate::settings::{KeysPosition, Settings};
@@ -49,11 +51,17 @@ impl Modifier {
 /// The interface's texts, English then French, for the names of the keys (`key.<id>`).
 static TEXTS: LazyLock<[serde_json::Map<String, serde_json::Value>; 2]> = LazyLock::new(|| {
     let parse = |json: &str| serde_json::from_str(json).expect("the interface's texts are JSON");
-    [parse(include_str!("../../src/i18n/en.json")), parse(include_str!("../../src/i18n/fr.json"))]
+    [
+        parse(include_str!("../../src/i18n/en.json")),
+        parse(include_str!("../../src/i18n/fr.json")),
+    ]
 });
 
 fn lookup(id: &str, french: bool) -> Option<String> {
-    TEXTS[french as usize].get(&format!("key.{id}"))?.as_str().map(str::to_string)
+    TEXTS[french as usize]
+        .get(&format!("key.{id}"))?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// A key's name in the app's language; its id if the text were missing, which a test rules out.
@@ -100,11 +108,18 @@ struct Keys {
 impl Keys {
     /// Ctrl, Alt or Win is held: the next key makes a combination.
     fn combining(&self) -> bool {
-        self.held.iter().any(|held| matches!(held, Modifier::Win | Modifier::Ctrl | Modifier::Alt))
+        self.held
+            .iter()
+            .any(|held| matches!(held, Modifier::Win | Modifier::Ctrl | Modifier::Alt))
     }
 
     fn show(&mut self, key: Option<String>, now: Instant) {
-        self.shown = self.held.iter().map(|held| label(held.id(), self.french)).chain(key).collect();
+        self.shown = self
+            .held
+            .iter()
+            .map(|held| label(held.id(), self.french))
+            .chain(key)
+            .collect();
         (self.at, self.typing) = (Some(now), false);
     }
 
@@ -115,7 +130,8 @@ impl Keys {
                 self.held.push(modifier);
                 self.held.sort();
                 // Shift and AltGr in the middle of typed text make its next character, not a key of their own.
-                let typing = self.typing && self.at.is_some_and(|at| now.duration_since(at) < KEYS_HOLD);
+                let typing =
+                    self.typing && self.at.is_some_and(|at| now.duration_since(at) < KEYS_HOLD);
                 let writes = matches!(modifier, Modifier::Shift | Modifier::AltGr) && typing;
                 if (self.all && !writes) || self.combining() {
                     self.show(None, now);
@@ -194,12 +210,26 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         let message = wparam.0 as u32;
         if let Some(input) = INPUT.lock().unwrap().as_mut() {
             match message {
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN if !ours(info.pt) => {
-                    input.clicks.retain(|click| now.duration_since(click.at) < Duration::from_secs(30));
-                    input.clicks.push(Click { at: now, up: None, x: info.pt.x, y: info.pt.y });
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                    if !ours(info.pt) =>
+                {
+                    input
+                        .clicks
+                        .retain(|click| now.duration_since(click.at) < Duration::from_secs(30));
+                    input.clicks.push(Click {
+                        at: now,
+                        up: None,
+                        x: info.pt.x,
+                        y: info.pt.y,
+                    });
                 }
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
-                    if let Some(click) = input.clicks.iter_mut().rev().find(|click| click.up.is_none()) {
+                    if let Some(click) = input
+                        .clicks
+                        .iter_mut()
+                        .rev()
+                        .find(|click| click.up.is_none())
+                    {
                         click.up = Some(now);
                     }
                 }
@@ -229,7 +259,9 @@ fn note_key(input: &mut Input, vk: u32, scan: u32, down: bool, now: Instant) {
             return;
         }
         VK_LCONTROL | VK_RCONTROL => Modifier::Ctrl,
-        VK_RMENU if input.fake_ctrl || input.keys.held.contains(&Modifier::AltGr) => Modifier::AltGr,
+        VK_RMENU if input.fake_ctrl || input.keys.held.contains(&Modifier::AltGr) => {
+            Modifier::AltGr
+        }
         VK_LMENU | VK_RMENU => Modifier::Alt,
         VK_LSHIFT | VK_RSHIFT => Modifier::Shift,
         VK_LWIN | VK_RWIN => Modifier::Win,
@@ -258,9 +290,13 @@ fn name(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<(String, bool)> {
         VK_DOWN => named("↓"),
         VK_SPACE if keys.combining() || !keys.typing => Some((label("space", keys.french), false)),
         VK_SPACE => Some((" ".into(), true)),
-        _ if (VK_F1.0..=VK_F24.0).contains(&key.0) => Some((format!("F{}", key.0 - VK_F1.0 + 1), false)),
+        _ if (VK_F1.0..=VK_F24.0).contains(&key.0) => {
+            Some((format!("F{}", key.0 - VK_F1.0 + 1), false))
+        }
         // In a combination, the key as printed on it: Ctrl + 1 and Ctrl + A, whatever the layout types.
-        _ if keys.combining() && matches!(key.0, 0x30..=0x39 | 0x41..=0x5A) => Some(((key.0 as u8 as char).to_string(), false)),
+        _ if keys.combining() && matches!(key.0, 0x30..=0x39 | 0x41..=0x5A) => {
+            Some(((key.0 as u8 as char).to_string(), false))
+        }
         _ => typed(key, scan, keys).map(|text| match keys.combining() {
             true => (text.to_uppercase(), false),
             false => (text, true),
@@ -280,7 +316,8 @@ fn typed(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<String> {
     }
     state[VK_CAPITAL.0 as usize] = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } as u8 & 1;
     let mut buffer = [0u16; 8];
-    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
+    let layout =
+        unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
     // Flag 4: the keyboard state is left alone, so a dead key still works in the application.
     let length = unsafe { ToUnicodeEx(key.0 as u32, scan, &state, &mut buffer, 4, Some(layout)) };
     let length = match length {
@@ -288,7 +325,10 @@ fn typed(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<String> {
         ..0 => 1, // a dead key: its accent
         _ => length as usize,
     };
-    let text: String = String::from_utf16_lossy(&buffer[..length]).chars().filter(|c| !c.is_control()).collect();
+    let text: String = String::from_utf16_lossy(&buffer[..length])
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
     (!text.is_empty()).then_some(text)
 }
 
@@ -315,12 +355,18 @@ impl Listener {
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {}
             }
-            for hook in [mouse.ok(), keyboard.and_then(Result::ok)].into_iter().flatten() {
+            for hook in [mouse.ok(), keyboard.and_then(Result::ok)]
+                .into_iter()
+                .flatten()
+            {
                 let _ = UnhookWindowsHookEx(hook);
             }
         });
         let thread = receiver.recv().map_err(crate::text)??;
-        Ok(Listener { thread, handle: Some(handle) })
+        Ok(Listener {
+            thread,
+            handle: Some(handle),
+        })
     }
 }
 
@@ -370,7 +416,12 @@ pub struct Marks {
 }
 
 fn hex(color: &str) -> [f64; 3] {
-    let channel = |at: usize| color.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok()).unwrap_or(255) as f64;
+    let channel = |at: usize| {
+        color
+            .get(at..at + 2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .unwrap_or(255) as f64
+    };
     [channel(5), channel(3), channel(1)] // BGR
 }
 
@@ -385,7 +436,11 @@ impl Marks {
         LazyLock::force(&TEXTS);
         *INPUT.lock().unwrap() = Some(Input {
             clicks: Vec::new(),
-            keys: Keys { all: settings.keys_all, french: settings.french(), ..Default::default() },
+            keys: Keys {
+                all: settings.keys_all,
+                french: settings.french(),
+                ..Default::default()
+            },
             fake_ctrl: false,
         });
         let listener = match Listener::start(settings.rec_keys) {
@@ -408,21 +463,48 @@ impl Marks {
             keys_position: settings.keys_position,
             keys_light: settings.keys_light,
         };
-        Some(Marks { _listener: listener, look, clicks: settings.rec_clicks, keys: settings.rec_keys, origin, pill: None })
+        Some(Marks {
+            _listener: listener,
+            look,
+            clicks: settings.rec_clicks,
+            keys: settings.rec_keys,
+            origin,
+            pill: None,
+        })
     }
 
     /// Copies `frame` (BGRA rows of `width` by `height`) into `out` with the marks of the moment drawn on it.
     /// False, and `out` untouched, when there is nothing to draw.
-    pub fn draw(&mut self, frame: &[u8], out: &mut Vec<u8>, (width, height): (u32, u32), now: Instant) -> bool {
+    pub fn draw(
+        &mut self,
+        frame: &[u8],
+        out: &mut Vec<u8>,
+        (width, height): (u32, u32),
+        now: Instant,
+    ) -> bool {
         let (rings, keys, opacity) = {
             let input = INPUT.lock().unwrap();
-            let Some(input) = input.as_ref() else { return false };
+            let Some(input) = input.as_ref() else {
+                return false;
+            };
             let rings: Vec<(f64, f64, f64, f64)> = match self.clicks {
-                true => input.clicks.iter().filter_map(|click| self.ring(click, now)).collect(),
+                true => input
+                    .clicks
+                    .iter()
+                    .filter_map(|click| self.ring(click, now))
+                    .collect(),
                 false => Vec::new(),
             };
-            let opacity = if self.keys { input.keys.opacity(now) } else { 0.0 };
-            (rings, (opacity > 0.0).then(|| input.keys.shown.clone()), opacity)
+            let opacity = if self.keys {
+                input.keys.opacity(now)
+            } else {
+                0.0
+            };
+            (
+                rings,
+                (opacity > 0.0).then(|| input.keys.shown.clone()),
+                opacity,
+            )
         };
         if rings.is_empty() && keys.is_none() {
             return false;
@@ -439,7 +521,12 @@ impl Marks {
                 self.pill = sprite.map(|sprite| (keys, sprite));
             }
             if let Some((_, sprite)) = &self.pill {
-                let (x, y) = pill_at(self.look.keys_position, (width, height), (sprite.width, sprite.height), self.look.keys_scale);
+                let (x, y) = pill_at(
+                    self.look.keys_position,
+                    (width, height),
+                    (sprite.width, sprite.height),
+                    self.look.keys_scale,
+                );
                 stamp(out, width, height, sprite, x, y, opacity);
             }
         }
@@ -449,7 +536,10 @@ impl Marks {
     /// Where a click's ring is now, in the area: centre, outer radius, opacity. `None` once it is gone.
     fn ring(&self, click: &Click, now: Instant) -> Option<(f64, f64, f64, f64)> {
         let age = now.checked_duration_since(click.at)?.as_secs_f64();
-        let (x, y) = ((click.x - self.origin.0) as f64 + 0.5, (click.y - self.origin.1) as f64 + 0.5);
+        let (x, y) = (
+            (click.x - self.origin.0) as f64 + 0.5,
+            (click.y - self.origin.1) as f64 + 0.5,
+        );
         let rest = self.look.diameter / 2.0;
         match self.look.animate {
             // The style's ring: from half its size to 115 %, fading, in 70 % of 1.6 s.
@@ -460,16 +550,22 @@ impl Marks {
             }
             // Still: there while the button is held, and a moment after.
             false => {
-                let until = click.up.map_or(now + Duration::from_secs(1), |up| up.max(click.at + Duration::from_millis(200)) + Duration::from_millis(200));
+                let until = click.up.map_or(now + Duration::from_secs(1), |up| {
+                    up.max(click.at + Duration::from_millis(200)) + Duration::from_millis(200)
+                });
                 (now < until && age < 30.0).then_some((x, y, rest, 1.0))
             }
         }
     }
-
 }
 
 /// The top left corner of a pill of `size` in a frame of `width` by `height`: at the bottom, where the settings say.
-fn pill_at(position: KeysPosition, (width, height): (usize, usize), size: (usize, usize), scale: f64) -> (i64, i64) {
+fn pill_at(
+    position: KeysPosition,
+    (width, height): (usize, usize),
+    size: (usize, usize),
+    scale: f64,
+) -> (i64, i64) {
     let margin = (32.0 * scale) as i64;
     let x = match position {
         KeysPosition::Center => (width as i64 - size.0 as i64) / 2,
@@ -480,12 +576,25 @@ fn pill_at(position: KeysPosition, (width, height): (usize, usize), size: (usize
 }
 
 /// A click's ring around `(cx, cy)`, `radius` outside, with its hairline.
-fn paint_ring(look: &Look, frame: &mut [u8], width: usize, height: usize, (cx, cy): (f64, f64), radius: f64, alpha: f64) {
+fn paint_ring(
+    look: &Look,
+    frame: &mut [u8],
+    width: usize,
+    height: usize,
+    (cx, cy): (f64, f64),
+    radius: f64,
+    alpha: f64,
+) {
     let edge = (look.stroke / 3.0).max(1.0);
-    let inner = if look.fill { 0.0 } else { (radius - look.stroke).max(0.0) };
+    let inner = if look.fill {
+        0.0
+    } else {
+        (radius - look.stroke).max(0.0)
+    };
     let reach = radius + edge + 1.0;
     let rows = (cy - reach).max(0.0) as usize..((cy + reach).ceil().max(0.0) as usize).min(height);
-    let columns = (cx - reach).max(0.0) as usize..((cx + reach).ceil().max(0.0) as usize).min(width);
+    let columns =
+        (cx - reach).max(0.0) as usize..((cx + reach).ceil().max(0.0) as usize).min(width);
     let band = |distance: f64, from: f64, to: f64| {
         let outer = (to - distance + 0.5).clamp(0.0, 1.0);
         match from {
@@ -499,8 +608,16 @@ fn paint_ring(look: &Look, frame: &mut [u8], width: usize, height: usize, (cx, c
             let distance = ((x as f64 + 0.5 - cx).powi(2) + (y as f64 + 0.5 - cy).powi(2)).sqrt();
             let pixel = &mut frame[(y * width + x) * 4..][..3];
             // A dark hairline around the ring keeps it in sight on any background.
-            blend(pixel, [17.0, 13.0, 13.0], band(distance, radius, radius + edge) * 0.25 * alpha);
-            blend(pixel, look.click_color, band(distance, inner, radius) * body * alpha);
+            blend(
+                pixel,
+                [17.0, 13.0, 13.0],
+                band(distance, radius, radius + edge) * 0.25 * alpha,
+            );
+            blend(
+                pixel,
+                look.click_color,
+                band(distance, inner, radius) * body * alpha,
+            );
         }
     }
 }
@@ -515,7 +632,15 @@ fn blend(pixel: &mut [u8], color: [f64; 3], alpha: f64) {
 }
 
 /// Lays `sprite` on the frame at `x`, `y`, clipped to it.
-fn stamp(frame: &mut [u8], width: usize, height: usize, sprite: &Sprite, x: i64, y: i64, opacity: f64) {
+fn stamp(
+    frame: &mut [u8],
+    width: usize,
+    height: usize,
+    sprite: &Sprite,
+    x: i64,
+    y: i64,
+    opacity: f64,
+) {
     for row in 0..sprite.height {
         let fy = y + row as i64;
         if fy < 0 || fy >= height as i64 {
@@ -527,7 +652,11 @@ fn stamp(frame: &mut [u8], width: usize, height: usize, sprite: &Sprite, x: i64,
                 continue;
             }
             let [b, g, r, a] = sprite.pixels[row * sprite.width + column];
-            blend(&mut frame[(fy as usize * width + fx as usize) * 4..][..3], [b, g, r], a * opacity);
+            blend(
+                &mut frame[(fy as usize * width + fx as usize) * 4..][..3],
+                [b, g, r],
+                a * opacity,
+            );
         }
     }
 }
@@ -550,7 +679,8 @@ fn rounded(x: f64, y: f64, (left, top, width, height): (f64, f64, f64, f64), rad
     let (half_w, half_h) = (width / 2.0, height / 2.0);
     let qx = (x - left - half_w).abs() - (half_w - radius);
     let qy = (y - top - half_h).abs() - (half_h - radius);
-    let distance = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+    let distance =
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
@@ -561,16 +691,30 @@ fn pill(keys: &[String], scale: f64, light: bool) -> Option<Sprite> {
     }
     let px = |value: f64| (value * scale).round();
     let (pad, gap, cap_h, cap_min, cap_pad) = (px(8.0), px(6.0), px(40.0), px(40.0), px(10.0));
-    let texts: Vec<Vec<u16>> = keys.iter().map(|key| key.encode_utf16().collect()).collect();
+    let texts: Vec<Vec<u16>> = keys
+        .iter()
+        .map(|key| key.encode_utf16().collect())
+        .collect();
     let font = Font::new(px(15.0) as i32);
     let sizes: Vec<SIZE> = texts.iter().map(|text| font.measure(text)).collect();
-    let caps: Vec<f64> = sizes.iter().map(|size| (size.cx as f64 + 2.0 * cap_pad).max(cap_min)).collect();
+    let caps: Vec<f64> = sizes
+        .iter()
+        .map(|size| (size.cx as f64 + 2.0 * cap_pad).max(cap_min))
+        .collect();
     let width = (2.0 * pad + caps.iter().sum::<f64>() + gap * (caps.len() - 1) as f64) as usize;
     let height = (2.0 * pad + cap_h) as usize;
     let (back, cap, ink): ([f64; 4], [f64; 4], [f64; 3]) = match light {
         // BGR and alpha; no blur behind, so a little denser than the style's glass.
-        false => ([17.0, 13.0, 13.0, 0.72], [255.0, 255.0, 255.0, 0.16], [255.0, 255.0, 255.0]),
-        true => ([255.0, 255.0, 255.0, 0.85], [17.0, 13.0, 13.0, 0.08], [24.0, 22.0, 22.0]),
+        false => (
+            [17.0, 13.0, 13.0, 0.72],
+            [255.0, 255.0, 255.0, 0.16],
+            [255.0, 255.0, 255.0],
+        ),
+        true => (
+            [255.0, 255.0, 255.0, 0.85],
+            [17.0, 13.0, 13.0, 0.08],
+            [24.0, 22.0, 22.0],
+        ),
     };
     let mut pixels = vec![[0.0; 4]; width * height];
     let outer = (0.0, 0.0, width as f64, height as f64);
@@ -587,15 +731,26 @@ fn pill(keys: &[String], scale: f64, light: bool) -> Option<Sprite> {
         for x in 0..width {
             let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
             let pixel = &mut pixels[y * width + x];
-            over(pixel, [back[0], back[1], back[2]], back[3] * rounded(fx, fy, outer, px(16.0)));
+            over(
+                pixel,
+                [back[0], back[1], back[2]],
+                back[3] * rounded(fx, fy, outer, px(16.0)),
+            );
             for shape in &boxes {
-                over(pixel, [cap[0], cap[1], cap[2]], cap[3] * rounded(fx, fy, *shape, px(10.0)));
+                over(
+                    pixel,
+                    [cap[0], cap[1], cap[2]],
+                    cap[3] * rounded(fx, fy, *shape, px(10.0)),
+                );
             }
         }
     }
     for ((text, size), (left, top, cap_w, cap_h)) in texts.iter().zip(&sizes).zip(&boxes) {
         let mask = font.render(text, *size)?;
-        let (x0, y0) = ((left + (cap_w - size.cx as f64) / 2.0) as usize, (top + (cap_h - size.cy as f64) / 2.0) as usize);
+        let (x0, y0) = (
+            (left + (cap_w - size.cx as f64) / 2.0) as usize,
+            (top + (cap_h - size.cy as f64) / 2.0) as usize,
+        );
         for (index, coverage) in mask.iter().enumerate() {
             let (x, y) = (x0 + index % size.cx as usize, y0 + index / size.cx as usize);
             if x < width && y < height {
@@ -603,7 +758,11 @@ fn pill(keys: &[String], scale: f64, light: bool) -> Option<Sprite> {
             }
         }
     }
-    Some(Sprite { width, height, pixels })
+    Some(Sprite {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// The interface's font, through GDI, for the names on the keys.
@@ -653,7 +812,12 @@ impl Font {
             TextOutW(dc, 0, 0, text).as_bool()
         })
         .ok()?;
-        Some(image.pixels().map(|pixel| pixel.0[1] as f64 / 255.0).collect())
+        Some(
+            image
+                .pixels()
+                .map(|pixel| pixel.0[1] as f64 / 255.0)
+                .collect(),
+        )
     }
 }
 
@@ -676,7 +840,10 @@ mod tests {
         let now = Instant::now();
         let later = |ms: u64| now + Duration::from_millis(ms);
         // Combinations only: a plain letter shows nothing, Ctrl + Shift + S shows all three.
-        let mut keys = Keys { french: true, ..Default::default() };
+        let mut keys = Keys {
+            french: true,
+            ..Default::default()
+        };
         keys.key("a".into(), true, now);
         assert_eq!(keys.opacity(now), 0.0);
         keys.modifier(Modifier::Shift, true, now);
@@ -691,7 +858,10 @@ mod tests {
         assert_eq!(keys.opacity(later(6000)), 1.0);
         assert_eq!(keys.opacity(later(7000)), 0.0);
         // Every key: typed characters make a run, a named key replaces it.
-        let mut keys = Keys { all: true, ..Default::default() };
+        let mut keys = Keys {
+            all: true,
+            ..Default::default()
+        };
         for (index, letter) in ["h", "i", " ", "!"].into_iter().enumerate() {
             keys.key(letter.into(), true, later(index as u64 * 100));
         }
@@ -699,7 +869,11 @@ mod tests {
         keys.modifier(Modifier::Shift, true, later(350));
         keys.key("A".into(), true, later(400));
         keys.modifier(Modifier::Shift, false, later(450));
-        assert_eq!(keys.shown, ["hi !A"], "Shift while typing writes, it does not show");
+        assert_eq!(
+            keys.shown,
+            ["hi !A"],
+            "Shift while typing writes, it does not show"
+        );
         keys.key("Enter".into(), false, later(500));
         assert_eq!(keys.shown, ["Enter"]);
         keys.key("x".into(), true, later(3000));
@@ -714,19 +888,49 @@ mod tests {
         keys.modifier(Modifier::Shift, true, now);
         keys.key("S".into(), false, now);
         assert_eq!(keys.shown, ["Ctrl", "Shift", "S"]);
-        let named = |key, french| name(key, 0, &Keys { french, ..Default::default() }).map(|(text, _)| text);
+        let named = |key, french| {
+            name(
+                key,
+                0,
+                &Keys {
+                    french,
+                    ..Default::default()
+                },
+            )
+            .map(|(text, _)| text)
+        };
         assert_eq!(named(VK_RETURN, false).as_deref(), Some("Enter"));
         assert_eq!(named(VK_ESCAPE, false).as_deref(), Some("Esc"));
         assert_eq!(named(VK_SNAPSHOT, false).as_deref(), Some("PrtSc"));
-        assert_eq!(named(VK_RETURN, true).as_deref(), Some("Entrée"), "French when the app is");
+        assert_eq!(
+            named(VK_RETURN, true).as_deref(),
+            Some("Entrée"),
+            "French when the app is"
+        );
     }
 
     #[test]
     fn every_key_name_is_in_the_interface_texts_of_both_languages() {
-        let modifiers = [Modifier::Win, Modifier::Ctrl, Modifier::Alt, Modifier::AltGr, Modifier::Shift].map(Modifier::id);
-        for id in NAMED.iter().map(|(_, id)| *id).chain(modifiers).chain(["space"]) {
+        let modifiers = [
+            Modifier::Win,
+            Modifier::Ctrl,
+            Modifier::Alt,
+            Modifier::AltGr,
+            Modifier::Shift,
+        ]
+        .map(Modifier::id);
+        for id in NAMED
+            .iter()
+            .map(|(_, id)| *id)
+            .chain(modifiers)
+            .chain(["space"])
+        {
             for french in [false, true] {
-                assert!(lookup(id, french).is_some_and(|text| !text.is_empty()), "key.{id} in {}", if french { "fr" } else { "en" });
+                assert!(
+                    lookup(id, french).is_some_and(|text| !text.is_empty()),
+                    "key.{id} in {}",
+                    if french { "fr" } else { "en" }
+                );
             }
         }
     }
@@ -736,8 +940,16 @@ mod tests {
         let at = |position| pill_at(position, (1000, 600), (200, 56), 1.0);
         assert_eq!(at(KeysPosition::Left), (32, 512));
         assert_eq!(at(KeysPosition::Center), (400, 512));
-        assert_eq!(at(KeysPosition::Right), (768, 512), "32 px from the right and bottom edges");
-        assert_eq!(pill_at(KeysPosition::Right, (1000, 600), (200, 84), 1.5), (752, 468), "the margin grows with the scale");
+        assert_eq!(
+            at(KeysPosition::Right),
+            (768, 512),
+            "32 px from the right and bottom edges"
+        );
+        assert_eq!(
+            pill_at(KeysPosition::Right, (1000, 600), (200, 84), 1.5),
+            (752, 468),
+            "the margin grows with the scale"
+        );
     }
 
     #[test]
@@ -762,8 +974,15 @@ mod tests {
 
         let sprite = pill(&["Ctrl".into(), "S".into()], 1.0, false).unwrap();
         assert_eq!(sprite.height, 56);
-        assert!(sprite.width >= 8 + 40 + 6 + 40 + 8, "two caps of at least 40 px");
-        let ink = sprite.pixels.iter().filter(|pixel| pixel[0] > 200.0 && pixel[3] > 0.9).count();
+        assert!(
+            sprite.width >= 8 + 40 + 6 + 40 + 8,
+            "two caps of at least 40 px"
+        );
+        let ink = sprite
+            .pixels
+            .iter()
+            .filter(|pixel| pixel[0] > 200.0 && pixel[3] > 0.9)
+            .count();
         assert!(ink > 20, "the names are written in white ({ink} pixels)");
     }
 }

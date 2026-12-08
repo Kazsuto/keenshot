@@ -16,7 +16,9 @@ pub const NO_LANGUAGE: &str = "no OCR language";
 /// The engine for a language tag (`fr-FR`), or for the user's profile languages with `None`.
 fn engine(language: Option<&str>) -> Result<OcrEngine, String> {
     match language {
-        Some(tag) => OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag)).map_err(text)?),
+        Some(tag) => OcrEngine::TryCreateFromLanguage(
+            &Language::CreateLanguage(&HSTRING::from(tag)).map_err(text)?,
+        ),
         None => OcrEngine::TryCreateFromUserProfileLanguages(),
     }
     .map_err(|_| NO_LANGUAGE.to_string())
@@ -35,11 +37,20 @@ pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, S
     while top < image.height() {
         let mut bottom = (top + band).min(image.height());
         if bottom < image.height() {
-            bottom = (top + band / 2..bottom).rev().find(|&y| blank(image, y)).unwrap_or(bottom);
+            bottom = (top + band / 2..bottom)
+                .rev()
+                .find(|&y| blank(image, y))
+                .unwrap_or(bottom);
         }
         let part = imageops::crop_imm(image, 0, top, image.width(), bottom - top).to_image();
-        let (width, height) = ((part.width() as f64 * scale) as u32, (part.height() as f64 * scale) as u32);
-        lines.extend(recognize(&engine, &imageops::resize(&part, width.max(1), height.max(1), FilterType::CatmullRom))?);
+        let (width, height) = (
+            (part.width() as f64 * scale) as u32,
+            (part.height() as f64 * scale) as u32,
+        );
+        lines.extend(recognize(
+            &engine,
+            &imageops::resize(&part, width.max(1), height.max(1), FilterType::CatmullRom),
+        )?);
         top = bottom;
     }
     Ok(lines)
@@ -48,21 +59,35 @@ pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, S
 /// The text of the first QR code found in `image`.
 pub fn qr(image: &RgbaImage) -> Option<String> {
     let gray = imageops::grayscale(image);
-    let mut prepared =
-        rqrr::PreparedImage::prepare_from_greyscale(gray.width() as usize, gray.height() as usize, |x, y| gray.get_pixel(x as u32, y as u32)[0]);
-    prepared.detect_grids().into_iter().find_map(|grid| grid.decode().ok()).map(|(_, text)| text)
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(
+        gray.width() as usize,
+        gray.height() as usize,
+        |x, y| gray.get_pixel(x as u32, y as u32)[0],
+    );
+    prepared
+        .detect_grids()
+        .into_iter()
+        .find_map(|grid| grid.decode().ok())
+        .map(|(_, text)| text)
 }
 
 /// The web address `text` holds, when it holds exactly one (`www.` ones get `https://`).
 pub fn link(text: &str) -> Option<String> {
     let mut links = text
         .split_whitespace()
-        .map(|word| word.trim_start_matches(['(', '[', '{', '<', '"', '\'']).trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']))
+        .map(|word| {
+            word.trim_start_matches(['(', '[', '{', '<', '"', '\''])
+                .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\''])
+        })
         // The link goes to File Explorer (`shell::plain_url`).
         .filter(|word| crate::shell::plain_url(word))
         .filter_map(|word| match word.to_ascii_lowercase() {
-            lower if lower.starts_with("https://") || lower.starts_with("http://") => Some(word.to_string()),
-            lower if lower.starts_with("www.") && lower.len() > 4 => Some(format!("https://{word}")),
+            lower if lower.starts_with("https://") || lower.starts_with("http://") => {
+                Some(word.to_string())
+            }
+            lower if lower.starts_with("www.") && lower.len() > 4 => {
+                Some(format!("https://{word}"))
+            }
             _ => None,
         });
     let first = links.next()?;
@@ -74,7 +99,12 @@ pub fn languages() -> Result<Vec<String>, String> {
     OcrEngine::AvailableRecognizerLanguages()
         .map_err(text)?
         .into_iter()
-        .map(|language| language.LanguageTag().map(|tag| tag.to_string()).map_err(text))
+        .map(|language| {
+            language
+                .LanguageTag()
+                .map(|tag| tag.to_string())
+                .map_err(text)
+        })
         .collect()
 }
 
@@ -90,10 +120,24 @@ fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<String>, Strin
     let writer = DataWriter::new().map_err(text)?;
     writer.WriteBytes(&bgra).map_err(text)?;
     let buffer = writer.DetachBuffer().map_err(text)?;
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, image.width() as i32, image.height() as i32)
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        image.width() as i32,
+        image.height() as i32,
+    )
+    .map_err(text)?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(text)?
+        .join()
         .map_err(text)?;
-    let result = engine.RecognizeAsync(&bitmap).map_err(text)?.join().map_err(text)?;
-    result.Lines().map_err(text)?.into_iter().map(|line| line.Text().map(|text| text.to_string()).map_err(text)).collect()
+    result
+        .Lines()
+        .map_err(text)?
+        .into_iter()
+        .map(|line| line.Text().map(|text| text.to_string()).map_err(text))
+        .collect()
 }
 
 #[cfg(test)]
@@ -101,41 +145,68 @@ mod tests {
     use super::*;
 
     fn fixture() -> RgbaImage {
-        image::load_from_memory(include_bytes!("../fixtures/ocr.png")).unwrap().to_rgba8()
+        image::load_from_memory(include_bytes!("../fixtures/ocr.png"))
+            .unwrap()
+            .to_rgba8()
     }
 
     #[test]
     fn reads_the_lines_of_a_capture() {
-        assert_eq!(lines(&fixture(), None).unwrap(), ["Capture the text", "of any screen 2026"]);
+        assert_eq!(
+            lines(&fixture(), None).unwrap(),
+            ["Capture the text", "of any screen 2026"]
+        );
     }
 
     #[test]
     fn reads_a_qr_code() {
-        let code = image::load_from_memory(include_bytes!("../fixtures/qr.png")).unwrap().to_rgba8();
+        let code = image::load_from_memory(include_bytes!("../fixtures/qr.png"))
+            .unwrap()
+            .to_rgba8();
         assert_eq!(qr(&code).as_deref(), Some("https://keenshot.app"));
         assert_eq!(qr(&fixture()), None);
     }
 
     #[test]
     fn finds_a_single_link() {
-        assert_eq!(link("See https://keenshot.app/help.").as_deref(), Some("https://keenshot.app/help"));
-        assert_eq!(link("(www.example.org)").as_deref(), Some("https://www.example.org"));
-        assert_eq!(link("https://a.org and again https://a.org").as_deref(), Some("https://a.org"));
+        assert_eq!(
+            link("See https://keenshot.app/help.").as_deref(),
+            Some("https://keenshot.app/help")
+        );
+        assert_eq!(
+            link("(www.example.org)").as_deref(),
+            Some("https://www.example.org")
+        );
+        assert_eq!(
+            link("https://a.org and again https://a.org").as_deref(),
+            Some("https://a.org")
+        );
         assert_eq!(link("https://a.org or https://b.org"), None);
         assert_eq!(link("no address, nor www. alone"), None);
         assert_eq!(link("file:///C:/Windows"), None);
-        assert_eq!(link(r"https://a.org,/root,\\host\share"), None, "no switch for File Explorer");
+        assert_eq!(
+            link(r"https://a.org,/root,\\host\share"),
+            None,
+            "no switch for File Explorer"
+        );
         assert_eq!(link(r#"https://a.org/"x"#), None);
     }
 
     #[test]
     fn reads_a_capture_taller_than_the_engine_in_bands() {
         let text = fixture();
-        let mut tall = RgbaImage::from_pixel(text.width(), 12_000, image::Rgba([255, 255, 255, 255]));
+        let mut tall =
+            RgbaImage::from_pixel(text.width(), 12_000, image::Rgba([255, 255, 255, 255]));
         imageops::replace(&mut tall, &text, 0, 0);
         imageops::replace(&mut tall, &text, 0, 4_980); // across the first band's end
         imageops::replace(&mut tall, &text, 0, 11_800);
         let read = lines(&tall, None).unwrap();
-        assert_eq!(read.iter().filter(|line| *line == "Capture the text").count(), 3, "{read:?}");
+        assert_eq!(
+            read.iter()
+                .filter(|line| *line == "Capture the text")
+                .count(),
+            3,
+            "{read:?}"
+        );
     }
 }

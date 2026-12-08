@@ -13,15 +13,17 @@ use std::time::{Duration, Instant};
 use image::RgbaImage;
 
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindow, WM_DISPLAYCHANGE};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowRect, IsWindow, WM_DISPLAYCHANGE,
+};
 
 use crate::capture::{self, Notice, Target, WHOLE};
 use crate::{modes, settings};
@@ -119,8 +121,10 @@ fn capturable() -> bool {
 /// The surfaces a KeenShot capture shows, when open: the menu and the windows of the application. The
 /// selection, the messages, the bars, the countdown, the thumbnails and the pins stay out of every capture.
 fn shown_in_captures(label: &str) -> bool {
-    matches!(label, "menu" | "preferences" | "library" | "history" | "welcome")
-        || label.starts_with("editor-")
+    matches!(
+        label,
+        "menu" | "preferences" | "library" | "history" | "welcome"
+    ) || label.starts_with("editor-")
         || label.starts_with("retouch-")
 }
 
@@ -166,13 +170,25 @@ fn let_in(app: &AppHandle, labels: Vec<String>, shown: bool) {
 /// A minimized window sits far outside every screen.
 fn in_the_shot(app: &AppHandle, screens: &[RECT]) -> Vec<String> {
     let over = |window: &WebviewWindow| {
-        let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else { return false };
-        let (right, bottom) = (position.x + size.width as i32, position.y + size.height as i32);
-        screens.iter().any(|screen| position.x < screen.right && screen.left < right && position.y < screen.bottom && screen.top < bottom)
+        let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+            return false;
+        };
+        let (right, bottom) = (
+            position.x + size.width as i32,
+            position.y + size.height as i32,
+        );
+        screens.iter().any(|screen| {
+            position.x < screen.right
+                && screen.left < right
+                && position.y < screen.bottom
+                && screen.top < bottom
+        })
     };
     app.webview_windows()
         .into_iter()
-        .filter(|(label, window)| shown_in_captures(label) && window.is_visible().unwrap_or(false) && over(window))
+        .filter(|(label, window)| {
+            shown_in_captures(label) && window.is_visible().unwrap_or(false) && over(window)
+        })
         .map(|(label, _)| label)
         .collect()
 }
@@ -187,7 +203,10 @@ pub fn with_surfaces_shown<T>(app: &AppHandle, monitors: &[isize], shoot: impl F
             let_in(self.0, std::mem::take(&mut self.1), false);
         }
     }
-    let screens: Vec<RECT> = monitors.iter().filter_map(|&monitor| capture::monitor_rect(monitor).ok()).collect();
+    let screens: Vec<RECT> = monitors
+        .iter()
+        .filter_map(|&monitor| capture::monitor_rect(monitor).ok())
+        .collect();
     let labels = in_the_shot(app, &screens);
     let lifted = !labels.is_empty();
     let _shown = Shown(app, labels.clone());
@@ -217,9 +236,14 @@ pub fn wait_all_shut_out() {
 
 /// The WebView2 switches of every surface: Tauri's own, and no component updates, which WebView2 would
 /// otherwise fetch from Microsoft a minute after launch. KeenShot's only request is the update check.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
+const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
 
-pub fn surface<'a>(app: &'a AppHandle, label: &str, route: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+pub fn surface<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    route: &str,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let url = WebviewUrl::App(format!("index.html?surface={route}").into());
     WebviewWindowBuilder::new(app, label, url)
         .additional_browser_args(BROWSER_ARGS)
@@ -317,10 +341,21 @@ pub fn open_plain(
 ) -> tauri::Result<()> {
     let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let size = size(scale, (area.size.width as f64 / scale * 0.9, area.size.height as f64 / scale * 0.9));
+    let size = size(
+        scale,
+        (
+            area.size.width as f64 / scale * 0.9,
+            area.size.height as f64 / scale * 0.9,
+        ),
+    );
     let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
     let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
-    let mut window = surface(app, label, route).transparent(false).shadow(true).resizable(true).min_inner_size(smallest.0, smallest.1).visible(false);
+    let mut window = surface(app, label, route)
+        .transparent(false)
+        .shadow(true)
+        .resizable(true)
+        .min_inner_size(smallest.0, smallest.1)
+        .visible(false);
     if html_drops {
         window = window.disable_drag_drop_handler();
     }
@@ -339,7 +374,10 @@ pub fn open_plain(
 }
 
 fn overlays(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
-    app.webview_windows().into_iter().filter(|(label, _)| label.starts_with("overlay-")).map(|(_, window)| window)
+    app.webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("overlay-"))
+        .map(|(_, window)| window)
 }
 
 /// A screen as its overlay covers it: position and size in physical pixels, and scale.
@@ -356,7 +394,9 @@ static SCREENS: Mutex<Vec<Screen>> = Mutex::new(Vec::new());
 /// The indexes of the screens of `now` whose overlay must be placed again, or made: a screen plugged in,
 /// or one whose position, resolution or scale changed since `made`.
 fn changed(made: &[Screen], now: &[Screen]) -> Vec<usize> {
-    (0..now.len()).filter(|&index| made.get(index) != Some(&now[index])).collect()
+    (0..now.len())
+        .filter(|&index| made.get(index) != Some(&now[index]))
+        .collect()
 }
 
 /// Gives each screen its hidden selection overlay, and closes the overlays of screens unplugged: at launch,
@@ -368,18 +408,32 @@ pub fn sync_overlays(app: &AppHandle) -> tauri::Result<()> {
     let now: Vec<Screen> = app
         .available_monitors()?
         .iter()
-        .map(|monitor| Screen { position: *monitor.position(), size: *monitor.size(), scale: monitor.scale_factor() })
+        .map(|monitor| Screen {
+            position: *monitor.position(),
+            size: *monitor.size(),
+            scale: monitor.scale_factor(),
+        })
         .collect();
     let mut made = SCREENS.lock().unwrap();
     // An overlay closed by anything else than this function is made again.
-    let lost = |index: &usize| app.get_webview_window(&format!("overlay-{index}")).is_none();
+    let lost = |index: &usize| {
+        app.get_webview_window(&format!("overlay-{index}"))
+            .is_none()
+    };
     let changed = changed(&made, &now);
-    let fix: Vec<usize> = (0..now.len()).filter(|index| changed.contains(index) || lost(index)).collect();
+    let fix: Vec<usize> = (0..now.len())
+        .filter(|index| changed.contains(index) || lost(index))
+        .collect();
     for &index in &fix {
         let label = format!("overlay-{index}");
         let window = match app.get_webview_window(&label) {
             Some(window) => window,
-            None => surface(app, &label, "overlay").skip_taskbar(true).always_on_top(true).visible(false).focused(false).build()?,
+            None => surface(app, &label, "overlay")
+                .skip_taskbar(true)
+                .always_on_top(true)
+                .visible(false)
+                .focused(false)
+                .build()?,
         };
         window.set_position(now[index].position)?;
         window.set_size(now[index].size)?;
@@ -390,7 +444,11 @@ pub fn sync_overlays(app: &AppHandle) -> tauri::Result<()> {
         }
     }
     if !fix.is_empty() || made.len() > now.len() {
-        crate::commands::trace(format_args!("overlays placed {fix:?} of {} screens, was {}", now.len(), made.len()));
+        crate::commands::trace(format_args!(
+            "overlays placed {fix:?} of {} screens, was {}",
+            now.len(),
+            made.len()
+        ));
     }
     *made = now;
     Ok(())
@@ -409,7 +467,14 @@ fn resync(app: AppHandle) {
 /// resolution), as told to `window`, a window kept for the whole session. Call it on the main thread.
 pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
     static APP: OnceLock<AppHandle> = OnceLock::new();
-    unsafe extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe extern "system" fn on_message(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
         if message == WM_DISPLAYCHANGE {
             if let Some(app) = APP.get().cloned() {
                 // Off the main thread, which is in an event handler here.
@@ -447,7 +512,13 @@ pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
 
 /// `show_overlays` as a link asks: the keyboard and the bar on the overlay `screen`
 /// rather than the one under the pointer, opening with `area`; the capture of the selection does `then`.
-pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, area: Option<(u32, u32, u32, u32)>, then: modes::Then) -> tauri::Result<()> {
+pub fn show_overlays_on(
+    app: &AppHandle,
+    start: Start,
+    screen: Option<&str>,
+    area: Option<(u32, u32, u32, u32)>,
+    then: modes::Then,
+) -> tauri::Result<()> {
     // A recording or a scrolling capture owns the screens until it ends.
     if crate::record::busy() || crate::scroll::busy() {
         return Ok(());
@@ -459,7 +530,10 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
-    PICTURE.store(!matches!(start, Start::Record | Start::Scroll), Ordering::SeqCst);
+    PICTURE.store(
+        !matches!(start, Start::Record | Start::Scroll),
+        Ordering::SeqCst,
+    );
     // Read before an overlay takes the focus.
     set_source(crate::shell::foreground());
     let settings = settings::get(app);
@@ -490,10 +564,21 @@ pub fn show_overlays_on(app: &AppHandle, start: Start, screen: Option<&str>, are
 /// The selection becomes the recording: the overlays let the pointer through and dim the screens around
 /// the area of `monitor` (or only frame it), and the control bar opens under the area. `overlay` is the one
 /// the area was chosen on, if any.
-pub fn start_recording(app: &AppHandle, monitor: isize, rect: capture::Rect, overlay: Option<String>, settings: &settings::Settings) {
+pub fn start_recording(
+    app: &AppHandle,
+    monitor: isize,
+    rect: capture::Rect,
+    overlay: Option<String>,
+    settings: &settings::Settings,
+) {
     let host = let_through(app, monitor, overlay);
     let (x, y, right, bottom) = rect;
-    let showing = Recording { host, area: (x, y, right - x, bottom - y), dim: settings.rec_dim, only: settings.rec_dim_only };
+    let showing = Recording {
+        host,
+        area: (x, y, right - x, bottom - y),
+        dim: settings.rec_dim,
+        only: settings.rec_dim_only,
+    };
     let _ = app.emit("overlay:record", showing);
     if settings.rec_bar {
         if let Err(error) = open_bar_under(app, monitor, rect, "recbar", RECORD_BAR) {
@@ -509,7 +594,9 @@ fn let_through(app: &AppHandle, monitor: isize, overlay: Option<String>) -> Opti
     FROZEN.lock().unwrap().clear();
     crate::thumbs::refresh(app);
     let host = overlay.or_else(|| {
-        overlays(app).find(|window| monitor_of(window).ok() == Some(monitor)).map(|window| window.label().to_string())
+        overlays(app)
+            .find(|window| monitor_of(window).ok() == Some(monitor))
+            .map(|window| window.label().to_string())
     });
     for window in overlays(app) {
         let _ = window.set_ignore_cursor_events(true);
@@ -520,10 +607,23 @@ fn let_through(app: &AppHandle, monitor: isize, overlay: Option<String>) -> Opti
 
 /// The selection becomes a scrolling capture: the screens dim around the area of `monitor` and let the wheel
 /// through to it, its overlay shows the preview, and the control bar opens under the area.
-pub fn start_scrolling(app: &AppHandle, monitor: isize, rect: capture::Rect, overlay: Option<String>) {
+pub fn start_scrolling(
+    app: &AppHandle,
+    monitor: isize,
+    rect: capture::Rect,
+    overlay: Option<String>,
+) {
     let host = let_through(app, monitor, overlay);
     let (x, y, right, bottom) = rect;
-    let _ = app.emit("overlay:scroll", Recording { host, area: (x, y, right - x, bottom - y), dim: true, only: false });
+    let _ = app.emit(
+        "overlay:scroll",
+        Recording {
+            host,
+            area: (x, y, right - x, bottom - y),
+            dim: true,
+            only: false,
+        },
+    );
     if let Err(error) = open_bar_under(app, monitor, rect, "scrollbar", SCROLL_BAR) {
         eprintln!("scroll bar: {error}");
     }
@@ -553,18 +653,38 @@ pub fn end_recording(app: &AppHandle) {
 /// A control bar (`RecordBar.tsx`, `ScrollBar.tsx`: `route`, its glass `bar` in logical pixels) under the area,
 /// above it when the screen ends first, inside its bottom when neither fits. It never takes the keyboard from
 /// the application under the area.
-fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &str, bar: (f64, f64)) -> tauri::Result<()> {
+fn open_bar_under(
+    app: &AppHandle,
+    monitor: isize,
+    rect: capture::Rect,
+    route: &str,
+    bar: (f64, f64),
+) -> tauri::Result<()> {
     let screen = capture::monitor_rect(monitor).map_err(|_| tauri::Error::WindowNotFound)?;
-    let (left, top) = (screen.left as f64 + rect.0 as f64, screen.top as f64 + rect.1 as f64);
-    let (right, bottom) = (screen.left as f64 + rect.2 as f64, screen.top as f64 + rect.3 as f64);
+    let (left, top) = (
+        screen.left as f64 + rect.0 as f64,
+        screen.top as f64 + rect.1 as f64,
+    );
+    let (right, bottom) = (
+        screen.left as f64 + rect.2 as f64,
+        screen.top as f64 + rect.3 as f64,
+    );
     let center = ((left + right) / 2.0, (top + bottom) / 2.0);
     let Some(found) = app.monitor_from_point(center.0, center.1)? else {
         return Ok(());
     };
     let (scale, area) = (found.scale_factor(), found.work_area());
     let (area_top, area_left) = (area.position.y as f64, area.position.x as f64);
-    let (area_bottom, area_right) = (area_top + area.size.height as f64, area_left + area.size.width as f64);
-    let (glass_w, glass_h, gap, margin) = (bar.0 * scale, bar.1 * scale, RECORD_BAR_GAP * scale, MARGIN * scale);
+    let (area_bottom, area_right) = (
+        area_top + area.size.height as f64,
+        area_left + area.size.width as f64,
+    );
+    let (glass_w, glass_h, gap, margin) = (
+        bar.0 * scale,
+        bar.1 * scale,
+        RECORD_BAR_GAP * scale,
+        MARGIN * scale,
+    );
     let glass_y = if bottom + gap + glass_h <= area_bottom {
         bottom + gap
     } else if top - gap - glass_h >= area_top {
@@ -572,10 +692,17 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
     } else {
         bottom.min(area_bottom) - 2.0 * gap - glass_h
     };
-    let glass_x = (center.0 - glass_w / 2.0).clamp(area_left + gap, (area_right - glass_w - gap).max(area_left + gap));
+    let glass_x = (center.0 - glass_w / 2.0).clamp(
+        area_left + gap,
+        (area_right - glass_w - gap).max(area_left + gap),
+    );
     let label = format!("{route}-{}", crate::history::now_id());
-    let window =
-        surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(false).build()?;
+    let window = surface(app, &label, route)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focusable(false)
+        .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(glass_x - margin, glass_y - margin))?;
@@ -585,8 +712,9 @@ fn open_bar_under(app: &AppHandle, monitor: isize, rect: capture::Rect, route: &
 
 /// Shoots the screen of every overlay at once and keeps the shots for the selection.
 fn freeze(app: &AppHandle, method: capture::Method) {
-    let screens: Vec<(String, isize)> =
-        overlays(app).filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?))).collect();
+    let screens: Vec<(String, isize)> = overlays(app)
+        .filter_map(|window| Some((window.label().to_string(), monitor_of(&window).ok()?)))
+        .collect();
     let monitors: Vec<isize> = match PICTURE.load(Ordering::SeqCst) {
         true => screens.iter().map(|(_, monitor)| *monitor).collect(),
         false => Vec::new(),
@@ -595,10 +723,18 @@ fn freeze(app: &AppHandle, method: capture::Method) {
         let shooting: Vec<_> = screens
             .into_iter()
             .map(|(label, monitor)| {
-                thread::spawn(move || (label, capture::shot(Target::Monitor(monitor, WHOLE), false, method)))
+                thread::spawn(move || {
+                    (
+                        label,
+                        capture::shot(Target::Monitor(monitor, WHOLE), false, method),
+                    )
+                })
             })
             .collect();
-        shooting.into_iter().map(|shooting| shooting.join()).collect::<Vec<_>>()
+        shooting
+            .into_iter()
+            .map(|shooting| shooting.join())
+            .collect::<Vec<_>>()
     });
     let mut frozen = FROZEN.lock().unwrap();
     frozen.clear();
@@ -621,15 +757,29 @@ pub fn take_frozen(label: &str) -> Option<Shot> {
 /// What an overlay shows behind the selection, for the loupe and the frozen screen: the frozen shot,
 /// or a shot taken now. Width and height as little-endian `u32`, then the RGBA pixels.
 pub fn overlay_shot(app: &AppHandle, window: &WebviewWindow) -> Result<Vec<u8>, String> {
-    let stored = FROZEN.lock().unwrap().iter().find(|(label, _)| label == window.label()).map(|(_, shot)| shot.0.clone());
+    let stored = FROZEN
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(label, _)| label == window.label())
+        .map(|(_, shot)| shot.0.clone());
     let image = match stored {
         Some(image) => image,
         // Shot as the capture of the selection will be, so the loupe shows what it will hold.
         None => {
             let monitor = monitor_of(window)?;
-            let shown: &[isize] = if PICTURE.load(Ordering::SeqCst) { &[monitor] } else { &[] };
+            let shown: &[isize] = if PICTURE.load(Ordering::SeqCst) {
+                &[monitor]
+            } else {
+                &[]
+            };
             let method = settings::get(app).method;
-            Arc::new(with_surfaces_shown(app, shown, || capture::shot(Target::Monitor(monitor, WHOLE), false, method))?.0)
+            Arc::new(
+                with_surfaces_shown(app, shown, || {
+                    capture::shot(Target::Monitor(monitor, WHOLE), false, method)
+                })?
+                .0,
+            )
         }
     };
     Ok(crate::style::raw(&image))
@@ -705,7 +855,10 @@ fn open_centered(app: &AppHandle, label: &str, width: f64, height: f64) -> tauri
     if let Some(window) = app.get_webview_window(label) {
         return window.set_focus();
     }
-    let window = surface(app, label, label).inner_size(width + 2.0 * MARGIN, height + 2.0 * MARGIN).center().build()?;
+    let window = surface(app, label, label)
+        .inner_size(width + 2.0 * MARGIN, height + 2.0 * MARGIN)
+        .center()
+        .build()?;
     through_margin(app, &window);
     Ok(())
 }
@@ -723,14 +876,24 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
     }
     let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let width = HISTORY.0.min(area.size.width as f64 / scale - 2.0 * HISTORY_TOP);
-    let x = area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
+    let width = HISTORY
+        .0
+        .min(area.size.width as f64 / scale - 2.0 * HISTORY_TOP);
+    let x =
+        area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
     let y = area.position.y as f64 + (HISTORY_TOP - MARGIN) * scale;
-    let window = surface(app, "history", "history").skip_taskbar(true).always_on_top(true).visible(false).build()?;
+    let window = surface(app, "history", "history")
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;
-    window.set_size(LogicalSize::new(width + 2.0 * MARGIN, HISTORY.1 + 2.0 * MARGIN))?;
+    window.set_size(LogicalSize::new(
+        width + 2.0 * MARGIN,
+        HISTORY.1 + 2.0 * MARGIN,
+    ))?;
     window.show()?;
     window.set_focus()
 }
@@ -743,7 +906,12 @@ pub fn open_library(app: &AppHandle) -> tauri::Result<()> {
 /// Opens a menu above `anchor` (physical pixels), kept inside the work area of its screen. `route` names
 /// the menu for `Menu.tsx` and `height` is that of its rows, in logical pixels.
 /// It closes itself as soon as it loses the focus: a pick, a click elsewhere, another surface.
-pub fn open_menu(app: &AppHandle, anchor: PhysicalPosition<f64>, route: &str, height: f64) -> tauri::Result<()> {
+pub fn open_menu(
+    app: &AppHandle,
+    anchor: PhysicalPosition<f64>,
+    route: &str,
+    height: f64,
+) -> tauri::Result<()> {
     if let Some(open) = app.get_webview_window("menu") {
         return open.close();
     }
@@ -755,15 +923,28 @@ pub fn open_menu(app: &AppHandle, anchor: PhysicalPosition<f64>, route: &str, he
     let area = monitor.work_area();
     let (left, top) = (area.position.x as f64, area.position.y as f64);
     let gap = 8.0 * scale;
-    let x = (anchor.x - width / 2.0).clamp(left + gap, (left + area.size.width as f64 - width - gap).max(left + gap));
-    let y = (anchor.y - height).clamp(top + gap, (top + area.size.height as f64 - height - gap).max(top + gap));
+    let x = (anchor.x - width / 2.0).clamp(
+        left + gap,
+        (left + area.size.width as f64 - width - gap).max(left + gap),
+    );
+    let y = (anchor.y - height).clamp(
+        top + gap,
+        (top + area.size.height as f64 - height - gap).max(top + gap),
+    );
 
-    let window = surface(app, "menu", route).skip_taskbar(true).always_on_top(true).visible(false).build()?;
+    let window = surface(app, "menu", route)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .build()?;
     through_margin(app, &window);
     // A logical size: when the window lands on a screen of another scale, Windows rescales it
     // after these calls return, and a size given in physical pixels would come out wrong.
     window.set_position(PhysicalPosition::new(x - margin, y - margin))?;
-    window.set_size(LogicalSize::new((width + 2.0 * margin) / scale, (height + 2.0 * margin) / scale))?;
+    window.set_size(LogicalSize::new(
+        (width + 2.0 * margin) / scale,
+        (height + 2.0 * margin) / scale,
+    ))?;
     let app = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
@@ -814,7 +995,14 @@ enum At {
 /// Opens a glass surface of a `kind` (one at a time) of `size` logical pixels, its margin added, where `at` says.
 /// Only a `focus` surface takes the keyboard. Each one gets a label of its own: the one it replaces may still be
 /// closing.
-fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), at: At, focus: bool) -> tauri::Result<()> {
+fn floating(
+    app: &AppHandle,
+    kind: &str,
+    route: &str,
+    size: (f64, f64),
+    at: At,
+    focus: bool,
+) -> tauri::Result<()> {
     static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     close(app, kind);
     let label = format!("{kind}-{}", OPENED.fetch_add(1, Ordering::SeqCst));
@@ -836,8 +1024,12 @@ fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), at: At, 
         At::Corner => top + area.size.height as f64 - (height - MARGIN + 12.0) * scale,
         At::Center => top + (area.size.height as f64 - height * scale) / 2.0,
     };
-    let window =
-        surface(app, &label, route).skip_taskbar(true).always_on_top(true).visible(false).focusable(focus).build()?;
+    let window = surface(app, &label, route)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focusable(focus)
+        .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;
@@ -855,7 +1047,11 @@ fn floating(app: &AppHandle, kind: &str, route: &str, size: (f64, f64), at: At, 
 /// The window picker (`Windows.tsx`): it takes the keyboard for Escape and closes when it loses it.
 /// Asked again while it is open, it only comes forward.
 pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
-    if let Some((_, open)) = app.webview_windows().into_iter().find(|(label, _)| label.starts_with("windows-")) {
+    if let Some((_, open)) = app
+        .webview_windows()
+        .into_iter()
+        .find(|(label, _)| label.starts_with("windows-"))
+    {
         return open.set_focus();
     }
     floating(app, "windows", "windows", (560.0, 452.0), At::Center, true)
@@ -864,7 +1060,14 @@ pub fn open_windows(app: &AppHandle) -> tauri::Result<()> {
 /// The countdown of the timer (`Countdown.tsx`), starting at `seconds`. It never takes the keyboard,
 /// so a menu opened during the countdown stays open for the capture.
 pub fn open_countdown(app: &AppHandle, seconds: u8) -> tauri::Result<()> {
-    floating(app, "countdown", &format!("countdown&n={seconds}"), (112.0, 112.0), At::Center, false)
+    floating(
+        app,
+        "countdown",
+        &format!("countdown&n={seconds}"),
+        (112.0, 112.0),
+        At::Center,
+        false,
+    )
 }
 
 /// The file the last "saved" message shows in File Explorer.
@@ -889,7 +1092,10 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
     static ERROR_AT: Mutex<Option<Instant>> = Mutex::new(None);
     let mut error_at = ERROR_AT.lock().unwrap();
-    if matches!(key, "copied" | "saved" | "retried" | "textCopied" | "linkFound" | "pathCopied") {
+    if matches!(
+        key,
+        "copied" | "saved" | "retried" | "textCopied" | "linkFound" | "pathCopied"
+    ) {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
@@ -902,7 +1108,14 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         "saved" | "noOcrLanguage" | "linkFound" => 400.0,
         _ => 360.0,
     };
-    if let Err(error) = floating(app, "toast", &format!("toast&key={key}{query}"), (width, 56.0), At::Bottom, false) {
+    if let Err(error) = floating(
+        app,
+        "toast",
+        &format!("toast&key={key}{query}"),
+        (width, 56.0),
+        At::Bottom,
+        false,
+    ) {
         eprintln!("toast {key}: {error}");
     }
 }
@@ -917,14 +1130,27 @@ pub fn toast_link(app: &AppHandle, link: String) {
 /// Its height follows its `notes`, each on one line or two.
 pub fn open_update(app: &AppHandle, notes: &[String]) -> tauri::Result<()> {
     // ponytail: two lines past 46 characters, a guess for 13 px text 298 px wide; measure in the page if one clips.
-    let lines: usize = notes.iter().map(|note| if note.chars().count() > 46 { 2 } else { 1 }).sum();
-    let height = 115.0 + if notes.is_empty() { 0.0 } else { 10.0 + 19.0 * lines as f64 };
+    let lines: usize = notes
+        .iter()
+        .map(|note| if note.chars().count() > 46 { 2 } else { 1 })
+        .sum();
+    let height = 115.0
+        + if notes.is_empty() {
+            0.0
+        } else {
+            10.0 + 19.0 * lines as f64
+        };
     floating(app, "update", "update", (380.0, height), At::Corner, false)
 }
 
 /// The height of the tray menu: `TRAY_MENU`, and the download of a new version on top when one is out.
 pub fn tray_menu_height() -> f64 {
-    TRAY_MENU + if crate::updates::available().is_some() { 39.0 } else { 0.0 }
+    TRAY_MENU
+        + if crate::updates::available().is_some() {
+            39.0
+        } else {
+            0.0
+        }
 }
 
 /// Says that a capture was saved to `path`, with a button that shows the file.
@@ -938,7 +1164,9 @@ pub fn toast_saved(app: &AppHandle, path: PathBuf) {
 pub fn toast_act(key: &str) -> Result<(), String> {
     match key {
         "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
-        "linkFound" => crate::shell::open(std::path::Path::new(LINK.lock().unwrap().as_deref().ok_or("no link")?)),
+        "linkFound" => crate::shell::open(std::path::Path::new(
+            LINK.lock().unwrap().as_deref().ok_or("no link")?,
+        )),
         "noOcrLanguage" => crate::shell::open(std::path::Path::new("ms-settings:regionlanguage")),
         _ => Err(format!("no action for {key}")),
     }
@@ -951,21 +1179,49 @@ mod tests {
     #[test]
     fn only_the_glass_of_a_window_takes_the_pointer() {
         // The preferences at 150 %: a window of 1560 × 1170 physical pixels at (1140, 459), a margin of 90.
-        let frame = RECT { left: 1140, top: 459, right: 2700, bottom: 1629 };
+        let frame = RECT {
+            left: 1140,
+            top: 459,
+            right: 2700,
+            bottom: 1629,
+        };
         let at = |x, y| over_glass(POINT { x, y }, frame, 90);
         assert!(at(1840, 959), "the middle of the glass");
         assert!(at(1230, 549) && at(2609, 1538), "its first and last pixels");
-        assert!(!at(1229, 959) && !at(2610, 959), "the margin left and right of it");
-        assert!(!at(1840, 548) && !at(1840, 1539), "the margin above and under it");
+        assert!(
+            !at(1229, 959) && !at(2610, 959),
+            "the margin left and right of it"
+        );
+        assert!(
+            !at(1840, 548) && !at(1840, 1539),
+            "the margin above and under it"
+        );
         assert!(!at(1100, 959), "outside the window");
     }
 
     #[test]
     fn only_the_menu_and_the_application_windows_enter_captures() {
-        for label in ["menu", "preferences", "library", "history", "welcome", "editor-0", "retouch-3"] {
+        for label in [
+            "menu",
+            "preferences",
+            "library",
+            "history",
+            "welcome",
+            "editor-0",
+            "retouch-3",
+        ] {
             assert!(shown_in_captures(label), "{label}");
         }
-        for label in ["overlay-0", "toast-1", "countdown-0", "recbar-1", "scrollbar-1", "windows-0", "thumbs", "pin-2"] {
+        for label in [
+            "overlay-0",
+            "toast-1",
+            "countdown-0",
+            "recbar-1",
+            "scrollbar-1",
+            "windows-0",
+            "thumbs",
+            "pin-2",
+        ] {
             assert!(!shown_in_captures(label), "{label}");
         }
     }
@@ -985,13 +1241,32 @@ mod tests {
 
     #[test]
     fn overlays_follow_the_screens() {
-        let screen = |x, width, scale| Screen { position: PhysicalPosition::new(x, 0), size: PhysicalSize::new(width, 1080), scale };
+        let screen = |x, width, scale| Screen {
+            position: PhysicalPosition::new(x, 0),
+            size: PhysicalSize::new(width, 1080),
+            scale,
+        };
         let made = [screen(0, 1920, 1.0), screen(1920, 2880, 1.5)];
         assert!(changed(&made, &made).is_empty(), "nothing changed");
-        assert_eq!(changed(&made, &[made[0], screen(1920, 2560, 1.5)]), [1], "another resolution");
-        assert_eq!(changed(&made, &[made[0], screen(1920, 2880, 1.25)]), [1], "another scale");
-        assert_eq!(changed(&made, &[made[0], made[1], screen(4800, 1920, 1.0)]), [2], "a screen plugged in");
-        assert!(changed(&made, &made[..1]).is_empty(), "a screen unplugged leaves the others in place");
+        assert_eq!(
+            changed(&made, &[made[0], screen(1920, 2560, 1.5)]),
+            [1],
+            "another resolution"
+        );
+        assert_eq!(
+            changed(&made, &[made[0], screen(1920, 2880, 1.25)]),
+            [1],
+            "another scale"
+        );
+        assert_eq!(
+            changed(&made, &[made[0], made[1], screen(4800, 1920, 1.0)]),
+            [2],
+            "a screen plugged in"
+        );
+        assert!(
+            changed(&made, &made[..1]).is_empty(),
+            "a screen unplugged leaves the others in place"
+        );
         assert_eq!(changed(&made, &[made[1]]), [0], "the main screen unplugged");
         assert_eq!(changed(&[], &made), [0, 1], "at launch");
     }

@@ -34,7 +34,11 @@ pub fn bitrate((width, height): (u32, u32), fps: u32, bpp: f64) -> u32 {
 
 /// Bytes per second of an AAC track of `channels`.
 pub fn aac_bytes(channels: u32) -> u32 {
-    if channels == 1 { 16_000 } else { 24_000 }
+    if channels == 1 {
+        16_000
+    } else {
+        24_000
+    }
 }
 
 /// Joins the calling thread to COM and starts Media Foundation, once for the process.
@@ -59,7 +63,11 @@ fn unpack(value: u64) -> (u32, u32) {
     ((value >> 32) as u32, value as u32)
 }
 
-unsafe fn video_type(subtype: &GUID, (width, height): (u32, u32), fps: u32) -> windows::core::Result<IMFMediaType> {
+unsafe fn video_type(
+    subtype: &GUID,
+    (width, height): (u32, u32),
+    fps: u32,
+) -> windows::core::Result<IMFMediaType> {
     let kind = MFCreateMediaType()?;
     kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
     kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
@@ -70,7 +78,11 @@ unsafe fn video_type(subtype: &GUID, (width, height): (u32, u32), fps: u32) -> w
     Ok(kind)
 }
 
-unsafe fn audio_type(subtype: &GUID, channels: u32, bytes_per_second: u32) -> windows::core::Result<IMFMediaType> {
+unsafe fn audio_type(
+    subtype: &GUID,
+    channels: u32,
+    bytes_per_second: u32,
+) -> windows::core::Result<IMFMediaType> {
     let kind = MFCreateMediaType()?;
     kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
     kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
@@ -112,35 +124,62 @@ unsafe impl Send for Writer {}
 
 impl Writer {
     /// `tracks` gives the channels (1 or 2) of each audio track; `bpp` the video's bits per pixel and frame.
-    pub fn create(path: &Path, source: (u32, u32), size: (u32, u32), fps: u32, tracks: &[u32], bpp: f64) -> Result<Writer, String> {
+    pub fn create(
+        path: &Path,
+        source: (u32, u32),
+        size: (u32, u32),
+        fps: u32,
+        tracks: &[u32],
+        bpp: f64,
+    ) -> Result<Writer, String> {
         init_thread();
         unsafe {
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 2).map_err(text)?;
             let attributes = attributes.ok_or("no attributes")?;
-            attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4).map_err(text)?;
-            attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(text)?;
-            let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes).map_err(text)?;
+            attributes
+                .SetGUID(
+                    &MF_TRANSCODE_CONTAINERTYPE,
+                    &MFTranscodeContainerType_FMPEG4,
+                )
+                .map_err(text)?;
+            attributes
+                .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+                .map_err(text)?;
+            let sink =
+                MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
+                    .map_err(text)?;
 
             let bitrate = bitrate(size, fps, bpp);
             let output = video_type(&MFVideoFormat_H264, size, fps).map_err(text)?;
-            output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(text)?;
+            output
+                .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
+                .map_err(text)?;
             let video = sink.AddStream(&output).map_err(text)?;
             let input = video_type(&MFVideoFormat_RGB32, source, fps).map_err(text)?;
             // Positive: the rows run top-down, as the screen gives them.
-            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, source.0 * 4).map_err(text)?;
+            input
+                .SetUINT32(&MF_MT_DEFAULT_STRIDE, source.0 * 4)
+                .map_err(text)?;
             sink.SetInputMediaType(video, &input, None).map_err(text)?;
 
             let mut audio = Vec::new();
             for &channels in tracks {
-                let output = audio_type(&MFAudioFormat_AAC, channels, aac_bytes(channels)).map_err(text)?;
+                let output =
+                    audio_type(&MFAudioFormat_AAC, channels, aac_bytes(channels)).map_err(text)?;
                 let stream = sink.AddStream(&output).map_err(text)?;
-                let input = audio_type(&MFAudioFormat_PCM, channels, RATE * channels * 2).map_err(text)?;
+                let input =
+                    audio_type(&MFAudioFormat_PCM, channels, RATE * channels * 2).map_err(text)?;
                 sink.SetInputMediaType(stream, &input, None).map_err(text)?;
                 audio.push((stream, channels));
             }
             sink.BeginWriting().map_err(text)?;
-            Ok(Writer { sink, video, audio, fps })
+            Ok(Writer {
+                sink,
+                video,
+                audio,
+                fps,
+            })
         }
     }
 
@@ -198,34 +237,60 @@ impl Frames {
         init_thread();
         unsafe {
             let reader = reader(path).map_err(text)?;
-            reader.SetStreamSelection(ALL_STREAMS, false).map_err(text)?;
-            reader.SetStreamSelection(VIDEO_STREAM, true).map_err(text)?;
+            reader
+                .SetStreamSelection(ALL_STREAMS, false)
+                .map_err(text)?;
+            reader
+                .SetStreamSelection(VIDEO_STREAM, true)
+                .map_err(text)?;
             let native = reader.GetNativeMediaType(VIDEO_STREAM, 0).map_err(text)?;
-            let (full_width, full_height) = unpack(native.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?);
+            let (full_width, full_height) =
+                unpack(native.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?);
             let kind = MFCreateMediaType().map_err(text)?;
-            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(text)?;
-            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(text)?;
+            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(text)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .map_err(text)?;
             if let Some(width) = width.filter(|&width| width > 0 && width < full_width) {
-                let height = ((full_height as u64 * width as u64 / full_width as u64) as u32 & !1).max(2);
-                kind.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(text)?;
+                let height =
+                    ((full_height as u64 * width as u64 / full_width as u64) as u32 & !1).max(2);
+                kind.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                    .map_err(text)?;
             }
-            reader.SetCurrentMediaType(VIDEO_STREAM, None, &kind).map_err(text)?;
+            reader
+                .SetCurrentMediaType(VIDEO_STREAM, None, &kind)
+                .map_err(text)?;
             let current = reader.GetCurrentMediaType(VIDEO_STREAM).map_err(text)?;
             let (width, height) = unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?);
             // Without the attribute, RGB runs bottom-up.
-            let stride = current.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(-(width as i32) * 4, |stride| stride as i32);
+            let stride = current
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .map_or(-(width as i32) * 4, |stride| stride as i32);
             let fps = match native.GetUINT64(&MF_MT_FRAME_RATE).map(unpack) {
                 Ok((count, per)) if count > 0 && per > 0 => count as f64 / per as f64,
                 _ => 30.0,
             };
-            Ok(Frames { reader, width, height, fps, stride })
+            Ok(Frames {
+                reader,
+                width,
+                height,
+                fps,
+                stride,
+            })
         }
     }
 
     /// Length of the video in 100 ns units: what the file tells, or when its last frame shows.
     pub fn length(&self, path: &Path) -> Result<i64, String> {
-        let told = unsafe { self.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) };
-        let told = told.ok().and_then(|value| unsafe { PropVariantToUInt64(&value) }.ok()).map(|value| value as i64).filter(|&value| value > 0);
+        let told = unsafe {
+            self.reader
+                .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+        };
+        let told = told
+            .ok()
+            .and_then(|value| unsafe { PropVariantToUInt64(&value) }.ok())
+            .map(|value| value as i64)
+            .filter(|&value| value > 0);
         told.map_or_else(|| last_frame(path), Ok)
     }
 
@@ -236,9 +301,12 @@ impl Frames {
 
     /// The next frame that shows at `from` or later; earlier ones are passed without being converted.
     pub fn next_from(&mut self, from: i64) -> Result<Option<(i64, RgbaImage)>, String> {
-        let Some((time, mut pixels)) = self.next_bgra(from)? else { return Ok(None) };
+        let Some((time, mut pixels)) = self.next_bgra(from)? else {
+            return Ok(None);
+        };
         crate::capture::opaque_rgba(&mut pixels);
-        let image = RgbaImage::from_raw(self.width, self.height, pixels).ok_or("the frame is truncated")?;
+        let image =
+            RgbaImage::from_raw(self.width, self.height, pixels).ok_or("the frame is truncated")?;
         Ok(Some((time, image)))
     }
 
@@ -248,7 +316,14 @@ impl Frames {
             loop {
                 let (mut flags, mut time, mut read) = (0, 0, None);
                 self.reader
-                    .ReadSample(VIDEO_STREAM, 0, None, Some(&mut flags), Some(&mut time), Some(&mut read))
+                    .ReadSample(
+                        VIDEO_STREAM,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut time),
+                        Some(&mut read),
+                    )
                     .map_err(text)?;
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     return Ok(None);
@@ -256,12 +331,19 @@ impl Frames {
                 // The rows below are copied at the size `open` read: a video whose frames change size midway
                 // would have them read past its buffers.
                 if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                    let current = self.reader.GetCurrentMediaType(VIDEO_STREAM).map_err(text)?;
-                    if unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?) != (self.width, self.height) {
+                    let current = self
+                        .reader
+                        .GetCurrentMediaType(VIDEO_STREAM)
+                        .map_err(text)?;
+                    if unpack(current.GetUINT64(&MF_MT_FRAME_SIZE).map_err(text)?)
+                        != (self.width, self.height)
+                    {
                         return Err("the video changes size midway".into());
                     }
                 }
-                let Some(read) = read.filter(|_| time >= from) else { continue };
+                let Some(read) = read.filter(|_| time >= from) else {
+                    continue;
+                };
                 let line = self.width as usize * 4;
                 let short = || "the frame is truncated".to_string();
                 // A 2D buffer tells where its first row is and the step to the next, negative when they
@@ -270,7 +352,9 @@ impl Frames {
                 let flat = buffer.cast::<IMF2DBuffer>().ok();
                 let (first, pitch, plain) = match &flat {
                     Some(flat) => {
-                        if (flat.GetContiguousLength().map_err(text)? as usize) < line * self.height as usize {
+                        if (flat.GetContiguousLength().map_err(text)? as usize)
+                            < line * self.height as usize
+                        {
                             return Err(short());
                         }
                         let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
@@ -280,19 +364,32 @@ impl Frames {
                     None => {
                         let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
                         let (mut data, mut length) = (std::ptr::null_mut(), 0);
-                        buffer.Lock(&mut data, None, Some(&mut length)).map_err(text)?;
-                        let needed = self.stride.unsigned_abs() as usize * (self.height as usize).saturating_sub(1) + line;
-                        if (length as usize) < needed || (self.stride.unsigned_abs() as usize) < line {
+                        buffer
+                            .Lock(&mut data, None, Some(&mut length))
+                            .map_err(text)?;
+                        let needed = self.stride.unsigned_abs() as usize
+                            * (self.height as usize).saturating_sub(1)
+                            + line;
+                        if (length as usize) < needed
+                            || (self.stride.unsigned_abs() as usize) < line
+                        {
                             let _ = buffer.Unlock();
                             return Err(short());
                         }
-                        let first = if self.stride < 0 { data.offset(-(self.stride as isize) * (self.height as isize - 1)) } else { data };
+                        let first = if self.stride < 0 {
+                            data.offset(-(self.stride as isize) * (self.height as isize - 1))
+                        } else {
+                            data
+                        };
                         (first, self.stride as isize, Some(buffer))
                     }
                 };
                 let mut bgra = Vec::with_capacity((self.width * self.height * 4) as usize);
                 for row in 0..self.height as isize {
-                    bgra.extend_from_slice(std::slice::from_raw_parts(first.offset(row * pitch), self.width as usize * 4));
+                    bgra.extend_from_slice(std::slice::from_raw_parts(
+                        first.offset(row * pitch),
+                        self.width as usize * 4,
+                    ));
                 }
                 match (flat, plain) {
                     (Some(flat), _) => flat.Unlock2D().map_err(text)?,
@@ -316,13 +413,27 @@ pub fn probe(path: &Path) -> Result<(RgbaImage, u64), String> {
 /// When the last frame shows, read without decoding: a file cut short by a crash does not tell its length.
 pub fn last_frame(path: &Path) -> Result<i64, String> {
     unsafe {
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
-        reader.SetStreamSelection(ALL_STREAMS, false).map_err(text)?;
-        reader.SetStreamSelection(VIDEO_STREAM, true).map_err(text)?;
+        let reader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
+        reader
+            .SetStreamSelection(ALL_STREAMS, false)
+            .map_err(text)?;
+        reader
+            .SetStreamSelection(VIDEO_STREAM, true)
+            .map_err(text)?;
         let mut last = 0;
         loop {
             let (mut flags, mut time, mut read) = (0, 0, None);
-            reader.ReadSample(VIDEO_STREAM, 0, None, Some(&mut flags), Some(&mut time), Some(&mut read)).map_err(text)?;
+            reader
+                .ReadSample(
+                    VIDEO_STREAM,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut time),
+                    Some(&mut read),
+                )
+                .map_err(text)?;
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 return Ok(last);
             }
@@ -337,7 +448,10 @@ pub fn last_frame(path: &Path) -> Result<i64, String> {
 unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
     (0..)
         .map_while(|index| Some((index, reader.GetNativeMediaType(index, 0).ok()?)))
-        .filter(|(_, kind)| kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|major| major == MFMediaType_Audio))
+        .filter(|(_, kind)| {
+            kind.GetGUID(&MF_MT_MAJOR_TYPE)
+                .is_ok_and(|major| major == MFMediaType_Audio)
+        })
         .map(|(index, _)| index)
         .collect()
 }
@@ -345,7 +459,10 @@ unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
 /// The video at `path` has a sound track.
 pub fn has_sound(path: &Path) -> bool {
     init_thread();
-    unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).is_ok_and(|reader| !audio_streams(&reader).is_empty()) }
+    unsafe {
+        MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
+            .is_ok_and(|reader| !audio_streams(&reader).is_empty())
+    }
 }
 
 /// The sound of every audio track of the video at `path` from `start` to `end` (100 ns units), mixed into
@@ -354,24 +471,38 @@ pub fn has_sound(path: &Path) -> bool {
 pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, String> {
     init_thread();
     unsafe {
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
+        let reader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
         let streams = audio_streams(&reader);
         if streams.is_empty() {
             return Ok(None);
         }
-        reader.SetStreamSelection(ALL_STREAMS, false).map_err(text)?;
+        reader
+            .SetStreamSelection(ALL_STREAMS, false)
+            .map_err(text)?;
         // 16-bit samples at the track's own rate and channels, read back from what the decoder gives.
         let mut formats = Vec::new();
         for &stream in &streams {
             reader.SetStreamSelection(stream, true).map_err(text)?;
             let kind = MFCreateMediaType().map_err(text)?;
-            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(text)?;
-            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).map_err(text)?;
-            kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(text)?;
-            reader.SetCurrentMediaType(stream, None, &kind).map_err(text)?;
+            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+                .map_err(text)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
+                .map_err(text)?;
+            kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+                .map_err(text)?;
+            reader
+                .SetCurrentMediaType(stream, None, &kind)
+                .map_err(text)?;
             let current = reader.GetCurrentMediaType(stream).map_err(text)?;
-            let rate = current.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(text)?.max(1);
-            let channels = current.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(text)?.max(1) as usize;
+            let rate = current
+                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+                .map_err(text)?
+                .max(1);
+            let channels = current
+                .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
+                .map_err(text)?
+                .max(1) as usize;
             formats.push((rate, channels));
         }
         let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
@@ -380,12 +511,21 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
         while ended.contains(&false) {
             let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
             reader
-                .ReadSample(ANY_STREAM, 0, Some(&mut index), Some(&mut flags), Some(&mut time), Some(&mut read))
+                .ReadSample(
+                    ANY_STREAM,
+                    0,
+                    Some(&mut index),
+                    Some(&mut flags),
+                    Some(&mut time),
+                    Some(&mut read),
+                )
                 .map_err(text)?;
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err("the sound cannot be read".into());
             }
-            let Some(at) = streams.iter().position(|&stream| stream == index) else { continue };
+            let Some(at) = streams.iter().position(|&stream| stream == index) else {
+                continue;
+            };
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= end {
                 // A track past the end is read no further.
                 if ended[at] {
@@ -399,7 +539,9 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
             let (rate, channels) = formats[at];
             let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
             let (mut data, mut size) = (std::ptr::null_mut(), 0);
-            buffer.Lock(&mut data, None, Some(&mut size)).map_err(text)?;
+            buffer
+                .Lock(&mut data, None, Some(&mut size))
+                .map_err(text)?;
             let pcm = std::slice::from_raw_parts(data as *const i16, size as usize / 2).to_vec();
             buffer.Unlock().map_err(text)?;
             let frames = pcm.len() / channels;
@@ -407,7 +549,8 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
                 continue;
             }
             // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
-            let channel = |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
+            let channel =
+                |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
             let step = RATE as f64 / rate as f64;
             let first = (time - start) as f64 * RATE as f64 / SECOND as f64;
             let begin = first.ceil().max(0.0) as usize;
@@ -417,12 +560,18 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
                 let (before, weight) = ((source as usize).min(frames - 1), source.fract());
                 let after = (before + 1).min(frames - 1);
                 for side in 0..2 {
-                    let value = channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
+                    let value = channel(before, side)
+                        + (channel(after, side) - channel(before, side)) * weight;
                     mixed[target * 2 + side] += value as i32;
                 }
             }
         }
-        Ok(Some(mixed.into_iter().map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16).collect()))
+        Ok(Some(
+            mixed
+                .into_iter()
+                .map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+                .collect(),
+        ))
     }
 }
 
@@ -471,7 +620,13 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
         first = false;
         writer.video(&bgra, at)?;
         if let Some(pcm) = &pcm {
-            written = feed(&mut writer, pcm, channels, written, at + SECOND / fps as i64)?;
+            written = feed(
+                &mut writer,
+                pcm,
+                channels,
+                written,
+                at + SECOND / fps as i64,
+            )?;
         }
     }
     if first {
@@ -484,12 +639,23 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
 }
 
 /// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms; returns the frames written.
-fn feed(writer: &mut Writer, pcm: &[i16], channels: u32, mut written: usize, until: i64) -> Result<usize, String> {
+fn feed(
+    writer: &mut Writer,
+    pcm: &[i16],
+    channels: u32,
+    mut written: usize,
+    until: i64,
+) -> Result<usize, String> {
     let channels = channels as usize;
-    let until = ((until.max(0) as i128 * RATE as i128 / SECOND as i128) as usize).min(pcm.len() / channels);
+    let until =
+        ((until.max(0) as i128 * RATE as i128 / SECOND as i128) as usize).min(pcm.len() / channels);
     while written < until {
         let next = (written + RATE as usize / 10).min(until);
-        writer.audio(0, &pcm[written * channels..next * channels], written as i64 * SECOND / RATE as i64)?;
+        writer.audio(
+            0,
+            &pcm[written * channels..next * channels],
+            written as i64 * SECOND / RATE as i64,
+        )?;
         written = next;
     }
     Ok(written)
@@ -497,10 +663,22 @@ fn feed(writer: &mut Writer, pcm: &[i16], channels: u32, mut written: usize, unt
 
 /// Stereo samples made `channels` (1 averages the two sides) at `volume` (1 keeps it).
 fn shape(stereo: Vec<i16>, channels: u32, volume: f32) -> Vec<i16> {
-    let level = |value: f32| (value * volume).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let level = |value: f32| {
+        (value * volume)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16
+    };
     match channels {
-        1 => stereo.as_chunks::<2>().0.iter().map(|[left, right]| level((*left as f32 + *right as f32) / 2.0)).collect(),
-        _ => stereo.into_iter().map(|value| level(value as f32)).collect(),
+        1 => stereo
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, right]| level((*left as f32 + *right as f32) / 2.0))
+            .collect(),
+        _ => stereo
+            .into_iter()
+            .map(|value| level(value as f32))
+            .collect(),
     }
 }
 
@@ -520,10 +698,15 @@ pub struct GifOptions {
 pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
     let mut frames = Frames::open(from, Some(options.width))?;
     let (width, height) = (frames.width, frames.height);
-    let (w, h) = (width.min(u16::MAX as u32) as u16, height.min(u16::MAX as u32) as u16);
+    let (w, h) = (
+        width.min(u16::MAX as u32) as u16,
+        height.min(u16::MAX as u32) as u16,
+    );
     let file = BufWriter::new(File::create(to).map_err(crate::text)?);
     let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(crate::text)?;
-    encoder.set_repeat(gif::Repeat::Infinite).map_err(crate::text)?;
+    encoder
+        .set_repeat(gif::Repeat::Infinite)
+        .map_err(crate::text)?;
     let speed = (30 - (options.quality.clamp(1, 100) as i32 - 1) * 29 / 99).clamp(1, 30);
     // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
     let step = 100.0 / options.fps.max(1) as f64;
@@ -537,8 +720,18 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
         if options.optimize && drawn.is_empty() {
             drawn.clone_from(&pixels);
         } else if options.optimize {
-            for (pixel, old) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(drawn.as_chunks_mut::<4>().0) {
-                match pixel.iter().zip(old.iter()).take(3).all(|(a, b)| a.abs_diff(*b) <= 2) {
+            for (pixel, old) in pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(drawn.as_chunks_mut::<4>().0)
+            {
+                match pixel
+                    .iter()
+                    .zip(old.iter())
+                    .take(3)
+                    .all(|(a, b)| a.abs_diff(*b) <= 2)
+                {
                     true => pixel[3] = 0,
                     false => *old = *pixel,
                 }
@@ -584,7 +777,8 @@ mod tests {
             let start = index * RATE as i64 / 30;
             let tone: Vec<i16> = (start..start + RATE as i64 / 30)
                 .flat_map(|n| {
-                    let value = ((n as f64 * 440.0 * std::f64::consts::TAU / RATE as f64).sin() * 8000.0) as i16;
+                    let value = ((n as f64 * 440.0 * std::f64::consts::TAU / RATE as f64).sin()
+                        * 8000.0) as i16;
                     [value, value]
                 })
                 .collect();
@@ -609,7 +803,11 @@ mod tests {
     fn a_recording_is_written_read_and_turned_into_a_gif() {
         let folder = std::env::temp_dir().join(format!("keenshot-media-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let (raw, small, animated) = (folder.join("raw.mp4"), folder.join("small.mp4"), folder.join("a.gif"));
+        let (raw, small, animated) = (
+            folder.join("raw.mp4"),
+            folder.join("small.mp4"),
+            folder.join("a.gif"),
+        );
 
         record(&raw, (640, 360), true);
         let (frames, size, last) = count(&raw);
@@ -627,8 +825,20 @@ mod tests {
         record(&small, (320, 180), true);
         assert_eq!(count(&small).1, (320, 180));
 
-        gif(&raw, &animated, GifOptions { fps: 10, width: 320, optimize: true, quality: 80 }).unwrap();
-        let decoder = gif::DecodeOptions::new().read_info(File::open(&animated).unwrap()).unwrap();
+        gif(
+            &raw,
+            &animated,
+            GifOptions {
+                fps: 10,
+                width: 320,
+                optimize: true,
+                quality: 80,
+            },
+        )
+        .unwrap();
+        let decoder = gif::DecodeOptions::new()
+            .read_info(File::open(&animated).unwrap())
+            .unwrap();
         assert_eq!((decoder.width(), decoder.height()), (320, 180));
         let mut decoder = decoder;
         let (mut gif_frames, mut centiseconds) = (0, 0u32);
@@ -647,7 +857,14 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let (raw, short) = (folder.join("raw.mp4"), folder.join("short.mp4"));
         record(&raw, (640, 360), true);
-        let half = Cut { start: SECOND / 2, end: SECOND * 3 / 2, width: 320, bpp: SCREEN_BPP / 2.0, sound: Sound::Mono, volume: 0.5 };
+        let half = Cut {
+            start: SECOND / 2,
+            end: SECOND * 3 / 2,
+            width: 320,
+            bpp: SCREEN_BPP / 2.0,
+            sound: Sound::Mono,
+            volume: 0.5,
+        };
         cut(&raw, &short, &half).unwrap();
         let (frames, size, last) = count(&short);
         assert_eq!(size, (320, 180));
@@ -656,9 +873,18 @@ mod tests {
         // The square had moved 15 frames of 8 pixels at the start, and the picture is half as wide.
         let (first, _) = probe(&short).unwrap();
         assert!(first.get_pixel(85, 75)[0] > 200 && first.get_pixel(40, 75)[0] < 80);
-        let sound = sound(&short, 0, SECOND).unwrap().expect("the sound is kept");
-        let loudest = sound.iter().map(|value| value.unsigned_abs()).max().unwrap();
-        assert!((3000..5000).contains(&loudest), "the tone at half its 8000: {loudest}");
+        let sound = sound(&short, 0, SECOND)
+            .unwrap()
+            .expect("the sound is kept");
+        let loudest = sound
+            .iter()
+            .map(|value| value.unsigned_abs())
+            .max()
+            .unwrap();
+        assert!(
+            (3000..5000).contains(&loudest),
+            "the tone at half its 8000: {loudest}"
+        );
         assert!(std::fs::metadata(&short).unwrap().len() < std::fs::metadata(&raw).unwrap().len());
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -671,9 +897,11 @@ mod tests {
         record(&raw, (640, 360), false); // dropped without `finish`, as a crash would leave it
         let (frames, _, last) = count(&raw);
         assert!(frames > 0, "nothing recovered");
-        assert!((last_frame(&raw).unwrap() - last).abs() < SECOND / 30, "the length read without decoding");
+        assert!(
+            (last_frame(&raw).unwrap() - last).abs() < SECOND / 30,
+            "the length read without decoding"
+        );
         println!("recovered {frames} of 60 frames");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
-

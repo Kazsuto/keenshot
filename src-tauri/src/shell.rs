@@ -11,47 +11,54 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use windows::core::{implement, w, Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HANDLE, HGLOBAL, HWND,
-    POINT, SIZE, S_OK,
+    CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    HANDLE, HGLOBAL, HWND, POINT, SIZE, S_OK,
 };
 use windows::Win32::Globalization::GetDateFormatEx;
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, GetSysColor, BITMAPINFOHEADER, COLOR_BACKGROUND};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, DeleteObject, GetSysColor, BITMAPINFOHEADER, COLOR_BACKGROUND,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, IServiceProvider, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, IServiceProvider, CLSCTX_ALL,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY,
-    DROPEFFECT_NONE,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT,
+    CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CLSID_DragDropHelper, IFolderView2, IShellBrowser, IShellWindows, ShellWindows, SID_STopLevelBrowser,
-    FOLDERFLAGS, FWF_NOICONS, SWC_DESKTOP, SWFO_NEEDDISPATCH, FileOpenDialog, IDragSourceHelper, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SHFileOperationW, DragQueryFileW, DROPFILES, FILEOPENDIALOGOPTIONS, HDROP, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-    FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, SHDRAGIMAGE, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
+    BHID_DataObject, CLSID_DragDropHelper, DragQueryFileW, FileOpenDialog, IDragSourceHelper,
+    IFileOpenDialog, IFolderView2, IShellBrowser, IShellItem, IShellWindows,
+    SHCreateItemFromParsingName, SHFileOperationW, SID_STopLevelBrowser, ShellWindows, DROPFILES,
+    FILEOPENDIALOGOPTIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    FOLDERFLAGS, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, FWF_NOICONS, HDROP, SHDRAGIMAGE,
+    SHFILEOPSTRUCTW, SIGDN_FILESYSPATH, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    SetCursorPos, SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, SetCursorPos,
+    SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 use crate::output::{Format, Moment};
@@ -68,7 +75,14 @@ pub fn moment(app: String, title: String) -> Moment {
     let named = |pattern: PCWSTR| {
         let mut buffer = [0u16; 64];
         let length = unsafe {
-            GetDateFormatEx(PCWSTR::null(), Default::default(), Some(&now), pattern, Some(&mut buffer), PCWSTR::null())
+            GetDateFormatEx(
+                PCWSTR::null(),
+                Default::default(),
+                Some(&now),
+                pattern,
+                Some(&mut buffer),
+                PCWSTR::null(),
+            )
         };
         String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize])
     };
@@ -103,20 +117,25 @@ pub fn window_source(window: isize) -> (String, String) {
         let mut size = program.len() as u32;
         let app = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process)
             .and_then(|handle| {
-                let read =
-                    QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(program.as_mut_ptr()), &mut size);
+                let read = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(program.as_mut_ptr()),
+                    &mut size,
+                );
                 let _ = CloseHandle(handle);
                 read
             })
             .map(|_| {
                 let path = PathBuf::from(String::from_utf16_lossy(&program[..size as usize]));
-                path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             })
             .unwrap_or_default();
         (app, String::from_utf16_lossy(&title[..length]))
     }
 }
-
 
 /// Moves the pointer by `dx`, `dy` physical pixels.
 pub fn nudge(dx: i32, dy: i32) {
@@ -133,18 +152,26 @@ fn desktop_view() -> Result<IFolderView2, String> {
     unsafe {
         // Any apartment will do: an error here only says the thread already has one.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(text)?;
+        let windows: IShellWindows =
+            CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(text)?;
         let (desktop, none) = (VARIANT::from(0i32), VARIANT::default()); // CSIDL_DESKTOP
         let mut window = 0;
-        let found = windows.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH).map_err(text)?;
+        let found = windows
+            .FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)
+            .map_err(text)?;
         let provider: IServiceProvider = found.cast().map_err(text)?;
         let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser).map_err(text)?;
-        browser.QueryActiveShellView().map_err(text)?.cast().map_err(text)
+        browser
+            .QueryActiveShellView()
+            .map_err(text)?
+            .cast()
+            .map_err(text)
     }
 }
 
 pub fn icons_shown() -> bool {
-    let flags = desktop_view().and_then(|view| unsafe { view.GetCurrentFolderFlags() }.map_err(text));
+    let flags =
+        desktop_view().and_then(|view| unsafe { view.GetCurrentFolderFlags() }.map_err(text));
     flags.is_ok_and(|flags| flags & FWF_NOICONS.0 as u32 == 0)
 }
 
@@ -154,7 +181,9 @@ pub fn icons_shown() -> bool {
 /// tools show it again within a second.
 pub fn show_icons(show: bool) {
     let flags = if show { FOLDERFLAGS(0) } else { FWF_NOICONS };
-    if let Err(error) = desktop_view().and_then(|view| unsafe { view.SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32) }.map_err(text)) {
+    if let Err(error) = desktop_view().and_then(|view| {
+        unsafe { view.SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32) }.map_err(text)
+    }) {
         eprintln!("desktop icons: {error}");
     }
 }
@@ -164,7 +193,11 @@ pub fn show_icons(show: bool) {
 pub fn wallpaper() -> RgbaImage {
     wallpaper_file().unwrap_or_else(|| {
         let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
-        RgbaImage::from_pixel(1, 1, image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]))
+        RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]),
+        )
     })
 }
 
@@ -172,10 +205,15 @@ pub fn wallpaper() -> RgbaImage {
 pub fn wallpaper_stamp() -> String {
     let color = unsafe { GetSysColor(COLOR_BACKGROUND) };
     let files = wallpaper_paths().into_iter().map(|path| {
-        let time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        let time = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok();
         format!("{}|{time:?}", path.display())
     });
-    std::iter::once(color.to_string()).chain(files).collect::<Vec<_>>().join("\n")
+    std::iter::once(color.to_string())
+        .chain(files)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The files the wallpaper is read from, the user's pick first; none when Windows does not say.
@@ -195,13 +233,23 @@ fn wallpaper_paths() -> Vec<PathBuf> {
     let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
     let chosen = PathBuf::from(String::from_utf16_lossy(&path[..length]));
     // Windows keeps its own copy, which outlives the file the user picked.
-    let copy = std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
-    [Some(chosen).filter(|path| !path.as_os_str().is_empty()), copy].into_iter().flatten().collect()
+    let copy = std::env::var_os("APPDATA")
+        .map(|data| PathBuf::from(data).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
+    [
+        Some(chosen).filter(|path| !path.as_os_str().is_empty()),
+        copy,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn wallpaper_file() -> Option<RgbaImage> {
     wallpaper_paths().into_iter().find_map(|path| {
-        let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        let reader = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
         reader.decode().ok().map(|image| image.to_rgba8())
     })
 }
@@ -210,10 +258,19 @@ fn wallpaper_file() -> Option<RgbaImage> {
 fn bgra(image: &RgbaImage, bottom_up: bool, premultiply: bool) -> Vec<u8> {
     let row = image.width() as usize * 4;
     let mut out = Vec::with_capacity(image.as_raw().len());
-    let rows: Box<dyn Iterator<Item = &[u8]>> =
-        if bottom_up { Box::new(image.chunks_exact(row).rev()) } else { Box::new(image.chunks_exact(row)) };
+    let rows: Box<dyn Iterator<Item = &[u8]>> = if bottom_up {
+        Box::new(image.chunks_exact(row).rev())
+    } else {
+        Box::new(image.chunks_exact(row))
+    };
     for pixel in rows.flat_map(|row| row.as_chunks::<4>().0) {
-        let scale = |value: u8| if premultiply { (value as u16 * pixel[3] as u16 / 255) as u8 } else { value };
+        let scale = |value: u8| {
+            if premultiply {
+                (value as u16 * pixel[3] as u16 / 255) as u8
+            } else {
+                value
+            }
+        };
         out.extend([scale(pixel[2]), scale(pixel[1]), scale(pixel[0]), pixel[3]]);
     }
     out
@@ -231,7 +288,8 @@ fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
 
 /// The bytes of a plain structure, as Windows lays it out.
 fn raw<T>(value: &T) -> Vec<u8> {
-    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }.to_vec()
+    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }
+        .to_vec()
 }
 
 /// Puts the image on the clipboard as a device-independent bitmap every application pastes, as a PNG,
@@ -261,7 +319,12 @@ pub fn clip(image: &RgbaImage) -> Result<Clip, String> {
     // Fast compression: the copy must not keep the user waiting for a few bytes less.
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
         .map_err(crate::text)?;
     Ok(Clip { bitmap, png })
 }
@@ -269,7 +332,10 @@ pub fn clip(image: &RgbaImage) -> Result<Clip, String> {
 /// `copy_image` with the clipboard's bytes already made.
 pub fn copy_clip(clip: &Clip, file: Option<&Path>) -> Result<(), String> {
     let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
-    let mut formats = vec![(CF_DIB, global(&clip.bitmap)?), (png_format, global(&clip.png)?)];
+    let mut formats = vec![
+        (CF_DIB, global(&clip.bitmap)?),
+        (png_format, global(&clip.png)?),
+    ];
     if let Some(file) = file {
         formats.push((CF_HDROP, global(&file_list(file))?));
     }
@@ -283,13 +349,22 @@ pub fn copy_file(file: &Path) -> Result<(), String> {
 
 /// Puts text on the clipboard, its lines ending as Windows applications expect.
 pub fn copy_text(text: &str) -> Result<(), String> {
-    let bytes: Vec<u8> = text.replace('\n', "\r\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let bytes: Vec<u8> = text
+        .replace('\n', "\r\n")
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
     put(vec![(CF_UNICODETEXT, global(&bytes)?)])
 }
 
 /// A list of wide paths, after the header that says where it starts.
 fn file_list(file: &Path) -> Vec<u8> {
-    let list = DROPFILES { pFiles: std::mem::size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+    let list = DROPFILES {
+        pFiles: std::mem::size_of::<DROPFILES>() as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
     let mut files = raw(&list);
     files.extend(wide(file).iter().flat_map(|unit| unit.to_le_bytes()));
     files
@@ -309,7 +384,9 @@ fn put(formats: Vec<(CLIPBOARD_FORMAT, HGLOBAL)>) -> Result<(), String> {
         }
         let mut result = opened.clone();
         for (format, memory) in formats {
-            let set = opened.clone().and_then(|_| SetClipboardData(format.0 as u32, Some(HANDLE(memory.0))).map_err(text));
+            let set = opened.clone().and_then(|_| {
+                SetClipboardData(format.0 as u32, Some(HANDLE(memory.0))).map_err(text)
+            });
             // The clipboard owns the memory once it took it; it is ours to free otherwise.
             if let Err(error) = set {
                 let _ = GlobalFree(Some(memory));
@@ -357,7 +434,8 @@ unsafe fn clipboard_bytes(format: u32) -> Option<Vec<u8>> {
 unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
     let png = RegisterClipboardFormatW(w!("PNG"));
     if let Some(bytes) = (png != 0).then(|| clipboard_bytes(png)).flatten() {
-        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(crate::text)?;
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .map_err(crate::text)?;
         return Ok(Some(Pasted::Image(image.to_rgba8())));
     }
     if let Some(bytes) = clipboard_bytes(CF_DIB.0 as u32) {
@@ -375,29 +453,58 @@ unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
 /// A device-independent bitmap of 24 or 32 bits, as the clipboard holds it, made RGBA.
 fn from_dib(bytes: &[u8]) -> Result<RgbaImage, String> {
     let field = |at: usize, size: usize| -> Result<u32, String> {
-        let slice = bytes.get(at..at + size).ok_or("the clipboard bitmap is cut short")?;
-        Ok(slice.iter().rev().fold(0, |value, byte| value << 8 | *byte as u32))
+        let slice = bytes
+            .get(at..at + size)
+            .ok_or("the clipboard bitmap is cut short")?;
+        Ok(slice
+            .iter()
+            .rev()
+            .fold(0, |value, byte| value << 8 | *byte as u32))
     };
-    let (header, width, height) = (field(0, 4)? as usize, field(4, 4)? as i32, field(8, 4)? as i32);
+    let (header, width, height) = (
+        field(0, 4)? as usize,
+        field(4, 4)? as i32,
+        field(8, 4)? as i32,
+    );
     let (bits, compression, palette) = (field(14, 2)?, field(16, 4)?, field(32, 4)? as usize);
-    if (bits != 24 && bits != 32) || (compression != 0 && compression != 3) || width <= 0 || height == 0 {
-        return Err(format!("unsupported clipboard bitmap ({bits} bits, compression {compression})"));
+    if (bits != 24 && bits != 32)
+        || (compression != 0 && compression != 3)
+        || width <= 0
+        || height == 0
+    {
+        return Err(format!(
+            "unsupported clipboard bitmap ({bits} bits, compression {compression})"
+        ));
     }
     // A 40-byte header with bit fields is followed by its three colour masks; the masks KeenShot
     // meets are the standard ones, so they are skipped rather than read.
-    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let masks = if compression == 3 && header == 40 {
+        12
+    } else {
+        0
+    };
     let start = header + masks + palette * 4;
     let (width, rows) = (width as u32, height.unsigned_abs());
     let depth = bits as usize / 8;
     let stride = (width as usize * depth + 3) & !3;
-    let pixels = bytes.get(start..start + stride * rows as usize).ok_or("the clipboard bitmap is cut short")?;
+    let pixels = bytes
+        .get(start..start + stride * rows as usize)
+        .ok_or("the clipboard bitmap is cut short")?;
     let mut image = RgbaImage::new(width, rows);
     for (y, row) in pixels.chunks_exact(stride).enumerate() {
         // A positive height runs from the bottom row up.
-        let y = if height > 0 { rows - 1 - y as u32 } else { y as u32 };
+        let y = if height > 0 {
+            rows - 1 - y as u32
+        } else {
+            y as u32
+        };
         for (x, pixel) in row.chunks_exact(depth).take(width as usize).enumerate() {
             let alpha = if depth == 4 { pixel[3] } else { 255 };
-            image.put_pixel(x as u32, y, image::Rgba([pixel[2], pixel[1], pixel[0], alpha]));
+            image.put_pixel(
+                x as u32,
+                y,
+                image::Rgba([pixel[2], pixel[1], pixel[0], alpha]),
+            );
         }
     }
     // Many applications leave the fourth byte at zero: a bitmap without any alpha is opaque.
@@ -428,7 +535,11 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let mut argument = std::ffi::OsString::from("/select,\"");
     argument.push(path);
     argument.push("\"");
-    Command::new("explorer").raw_arg(argument).spawn().map(|_| ()).map_err(crate::text)
+    Command::new("explorer")
+        .raw_arg(argument)
+        .spawn()
+        .map(|_| ())
+        .map_err(crate::text)
 }
 
 /// Whether File Explorer can be given `url` to open as it is: it reads commas as switches (`/root,`) and could be
@@ -439,7 +550,11 @@ pub fn plain_url(url: &str) -> bool {
 
 /// Opens the file in the application Windows associates with it.
 pub fn open(path: &Path) -> Result<(), String> {
-    Command::new("explorer").arg(path).spawn().map(|_| ()).map_err(crate::text)
+    Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(crate::text)
 }
 
 /// Asks where to save an image, `name` proposed and its `format` chosen in the list of types.
@@ -465,7 +580,11 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
     // A label then a pattern for each type, the list ending with an empty pair.
     let filters: Vec<u16> = extensions
         .iter()
-        .flat_map(|extension| format!("{}\0*.{extension}\0", extension.to_uppercase()).encode_utf16().collect::<Vec<_>>())
+        .flat_map(|extension| {
+            format!("{}\0*.{extension}\0", extension.to_uppercase())
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
         .chain([0])
         .collect();
     let extension = HSTRING::from(extensions[index]);
@@ -506,7 +625,13 @@ pub fn is_image(path: &Path) -> bool {
 
 /// Whether the extension of `path` is one of `extensions`, whatever its case.
 pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extensions.iter().any(|known| extension.eq_ignore_ascii_case(known)))
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
 }
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
@@ -514,28 +639,68 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
-        let kind = if start.is_some() { FOS_PICKFOLDERS } else { FILEOPENDIALOGOPTIONS(0) };
-        dialog.SetOptions(dialog.GetOptions().map_err(text)? | kind | FOS_FORCEFILESYSTEM).map_err(text)?;
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
+        let kind = if start.is_some() {
+            FOS_PICKFOLDERS
+        } else {
+            FILEOPENDIALOGOPTIONS(0)
+        };
+        dialog
+            .SetOptions(dialog.GetOptions().map_err(text)? | kind | FOS_FORCEFILESYSTEM)
+            .map_err(text)?;
         // Format names only: they read the same in every language.
         let videos: &[&str] = if videos { &crate::retouch::VIDEOS } else { &[] };
         // The editor's opener (the one that takes videos) takes projects too.
-        let projects: &[&str] = if videos.is_empty() { &[] } else { &[crate::editor::PROJECT] };
-        let extensions: Vec<&str> = IMAGES.iter().chain(videos).chain(projects).copied().collect();
-        let name = HSTRING::from(extensions.iter().filter(|e| **e != "jpg" && **e != "m4v").map(|e| e.to_uppercase()).collect::<Vec<_>>().join(", "));
-        let spec = HSTRING::from(extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
+        let projects: &[&str] = if videos.is_empty() {
+            &[]
+        } else {
+            &[crate::editor::PROJECT]
+        };
+        let extensions: Vec<&str> = IMAGES
+            .iter()
+            .chain(videos)
+            .chain(projects)
+            .copied()
+            .collect();
+        let name = HSTRING::from(
+            extensions
+                .iter()
+                .filter(|e| **e != "jpg" && **e != "m4v")
+                .map(|e| e.to_uppercase())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let spec = HSTRING::from(
+            extensions
+                .iter()
+                .map(|e| format!("*.{e}"))
+                .collect::<Vec<_>>()
+                .join(";"),
+        );
         if start.is_none() {
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }]).map_err(text)?;
+            dialog
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
+                }])
+                .map_err(text)?;
         }
         if let Some(start) = start.filter(|start| start.is_dir()) {
-            if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_path()), None) {
+            if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                &HSTRING::from(start.as_path()),
+                None,
+            ) {
                 let _ = dialog.SetFolder(&folder);
             }
         }
         if dialog.Show(Some(HWND(owner as _))).is_err() {
             return Ok(None); // cancelled
         }
-        let name = dialog.GetResult().and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH)).map_err(text)?;
+        let name = dialog
+            .GetResult()
+            .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
+            .map_err(text)?;
         let path = name.to_string().map(PathBuf::from).map_err(crate::text);
         CoTaskMemFree(Some(name.0 as _));
         path.map(Some)
@@ -546,7 +711,11 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
 
 /// Drags a file out (`drag_file`) on the main thread, which owns the windows and so drag and drop, until the
 /// mouse button is released. Returns whether a target took it, and `keep_down` at that moment.
-pub fn drag_on_main(app: &tauri::AppHandle, path: PathBuf, preview: Option<RgbaImage>) -> Result<(bool, bool), String> {
+pub fn drag_on_main(
+    app: &tauri::AppHandle,
+    path: PathBuf,
+    preview: Option<RgbaImage>,
+) -> Result<(bool, bool), String> {
     let (reply, outcome) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
         let _ = reply.send((drag_file(&path, preview.as_ref()), keep_down()));
@@ -587,19 +756,30 @@ fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
     unsafe {
         // Already done by the window runtime on its thread; a second call only counts a reference.
         let _ = OleInitialize(None);
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).map_err(text)?;
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(path), None).map_err(text)?;
         // The shell's own data object for the file: every format a target may ask for.
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).map_err(text)?;
         let source: IDropSource = DropSource.into();
 
-        let helper = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        let helper = CoCreateInstance::<_, IDragSourceHelper>(
+            &CLSID_DragDropHelper,
+            None,
+            CLSCTX_INPROC_SERVER,
+        );
         if let (Ok(helper), Some(preview)) = (helper, preview) {
             let (width, height) = (preview.width() as i32, preview.height() as i32);
             let pixels = bgra(preview, false, true);
             let bitmap = CreateBitmap(width, height, 1, 32, Some(pixels.as_ptr().cast()));
             let image = SHDRAGIMAGE {
-                sizeDragImage: SIZE { cx: width, cy: height },
-                ptOffset: POINT { x: width / 2, y: height / 2 },
+                sizeDragImage: SIZE {
+                    cx: width,
+                    cy: height,
+                },
+                ptOffset: POINT {
+                    x: width / 2,
+                    y: height / 2,
+                },
                 hbmpDragImage: bitmap,
                 ..Default::default()
             };
@@ -619,15 +799,38 @@ const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 /// KeenShot starts when the user signs in to Windows.
 pub fn autostart() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot"), RRF_RT_REG_SZ, None, None, None) }.is_ok()
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN,
+            w!("KeenShot"),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        )
+    }
+    .is_ok()
 }
 
 /// Makes KeenShot start at sign-in, this executable, or stop doing so.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let result = if on {
         let exe = std::env::current_exe().map_err(crate::text)?;
-        let line: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot"), REG_SZ.0, Some(line.as_ptr().cast()), (line.len() * 2) as u32) }
+        let line: Vec<u16> = format!("\"{}\"", exe.display())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN,
+                w!("KeenShot"),
+                REG_SZ.0,
+                Some(line.as_ptr().cast()),
+                (line.len() * 2) as u32,
+            )
+        }
     } else {
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot")) }
     };
@@ -641,12 +844,35 @@ pub fn register_links() -> Result<(), String> {
     let set = |key: PCWSTR, name: PCWSTR, value: &str| {
         let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
         let bytes = (value.len() * 2) as u32;
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(value.as_ptr().cast()), bytes) }.ok().map_err(text)
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key,
+                name,
+                REG_SZ.0,
+                Some(value.as_ptr().cast()),
+                bytes,
+            )
+        }
+        .ok()
+        .map_err(text)
     };
-    set(w!(r"Software\Classes\keenshot"), PCWSTR::null(), "URL:KeenShot")?;
+    set(
+        w!(r"Software\Classes\keenshot"),
+        PCWSTR::null(),
+        "URL:KeenShot",
+    )?;
     set(w!(r"Software\Classes\keenshot"), w!("URL Protocol"), "")?;
-    set(w!(r"Software\Classes\keenshot\DefaultIcon"), PCWSTR::null(), &format!("\"{}\",0", exe.display()))?;
-    set(w!(r"Software\Classes\keenshot\shell\open\command"), PCWSTR::null(), &format!("\"{}\" \"%1\"", exe.display()))
+    set(
+        w!(r"Software\Classes\keenshot\DefaultIcon"),
+        PCWSTR::null(),
+        &format!("\"{}\",0", exe.display()),
+    )?;
+    set(
+        w!(r"Software\Classes\keenshot\shell\open\command"),
+        PCWSTR::null(),
+        &format!("\"{}\" \"%1\"", exe.display()),
+    )
 }
 
 /// Windows opens its own capture tool on Print Screen (a setting of Windows, on unless the user turned it off).
@@ -680,14 +906,30 @@ mod tests {
 
     #[test]
     fn a_clipboard_bitmap_reads_back() {
-        let image = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 80, y as u8 * 90, 7, 200]));
-        let header = BITMAPINFOHEADER { biSize: 40, biWidth: 3, biHeight: 2, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let image = RgbaImage::from_fn(3, 2, |x, y| {
+            image::Rgba([x as u8 * 80, y as u8 * 90, 7, 200])
+        });
+        let header = BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: 3,
+            biHeight: 2,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
         let mut dib = raw(&header);
         dib.extend(bgra(&image, true, false));
         assert_eq!(from_dib(&dib).unwrap(), image, "bottom-up, alpha kept");
 
         // 24 bits, top-down, rows padded to four bytes: opaque.
-        let header = BITMAPINFOHEADER { biSize: 40, biWidth: 1, biHeight: -2, biPlanes: 1, biBitCount: 24, ..Default::default() };
+        let header = BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: 1,
+            biHeight: -2,
+            biPlanes: 1,
+            biBitCount: 24,
+            ..Default::default()
+        };
         let mut dib = raw(&header);
         dib.extend([3, 2, 1, 0, 30, 20, 10, 0]);
         let read = from_dib(&dib).unwrap();

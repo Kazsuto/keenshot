@@ -13,8 +13,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::modes::Then;
 use crate::output::{self, Format};
-use crate::style::{self, Dress};
 use crate::settings::Corner;
+use crate::style::{self, Dress};
 use crate::{settings, shell, surfaces};
 
 /// A thumbnail of the factory size in logical pixels, the gap between two, the transparent ring the window
@@ -41,8 +41,13 @@ const MENU_HEIGHT: f64 = 368.0;
 const RECORDING_MENU_HEIGHT: f64 = 217.0;
 
 /// Keys taken from every application while the pointer is over a thumbnail, and given back when it leaves.
-const HOVER_KEYS: [(&str, Action); 5] =
-    [("Ctrl+KeyC", Action::Copy), ("Ctrl+KeyS", Action::Save), ("Ctrl+KeyW", Action::Close), ("Ctrl+KeyE", Action::Annotate), ("Space", Action::Preview)];
+const HOVER_KEYS: [(&str, Action); 5] = [
+    ("Ctrl+KeyC", Action::Copy),
+    ("Ctrl+KeyS", Action::Save),
+    ("Ctrl+KeyW", Action::Close),
+    ("Ctrl+KeyE", Action::Annotate),
+    ("Space", Action::Preview),
+];
 /// The hover keys the pointer took: only those are given back, never one an action of KeenShot holds.
 static HOVER_HELD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
@@ -76,7 +81,11 @@ pub struct Recording {
 impl Recording {
     /// The video the retouch opens: the file, or the MP4 a GIF was made from.
     fn video(&self) -> Option<PathBuf> {
-        match self.file.extension().is_some_and(|extension| extension == "gif") {
+        match self
+            .file
+            .extension()
+            .is_some_and(|extension| extension == "gif")
+        {
             true => self.raw.clone(),
             false => Some(self.file.clone()),
         }
@@ -90,7 +99,9 @@ impl Thumb {
     fn file(&self) -> PathBuf {
         match &self.recording {
             Some(recording) => recording.file.clone(),
-            None => temp().join(format!("{}-{}", self.id, self.rev)).join(&self.name),
+            None => temp()
+                .join(format!("{}-{}", self.id, self.rev))
+                .join(&self.name),
         }
     }
 }
@@ -122,7 +133,17 @@ impl Stack {
         anchor: Option<(f64, f64)>,
     ) -> (u64, Arc<RgbaImage>, PathBuf) {
         self.next += 1;
-        let thumb = Thumb { id: self.next, rev: 0, image: Arc::new(image), name, saved: None, copied: false, editing: false, plain, recording };
+        let thumb = Thumb {
+            id: self.next,
+            rev: 0,
+            image: Arc::new(image),
+            name,
+            saved: None,
+            copied: false,
+            editing: false,
+            plain,
+            recording,
+        };
         let out = (thumb.id, thumb.image.clone(), thumb.file());
         match anchor {
             Some(anchor) => {
@@ -143,14 +164,19 @@ impl Stack {
     }
 
     fn take(&mut self, id: u64) -> Result<Thumb, String> {
-        let index = self.thumbs.iter().position(|thumb| thumb.id == id).ok_or("this thumbnail is closed")?;
+        let index = self
+            .thumbs
+            .iter()
+            .position(|thumb| thumb.id == id)
+            .ok_or("this thumbnail is closed")?;
         Ok(self.thumbs.remove(index))
     }
 
     /// A thumbnail on screen, or the last one closed: a capture taken without a thumbnail goes there.
     fn find(&mut self, id: u64) -> Result<&mut Thumb, String> {
         let mut all = self.thumbs.iter_mut().chain(self.closed.iter_mut());
-        all.find(|thumb| thumb.id == id).ok_or("this thumbnail is closed".into())
+        all.find(|thumb| thumb.id == id)
+            .ok_or("this thumbnail is closed".into())
     }
 }
 
@@ -225,20 +251,35 @@ fn with<T>(app: &AppHandle, run: impl FnOnce(&mut Stack) -> T) -> T {
 }
 
 /// Image, temporary file, saved file and name of a thumbnail, read without keeping the stack locked.
-fn read(app: &AppHandle, id: u64) -> Result<(Arc<RgbaImage>, PathBuf, Option<PathBuf>, String), String> {
+fn read(
+    app: &AppHandle,
+    id: u64,
+) -> Result<(Arc<RgbaImage>, PathBuf, Option<PathBuf>, String), String> {
     with(app, |stack| {
         let thumb = stack.find(id)?;
-        Ok((thumb.image.clone(), thumb.file(), thumb.saved.clone(), thumb.name.clone()))
+        Ok((
+            thumb.image.clone(),
+            thumb.file(),
+            thumb.saved.clone(),
+            thumb.name.clone(),
+        ))
     })
 }
 
 /// Writes the image to `file`, in the format its extension names, at the quality of the settings.
 pub(crate) fn write(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
-    crate::write_whole(file, &output::encode(image, Format::of(file), settings::get(app).quality)?)
+    crate::write_whole(
+        file,
+        &output::encode(image, Format::of(file), settings::get(app).quality)?,
+    )
 }
 
 /// Writes a new capture taken from `source` to the captures folder, under the next free name, and returns where.
-pub(crate) fn save_new(app: &AppHandle, image: &RgbaImage, source: (String, String)) -> Result<PathBuf, String> {
+pub(crate) fn save_new(
+    app: &AppHandle,
+    image: &RgbaImage,
+    source: (String, String),
+) -> Result<PathBuf, String> {
     let path = free_path(&settings::folder(app)?, &next_name(app, source));
     write(app, image, &path).map(|_| path)
 }
@@ -273,7 +314,10 @@ pub(crate) fn scaled(image: &RgbaImage, scale: f64) -> RgbaImage {
 
 /// The image shrunk to fit a box, never enlarged.
 pub(crate) fn fitted(image: &RgbaImage, (width, height): (f64, f64)) -> RgbaImage {
-    scaled(image, (width / image.width() as f64).min(height / image.height() as f64))
+    scaled(
+        image,
+        (width / image.width() as f64).min(height / image.height() as f64),
+    )
 }
 
 /// Where the pointer is, in physical pixels: the stack shows on that screen.
@@ -324,9 +368,19 @@ pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
 pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dress) {
     let settings = settings::get(app);
     let image = output::finish(image, scale, &settings);
-    let scale = if settings.downscale { scale.min(1.0) } else { scale };
+    let scale = if settings.downscale {
+        scale.min(1.0)
+    } else {
+        scale
+    };
     let id = match style::dress(app, image, scale, how, &settings) {
-        Ok(dressed) => add(app, dressed.image, then, surfaces::source(), Some((dressed.plain, dressed.look))),
+        Ok(dressed) => add(
+            app,
+            dressed.image,
+            then,
+            surfaces::source(),
+            Some((dressed.plain, dressed.look)),
+        ),
         Err(image) => add(app, image, then, surfaces::source(), None),
     };
     // The pin and the editor of the settings, for a capture only: not for a copy only or a link's file.
@@ -334,7 +388,9 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dres
         return;
     }
     if settings.after.pin {
-        let pinned = read(app, id).and_then(|(image, ..)| crate::pins::open(app, crate::editor::Image::Raw(image), surfaces::source()));
+        let pinned = read(app, id).and_then(|(image, ..)| {
+            crate::pins::open(app, crate::editor::Image::Raw(image), surfaces::source())
+        });
         if let Err(error) = pinned {
             eprintln!("pin: {error}");
         }
@@ -348,24 +404,41 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dres
 /// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
 /// one closed, which the reopen shortcut brings back. `then` may ask for a copy only (Ctrl held during the
 /// capture) or a file only (a link's action). Returns the thumbnail's id.
-pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, String), plain: Option<(Arc<RgbaImage>, crate::editor::Look)>) -> u64 {
+pub fn add(
+    app: &AppHandle,
+    image: RgbaImage,
+    then: Then,
+    source: (String, String),
+    plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
+) -> u64 {
     let settings = settings::get(app);
     let name = next_name(app, source);
     let after = match then {
-        Then::Copy => settings::After { copy: true, ..settings::After::NONE },
-        Then::Save => settings::After { save: true, ..settings::After::NONE },
+        Then::Copy => settings::After {
+            copy: true,
+            ..settings::After::NONE
+        },
+        Then::Save => settings::After {
+            save: true,
+            ..settings::After::NONE
+        },
         _ => settings.after,
     };
     let anchor = after.thumbnail.then(|| pointer(app));
-    let (id, image, file) = with(app, |stack| stack.insert(image, name.clone(), plain, None, anchor));
+    let (id, image, file) = with(app, |stack| {
+        stack.insert(image, name.clone(), plain, None, anchor)
+    });
     if after.thumbnail {
         refresh(app); // the thumbnail shows first, then its file is written
     }
     // The pixels go to the clipboard at once: a paste right after the capture must not wait for the file,
     // whose encoding takes seconds in AVIF. `deliver` adds the file once it is written, with the same bytes.
     let early = after.copy.then(|| {
-        let clip = shell::clip(&image).and_then(|clip| shell::copy_clip(&clip, None).map(|()| clip));
-        clip.inspect_err(|error| eprintln!("copy: {error}")).ok().map(|clip| (shell::clipboard_sequence(), clip))
+        let clip =
+            shell::clip(&image).and_then(|clip| shell::copy_clip(&clip, None).map(|()| clip));
+        clip.inspect_err(|error| eprintln!("copy: {error}"))
+            .ok()
+            .map(|clip| (shell::clipboard_sequence(), clip))
     });
     // The history keeps a PNG: the temporary file once written, when it is one, rather than the same encoding twice.
     let png = (Format::of(&file) == Format::Png).then(|| file.clone());
@@ -387,14 +460,25 @@ pub fn add(app: &AppHandle, image: RgbaImage, then: Then, source: (String, Strin
 /// the file is said either way. `early` is the clipboard's sequence number after its pixels were copied
 /// alone, and their bytes: the copy with the file replaces them only if nothing else was copied since.
 fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<(u32, shell::Clip)>) {
-    let saved = after.save.then(|| save_told(app, id).inspect_err(|error| eprintln!("save: {error}")).ok()).flatten();
+    let saved = after
+        .save
+        .then(|| {
+            save_told(app, id)
+                .inspect_err(|error| eprintln!("save: {error}"))
+                .ok()
+        })
+        .flatten();
     let copied = after.copy
         && match &early {
             Some((sequence, _)) if shell::clipboard_sequence() != *sequence => {
-                crate::commands::trace(format_args!("copy {id}: the clipboard changed, its file is not added"));
+                crate::commands::trace(format_args!(
+                    "copy {id}: the clipboard changed, its file is not added"
+                ));
                 true
             }
-            _ => copy(app, id, early.as_ref().map(|(_, clip)| clip)).inspect_err(|error| eprintln!("copy: {error}")).is_ok(),
+            _ => copy(app, id, early.as_ref().map(|(_, clip)| clip))
+                .inspect_err(|error| eprintln!("copy: {error}"))
+                .is_ok(),
         };
     if copied {
         set_copied(app, id);
@@ -434,13 +518,19 @@ pub fn restore_recording(app: &AppHandle, path: &Path, name: &str) -> Result<(),
 
 /// A thumbnail for an image or video file, as `restore` brings one back: neither saved nor copied.
 pub fn add_file(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     match crate::retouch::is_video(path) {
         true => restore_recording(app, path, &name),
         false => {
             // The thumbnail's file is written in the format its name says (`Format::of`), PNG for a BMP or GIF:
             // the name follows, so a saved copy is what its extension says.
-            let name = Path::new(&name).with_extension(Format::of(path).extension()).to_string_lossy().into_owned();
+            let name = Path::new(&name)
+                .with_extension(Format::of(path).extension())
+                .to_string_lossy()
+                .into_owned();
             restore(app, crate::history::decode(path)?, name);
             Ok(())
         }
@@ -450,16 +540,35 @@ pub fn add_file(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
 /// A recording just made (`fresh`), or restored from the history: its file, the MP4 a GIF was made from if
 /// it is kept, its first frame and its length. A fresh one follows the settings for recordings, like `add`.
 /// Returns the thumbnail's id.
-pub fn add_recording(app: &AppHandle, file: PathBuf, raw: Option<PathBuf>, poster: RgbaImage, duration_ms: u64, fresh: bool) -> u64 {
+pub fn add_recording(
+    app: &AppHandle,
+    file: PathBuf,
+    raw: Option<PathBuf>,
+    poster: RgbaImage,
+    duration_ms: u64,
+    fresh: bool,
+) -> u64 {
     let settings = settings::get(app);
     let after = match fresh {
         true => settings.after_recording,
-        false => settings::After { thumbnail: true, ..settings::After::NONE },
+        false => settings::After {
+            thumbnail: true,
+            ..settings::After::NONE
+        },
     };
-    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let recording = Recording { file: file.clone(), raw, duration_ms };
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let recording = Recording {
+        file: file.clone(),
+        raw,
+        duration_ms,
+    };
     let anchor = after.thumbnail.then(|| pointer(app));
-    let (id, ..) = with(app, |stack| stack.insert(poster, name.clone(), None, Some(recording), anchor));
+    let (id, ..) = with(app, |stack| {
+        stack.insert(poster, name.clone(), None, Some(recording), anchor)
+    });
     if after.thumbnail {
         refresh(app);
     }
@@ -488,7 +597,10 @@ pub fn view(app: &AppHandle) -> View {
                 recording: thumb.recording.as_ref().map(|recording| RecordingView {
                     duration_ms: recording.duration_ms,
                     bytes: fs::metadata(&recording.file).map_or(0, |meta| meta.len()),
-                    gif: recording.file.extension().is_some_and(|extension| extension == "gif"),
+                    gif: recording
+                        .file
+                        .extension()
+                        .is_some_and(|extension| extension == "gif"),
                     editable: recording.video().is_some(),
                 }),
             })
@@ -511,8 +623,15 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     };
     let (count, hidden, anchor, hovered) = with(app, |stack| {
-        let hovered = stack.hovered.filter(|id| stack.thumbs.iter().any(|thumb| thumb.id == *id));
-        (stack.thumbs.len() as f64, stack.hidden, stack.anchor, hovered)
+        let hovered = stack
+            .hovered
+            .filter(|id| stack.thumbs.iter().any(|thumb| thumb.id == *id));
+        (
+            stack.thumbs.len() as f64,
+            stack.hidden,
+            stack.anchor,
+            hovered,
+        )
     });
     // A selection in progress owns the screen; the stack comes back when it ends.
     let shown = count > 0.0 && !surfaces::selecting();
@@ -527,8 +646,11 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
     let settings = settings::get(app);
     let size = size(&settings);
     // In the corner of the settings. Hidden, the stack is a tab resting on the top or bottom edge.
-    let (height, ring, lift) =
-        if hidden { (TAB, 0.0, 0.0) } else { (count * size.1 + (count - 1.0) * GAP, RING, EDGE) };
+    let (height, ring, lift) = if hidden {
+        (TAB, 0.0, 0.0)
+    } else {
+        (count * size.1 + (count - 1.0) * GAP, RING, EDGE)
+    };
     let (width, height) = (size.0 + 2.0 * ring, height + 2.0 * ring);
     let (left, top) = (area.position.x as f64, area.position.y as f64);
     let (right, bottom) = (left + area.size.width as f64, top + area.size.height as f64);
@@ -556,7 +678,8 @@ pub fn hover(app: &AppHandle, id: Option<u64>) {
         (false, true) => {
             for (key, action) in HOVER_KEYS {
                 let registered = keys.on_shortcut(key, move |app, _, event| {
-                    let hovered = with(app, |stack| stack.hovered).filter(|_| event.state() == ShortcutState::Pressed);
+                    let hovered = with(app, |stack| stack.hovered)
+                        .filter(|_| event.state() == ShortcutState::Pressed);
                     if let Some(id) = hovered {
                         spawn(app, action, Some(id));
                     }
@@ -603,8 +726,16 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     let path = free_path(&folder, &name);
     fs::copy(&file, &path).map_err(crate::text)?;
     // The MP4 a GIF was made from goes next to it, under the same name.
-    if let Some(raw) = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.raw.clone())) {
-        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(raw) = with(app, |stack| {
+        stack
+            .find(id)
+            .ok()
+            .and_then(|thumb| thumb.recording.as_ref()?.raw.clone())
+    }) {
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
         fs::copy(raw, free_path(&folder, &format!("{stem}.mp4"))).map_err(crate::text)?;
     }
     set_saved(app, id, &path);
@@ -632,7 +763,9 @@ fn copy(app: &AppHandle, id: u64, clip: Option<&shell::Clip>) -> Result<(), Stri
 }
 
 fn is_recording(app: &AppHandle, id: u64) -> bool {
-    with(app, |stack| stack.find(id).is_ok_and(|thumb| thumb.recording.is_some()))
+    with(app, |stack| {
+        stack.find(id).is_ok_and(|thumb| thumb.recording.is_some())
+    })
 }
 
 pub(crate) fn set_saved(app: &AppHandle, id: u64, path: &Path) {
@@ -682,7 +815,10 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         Action::SaveAs => {
             let (image, _, _, name) = read(app, one()?)?;
             let recording = is_recording(app, one()?);
-            let extension = Path::new(&name).extension().and_then(|extension| extension.to_str()).unwrap_or("png");
+            let extension = Path::new(&name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("png");
             let path = match recording {
                 true => shell::save_file_dialog(&name, extension),
                 false => shell::save_dialog(&name, Format::of(Path::new(&name))),
@@ -691,7 +827,9 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 return Ok(());
             };
             match recording {
-                true => fs::copy(current_file(app, one()?)?.1, &path).map(|_| ()).map_err(crate::text)?,
+                true => fs::copy(current_file(app, one()?)?.1, &path)
+                    .map(|_| ())
+                    .map_err(crate::text)?,
                 false => write(app, &image, &path)?,
             }
             set_saved(app, one()?, &path);
@@ -699,7 +837,9 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
         }
         Action::Close => {
             let id = one()?;
-            with(app, |stack| stack.take(id).map(|thumb| stack.closed = Some(thumb)))?;
+            with(app, |stack| {
+                stack.take(id).map(|thumb| stack.closed = Some(thumb))
+            })?;
         }
         Action::Delete => {
             let id = one()?;
@@ -737,7 +877,11 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
             let id = one()?;
             let video = with(app, |stack| {
                 let thumb = stack.find(id)?;
-                let video = thumb.recording.as_ref().and_then(Recording::video).ok_or("a GIF without its MP4")?;
+                let video = thumb
+                    .recording
+                    .as_ref()
+                    .and_then(Recording::video)
+                    .ok_or("a GIF without its MP4")?;
                 thumb.editing = true;
                 Ok::<_, String>(video)
             })?;
@@ -754,28 +898,47 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                     None => (thumb.image.clone(), Default::default()),
                 })
             })?;
-            crate::editor::open(app, crate::editor::Image::Raw(image), Some(id), surfaces::source(), look)?;
+            crate::editor::open(
+                app,
+                crate::editor::Image::Raw(image),
+                Some(id),
+                surfaces::source(),
+                look,
+            )?;
         }
         Action::Pin => {
             // The capture moves from the stack to the pin; the reopen shortcut brings the thumbnail back.
             let id = one()?;
             let (image, ..) = read(app, id)?;
             crate::pins::open(app, crate::editor::Image::Raw(image), Default::default())?;
-            with(app, |stack| stack.take(id).map(|thumb| stack.closed = Some(thumb)))?;
+            with(app, |stack| {
+                stack.take(id).map(|thumb| stack.closed = Some(thumb))
+            })?;
         }
         Action::Menu => {
             let id = one()?;
             with(app, |stack| stack.menu = Some(id));
             let cursor = app.cursor_position().map_err(crate::text)?;
-            let editable = with(app, |stack| stack.find(id).ok().and_then(|thumb| thumb.recording.as_ref()?.video()).is_some());
+            let editable = with(app, |stack| {
+                stack
+                    .find(id)
+                    .ok()
+                    .and_then(|thumb| thumb.recording.as_ref()?.video())
+                    .is_some()
+            });
             let (route, height) = match (is_recording(app, id), editable) {
                 // The retouch adds a row and a separator.
-                (true, true) => (format!("menu&thumb={id}&recording=1&retouch=1"), RECORDING_MENU_HEIGHT + 28.0 + 11.0),
-                (true, false) => (format!("menu&thumb={id}&recording=1"), RECORDING_MENU_HEIGHT),
+                (true, true) => (
+                    format!("menu&thumb={id}&recording=1&retouch=1"),
+                    RECORDING_MENU_HEIGHT + 28.0 + 11.0,
+                ),
+                (true, false) => (
+                    format!("menu&thumb={id}&recording=1"),
+                    RECORDING_MENU_HEIGHT,
+                ),
                 (false, _) => (format!("menu&thumb={id}"), MENU_HEIGHT),
             };
-            surfaces::open_menu(app, cursor, &route, height)
-                .map_err(crate::text)?;
+            surfaces::open_menu(app, cursor, &route, height).map_err(crate::text)?;
         }
         Action::Hide => with(app, |stack| stack.hidden = !stack.hidden),
         Action::CloseAll => {
@@ -832,20 +995,34 @@ pub fn saved(app: &AppHandle, id: u64) -> Option<PathBuf> {
 /// Puts the retouched video `file` (saved there if `saved`) into thumbnail `id`, which shows again if it
 /// was closed. The MP4 a GIF came from no longer goes with it. A thumbnail gone from the stack meanwhile
 /// leaves the video to a new one, as the image editor does.
-pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, poster: RgbaImage, duration_ms: u64) {
+pub fn replace_recording(
+    app: &AppHandle,
+    id: u64,
+    file: PathBuf,
+    saved: bool,
+    poster: RgbaImage,
+    duration_ms: u64,
+) {
     let mut poster = Some(poster);
     with(app, |stack| {
         if let Some(thumb) = stack.closed.take_if(|thumb| thumb.id == id) {
             stack.push(thumb);
         }
         if let Ok(thumb) = stack.find(id) {
-            thumb.name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            thumb.name = file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
             thumb.image = Arc::new(poster.take().expect("taken once"));
             thumb.rev += 1;
             thumb.saved = saved.then(|| file.clone());
             thumb.copied = false;
             thumb.editing = false;
-            thumb.recording = Some(Recording { file: file.clone(), raw: None, duration_ms });
+            thumb.recording = Some(Recording {
+                file: file.clone(),
+                raw: None,
+                duration_ms,
+            });
         }
     });
     match poster {
@@ -858,7 +1035,9 @@ pub fn replace_recording(app: &AppHandle, id: u64, file: PathBuf, saved: bool, p
 
 /// The editor of thumbnail `id` closed: the thumbnail may close itself again.
 pub fn edited(app: &AppHandle, id: u64) {
-    with(app, |stack| stack.find(id).map(|thumb| thumb.editing = false).ok());
+    with(app, |stack| {
+        stack.find(id).map(|thumb| thumb.editing = false).ok()
+    });
     refresh(app);
 }
 
@@ -889,17 +1068,38 @@ mod tests {
     use super::*;
 
     fn thumb(id: u64) -> Thumb {
-        Thumb { id, rev: 0, image: Arc::new(RgbaImage::new(1, 1)), name: "a.png".into(), saved: None, copied: false, editing: false, plain: None, recording: None }
+        Thumb {
+            id,
+            rev: 0,
+            image: Arc::new(RgbaImage::new(1, 1)),
+            name: "a.png".into(),
+            saved: None,
+            copied: false,
+            editing: false,
+            plain: None,
+            recording: None,
+        }
     }
 
     #[test]
     fn a_fourth_capture_closes_the_oldest_and_it_can_come_back() {
         let mut stack = Stack::default();
         (1..=4).for_each(|id| stack.push(thumb(id)));
-        assert_eq!(stack.thumbs.iter().map(|thumb| thumb.id).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(
+            stack
+                .thumbs
+                .iter()
+                .map(|thumb| thumb.id)
+                .collect::<Vec<_>>(),
+            [2, 3, 4]
+        );
         assert_eq!(stack.closed.as_ref().map(|thumb| thumb.id), Some(1));
         assert!(stack.take(1).is_err());
-        assert_eq!(stack.find(1).unwrap().id, 1, "the closed one is still found");
+        assert_eq!(
+            stack.find(1).unwrap().id,
+            1,
+            "the closed one is still found"
+        );
         assert_eq!(stack.take(3).unwrap().id, 3);
     }
 

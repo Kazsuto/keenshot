@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, GWL_EXSTYLE, WS_EX_TRANSPARENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+};
 use windows_capture::window::Window;
 
 use crate::capture::{self, Target};
@@ -33,15 +35,28 @@ pub fn list() -> Vec<Listed> {
         .into_iter()
         .filter_map(|window| {
             let hwnd = HWND(window.as_raw_hwnd());
-            let title = window.title().ok().filter(|title| !title.trim().is_empty())?;
+            let title = window
+                .title()
+                .ok()
+                .filter(|title| !title.trim().is_empty())?;
             let mut cloaked = 0u32;
             let mut class = [0u16; 64];
             let skip = unsafe {
-                let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4);
+                let _ = DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED,
+                    &mut cloaked as *mut u32 as *mut c_void,
+                    4,
+                );
                 let length = GetClassNameW(hwnd, &mut class).max(0) as usize;
-                IsIconic(hwnd).as_bool() || cloaked != 0 || String::from_utf16_lossy(&class[..length]) == "Progman"
+                IsIconic(hwnd).as_bool()
+                    || cloaked != 0
+                    || String::from_utf16_lossy(&class[..length]) == "Progman"
             };
-            (!skip && window.process_id().ok()? != own).then_some(Listed { id: hwnd.0 as isize, title })
+            (!skip && window.process_id().ok()? != own).then_some(Listed {
+                id: hwnd.0 as isize,
+                title,
+            })
         })
         .collect()
 }
@@ -65,7 +80,11 @@ pub fn rects(screen: RECT) -> Vec<(isize, i32, i32, i32, i32)> {
 /// PNG of a window, shrunk for the grid.
 pub fn thumbnail(app: &AppHandle, id: isize) -> Result<Vec<u8>, String> {
     let (image, _) = capture::shot(Target::Window(id), false, settings::get(app).method)?;
-    output::encode(&crate::thumbs::fitted(&image, (THUMB.0 as f64, THUMB.1 as f64)), output::Format::Png, 100)
+    output::encode(
+        &crate::thumbs::fitted(&image, (THUMB.0 as f64, THUMB.1 as f64)),
+        output::Format::Png,
+        100,
+    )
 }
 
 /// Modifier keys held at the click on a window, read by the UI from the click itself.
@@ -85,15 +104,30 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     let (image, notice) = capture::shot(Target::Window(id), false, settings.method)?;
     let mut rect = RECT::default();
     let _ = unsafe { GetWindowRect(HWND(id as *mut c_void), &mut rect) };
-    let (x, y) = (((rect.left + rect.right) / 2) as f64, ((rect.top + rect.bottom) / 2) as f64);
-    let scale = app.monitor_from_point(x, y).ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
+    let (x, y) = (
+        ((rect.left + rect.right) / 2) as f64,
+        ((rect.top + rect.bottom) / 2) as f64,
+    );
+    let scale = app
+        .monitor_from_point(x, y)
+        .ok()
+        .flatten()
+        .map_or(1.0, |monitor| monitor.scale_factor());
     // Dressed by the preset of every capture, the window comes alone: the preset gives it its background
     // and its shadow. Shift leaves the preset out, as it leaves the wallpaper out.
     let how = Dress::of(&settings, held.shift, true);
     let transparent = !settings.window_wallpaper || held.shift || how == Dress::Window;
     let shadow = settings.window_shadow && !held.alt && how != Dress::Window;
     let image = output::frame_window(image, scale, &settings, transparent, shadow);
-    modes::deliver(app, image, scale, modes::then(held.ctrl), notice, how, held.shift);
+    modes::deliver(
+        app,
+        image,
+        scale,
+        modes::then(held.ctrl),
+        notice,
+        how,
+        held.shift,
+    );
     Ok(())
 }
 
@@ -102,7 +136,8 @@ mod tests {
     use super::*;
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
     };
 
     /// On a window of its own, so that no window of another application can make it fail.
@@ -125,11 +160,19 @@ mod tests {
             )
         }
         .unwrap();
-        assert!(list().iter().all(|listed| listed.id != window.0 as isize), "KeenShot's own windows are left out");
+        assert!(
+            list().iter().all(|listed| listed.id != window.0 as isize),
+            "KeenShot's own windows are left out"
+        );
         for method in [capture::Method::Fast, capture::Method::Compatible] {
             let start = std::time::Instant::now();
             let shot = capture::shot(Target::Window(window.0 as isize), false, method);
-            println!("{method:?} {:?} {:.0} ms", shot.as_ref().map(|(image, notice)| (image.dimensions(), *notice)), start.elapsed().as_secs_f64() * 1000.0);
+            println!(
+                "{method:?} {:?} {:.0} ms",
+                shot.as_ref()
+                    .map(|(image, notice)| (image.dimensions(), *notice)),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
             let (image, _) = shot.unwrap();
             assert!(image.width() > 0 && image.height() > 0);
         }

@@ -39,12 +39,27 @@ const SMALLEST: (f64, f64) = (760.0, 520.0);
 pub fn open(app: &AppHandle, file: PathBuf, thumb: Option<u64>) -> Result<(), String> {
     static OPENED: AtomicU64 = AtomicU64::new(0);
     let label = format!("retouch-{}", OPENED.fetch_add(1, Ordering::SeqCst));
-    crate::commands::trace(format_args!("retouch_open {label} {} thumb={thumb:?}", file.display()));
+    crate::commands::trace(format_args!(
+        "retouch_open {label} {} thumb={thumb:?}",
+        file.display()
+    ));
     // The page plays the video itself.
     let _ = app.asset_protocol_scope().allow_file(&file);
-    DOCS.lock().unwrap().push(Doc { label: label.clone(), file, thumb, probed: None });
-    let size = |_, room: (f64, f64)| (SIZE.0.min(room.0).max(SMALLEST.0), SIZE.1.min(room.1).max(SMALLEST.1));
-    surfaces::open_plain(app, &label, "retouch", SMALLEST, false, size, forget).map_err(text).inspect_err(|_| forget(app, &label))
+    DOCS.lock().unwrap().push(Doc {
+        label: label.clone(),
+        file,
+        thumb,
+        probed: None,
+    });
+    let size = |_, room: (f64, f64)| {
+        (
+            SIZE.0.min(room.0).max(SMALLEST.0),
+            SIZE.1.min(room.1).max(SMALLEST.1),
+        )
+    };
+    surfaces::open_plain(app, &label, "retouch", SMALLEST, false, size, forget)
+        .map_err(text)
+        .inspect_err(|_| forget(app, &label))
 }
 
 /// The window `label` closed: its thumbnail may close itself again.
@@ -61,7 +76,12 @@ fn forget(app: &AppHandle, label: &str) {
 }
 
 fn with<T>(label: &str, read: impl FnOnce(&mut Doc) -> T) -> Result<T, String> {
-    DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).map(read).ok_or("this retouch is closed".into())
+    DOCS.lock()
+        .unwrap()
+        .iter_mut()
+        .find(|doc| doc.label == label)
+        .map(read)
+        .ok_or("this retouch is closed".into())
 }
 
 /// What the window shows of its video before any change.
@@ -87,9 +107,14 @@ pub fn info(label: &str) -> Result<Info, String> {
     frames.next_bgra(0)?.ok_or("the video has no picture")?;
     let duration = frames.length(&file)?;
     let sound = media::has_sound(&file);
-    with(label, |doc| doc.probed = Some((frames.width, frames.height, frames.fps, sound)))?;
+    with(label, |doc| {
+        doc.probed = Some((frames.width, frames.height, frames.fps, sound))
+    })?;
     Ok(Info {
-        name: file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         bytes: fs::metadata(&file).map_or(0, |meta| meta.len()),
         width: frames.width,
         height: frames.height,
@@ -112,11 +137,12 @@ pub enum Quality {
 impl Quality {
     /// Bits per pixel and frame of the video.
     fn bpp(self) -> f64 {
-        SCREEN_BPP * match self {
-            Quality::High => 1.0,
-            Quality::Medium => 0.5,
-            Quality::Low => 0.25,
-        }
+        SCREEN_BPP
+            * match self {
+                Quality::High => 1.0,
+                Quality::Medium => 0.5,
+                Quality::Low => 0.25,
+            }
     }
 
     /// The care given to a GIF's colors.
@@ -152,7 +178,8 @@ fn target((width, height): (u32, u32), scale: f64) -> (u32, u32) {
 /// The weight of the result in bytes, before it is made. An MP4's follows the bit rates it is written at;
 /// a GIF's is a rough guess.
 pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, String> {
-    let (width, height, fps, sound) = with(label, |doc| doc.probed)?.ok_or("the video is not read yet")?;
+    let (width, height, fps, sound) =
+        with(label, |doc| doc.probed)?.ok_or("the video is not read yet")?;
     let size = target((width, height), request.scale);
     let seconds = request.end_ms.saturating_sub(request.start_ms) as f64 / 1000.0;
     if request.gif {
@@ -162,7 +189,8 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
         let frames = seconds * settings.gif_fps as f64;
         return Ok((size.0 as f64 * size.1 as f64 * frames * per_pixel) as u64);
     }
-    let video = media::bitrate(size, (fps.round() as u32).max(1), request.quality.bpp()) as f64 / 8.0;
+    let video =
+        media::bitrate(size, (fps.round() as u32).max(1), request.quality.bpp()) as f64 / 8.0;
     let audio = match (sound, request.sound) {
         (false, _) | (_, Sound::Off) => 0,
         (true, Sound::Mono) => media::aac_bytes(1),
@@ -180,14 +208,28 @@ pub enum Place {
 }
 
 /// Makes the result, puts it where `place` says, shows it as a thumbnail and closes the window. Returns the file.
-pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: Place) -> Result<PathBuf, String> {
-    let (file, thumb, probed) = with(window.label(), |doc| (doc.file.clone(), doc.thumb, doc.probed))?;
+pub fn output(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    request: Request,
+    place: Place,
+) -> Result<PathBuf, String> {
+    let (file, thumb, probed) = with(window.label(), |doc| {
+        (doc.file.clone(), doc.thumb, doc.probed)
+    })?;
     let (width, height, ..) = probed.ok_or("the video is not read yet")?;
-    crate::commands::trace(format_args!("retouch_output {} {request:?} {place:?}", window.label()));
+    crate::commands::trace(format_args!(
+        "retouch_output {} {request:?} {place:?}",
+        window.label()
+    ));
     if request.end_ms <= request.start_ms {
         return Err("nothing is kept".into());
     }
-    let stem = file.file_stem().and_then(|stem| stem.to_str()).unwrap_or("KeenShot").to_string();
+    let stem = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("KeenShot")
+        .to_string();
     let work = thumbs::temp().join(format!("retouch-{}", crate::history::now_id()));
     fs::create_dir_all(&work).map_err(text)?;
     let size = target((width, height), request.scale);
@@ -207,7 +249,12 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
             (cut.bpp, cut.sound) = (SCREEN_BPP, Sound::Off);
             media::cut(&file, &part, &cut)?;
             let settings = settings::get(app);
-            let options = GifOptions { fps: settings.gif_fps as u32, width: 0, optimize: settings.gif_optimize, quality: request.quality.gif() };
+            let options = GifOptions {
+                fps: settings.gif_fps as u32,
+                width: 0,
+                optimize: settings.gif_optimize,
+                quality: request.quality.gif(),
+            };
             media::gif(&part, &gif, options)?;
             gif
         }
@@ -217,7 +264,11 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
             mp4
         }
     };
-    let (poster, duration) = media::probe(&if request.gif { work.join("part.mp4") } else { made.clone() })?;
+    let (poster, duration) = media::probe(&if request.gif {
+        work.join("part.mp4")
+    } else {
+        made.clone()
+    })?;
     let delivered = match (thumb, place) {
         (Some(id), Place::Replace) => {
             // The file the user saved is replaced too; a recording never saved keeps its result in the temporary folder.
@@ -237,7 +288,10 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
             let target = match place {
                 Place::Replace => replace(&file, &made)?,
                 Place::Beside => {
-                    let target = thumbs::free_path(file.parent().ok_or("no folder")?, &made.file_name().unwrap_or_default().to_string_lossy());
+                    let target = thumbs::free_path(
+                        file.parent().ok_or("no folder")?,
+                        &made.file_name().unwrap_or_default().to_string_lossy(),
+                    );
                     move_file(&made, &target)?;
                     target
                 }
@@ -249,7 +303,11 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, request: Request, place: 
     };
     // The result may stay in `work`, which the next launch empties.
     let _ = fs::remove_file(work.join("part.mp4"));
-    crate::commands::trace(format_args!("retouch_done {} {} bytes", delivered.display(), fs::metadata(&delivered).map_or(0, |meta| meta.len())));
+    crate::commands::trace(format_args!(
+        "retouch_done {} {} bytes",
+        delivered.display(),
+        fs::metadata(&delivered).map_or(0, |meta| meta.len())
+    ));
     window.destroy().map_err(text)?;
     Ok(delivered)
 }
@@ -261,9 +319,15 @@ fn replace(original: &Path, made: &Path) -> Result<PathBuf, String> {
     let name = original.with_extension(made.extension().unwrap_or_default());
     let target = match name == original || !name.exists() {
         true => name,
-        false => thumbs::free_path(folder, &name.file_name().unwrap_or_default().to_string_lossy()),
+        false => thumbs::free_path(
+            folder,
+            &name.file_name().unwrap_or_default().to_string_lossy(),
+        ),
     };
-    let part = folder.join(format!(".{}.part", target.file_name().unwrap_or_default().to_string_lossy()));
+    let part = folder.join(format!(
+        ".{}.part",
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
     move_file(made, &part)?;
     if let Err(error) = shell::recycle(original) {
         let _ = fs::remove_file(&part);

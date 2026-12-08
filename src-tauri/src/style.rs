@@ -62,16 +62,36 @@ struct Request {
 /// Asks the thumbnails' window to dress `image`, shot on a screen of `scale`. `Err` gives the capture back
 /// as it was: no preset, no answer in time, or a preset that no longer exists.
 /// Never call it from the main thread: the answer comes through it.
-pub fn dress(app: &AppHandle, image: RgbaImage, scale: f64, how: Dress, settings: &Settings) -> Result<Dressed, RgbaImage> {
+pub fn dress(
+    app: &AppHandle,
+    image: RgbaImage,
+    scale: f64,
+    how: Dress,
+    settings: &Settings,
+) -> Result<Dressed, RgbaImage> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let Some(preset) = settings.style_preset.clone().filter(|_| how != Dress::Plain) else {
+    let Some(preset) = settings
+        .style_preset
+        .clone()
+        .filter(|_| how != Dress::Plain)
+    else {
         return Err(image);
     };
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
     let plain = Arc::new(image);
     let (reply, answer) = mpsc::channel();
-    JOBS.lock().unwrap().push(Job { id, image: plain.clone(), reply });
-    let request = Request { id, preset, scale, window: how == Dress::Window, shuffle: settings.style_shuffle };
+    JOBS.lock().unwrap().push(Job {
+        id,
+        image: plain.clone(),
+        reply,
+    });
+    let request = Request {
+        id,
+        preset,
+        scale,
+        window: how == Dress::Window,
+        shuffle: settings.style_shuffle,
+    };
     let start = std::time::Instant::now();
     let result = match app.emit_to("thumbs", "style:job", request) {
         Ok(()) => answer.recv_timeout(WAIT).unwrap_or_else(|error| {
@@ -84,16 +104,34 @@ pub fn dress(app: &AppHandle, image: RgbaImage, scale: f64, how: Dress, settings
         }
     };
     JOBS.lock().unwrap().retain(|job| job.id != id);
-    crate::commands::trace(format_args!("style {id} {:?} {:.0} ms", result.as_ref().map(|(image, _)| image.dimensions()), start.elapsed().as_secs_f64() * 1000.0));
+    crate::commands::trace(format_args!(
+        "style {id} {:?} {:.0} ms",
+        result.as_ref().map(|(image, _)| image.dimensions()),
+        start.elapsed().as_secs_f64() * 1000.0
+    ));
     match result {
-        Some((image, style)) => Ok(Dressed { image, plain, look: Look { preset: None, style: Some(style), scale: Some(scale) } }),
+        Some((image, style)) => Ok(Dressed {
+            image,
+            plain,
+            look: Look {
+                preset: None,
+                style: Some(style),
+                scale: Some(scale),
+            },
+        }),
         None => Err(Arc::unwrap_or_clone(plain)),
     }
 }
 
 /// The shot of job `id`: width and height as little-endian `u32`, then RGBA.
 pub fn source(id: u64) -> Result<Vec<u8>, String> {
-    let image = JOBS.lock().unwrap().iter().find(|job| job.id == id).map(|job| job.image.clone()).ok_or("this capture is gone")?;
+    let image = JOBS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|job| job.id == id)
+        .map(|job| job.image.clone())
+        .ok_or("this capture is gone")?;
     Ok(raw(&image))
 }
 
@@ -125,11 +163,19 @@ mod tests {
     #[test]
     fn shift_or_no_preset_leaves_a_capture_plain() {
         let mut settings = Settings::default();
-        assert_eq!(Dress::of(&settings, false, false), Dress::Plain, "no preset");
+        assert_eq!(
+            Dress::of(&settings, false, false),
+            Dress::Plain,
+            "no preset"
+        );
         settings.style_preset = Some("default".into());
         assert_eq!(Dress::of(&settings, false, false), Dress::Capture);
         assert_eq!(Dress::of(&settings, false, true), Dress::Window);
-        assert_eq!(Dress::of(&settings, true, false), Dress::Plain, "Shift held");
+        assert_eq!(
+            Dress::of(&settings, true, false),
+            Dress::Plain,
+            "Shift held"
+        );
     }
 
     #[test]

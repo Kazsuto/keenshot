@@ -82,17 +82,28 @@ static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(crate::text)?.join("history"))
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(crate::text)?
+        .join("history"))
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// The time in milliseconds, never twice the same: two captures of the same millisecond get two ids.
 pub fn now_id() -> u64 {
     let time = now();
-    let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(time.max(last + 1))).unwrap_or(0);
+    let last = LAST
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(time.max(last + 1))
+        })
+        .unwrap_or(0);
     time.max(last + 1)
 }
 
@@ -122,7 +133,13 @@ pub fn init(app: &AppHandle) {
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     prune(app);
-    let kept: Vec<String> = with(|entries| entries.iter().map(Entry::file).chain(["index.json".into()]).collect());
+    let kept: Vec<String> = with(|entries| {
+        entries
+            .iter()
+            .map(Entry::file)
+            .chain(["index.json".into()])
+            .collect()
+    });
     for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
         if !kept.iter().any(|name| file.file_name() == name.as_str()) {
             let _ = fs::remove_file(file.path());
@@ -147,7 +164,13 @@ fn rebuilt(folder: &Path) -> Vec<Entry> {
                 _ => return None,
             };
             let bytes = file.metadata().map_or(0, |meta| meta.len());
-            Some(Entry { id, name: file.file_name().to_string_lossy().into_owned(), kind, bytes, duration_ms: None })
+            Some(Entry {
+                id,
+                name: file.file_name().to_string_lossy().into_owned(),
+                kind,
+                bytes,
+                duration_ms: None,
+            })
         })
         .collect();
     entries.sort_by_key(|entry| entry.id);
@@ -157,7 +180,11 @@ fn rebuilt(folder: &Path) -> Vec<Entry> {
 /// The entries older than the retention, all of them when the history is off.
 fn expired(entries: &[Entry], days: u16, now: u64) -> Vec<u64> {
     let oldest = now.saturating_sub(days as u64 * DAY_MS);
-    entries.iter().filter(|entry| days == 0 || entry.id < oldest).map(|entry| entry.id).collect()
+    entries
+        .iter()
+        .filter(|entry| days == 0 || entry.id < oldest)
+        .map(|entry| entry.id)
+        .collect()
 }
 
 fn prune(app: &AppHandle) {
@@ -182,16 +209,24 @@ fn changed(app: &AppHandle) {
 /// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
 /// copied instead; the image is encoded if that copy fails.
 pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<PathBuf>) {
-    keep(app, Kind::Image, name, None, move |app, path| match png.map(|file| fs::copy(file, path)) {
-        Some(Ok(_)) => Ok(()),
-        _ => thumbs::write(app, &image, path),
+    keep(app, Kind::Image, name, None, move |app, path| {
+        match png.map(|file| fs::copy(file, path)) {
+            Some(Ok(_)) => Ok(()),
+            _ => thumbs::write(app, &image, path),
+        }
     });
 }
 
 /// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.
 pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64) {
-    let kind = if file.extension().is_some_and(|extension| extension == "gif") { Kind::Gif } else { Kind::Video };
-    keep(app, kind, name, Some(duration_ms), move |_, path| fs::copy(&file, path).map(|_| ()).map_err(crate::text));
+    let kind = if file.extension().is_some_and(|extension| extension == "gif") {
+        Kind::Gif
+    } else {
+        Kind::Video
+    };
+    keep(app, kind, name, Some(duration_ms), move |_, path| {
+        fs::copy(&file, path).map(|_| ()).map_err(crate::text)
+    });
 }
 
 /// Writes a copy with `write` on a thread of its own, then adds its entry, unless the history is off.
@@ -207,7 +242,13 @@ fn keep(
     }
     let app = app.clone();
     thread::spawn(move || {
-        let entry = Entry { id: now_id(), name, kind, bytes: 0, duration_ms };
+        let entry = Entry {
+            id: now_id(),
+            name,
+            kind,
+            bytes: 0,
+            duration_ms,
+        };
         let written = folder(&app).and_then(|folder| {
             let path = folder.join(entry.file());
             fs::create_dir_all(&folder).map_err(crate::text)?;
@@ -263,12 +304,15 @@ pub fn view(app: &AppHandle) -> Result<View, String> {
 
 /// The copy of entry `id` and its entry.
 fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
-    let entry = with(|entries| entries.iter().find(|entry| entry.id == id).cloned()).ok_or("this capture left the history")?;
+    let entry = with(|entries| entries.iter().find(|entry| entry.id == id).cloned())
+        .ok_or("this capture left the history")?;
     Ok((folder(app)?.join(entry.file()), entry))
 }
 
 pub(crate) fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
-    Ok(image::open(path).map_err(|error| format!("{}: {error}", path.display()))?.to_rgba8())
+    Ok(image::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .to_rgba8())
 }
 
 pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
@@ -283,7 +327,13 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         // A copy of its own: the history may drop its copy while the thumbnail is still there.
         Action::Restore if recording => thumbs::restore_recording(app, &path, &entry.name)?,
         Action::Restore => thumbs::restore(app, decode(&path)?, entry.name),
-        Action::Annotate => editor::open(app, editor::Image::File(path), None, Default::default(), Default::default())?,
+        Action::Annotate => editor::open(
+            app,
+            editor::Image::File(path),
+            None,
+            Default::default(),
+            Default::default(),
+        )?,
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default())?,
         Action::Copy if recording => shell::copy_file(&path)?,
         Action::Copy => shell::copy_image(&decode(&path)?, None)?,
@@ -296,7 +346,10 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         Action::Menu => {
             let cursor = app.cursor_position().map_err(crate::text)?;
             let (route, height) = match recording {
-                true => (format!("menu&history={id}&recording=1"), RECORDING_MENU_HEIGHT),
+                true => (
+                    format!("menu&history={id}&recording=1"),
+                    RECORDING_MENU_HEIGHT,
+                ),
                 false => (format!("menu&history={id}"), MENU_HEIGHT),
             };
             surfaces::open_menu(app, cursor, &route, height).map_err(crate::text)?;
@@ -310,15 +363,28 @@ mod tests {
     use super::*;
 
     fn entry(id: u64) -> Entry {
-        Entry { id, name: String::new(), kind: Kind::Image, bytes: 0, duration_ms: None }
+        Entry {
+            id,
+            name: String::new(),
+            kind: Kind::Image,
+            bytes: 0,
+            duration_ms: None,
+        }
     }
 
     #[test]
     fn the_retention_drops_older_entries_and_off_drops_all() {
         let now = 10 * DAY_MS;
-        let entries = [entry(now - 8 * DAY_MS), entry(now - 2 * DAY_MS), entry(now - 1)];
+        let entries = [
+            entry(now - 8 * DAY_MS),
+            entry(now - 2 * DAY_MS),
+            entry(now - 1),
+        ];
         assert_eq!(expired(&entries, 7, now), [now - 8 * DAY_MS]);
-        assert_eq!(expired(&entries, 1, now), [now - 8 * DAY_MS, now - 2 * DAY_MS]);
+        assert_eq!(
+            expired(&entries, 1, now),
+            [now - 8 * DAY_MS, now - 2 * DAY_MS]
+        );
         assert_eq!(expired(&entries, 30, now), Vec::<u64>::new());
         assert_eq!(expired(&entries, 0, now).len(), 3);
     }

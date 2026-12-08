@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
-
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WindowEvent,
+};
 
 use crate::{editor, shell, surfaces, text, thumbs};
 
@@ -45,14 +47,26 @@ struct Board {
     watching: bool,
 }
 
-static BOARD: Mutex<Board> = Mutex::new(Board { next: 0, pins: Vec::new(), hidden: false, watching: false });
+static BOARD: Mutex<Board> = Mutex::new(Board {
+    next: 0,
+    pins: Vec::new(),
+    hidden: false,
+    watching: false,
+});
 
 fn with<T>(run: impl FnOnce(&mut Board) -> T) -> T {
     run(&mut BOARD.lock().unwrap())
 }
 
 fn pin<T>(id: u64, read: impl FnOnce(&mut Pin) -> T) -> Result<T, String> {
-    with(|board| board.pins.iter_mut().find(|pin| pin.id == id).map(read).ok_or("this pin is closed".into()))
+    with(|board| {
+        board
+            .pins
+            .iter_mut()
+            .find(|pin| pin.id == id)
+            .map(read)
+            .ok_or("this pin is closed".into())
+    })
 }
 
 fn label(id: u64) -> String {
@@ -91,7 +105,9 @@ struct State {
 
 fn windows(app: &AppHandle) -> Vec<WebviewWindow> {
     let ids = with(|board| board.pins.iter().map(|pin| pin.id).collect::<Vec<_>>());
-    ids.into_iter().filter_map(|id| app.get_webview_window(&label(id))).collect()
+    ids.into_iter()
+        .filter_map(|id| app.get_webview_window(&label(id)))
+        .collect()
 }
 
 /// Shows or hides every pin. A hidden pin takes no click: it is not on screen.
@@ -120,7 +136,15 @@ pub fn open(app: &AppHandle, image: editor::Image, source: (String, String)) -> 
     let id = with(|board| {
         board.next += 1;
         let id = board.next;
-        board.pins.push(Pin { id, image, file, source, locked: false, grip: None, catching: true });
+        board.pins.push(Pin {
+            id,
+            image,
+            file,
+            source,
+            locked: false,
+            grip: None,
+            catching: true,
+        });
         id
     });
     crate::commands::trace(format_args!("pin_open {id}"));
@@ -157,7 +181,9 @@ pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
 pub fn image(id: u64) -> Result<Vec<u8>, String> {
     match pin(id, |pin| (pin.image.clone(), pin.file.clone()))? {
         (Some(image), _) => Ok(crate::style::raw(&image)),
-        (None, Some(path)) => std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display())),
+        (None, Some(path)) => {
+            std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))
+        }
         (None, None) => Err("this pin has no image".into()),
     }
 }
@@ -165,19 +191,31 @@ pub fn image(id: u64) -> Result<Vec<u8>, String> {
 /// The page of pin `id` shows its image, `width` × `height` pixels; `decoded` holds the pixels it decoded
 /// from a file. The window opens centred on the screen under the pointer, the image at its own size,
 /// within a third of that screen.
-pub fn ready(app: &AppHandle, window: &WebviewWindow, id: u64, (width, height): (u32, u32), decoded: Option<RgbaImage>) -> Result<(), String> {
+pub fn ready(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    id: u64,
+    (width, height): (u32, u32),
+    decoded: Option<RgbaImage>,
+) -> Result<(), String> {
     if let Some(image) = decoded {
         pin(id, |pin| pin.image = Some(Arc::new(image)))?;
     }
     let monitor = surfaces::pointer_monitor(app).map_err(text)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
-    let fit = (area.size.width as f64 / 3.0 / width as f64).min(area.size.height as f64 / 3.0 / height as f64).min(1.0);
+    let fit = (area.size.width as f64 / 3.0 / width as f64)
+        .min(area.size.height as f64 / 3.0 / height as f64)
+        .min(1.0);
     let size = (width as f64 * fit, height as f64 * fit);
     let x = area.position.x as f64 + (area.size.width as f64 - size.0) / 2.0;
     let y = area.position.y as f64 + (area.size.height as f64 - size.1) / 2.0;
     // A logical size after the position: see `surfaces::open_menu`.
-    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
-    window.set_size(LogicalSize::new(size.0 / scale, size.1 / scale)).map_err(text)?;
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(text)?;
+    window
+        .set_size(LogicalSize::new(size.0 / scale, size.1 / scale))
+        .map_err(text)?;
     if !with(|board| board.hidden) {
         window.show().map_err(text)?;
     }
@@ -186,54 +224,108 @@ pub fn ready(app: &AppHandle, window: &WebviewWindow, id: u64, (width, height): 
 
 /// Grows or shrinks the pin by `steps` tenths of its image's own size, around its centre.
 pub fn zoom(window: &WebviewWindow, id: u64, steps: i32) -> Result<(), String> {
-    let natural = pin(id, |pin| pin.image.as_ref().map(|image| image.dimensions()))?.ok_or("this pin has no image")?;
-    let (position, size) = (window.outer_position().map_err(text)?, window.inner_size().map_err(text)?);
+    let natural = pin(id, |pin| pin.image.as_ref().map(|image| image.dimensions()))?
+        .ok_or("this pin has no image")?;
+    let (position, size) = (
+        window.outer_position().map_err(text)?,
+        window.inner_size().map_err(text)?,
+    );
     let now = size.width as f64 / natural.0 as f64;
     let next = (((now / ZOOM.2).round() + steps as f64) * ZOOM.2).clamp(ZOOM.0, ZOOM.1);
-    let (width, height) = ((natural.0 as f64 * next).round().max(1.0), (natural.1 as f64 * next).round().max(1.0));
+    let (width, height) = (
+        (natural.0 as f64 * next).round().max(1.0),
+        (natural.1 as f64 * next).round().max(1.0),
+    );
     let x = position.x as f64 + (size.width as f64 - width) / 2.0;
     let y = position.y as f64 + (size.height as f64 - height) / 2.0;
-    window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32)).map_err(text)?;
-    window.set_size(PhysicalSize::new(width as u32, height as u32)).map_err(text)
+    window
+        .set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+        .map_err(text)?;
+    window
+        .set_size(PhysicalSize::new(width as u32, height as u32))
+        .map_err(text)
 }
 
 /// Starts (`begin`) or follows the drag of a `corner` of pin `id`, the pointer read here in physical pixels.
-pub fn resize(app: &AppHandle, window: &WebviewWindow, id: u64, corner: Corner, begin: bool) -> Result<(), String> {
+pub fn resize(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    id: u64,
+    corner: Corner,
+    begin: bool,
+) -> Result<(), String> {
     let cursor = app.cursor_position().map_err(text)?;
     if begin {
-        let (position, size) = (window.outer_position().map_err(text)?, window.inner_size().map_err(text)?);
-        let frame = (position.x as f64, position.y as f64, size.width as f64, size.height as f64);
+        let (position, size) = (
+            window.outer_position().map_err(text)?,
+            window.inner_size().map_err(text)?,
+        );
+        let frame = (
+            position.x as f64,
+            position.y as f64,
+            size.width as f64,
+            size.height as f64,
+        );
         return pin(id, |pin| pin.grip = Some((frame, (cursor.x, cursor.y))));
     }
-    let (natural, grip) = pin(id, |pin| (pin.image.as_ref().map(|image| image.dimensions()), pin.grip))?;
+    let (natural, grip) = pin(id, |pin| {
+        (pin.image.as_ref().map(|image| image.dimensions()), pin.grip)
+    })?;
     let (Some(natural), Some((frame, from))) = (natural, grip) else {
         return Ok(());
     };
     let (x, y, width, height) = stretched(frame, corner, from, (cursor.x, cursor.y), natural);
-    window.set_position(PhysicalPosition::new(x, y)).map_err(text)?;
-    window.set_size(PhysicalSize::new(width, height)).map_err(text)
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(text)?;
+    window
+        .set_size(PhysicalSize::new(width, height))
+        .map_err(text)
 }
 
 /// The frame (x, y, width, height) a pin at `frame` takes when its `corner` moves from `from` to `to`: the
 /// opposite corner stays, the image keeps the proportions of its `natural` size, within the zoom's bounds.
 /// The pointer's larger move, across or down, sets the size.
-fn stretched((x, y, width, height): (f64, f64, f64, f64), corner: Corner, from: (f64, f64), to: (f64, f64), natural: (u32, u32)) -> (i32, i32, u32, u32) {
-    let (west, north) = (matches!(corner, Corner::Nw | Corner::Sw), matches!(corner, Corner::Nw | Corner::Ne));
+fn stretched(
+    (x, y, width, height): (f64, f64, f64, f64),
+    corner: Corner,
+    from: (f64, f64),
+    to: (f64, f64),
+    natural: (u32, u32),
+) -> (i32, i32, u32, u32) {
+    let (west, north) = (
+        matches!(corner, Corner::Nw | Corner::Sw),
+        matches!(corner, Corner::Nw | Corner::Ne),
+    );
     let ratio = natural.0 as f64 / natural.1.max(1) as f64;
     let across = width + if west { from.0 - to.0 } else { to.0 - from.0 };
     let down = (height + if north { from.1 - to.1 } else { to.1 - from.1 }) * ratio;
-    let wanted = if (across - width).abs() >= (down - width).abs() { across } else { down };
-    let new_width = wanted.clamp(natural.0 as f64 * ZOOM.0, natural.0 as f64 * ZOOM.1).round().max(1.0);
+    let wanted = if (across - width).abs() >= (down - width).abs() {
+        across
+    } else {
+        down
+    };
+    let new_width = wanted
+        .clamp(natural.0 as f64 * ZOOM.0, natural.0 as f64 * ZOOM.1)
+        .round()
+        .max(1.0);
     let new_height = (new_width / ratio).round().max(1.0);
     let left = if west { x + width - new_width } else { x };
     let top = if north { y + height - new_height } else { y };
-    (left.round() as i32, top.round() as i32, new_width as u32, new_height as u32)
+    (
+        left.round() as i32,
+        top.round() as i32,
+        new_width as u32,
+        new_height as u32,
+    )
 }
 
 /// Moves the pin by physical pixels.
 pub fn nudge(window: &WebviewWindow, dx: i32, dy: i32) -> Result<(), String> {
     let position = window.outer_position().map_err(text)?;
-    window.set_position(PhysicalPosition::new(position.x + dx, position.y + dy)).map_err(text)
+    window
+        .set_position(PhysicalPosition::new(position.x + dx, position.y + dy))
+        .map_err(text)
 }
 
 fn done(app: &AppHandle, id: u64, what: &'static str) {
@@ -243,7 +335,10 @@ fn done(app: &AppHandle, id: u64, what: &'static str) {
 /// Runs an action on pin `id`; `CloseAll` closes every pin.
 pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
     crate::commands::trace(format_args!("pin {action:?} {id}"));
-    let window = || app.get_webview_window(&label(id)).ok_or("this pin is closed");
+    let window = || {
+        app.get_webview_window(&label(id))
+            .ok_or("this pin is closed")
+    };
     let image = || pin(id, |pin| pin.image.clone())?.ok_or("this pin has no image".to_string());
     match action {
         Action::Copy => {
@@ -259,7 +354,13 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         }
         Action::Annotate => {
             let source = pin(id, |pin| pin.source.clone())?;
-            editor::open(app, editor::Image::Raw(image()?), None, source, Default::default())?;
+            editor::open(
+                app,
+                editor::Image::Raw(image()?),
+                None,
+                source,
+                Default::default(),
+            )?;
             window()?.destroy().map_err(text)?;
         }
         Action::Lock | Action::Unlock => {
@@ -282,7 +383,8 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         }
         Action::Menu => {
             let cursor = app.cursor_position().map_err(text)?;
-            surfaces::open_menu(app, cursor, &format!("menu&pin={id}"), MENU_HEIGHT).map_err(text)?;
+            surfaces::open_menu(app, cursor, &format!("menu&pin={id}"), MENU_HEIGHT)
+                .map_err(text)?;
         }
     }
     Ok(())
@@ -292,7 +394,8 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
 fn over_badge(point: (f64, f64), position: (f64, f64), size: (f64, f64), scale: f64) -> bool {
     let right = position.0 + size.0 - BADGE_INSET * scale;
     let top = position.1 + BADGE_INSET * scale;
-    (right - BADGE * scale..right).contains(&point.0) && (top..top + BADGE * scale).contains(&point.1)
+    (right - BADGE * scale..right).contains(&point.0)
+        && (top..top + BADGE * scale).contains(&point.1)
 }
 
 /// While a pin is locked, the pointer goes through it, except over its lock badge, which unlocks it on a
@@ -307,18 +410,30 @@ fn watch(app: &AppHandle) {
         thread::sleep(Duration::from_millis(40));
         // Checked and given up under the same lock as a new lock: no locked pin goes unwatched.
         let locked = with(|board| {
-            let locked: Vec<_> = board.pins.iter().filter(|pin| pin.locked).map(|pin| (pin.id, pin.catching)).collect();
+            let locked: Vec<_> = board
+                .pins
+                .iter()
+                .filter(|pin| pin.locked)
+                .map(|pin| (pin.id, pin.catching))
+                .collect();
             board.watching = !locked.is_empty();
             locked
         });
         if locked.is_empty() {
             return;
         }
-        let Ok(cursor) = app.cursor_position() else { continue };
+        let Ok(cursor) = app.cursor_position() else {
+            continue;
+        };
         for (id, catching) in locked {
-            let Some(window) = app.get_webview_window(&label(id)) else { continue };
-            let (Ok(position), Ok(size), Ok(scale)) = (window.outer_position(), window.outer_size(), window.scale_factor())
-            else {
+            let Some(window) = app.get_webview_window(&label(id)) else {
+                continue;
+            };
+            let (Ok(position), Ok(size), Ok(scale)) = (
+                window.outer_position(),
+                window.outer_size(),
+                window.scale_factor(),
+            ) else {
                 continue;
             };
             let over = over_badge(
@@ -354,11 +469,35 @@ mod tests {
         // An image of 400 × 200 shown at 200 × 100, at (1000, 500).
         let frame = (1000.0, 500.0, 200.0, 100.0);
         let drag = |corner, to: (f64, f64)| stretched(frame, corner, (0.0, 0.0), to, (400, 200));
-        assert_eq!(drag(Corner::Se, (100.0, 0.0)), (1000, 500, 300, 150), "the right corner grows across");
-        assert_eq!(drag(Corner::Se, (10.0, 40.0)), (1000, 500, 280, 140), "the larger move, down, sets the size");
-        assert_eq!(drag(Corner::Nw, (50.0, 0.0)), (1050, 525, 150, 75), "the top left corner shrinks, the bottom right stays");
-        assert_eq!(drag(Corner::Ne, (0.0, -50.0)), (1000, 450, 300, 150), "up from the top right corner grows it");
-        assert_eq!(drag(Corner::Sw, (-5000.0, 0.0)), (-800, 500, 2000, 1000), "at most 500 %");
-        assert_eq!(drag(Corner::Se, (-5000.0, 0.0)), (1000, 500, 40, 20), "at least 10 %");
+        assert_eq!(
+            drag(Corner::Se, (100.0, 0.0)),
+            (1000, 500, 300, 150),
+            "the right corner grows across"
+        );
+        assert_eq!(
+            drag(Corner::Se, (10.0, 40.0)),
+            (1000, 500, 280, 140),
+            "the larger move, down, sets the size"
+        );
+        assert_eq!(
+            drag(Corner::Nw, (50.0, 0.0)),
+            (1050, 525, 150, 75),
+            "the top left corner shrinks, the bottom right stays"
+        );
+        assert_eq!(
+            drag(Corner::Ne, (0.0, -50.0)),
+            (1000, 450, 300, 150),
+            "up from the top right corner grows it"
+        );
+        assert_eq!(
+            drag(Corner::Sw, (-5000.0, 0.0)),
+            (-800, 500, 2000, 1000),
+            "at most 500 %"
+        );
+        assert_eq!(
+            drag(Corner::Se, (-5000.0, 0.0)),
+            (1000, 500, 40, 20),
+            "at least 10 %"
+        );
     }
 }

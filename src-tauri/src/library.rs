@@ -63,7 +63,9 @@ pub fn list(app: &AppHandle) -> Result<Listing, String> {
                 name: item.file_name().into_string().ok()?,
                 kind,
                 bytes: meta.len(),
-                created: time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64),
+                created: time
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as u64),
             })
         })
         .collect();
@@ -95,7 +97,9 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
 /// Drags the file to another application, as a thumbnail does, until the mouse button is released.
 fn drag(app: &AppHandle, path: PathBuf) -> Result<(), String> {
     // The core reads PNG and JPEG; other files drag without a picture.
-    let small = image::open(&path).ok().map(|image| thumbs::fitted(&image.to_rgba8(), thumbs::SIZE));
+    let small = image::open(&path)
+        .ok()
+        .map(|image| thumbs::fitted(&image.to_rgba8(), thumbs::SIZE));
     let (dropped, _) = shell::drag_on_main(app, path, small)?;
     crate::commands::trace(format_args!("library drag dropped={dropped}"));
     Ok(())
@@ -107,12 +111,27 @@ pub fn copy(app: &AppHandle, name: &str, image: &RgbaImage) -> Result<(), String
 }
 
 /// Writes a copy of file `name` in `format` next to it, the original untouched; returns the new name.
-pub fn convert(app: &AppHandle, name: &str, image: &RgbaImage, format: Format) -> Result<String, String> {
+pub fn convert(
+    app: &AppHandle,
+    name: &str,
+    image: &RgbaImage,
+    format: Format,
+) -> Result<String, String> {
     let original = path(app, name)?;
-    let stem = original.file_stem().and_then(|stem| stem.to_str()).ok_or("the file has no name")?;
-    let target = thumbs::free_path(&settings::folder(app)?, &format!("{stem}.{}", format.extension()));
+    let stem = original
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("the file has no name")?;
+    let target = thumbs::free_path(
+        &settings::folder(app)?,
+        &format!("{stem}.{}", format.extension()),
+    );
     thumbs::write(app, image, &target)?;
-    Ok(target.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string())
+    Ok(target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string())
 }
 
 #[cfg(test)]

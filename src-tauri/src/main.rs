@@ -55,14 +55,22 @@ pub fn text(error: impl std::fmt::Display) -> String {
 /// file of the folder is touched. Its folder is made if needed.
 pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(text)?;
-    let part = path.with_file_name(format!(".{}.part", path.file_name().ok_or("no file name")?.to_string_lossy()));
+    let part = path.with_file_name(format!(
+        ".{}.part",
+        path.file_name().ok_or("no file name")?.to_string_lossy()
+    ));
     std::fs::write(&part, bytes).map_err(text)?;
     std::fs::rename(part, path).map_err(text)
 }
 
 /// Runs the arguments of a launch, this one's or a second one's (`cwd`: its folder): a `keenshot://` link, or else
 /// the file to edit. False when they name neither.
-fn open_args(app: &tauri::AppHandle, args: &[String], cwd: &std::path::Path, at_launch: bool) -> bool {
+fn open_args(
+    app: &tauri::AppHandle,
+    args: &[String],
+    cwd: &std::path::Path,
+    at_launch: bool,
+) -> bool {
     // The link first, before anything looks at the disk: a launcher that left its quotes unescaped could slip
     // an `--edit <path>`, or a network path that checking would reach, past the checks of the link commands.
     if let Some(link) = links::find(args) {
@@ -88,7 +96,12 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if !open_args(app, &args, std::path::Path::new(&cwd), false) {
                 let app = app.clone();
-                thread::spawn(move || report("open preferences", surfaces::open_preferences_on(&app, None)));
+                thread::spawn(move || {
+                    report(
+                        "open preferences",
+                        surfaces::open_preferences_on(&app, None),
+                    )
+                });
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -185,7 +198,12 @@ fn main() {
                 .icon(icon)
                 .tooltip("KeenShot")
                 .on_tray_icon_event(|tray, event| {
-                    let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, position, .. } = event
+                    let TrayIconEvent::Click {
+                        button,
+                        button_state: MouseButtonState::Up,
+                        position,
+                        ..
+                    } = event
                     else {
                         return;
                     };
@@ -196,13 +214,25 @@ fn main() {
                         _ => TrayClick::Nothing,
                     };
                     match click {
-                        TrayClick::Area => report("show overlays", surfaces::show_overlays(app, Start::Area)),
-                        TrayClick::Editor => report("show overlays", surfaces::show_overlays(app, Start::Editor)),
+                        TrayClick::Area => {
+                            report("show overlays", surfaces::show_overlays(app, Start::Area))
+                        }
+                        TrayClick::Editor => {
+                            report("show overlays", surfaces::show_overlays(app, Start::Editor))
+                        }
                         TrayClick::Menu => {
                             // Windows deadlocks when a window is created from an event handler: build it on another thread.
                             let app = tray.app_handle().clone();
                             thread::spawn(move || {
-                                report("open menu", surfaces::open_menu(&app, position, &modes::tray_route(&app), surfaces::tray_menu_height()))
+                                report(
+                                    "open menu",
+                                    surfaces::open_menu(
+                                        &app,
+                                        position,
+                                        &modes::tray_route(&app),
+                                        surfaces::tray_menu_height(),
+                                    ),
+                                )
                             });
                         }
                         TrayClick::Nothing => {}
@@ -253,12 +283,23 @@ fn main() {
                                 pause(3);
                                 report("dismiss overlays", surfaces::dismiss_overlays(&app));
                             }
-                            "select" => report("show overlays", surfaces::show_overlays(&app, Start::Area)),
+                            "select" => {
+                                report("show overlays", surfaces::show_overlays(&app, Start::Area))
+                            }
                             "bar" => report("show bar", surfaces::show_overlays(&app, Start::Bar)),
-                            "editor" => report("show overlays", surfaces::show_overlays(&app, Start::Editor)),
-                            "record" => report("show overlays", surfaces::show_overlays(&app, Start::Record)),
+                            "editor" => report(
+                                "show overlays",
+                                surfaces::show_overlays(&app, Start::Editor),
+                            ),
+                            "record" => report(
+                                "show overlays",
+                                surfaces::show_overlays(&app, Start::Record),
+                            ),
                             "recordscreen" => record::toggle_screen(&app),
-                            "scroll" => report("show overlays", surfaces::show_overlays(&app, Start::Scroll)),
+                            "scroll" => report(
+                                "show overlays",
+                                surfaces::show_overlays(&app, Start::Scroll),
+                            ),
                             "done" => scroll::act(scroll::Order::Done),
                             "stop" => record::act(&app, record::Action::Stop),
                             "clipboard" => {
@@ -266,20 +307,36 @@ fn main() {
                                     eprintln!("clipboard: {error}");
                                 }
                             }
-                            "preferences" => report("open preferences", surfaces::open_preferences_on(&app, None)),
+                            "preferences" => report(
+                                "open preferences",
+                                surfaces::open_preferences_on(&app, None),
+                            ),
                             "welcome" => report("open welcome", surfaces::open_welcome(&app)),
                             "history" => report("open history", surfaces::open_history(&app)),
                             "library" => report("open library", surfaces::open_library(&app)),
                             "menu" => {
                                 let cursor = app.cursor_position().unwrap_or_default();
                                 let route = modes::tray_route(&app);
-                                report("open menu", surfaces::open_menu(&app, cursor, &route, surfaces::tray_menu_height()));
+                                report(
+                                    "open menu",
+                                    surfaces::open_menu(
+                                        &app,
+                                        cursor,
+                                        &route,
+                                        surfaces::tray_menu_height(),
+                                    ),
+                                );
                             }
                             "wait" => pause(5),
-                            _ => match serde_json::from_value(serde_json::Value::String(name.into())) {
-                                Ok(mode) => modes::spawn(&app, mode, false, modes::Then::Settings),
-                                Err(_) => eprintln!("KEENSHOT_DEV_OPEN: unknown {name}"),
-                            },
+                            _ => {
+                                match serde_json::from_value(serde_json::Value::String(name.into()))
+                                {
+                                    Ok(mode) => {
+                                        modes::spawn(&app, mode, false, modes::Then::Settings)
+                                    }
+                                    Err(_) => eprintln!("KEENSHOT_DEV_OPEN: unknown {name}"),
+                                }
+                            }
                         }
                     }
                 });
@@ -290,7 +347,9 @@ fn main() {
         .expect("failed to start KeenShot")
         .run(|_, event| match event {
             // KeenShot lives in the tray: closing the last visible window must not end it.
-            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            RunEvent::ExitRequested {
+                api, code: None, ..
+            } => api.prevent_exit(),
             RunEvent::Exit => modes::restore_icons(),
             _ => {}
         });

@@ -60,7 +60,13 @@ const SMALLEST: (f64, f64) = (720.0, 480.0);
 
 /// Opens an editor window on `image`, centred on the screen under the pointer, as large as the image
 /// shows at 100 % within nine tenths of that screen.
-pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, String), look: Look) -> Result<(), String> {
+pub fn open(
+    app: &AppHandle,
+    image: Image,
+    thumb: Option<u64>,
+    source: (String, String),
+    look: Look,
+) -> Result<(), String> {
     static OPENED: AtomicU64 = AtomicU64::new(0);
     let label = format!("editor-{}", OPENED.fetch_add(1, Ordering::SeqCst));
     let pixels = match &image {
@@ -70,8 +76,17 @@ pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, 
             .and_then(|reader| reader.with_guessed_format().ok())
             .and_then(|reader| reader.into_dimensions().ok()),
     };
-    crate::commands::trace(format_args!("editor_open {label} {pixels:?} thumb={thumb:?}"));
-    DOCS.lock().unwrap().push(Doc { label: label.clone(), image, thumb, source, look, added: None });
+    crate::commands::trace(format_args!(
+        "editor_open {label} {pixels:?} thumb={thumb:?}"
+    ));
+    DOCS.lock().unwrap().push(Doc {
+        label: label.clone(),
+        image,
+        thumb,
+        source,
+        look,
+        added: None,
+    });
     let (width, height) = pixels.unwrap_or((1280, 800));
     let size = |scale: f64, room: (f64, f64)| {
         (
@@ -80,7 +95,9 @@ pub fn open(app: &AppHandle, image: Image, thumb: Option<u64>, source: (String, 
         )
     };
     // HTML drops: an image dropped on an edge joins the canvas.
-    surfaces::open_plain(app, &label, "editor", SMALLEST, true, size, forget).map_err(text).inspect_err(|_| forget(app, &label))
+    surfaces::open_plain(app, &label, "editor", SMALLEST, true, size, forget)
+        .map_err(text)
+        .inspect_err(|_| forget(app, &label))
 }
 
 /// The editor `label` closed: its image goes, and its thumbnail may close itself again.
@@ -97,7 +114,12 @@ fn forget(app: &AppHandle, label: &str) {
 }
 
 fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
-    DOCS.lock().unwrap().iter().find(|doc| doc.label == label).map(read).ok_or("this editor is closed".into())
+    DOCS.lock()
+        .unwrap()
+        .iter()
+        .find(|doc| doc.label == label)
+        .map(read)
+        .ok_or("this editor is closed".into())
 }
 
 /// What the UI needs before the image: whether it comes as a file to decode, and from a thumbnail.
@@ -115,7 +137,9 @@ pub fn info(label: &str) -> Result<Info, String> {
     with(label, |doc| Info {
         file: matches!(doc.image, Image::File(_)),
         project: matches!(&doc.image, Image::File(path) if is_project(path)),
-        thumb: doc.thumb.is_some(), look: doc.look.clone() })
+        thumb: doc.thumb.is_some(),
+        look: doc.look.clone(),
+    })
 }
 
 /// The editor's image: width and height as little-endian `u32` then the RGBA pixels, or the bytes of its file.
@@ -156,10 +180,24 @@ pub fn selection_over(app: &AppHandle) {
 }
 
 /// The capture an editor asked for: kept for its page, which is told to fetch it (`added`), and the editor shows again.
-pub fn add_capture(app: &AppHandle, label: &str, image: RgbaImage, scale: f64) -> Result<(), String> {
+pub fn add_capture(
+    app: &AppHandle,
+    label: &str,
+    image: RgbaImage,
+    scale: f64,
+) -> Result<(), String> {
     let image = crate::output::finish(image, scale, &settings::get(app));
-    let found = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).map(|doc| doc.added = Some(Arc::new(image))).is_some();
-    let window = app.get_webview_window(label).filter(|_| found).ok_or("this editor is closed")?;
+    let found = DOCS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|doc| doc.label == label)
+        .map(|doc| doc.added = Some(Arc::new(image)))
+        .is_some();
+    let window = app
+        .get_webview_window(label)
+        .filter(|_| found)
+        .ok_or("this editor is closed")?;
     window.show().map_err(text)?;
     let _ = window.set_focus();
     app.emit_to(label, "editor:capture", ()).map_err(text)
@@ -167,12 +205,23 @@ pub fn add_capture(app: &AppHandle, label: &str, image: RgbaImage, scale: f64) -
 
 /// The capture waiting for editor `label`: width and height as little-endian `u32` then RGBA.
 pub fn added(label: &str) -> Result<Vec<u8>, String> {
-    let image = DOCS.lock().unwrap().iter_mut().find(|doc| doc.label == label).and_then(|doc| doc.added.take());
-    image.map(|image| crate::style::raw(&image)).ok_or("no capture is waiting".into())
+    let image = DOCS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|doc| doc.label == label)
+        .and_then(|doc| doc.added.take());
+    image
+        .map(|image| crate::style::raw(&image))
+        .ok_or("no capture is waiting".into())
 }
 
 /// Saves editor `window`'s project (`FORMAT.md`) where the user chooses. Returns the file written, if any.
-pub fn save_project(app: &AppHandle, window: &WebviewWindow, project: &[u8]) -> Result<Option<PathBuf>, String> {
+pub fn save_project(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    project: &[u8],
+) -> Result<Option<PathBuf>, String> {
     let source = with(window.label(), |doc| doc.source.clone())?;
     let name = crate::output::name_for(&settings::get(app), source);
     let name = Path::new(&name).with_extension(PROJECT);
@@ -180,19 +229,42 @@ pub fn save_project(app: &AppHandle, window: &WebviewWindow, project: &[u8]) -> 
         return Ok(None);
     };
     std::fs::write(&path, project).map_err(|error| format!("{}: {error}", path.display()))?;
-    crate::commands::trace(format_args!("editor_project {} {} bytes", window.label(), project.len()));
+    crate::commands::trace(format_args!(
+        "editor_project {} {} bytes",
+        window.label(),
+        project.len()
+    ));
     Ok(Some(path))
 }
 
 /// The capture of an area, straight into an editor, wearing the preset of every capture unless Shift was
 /// held (`plain`). Nothing is copied or saved.
-pub fn open_capture(app: &AppHandle, image: RgbaImage, scale: f64, plain: bool) -> Result<(), String> {
+pub fn open_capture(
+    app: &AppHandle,
+    image: RgbaImage,
+    scale: f64,
+    plain: bool,
+) -> Result<(), String> {
     let settings = settings::get(app);
     let image = crate::output::finish(image, scale, &settings);
-    let scale = if settings.downscale { scale.min(1.0) } else { scale };
+    let scale = if settings.downscale {
+        scale.min(1.0)
+    } else {
+        scale
+    };
     let dressed = crate::style::Dress::of(&settings, plain, false) != crate::style::Dress::Plain;
-    let look = Look { preset: settings.style_preset.filter(|_| dressed), style: None, scale: Some(scale) };
-    open(app, Image::Raw(Arc::new(image)), None, surfaces::source(), look)
+    let look = Look {
+        preset: settings.style_preset.filter(|_| dressed),
+        style: None,
+        scale: Some(scale),
+    };
+    open(
+        app,
+        Image::Raw(Arc::new(image)),
+        None,
+        surfaces::source(),
+        look,
+    )
 }
 
 /// Asks for an image or a video file and opens it, a video in the retouch.
@@ -206,8 +278,20 @@ pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
 /// Opens the image on the clipboard, or says there is none.
 pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
     match shell::paste()? {
-        Some(shell::Pasted::Image(image)) => open(app, Image::Raw(Arc::new(image)), None, Default::default(), Default::default()),
-        Some(shell::Pasted::File(path)) => open(app, Image::File(path), None, Default::default(), Default::default()),
+        Some(shell::Pasted::Image(image)) => open(
+            app,
+            Image::Raw(Arc::new(image)),
+            None,
+            Default::default(),
+            Default::default(),
+        ),
+        Some(shell::Pasted::File(path)) => open(
+            app,
+            Image::File(path),
+            None,
+            Default::default(),
+            Default::default(),
+        ),
         None => {
             surfaces::toast(app, "noImage");
             Ok(())
@@ -244,7 +328,13 @@ pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
 pub fn open_path(app: &AppHandle, path: PathBuf) -> Result<(), String> {
     match crate::retouch::is_video(&path) {
         true => crate::retouch::open(app, path, None),
-        false => open(app, Image::File(path), None, Default::default(), Default::default()),
+        false => open(
+            app,
+            Image::File(path),
+            None,
+            Default::default(),
+            Default::default(),
+        ),
     }
 }
 
@@ -262,9 +352,19 @@ pub enum Output {
 }
 
 /// Sends the flat image of editor `window` where `output` says. Returns the file written, if any.
-pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: RgbaImage) -> Result<Option<PathBuf>, String> {
+pub fn output(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    output: Output,
+    image: RgbaImage,
+) -> Result<Option<PathBuf>, String> {
     let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
-    crate::commands::trace(format_args!("editor_output {} {}x{}", window.label(), image.width(), image.height()));
+    crate::commands::trace(format_args!(
+        "editor_output {} {}x{}",
+        window.label(),
+        image.width(),
+        image.height()
+    ));
     match output {
         Output::Copy => shell::copy_image(&image, None).map(|_| None),
         Output::Save => thumbs::save_new(app, &image, source).map(Some),
@@ -290,7 +390,9 @@ pub fn output(app: &AppHandle, window: &WebviewWindow, output: Output, image: Rg
 /// Writes the image to a file of its own in KeenShot's temporary folder and drags it out.
 fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
     let format = settings::get(app).format;
-    let file = thumbs::temp().join(label).join(format!("KeenShot.{}", format.extension()));
+    let file = thumbs::temp()
+        .join(label)
+        .join(format!("KeenShot.{}", format.extension()));
     thumbs::write(app, &image, &file)?;
     shell::drag_on_main(app, file, Some(thumbs::fitted(&image, thumbs::SIZE))).map(|_| ())
 }
@@ -302,8 +404,16 @@ mod tests {
     #[test]
     fn finds_the_file_with_or_without_edit() {
         let exe = std::env::current_exe().unwrap().display().to_string();
-        let args = |rest: &[&str]| [String::from("keenshot.exe")].into_iter().chain(rest.iter().map(|arg| arg.to_string())).collect::<Vec<_>>();
-        assert_eq!(file_arg(&args(&["--edit", "a.png"])).map(String::as_str), Some("a.png"));
+        let args = |rest: &[&str]| {
+            [String::from("keenshot.exe")]
+                .into_iter()
+                .chain(rest.iter().map(|arg| arg.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            file_arg(&args(&["--edit", "a.png"])).map(String::as_str),
+            Some("a.png")
+        );
         assert_eq!(file_arg(&args(&[&exe])), Some(&exe));
         assert_eq!(file_arg(&args(&["keenshot://capture/region"])), None);
         assert_eq!(file_arg(&args(&[])), None);

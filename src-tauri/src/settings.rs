@@ -262,7 +262,12 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
-            after_recording: After { thumbnail: true, copy: false, save: true, ..After::NONE },
+            after_recording: After {
+                thumbnail: true,
+                copy: false,
+                save: true,
+                ..After::NONE
+            },
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -299,19 +304,35 @@ impl Default for Settings {
 
 impl After {
     /// Nothing at all, to start a literal from.
-    pub const NONE: After = After { thumbnail: false, copy: false, save: false, retouch: false, editor: false, pin: false };
+    pub const NONE: After = After {
+        thumbnail: false,
+        copy: false,
+        save: false,
+        retouch: false,
+        editor: false,
+        pin: false,
+    };
 }
 
 impl Default for After {
     fn default() -> Self {
-        After { thumbnail: true, copy: true, save: true, ..After::NONE }
+        After {
+            thumbnail: true,
+            copy: true,
+            save: true,
+            ..After::NONE
+        }
     }
 }
 
 pub struct Store(Mutex<Settings>);
 
 fn file(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_config_dir().map_err(crate::text)?.join("settings.json"))
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(crate::text)?
+        .join("settings.json"))
 }
 
 /// The settings saved last time. A file KeenShot cannot read is kept aside as `settings.json.bad`
@@ -344,7 +365,10 @@ pub fn get(app: &AppHandle) -> Settings {
 impl Settings {
     /// The shortcut of `action`; one the file does not name keeps its factory keys.
     pub fn binding(&self, action: Action) -> Binding {
-        self.shortcuts.get(&action).cloned().unwrap_or_else(|| shortcuts::defaults().remove(&action).unwrap_or_default())
+        self.shortcuts
+            .get(&action)
+            .cloned()
+            .unwrap_or_else(|| shortcuts::defaults().remove(&action).unwrap_or_default())
     }
 
     /// Whether the interface speaks French: the setting, or Windows' language.
@@ -352,7 +376,10 @@ impl Settings {
         match self.language {
             Language::Fr => true,
             Language::En => false,
-            Language::System => (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF) == 0x0C,
+            Language::System => {
+                (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF)
+                    == 0x0C
+            }
         }
     }
 }
@@ -363,7 +390,10 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     let mut settings = store.0.lock().unwrap();
     change(&mut settings);
     bound(&mut settings);
-    crate::write_whole(&file(app)?, &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?)?;
+    crate::write_whole(
+        &file(app)?,
+        &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?,
+    )?;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);
     Ok(settings.clone())
@@ -386,7 +416,10 @@ fn bound(settings: &mut Settings) {
     settings.click_size = settings.click_size.min(100);
     settings.keys_size = settings.keys_size.min(100);
     let color = &settings.click_color;
-    if color.len() != 7 || !color.starts_with('#') || !color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+    if color.len() != 7
+        || !color.starts_with('#')
+        || !color[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
         settings.click_color = "#ffffff".into();
     }
     if settings.template.trim().is_empty() {
@@ -398,7 +431,11 @@ fn bound(settings: &mut Settings) {
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     match get(app).folder {
         Some(folder) => Ok(folder),
-        None => Ok(app.path().picture_dir().map_err(crate::text)?.join("KeenShot")),
+        None => Ok(app
+            .path()
+            .picture_dir()
+            .map_err(crate::text)?
+            .join("KeenShot")),
     }
 }
 

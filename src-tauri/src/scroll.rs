@@ -95,11 +95,19 @@ pub fn busy() -> bool {
 }
 
 pub fn state() -> State {
-    LIVE.lock().unwrap().as_ref().map(|live| live.state.clone()).unwrap_or_default()
+    LIVE.lock()
+        .unwrap()
+        .as_ref()
+        .map(|live| live.state.clone())
+        .unwrap_or_default()
 }
 
 pub fn preview() -> Vec<u8> {
-    LIVE.lock().unwrap().as_ref().map(|live| live.preview.clone()).unwrap_or_default()
+    LIVE.lock()
+        .unwrap()
+        .as_ref()
+        .map(|live| live.preview.clone())
+        .unwrap_or_default()
 }
 
 pub fn act(order: Order) {
@@ -114,7 +122,9 @@ pub fn toggle(app: &AppHandle) {
     if busy() {
         return act(Order::Done);
     }
-    if let Err(error) = surfaces::toggle_overlays(app, surfaces::Start::Scroll, crate::modes::Then::Settings) {
+    if let Err(error) =
+        surfaces::toggle_overlays(app, surfaces::Start::Scroll, crate::modes::Then::Settings)
+    {
         eprintln!("scrolling capture: {error}");
     }
 }
@@ -129,7 +139,14 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         if live.is_some() || crate::record::busy() || modes::counting() {
             return Err("a capture is in progress".into());
         }
-        *live = Some(Live { orders: orders.clone(), state: State { running: true, ..Default::default() }, preview: Vec::new() });
+        *live = Some(Live {
+            orders: orders.clone(),
+            state: State {
+                running: true,
+                ..Default::default()
+            },
+            preview: Vec::new(),
+        });
     }
     crate::commands::trace(format_args!("scroll start {request:?}"));
     surfaces::start_scrolling(app, request.monitor, request.rect, overlay);
@@ -183,12 +200,21 @@ fn set_state(app: &AppHandle, state: State, preview: Option<Vec<u8>>) {
 }
 
 /// Sews frames until Done (the image) or Cancel (nothing).
-fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Result<Option<RgbaImage>, String> {
+fn run(
+    app: &AppHandle,
+    request: &Request,
+    orders: &mpsc::Receiver<Order>,
+) -> Result<Option<RgbaImage>, String> {
     let (left, top, right, bottom) = request.rect;
     let (width, height) = ((right - left) as usize, (bottom - top) as usize);
     let (grabbing, latest) = Grab::open(request.monitor, request.rect, false, None)?;
     let screen = crate::capture::monitor_rect(request.monitor)?;
-    let area = (screen.left + left as i32, screen.top + top as i32, screen.left + right as i32, screen.top + bottom as i32);
+    let area = (
+        screen.left + left as i32,
+        screen.top + top as i32,
+        screen.left + right as i32,
+        screen.top + bottom as i32,
+    );
     let preview_box = ((PREVIEW_WIDTH * request.scale) as u32, height as u32);
 
     let Some(first) = first_frame(&latest) else {
@@ -198,9 +224,21 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let mut seen = first.0;
     // Down and sideways until the content moves one way; then only that one.
     let mut down = Some(Stitch::new(&first.1, width));
-    let mut sideways = Some(Stitch::new(turned(&first.1, width, height).as_raw(), height));
-    let mut state = State { running: true, width: width as u32, height: height as u32, ..Default::default() };
-    set_state(app, state.clone(), Some(preview_of(down.as_ref().unwrap(), false, preview_box)));
+    let mut sideways = Some(Stitch::new(
+        turned(&first.1, width, height).as_raw(),
+        height,
+    ));
+    let mut state = State {
+        running: true,
+        width: width as u32,
+        height: height as u32,
+        ..Default::default()
+    };
+    set_state(
+        app,
+        state.clone(),
+        Some(preview_of(down.as_ref().unwrap(), false, preview_box)),
+    );
 
     let (mut auto, mut notched, mut still) = (None::<bool>, Instant::now(), 0u32);
     let mut shown = Instant::now();
@@ -211,7 +249,11 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
             Ok(Order::Cancel) => break false,
             Ok(order) => {
                 let wanted = order == Order::AutoSideways;
-                auto = if auto == Some(wanted) { None } else { Some(wanted) };
+                auto = if auto == Some(wanted) {
+                    None
+                } else {
+                    Some(wanted)
+                };
                 still = 0;
                 state.auto = auto.is_some();
                 set_state(app, state.clone(), None);
@@ -225,7 +267,9 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
             let started = Instant::now();
             let moved_down = down.as_mut().is_some_and(|stitch| stitch.feed(&frame));
             let moved_sideways = !moved_down
-                && sideways.as_mut().is_some_and(|stitch| stitch.feed(turned(&frame, width, height).as_raw()));
+                && sideways
+                    .as_mut()
+                    .is_some_and(|stitch| stitch.feed(turned(&frame, width, height).as_raw()));
             if moved_down && sideways.is_some() {
                 sideways = None;
             } else if moved_sideways && down.is_some() {
@@ -239,14 +283,26 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
             frames += 1;
             busy_for += started.elapsed();
         }
-        let stitch = down.as_ref().or(sideways.as_ref()).expect("one way is always kept");
+        let stitch = down
+            .as_ref()
+            .or(sideways.as_ref())
+            .expect("one way is always kept");
         let (length, across) = (stitch.rows(), stitch.width);
-        let (width, height) = if state.sideways { (length, across) } else { (across, length) };
-        (state.width, state.height, state.long, state.full) = (width as u32, height as u32, length > LONG, stitch.full);
+        let (width, height) = if state.sideways {
+            (length, across)
+        } else {
+            (across, length)
+        };
+        (state.width, state.height, state.long, state.full) =
+            (width as u32, height as u32, length > LONG, stitch.full);
         if grew && shown.elapsed() >= Duration::from_millis(250) {
             shown = Instant::now();
             state.previewed += 1;
-            set_state(app, state.clone(), Some(preview_of(stitch, state.sideways, preview_box)));
+            set_state(
+                app,
+                state.clone(),
+                Some(preview_of(stitch, state.sideways, preview_box)),
+            );
         } else if grew {
             set_state(app, state.clone(), None);
         }
@@ -276,43 +332,75 @@ fn run(app: &AppHandle, request: &Request, orders: &mpsc::Receiver<Order>) -> Re
     let sideways_kept = state.sideways;
     let stitch = down.or(sideways).expect("one way is always kept");
     let image = stitch.image();
-    Ok(Some(if sideways_kept { imageops::rotate270(&image) } else { image }))
+    Ok(Some(if sideways_kept {
+        imageops::rotate270(&image)
+    } else {
+        image
+    }))
 }
 
 /// A frame of BGRA rows turned a quarter clockwise: its columns, left first, become rows, top first.
 fn turned(frame: &[u8], width: usize, height: usize) -> RgbaImage {
-    let view = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width as u32, height as u32, frame).expect("a whole frame");
+    let view = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width as u32, height as u32, frame)
+        .expect("a whole frame");
     imageops::rotate90(&view)
 }
 
 /// The image so far fit to `bounds` (physical pixels), never enlarged, as width and height then RGBA.
 fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
     let rows = stitch.body.len() / (stitch.width * 4);
-    let view = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(stitch.width as u32, rows as u32, &stitch.body).expect("whole rows");
-    let (width, height) = if sideways { (rows as f64, stitch.width as f64) } else { (stitch.width as f64, rows as f64) };
-    let fit = (bounds.0 as f64 / width).min(bounds.1 as f64 / height).min(1.0);
-    let (w, h) = (((width * fit) as u32).max(1), ((height * fit) as u32).max(1));
+    let view =
+        ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(stitch.width as u32, rows as u32, &stitch.body)
+            .expect("whole rows");
+    let (width, height) = if sideways {
+        (rows as f64, stitch.width as f64)
+    } else {
+        (stitch.width as f64, rows as f64)
+    };
+    let fit = (bounds.0 as f64 / width)
+        .min(bounds.1 as f64 / height)
+        .min(1.0);
+    let (w, h) = (
+        ((width * fit) as u32).max(1),
+        ((height * fit) as u32).max(1),
+    );
     let mut small = match sideways {
         true => imageops::rotate270(&imageops::thumbnail(&view, h, w)),
         false => imageops::thumbnail(&view, w, h),
     };
     // The frames are BGRA.
-    small.pixels_mut().for_each(|Rgba([b, _, r, a])| (*b, *r, *a) = (*r, *b, 255));
+    small
+        .pixels_mut()
+        .for_each(|Rgba([b, _, r, a])| (*b, *r, *a) = (*r, *b, 255));
     crate::style::raw(&small)
 }
 
 /// True when the pointer is over the area (left, top, right, bottom in desktop pixels).
 fn pointer_in((left, top, right, bottom): (i32, i32, i32, i32)) -> bool {
     let mut point = POINT::default();
-    unsafe { GetCursorPos(&mut point) }.is_ok() && point.x >= left && point.x < right && point.y >= top && point.y < bottom
+    unsafe { GetCursorPos(&mut point) }.is_ok()
+        && point.x >= left
+        && point.x < right
+        && point.y >= top
+        && point.y < bottom
 }
 
 /// One notch of the wheel where the pointer is: down, or to the right when `sideways`.
 fn wheel(sideways: bool) {
-    let (delta, flags) = if sideways { (120i32, MOUSEEVENTF_HWHEEL) } else { (-120i32, MOUSEEVENTF_WHEEL) };
+    let (delta, flags) = if sideways {
+        (120i32, MOUSEEVENTF_HWHEEL)
+    } else {
+        (-120i32, MOUSEEVENTF_WHEEL)
+    };
     let input = INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: delta as u32, dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                mouseData: delta as u32,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     };
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
 }
@@ -330,9 +418,11 @@ fn lines(frame: &[u8], width: usize, (from, to): (usize, usize)) -> Vec<Line> {
         .chunks_exact(width * 4)
         .map(|row| {
             let pixels = &row.as_chunks::<4>().0[from..to];
-            let hash = pixels
-                .iter()
-                .fold(0xcbf2_9ce4_8422_2325u64, |hash, pixel| (hash ^ u32::from_le_bytes(*pixel) as u64).wrapping_mul(0x0100_0000_01b3).rotate_left(23));
+            let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, pixel| {
+                (hash ^ u32::from_le_bytes(*pixel) as u64)
+                    .wrapping_mul(0x0100_0000_01b3)
+                    .rotate_left(23)
+            });
             let plain = pixels.iter().all(|pixel| *pixel == pixels[0]);
             Line { hash, plain }
         })
@@ -343,10 +433,21 @@ fn lines(frame: &[u8], width: usize, (from, to): (usize, usize)) -> Vec<Line> {
 /// window, a gutter), and would spoil every row matched under a shift. `None` when the frames are the same.
 fn changed_columns(last: &[u8], new: &[u8], width: usize) -> Option<(usize, usize)> {
     let mut band: Option<(usize, usize)> = None;
-    for (before, after) in last.chunks_exact(width * 4).zip(new.chunks_exact(width * 4)) {
+    for (before, after) in last
+        .chunks_exact(width * 4)
+        .zip(new.chunks_exact(width * 4))
+    {
         let (before, after) = (before.as_chunks::<4>().0, after.as_chunks::<4>().0);
-        let Some(first) = before.iter().zip(after).position(|(a, b)| a != b) else { continue };
-        let end = width - before.iter().zip(after).rev().position(|(a, b)| a != b).unwrap_or(0);
+        let Some(first) = before.iter().zip(after).position(|(a, b)| a != b) else {
+            continue;
+        };
+        let end = width
+            - before
+                .iter()
+                .zip(after)
+                .rev()
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
         band = Some(band.map_or((first, end), |(from, to)| (from.min(first), to.max(end))));
     }
     band
@@ -369,7 +470,8 @@ fn best_shift(last: &[Line], new: &[Line], top: usize, bottom: usize) -> Option<
                 (false, _) => bad += 1,
             }
         }
-        let better = best.is_none_or(|(most, at)| good > most || (good == most && shift.abs() < at.abs()));
+        let better =
+            best.is_none_or(|(most, at)| good > most || (good == most && shift.abs() < at.abs()));
         if good >= MATCHED && bad * 10 <= good && better {
             best = Some((good, shift));
         }
@@ -395,7 +497,16 @@ struct Stitch {
 impl Stitch {
     fn new(frame: &[u8], width: usize) -> Stitch {
         let end = (frame.len() / (width * 4)) as i64;
-        Stitch { width, body: frame.to_vec(), footer: Vec::new(), last: frame.to_vec(), offset: 0, end, moved: false, full: false }
+        Stitch {
+            width,
+            body: frame.to_vec(),
+            footer: Vec::new(),
+            last: frame.to_vec(),
+            offset: 0,
+            end,
+            moved: false,
+            full: false,
+        }
     }
 
     fn rows(&self) -> usize {
@@ -404,11 +515,22 @@ impl Stitch {
 
     /// Takes a frame; true when its content moved, the rows that came in added.
     fn feed(&mut self, frame: &[u8]) -> bool {
-        let Some(band) = changed_columns(&self.last, frame, self.width) else { return false };
-        let (last, new) = (lines(&self.last, self.width, band), lines(frame, self.width, band));
+        let Some(band) = changed_columns(&self.last, frame, self.width) else {
+            return false;
+        };
+        let (last, new) = (
+            lines(&self.last, self.width, band),
+            lines(frame, self.width, band),
+        );
         let count = new.len();
-        let top = (0..count).take_while(|&index| new[index] == last[index]).count();
-        let bottom = count - (0..count).rev().take_while(|&index| new[index] == last[index]).count();
+        let top = (0..count)
+            .take_while(|&index| new[index] == last[index])
+            .count();
+        let bottom = count
+            - (0..count)
+                .rev()
+                .take_while(|&index| new[index] == last[index])
+                .count();
         let shift = best_shift(&last, &new, top, bottom);
         self.last = frame.to_vec();
         // Not moved, or not recognized: the content changed in place (a window that lost the focus repaints
@@ -434,7 +556,8 @@ impl Stitch {
             let room = LIMIT.saturating_sub(self.rows());
             let to = (bottom as i64).min(from + room as i64);
             self.full = to < bottom as i64;
-            self.body.extend_from_slice(&frame[from as usize * row..to as usize * row]);
+            self.body
+                .extend_from_slice(&frame[from as usize * row..to as usize * row]);
             self.end = self.offset + to;
         }
         true
@@ -460,7 +583,12 @@ mod tests {
                 let mut line = [255u8; 24];
                 if !(100..106).contains(&row) {
                     for (index, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                        *pixel = [(row % 251) as u8, (row / 251) as u8, (index * 40 + row % 7) as u8, 255];
+                        *pixel = [
+                            (row % 251) as u8,
+                            (row / 251) as u8,
+                            (index * 40 + row % 7) as u8,
+                            255,
+                        ];
                     }
                 }
                 line
@@ -472,7 +600,11 @@ mod tests {
     fn frame(page: &[[u8; 24]], offset: usize) -> Vec<u8> {
         let header = (0..10).map(|row| [row as u8 + 1; 24]);
         let footer = (0..8).map(|row| [200 - row as u8; 24]);
-        header.chain(page[offset..offset + 42].iter().copied()).chain(footer).flatten().collect()
+        header
+            .chain(page[offset..offset + 42].iter().copied())
+            .chain(footer)
+            .flatten()
+            .collect()
     }
 
     #[test]
@@ -490,8 +622,14 @@ mod tests {
             .chain(frame(&page, 0)[52 * 24..].iter().copied())
             .collect();
         assert_eq!(stitch.rows(), 10 + 300 + 8);
-        assert!(stitch.body.iter().chain(&stitch.footer).eq(expected.iter()), "every row once, in order");
-        assert!(!stitch.feed(&frame(&page, 258)), "the same frame again moves nothing");
+        assert!(
+            stitch.body.iter().chain(&stitch.footer).eq(expected.iter()),
+            "every row once, in order"
+        );
+        assert!(
+            !stitch.feed(&frame(&page, 258)),
+            "the same frame again moves nothing"
+        );
     }
 
     #[test]
@@ -499,11 +637,24 @@ mod tests {
         let page = page(300);
         // A column of its own on the left of each row, the same in every frame, like the edge of a window.
         let strip = |frame: Vec<u8>| -> Vec<u8> {
-            frame.as_chunks::<24>().0.iter().enumerate().flat_map(|(row, line)| [row as u8 * 3, 7, 9, 255].into_iter().chain(line.iter().copied())).collect()
+            frame
+                .as_chunks::<24>()
+                .0
+                .iter()
+                .enumerate()
+                .flat_map(|(row, line)| {
+                    [row as u8 * 3, 7, 9, 255]
+                        .into_iter()
+                        .chain(line.iter().copied())
+                })
+                .collect()
         };
         let mut stitch = Stitch::new(&strip(frame(&page, 0)), 7);
         for offset in [15, 30, 60, 90, 120, 150, 180, 210, 240, 258] {
-            assert!(stitch.feed(&strip(frame(&page, offset))), "moved to {offset}");
+            assert!(
+                stitch.feed(&strip(frame(&page, offset))),
+                "moved to {offset}"
+            );
         }
         assert_eq!(stitch.rows(), 10 + 300 + 8);
     }
@@ -527,7 +678,10 @@ mod tests {
         assert!(!stitch.feed(&grey), "repainted, not moved");
         assert_eq!(stitch.body, grey);
         let scrolled: Vec<u8> = frame(&page, 20).iter().map(|byte| byte / 2).collect();
-        assert!(stitch.feed(&scrolled), "the move is matched against the repainted frame");
+        assert!(
+            stitch.feed(&scrolled),
+            "the move is matched against the repainted frame"
+        );
         assert_eq!(stitch.rows(), 10 + 62 + 8);
     }
 }

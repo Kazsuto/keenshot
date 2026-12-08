@@ -80,20 +80,41 @@ pub struct Binding {
 
 impl Default for Binding {
     fn default() -> Self {
-        Binding { keys: String::new(), on: true }
+        Binding {
+            keys: String::new(),
+            on: true,
+        }
     }
 }
 
 /// The keys each action comes with.
 pub fn defaults() -> BTreeMap<Action, Binding> {
-    DEFAULTS.into_iter().map(|(action, keys)| (action, Binding { keys: keys.into(), on: true })).collect()
+    DEFAULTS
+        .into_iter()
+        .map(|(action, keys)| {
+            (
+                action,
+                Binding {
+                    keys: keys.into(),
+                    on: true,
+                },
+            )
+        })
+        .collect()
 }
 
 /// The shortcuts of a settings file, without those of actions KeenShot no longer has (hiding the thumbnails,
 /// saving them all): one of them must not make the whole file unreadable.
-pub fn known<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Action, Binding>, D::Error> {
+pub fn known<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<Action, Binding>, D::Error> {
     let all = BTreeMap::<String, Binding>::deserialize(deserializer)?;
-    Ok(all.into_iter().filter_map(|(action, binding)| Some((serde_json::from_value(action.into()).ok()?, binding))).collect())
+    Ok(all
+        .into_iter()
+        .filter_map(|(action, binding)| {
+            Some((serde_json::from_value(action.into()).ok()?, binding))
+        })
+        .collect())
 }
 
 /// The keys version 0.1 came with, on three modifiers, that its successor's defaults replace.
@@ -113,8 +134,14 @@ pub fn upgrade(shortcuts: &mut BTreeMap<Action, Binding>) {
     let defaults = defaults();
     for (action, old) in RETIRED {
         let new = &defaults[&action].keys;
-        let taken = !new.is_empty() && shortcuts.iter().any(|(other, binding)| *other != action && binding.keys == *new);
-        if let Some(binding) = shortcuts.get_mut(&action).filter(|binding| binding.keys == old && !taken) {
+        let taken = !new.is_empty()
+            && shortcuts
+                .iter()
+                .any(|(other, binding)| *other != action && binding.keys == *new);
+        if let Some(binding) = shortcuts
+            .get_mut(&action)
+            .filter(|binding| binding.keys == old && !taken)
+        {
             binding.keys = new.clone();
         }
     }
@@ -132,15 +159,45 @@ pub fn check(keys: &str) -> Result<Shortcut, String> {
     let held = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER;
     let alone = matches!(
         shortcut.key,
-        Code::PrintScreen | Code::Pause | Code::ScrollLock | Code::Insert
-            | Code::F1 | Code::F2 | Code::F3 | Code::F4 | Code::F5 | Code::F6 | Code::F7 | Code::F8
-            | Code::F9 | Code::F10 | Code::F11 | Code::F12 | Code::F13 | Code::F14 | Code::F15 | Code::F16
-            | Code::F17 | Code::F18 | Code::F19 | Code::F20 | Code::F21 | Code::F22 | Code::F23 | Code::F24
+        Code::PrintScreen
+            | Code::Pause
+            | Code::ScrollLock
+            | Code::Insert
+            | Code::F1
+            | Code::F2
+            | Code::F3
+            | Code::F4
+            | Code::F5
+            | Code::F6
+            | Code::F7
+            | Code::F8
+            | Code::F9
+            | Code::F10
+            | Code::F11
+            | Code::F12
+            | Code::F13
+            | Code::F14
+            | Code::F15
+            | Code::F16
+            | Code::F17
+            | Code::F18
+            | Code::F19
+            | Code::F20
+            | Code::F21
+            | Code::F22
+            | Code::F23
+            | Code::F24
     );
     let modifier_only = matches!(
         shortcut.key,
-        Code::ShiftLeft | Code::ShiftRight | Code::ControlLeft | Code::ControlRight | Code::AltLeft | Code::AltRight
-            | Code::MetaLeft | Code::MetaRight
+        Code::ShiftLeft
+            | Code::ShiftRight
+            | Code::ControlLeft
+            | Code::ControlRight
+            | Code::AltLeft
+            | Code::AltRight
+            | Code::MetaLeft
+            | Code::MetaRight
     );
     if modifier_only || !(alone || shortcut.mods.intersects(held)) {
         return Err("needs Ctrl, Alt or Windows".into());
@@ -206,7 +263,13 @@ pub fn set(app: &AppHandle, action: Action, binding: Binding) -> Result<(), Stri
             !keys.is_empty() && Shortcut::from_str(&keys).is_ok_and(|shortcut| shortcut.id() == id)
         });
         if let Some(other) = other {
-            return Err(format!("conflict:{}", serde_json::to_value(other).unwrap_or_default().as_str().unwrap_or("")));
+            return Err(format!(
+                "conflict:{}",
+                serde_json::to_value(other)
+                    .unwrap_or_default()
+                    .as_str()
+                    .unwrap_or("")
+            ));
         }
     }
     settings::update(app, |settings| {
@@ -240,10 +303,18 @@ pub fn view(app: &AppHandle) -> View {
     let rows = all()
         .map(|action| {
             let binding = settings.binding(action);
-            Row { action, refused: refused.contains(&action), keys: binding.keys, on: binding.on }
+            Row {
+                action,
+                refused: refused.contains(&action),
+                keys: binding.keys,
+                on: binding.on,
+            }
         })
         .collect();
-    View { rows, print_screen_reserved: shell::print_screen_reserved() }
+    View {
+        rows,
+        print_screen_reserved: shell::print_screen_reserved(),
+    }
 }
 
 /// Starts `action` off the shortcut handler's thread, which must not create windows, except a selection:
@@ -314,16 +385,51 @@ mod tests {
     fn old_defaults_move_unless_their_new_keys_are_taken() {
         let mut shortcuts = defaults();
         for (action, old) in RETIRED {
-            shortcuts.insert(action, Binding { keys: old.into(), on: false });
+            shortcuts.insert(
+                action,
+                Binding {
+                    keys: old.into(),
+                    on: false,
+                },
+            );
         }
-        shortcuts.insert(Action::Window, Binding { keys: "Ctrl+Alt+KeyR".into(), on: true });
-        shortcuts.insert(Action::Area, Binding { keys: "Ctrl+Alt+Digit1".into(), on: true });
+        shortcuts.insert(
+            Action::Window,
+            Binding {
+                keys: "Ctrl+Alt+KeyR".into(),
+                on: true,
+            },
+        );
+        shortcuts.insert(
+            Action::Area,
+            Binding {
+                keys: "Ctrl+Alt+Digit1".into(),
+                on: true,
+            },
+        );
         upgrade(&mut shortcuts);
-        assert_eq!(shortcuts[&Action::Icons], Binding { keys: "Ctrl+Alt+KeyD".into(), on: false }, "the switch stays");
+        assert_eq!(
+            shortcuts[&Action::Icons],
+            Binding {
+                keys: "Ctrl+Alt+KeyD".into(),
+                on: false
+            },
+            "the switch stays"
+        );
         assert_eq!(shortcuts[&Action::Timer].keys, "", "no default now");
-        assert_eq!(shortcuts[&Action::RecordArea].keys, "Ctrl+Alt+Shift+KeyR", "Window took its new keys");
-        assert_eq!(shortcuts[&Action::Area].keys, "Ctrl+Alt+Digit1", "the user's own keys stay");
-        assert!(defaults().values().all(|binding| !binding.keys.contains("Alt+Shift")));
+        assert_eq!(
+            shortcuts[&Action::RecordArea].keys,
+            "Ctrl+Alt+Shift+KeyR",
+            "Window took its new keys"
+        );
+        assert_eq!(
+            shortcuts[&Action::Area].keys,
+            "Ctrl+Alt+Digit1",
+            "the user's own keys stay"
+        );
+        assert!(defaults()
+            .values()
+            .all(|binding| !binding.keys.contains("Alt+Shift")));
     }
 
     #[test]
@@ -343,7 +449,11 @@ mod tests {
     fn every_action_has_a_default_and_no_two_share_keys() {
         let defaults = defaults();
         assert_eq!(defaults.len(), DEFAULTS.len());
-        let ids: Vec<u32> = defaults.values().filter(|b| !b.keys.is_empty()).map(|b| check(&b.keys).unwrap().id()).collect();
+        let ids: Vec<u32> = defaults
+            .values()
+            .filter(|b| !b.keys.is_empty())
+            .map(|b| check(&b.keys).unwrap().id())
+            .collect();
         let mut unique = ids.clone();
         unique.sort();
         unique.dedup();
