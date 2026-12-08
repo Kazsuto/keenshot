@@ -15,6 +15,7 @@ const SCALE: i32 = 4;
 /// (every KeenShot surface) are left out of it.
 pub fn backdrop(x: i32, y: i32, width: i32, height: i32) -> Result<Vec<u8>, String> {
     let (w, h) = ((width / SCALE).max(1), (height / SCALE).max(1));
+    // SAFETY: `memory` is the live DC that `gdi` lends, `w` by `h`; the screen DC is released once, after the copy.
     let image = crate::capture::gdi(w, h, |memory| unsafe {
         let screen = GetDC(None);
         SetStretchBltMode(memory, HALFTONE);

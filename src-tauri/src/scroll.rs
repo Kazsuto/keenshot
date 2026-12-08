@@ -378,6 +378,7 @@ fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
 /// True when the pointer is over the area (left, top, right, bottom in desktop pixels).
 fn pointer_in((left, top, right, bottom): (i32, i32, i32, i32)) -> bool {
     let mut point = POINT::default();
+    // SAFETY: `point` is a writable POINT.
     unsafe { GetCursorPos(&mut point) }.is_ok()
         && point.x >= left
         && point.x < right
@@ -402,6 +403,7 @@ fn wheel(sideways: bool) {
             },
         },
     };
+    // SAFETY: one INPUT, and its exact size, as SendInput expects.
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
 }
 

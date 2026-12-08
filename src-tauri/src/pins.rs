@@ -24,6 +24,10 @@ const BADGE_INSET: f64 = 14.0;
 /// Zoom bounds and step, as a share of the image's own pixels.
 const ZOOM: (f64, f64, f64) = (0.1, 5.0, 0.1);
 
+/// While a corner is dragged: the window's frame (x, y, width, height, physical pixels) and the pointer
+/// when the drag began.
+type Grip = ((f64, f64, f64, f64), (f64, f64));
+
 struct Pin {
     id: u64,
     /// Until its page has decoded it, a pin opened on a file only has the file.
@@ -31,9 +35,7 @@ struct Pin {
     file: Option<PathBuf>,
     source: (String, String),
     locked: bool,
-    /// While a corner is dragged: the window's frame (x, y, width, height, physical pixels) and the pointer
-    /// when the drag began.
-    grip: Option<((f64, f64, f64, f64), (f64, f64))>,
+    grip: Option<Grip>,
     /// Locked, the window takes the pointer while it is over the badge, and lets it through elsewhere.
     catching: bool,
 }

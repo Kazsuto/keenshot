@@ -44,6 +44,7 @@ pub fn aac_bytes(channels: u32) -> u32 {
 /// Joins the calling thread to COM and starts Media Foundation, once for the process.
 pub fn init_thread() {
     static STARTED: Once = Once::new();
+    // SAFETY: COM and Media Foundation startup take no pointer; `Once` runs MFStartup a single time for the process.
     unsafe {
         // Already joined, maybe in another mode: either way COM works on this thread.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -63,51 +64,67 @@ fn unpack(value: u64) -> (u32, u32) {
     ((value >> 32) as u32, value as u32)
 }
 
+/// # Safety
+/// Media Foundation is started on the calling thread (`init_thread`).
 unsafe fn video_type(
     subtype: &GUID,
     (width, height): (u32, u32),
     fps: u32,
 ) -> windows::core::Result<IMFMediaType> {
-    let kind = MFCreateMediaType()?;
-    kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-    kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-    kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-    kind.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))?;
-    kind.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
-    kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-    Ok(kind)
+    // SAFETY: Media Foundation is started on this thread (caller); no pointer is passed.
+    unsafe {
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        kind.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))?;
+        kind.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+        kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+        Ok(kind)
+    }
 }
 
+/// # Safety
+/// Media Foundation is started on the calling thread (`init_thread`).
 unsafe fn audio_type(
     subtype: &GUID,
     channels: u32,
     bytes_per_second: u32,
 ) -> windows::core::Result<IMFMediaType> {
-    let kind = MFCreateMediaType()?;
-    kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-    kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-    kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-    kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
-    kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
-    kind.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second)?;
-    if *subtype == MFAudioFormat_PCM {
-        kind.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2)?;
+    // SAFETY: Media Foundation is started on this thread (caller); no pointer is passed.
+    unsafe {
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+        kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+        kind.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second)?;
+        if *subtype == MFAudioFormat_PCM {
+            kind.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2)?;
+        }
+        Ok(kind)
     }
-    Ok(kind)
 }
 
+/// # Safety
+/// Media Foundation is started on the calling thread (`init_thread`).
 unsafe fn sample(bytes: &[u8], time: i64, duration: i64) -> windows::core::Result<IMFSample> {
-    let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
-    let mut data = std::ptr::null_mut();
-    buffer.Lock(&mut data, None, None)?;
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-    buffer.Unlock()?;
-    buffer.SetCurrentLength(bytes.len() as u32)?;
-    let sample = MFCreateSample()?;
-    sample.AddBuffer(&buffer)?;
-    sample.SetSampleTime(time)?;
-    sample.SetSampleDuration(duration)?;
-    Ok(sample)
+    // SAFETY: Media Foundation is started on this thread (caller). The buffer is made `bytes.len()` long,
+    // so the copy into its locked memory stays in bounds, and it is unlocked before use.
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+        let mut data = std::ptr::null_mut();
+        buffer.Lock(&mut data, None, None)?;
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(bytes.len() as u32)?;
+        let sample = MFCreateSample()?;
+        sample.AddBuffer(&buffer)?;
+        sample.SetSampleTime(time)?;
+        sample.SetSampleDuration(duration)?;
+        Ok(sample)
+    }
 }
 
 /// Writes an MP4 as it is recorded: BGRA frames of `source` pixels, encoded to H.264 at `size`, and 16-bit
@@ -120,6 +137,7 @@ pub struct Writer {
 }
 
 // The sink writer is free-threaded; the recording moves it to its own thread.
+// SAFETY: `IMFSinkWriter` is free-threaded (Media Foundation docs), and `Writer` holds nothing else tied to a thread.
 unsafe impl Send for Writer {}
 
 impl Writer {
@@ -133,6 +151,7 @@ impl Writer {
         bpp: f64,
     ) -> Result<Writer, String> {
         init_thread();
+        // SAFETY: `init_thread` started COM and Media Foundation on this thread; `attributes` is written by MFCreateAttributes before use.
         unsafe {
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 2).map_err(text)?;
@@ -185,6 +204,7 @@ impl Writer {
 
     /// A frame shown from `time` (100 ns units since the start) for one frame's duration.
     pub fn video(&mut self, bgra: &[u8], time: i64) -> Result<(), String> {
+        // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
             let sample = sample(bgra, time, SECOND / self.fps as i64).map_err(text)?;
             self.sink.WriteSample(self.video, &sample).map_err(text)
@@ -198,7 +218,9 @@ impl Writer {
         if frames == 0 {
             return Ok(());
         }
+        // SAFETY: an i16 slice is `pcm.len() * 2` initialized bytes, with no stricter alignment for u8.
         let bytes = unsafe { std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2) };
+        // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
             let sample = sample(bytes, time, frames * SECOND / RATE as i64).map_err(text)?;
             self.sink.WriteSample(stream, &sample).map_err(text)
@@ -206,17 +228,23 @@ impl Writer {
     }
 
     pub fn finish(self) -> Result<(), String> {
+        // SAFETY: Media Foundation was started on the thread that created this writer.
         unsafe { self.sink.Finalize().map_err(text) }
     }
 }
 
+/// # Safety
+/// Media Foundation is started on the calling thread (`init_thread`).
 unsafe fn reader(path: &Path) -> windows::core::Result<IMFSourceReader> {
-    let mut attributes = None;
-    MFCreateAttributes(&mut attributes, 1)?;
-    let attributes = attributes.ok_or_else(windows::core::Error::empty)?;
-    // Color conversion and resizing by Windows, on the graphics card when it can.
-    attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-    MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
+    // SAFETY: Media Foundation is started on this thread (caller); `attributes` is written before use.
+    unsafe {
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.ok_or_else(windows::core::Error::empty)?;
+        // Color conversion and resizing by Windows, on the graphics card when it can.
+        attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
+    }
 }
 
 /// The decoded frames of a video, in order.
@@ -235,6 +263,7 @@ impl Frames {
     /// made even as H.264 needs.
     pub fn open(path: &Path, width: Option<u32>) -> Result<Frames, String> {
         init_thread();
+        // SAFETY: `init_thread` started COM and Media Foundation on this thread.
         unsafe {
             let reader = reader(path).map_err(text)?;
             reader
@@ -282,12 +311,14 @@ impl Frames {
 
     /// Length of the video in 100 ns units: what the file tells, or when its last frame shows.
     pub fn length(&self, path: &Path) -> Result<i64, String> {
+        // SAFETY: Media Foundation was started on the thread that opened this reader.
         let told = unsafe {
             self.reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
         };
         let told = told
             .ok()
+            // SAFETY: `value` is a PROPVARIANT the reader returned, read and dropped here.
             .and_then(|value| unsafe { PropVariantToUInt64(&value) }.ok())
             .map(|value| value as i64)
             .filter(|&value| value > 0);
@@ -312,6 +343,9 @@ impl Frames {
 
     /// Like `next_from`, the frame left as top-down BGRA rows, which the writer takes.
     pub fn next_bgra(&mut self, from: i64) -> Result<Option<(i64, Vec<u8>)>, String> {
+        // SAFETY: Media Foundation was started on the thread that opened this reader. Each buffer is
+        // locked before its rows are read and unlocked after; its length is checked against `height`
+        // rows of `width` * 4 bytes at the pitch used, and the frame size is checked unchanged.
         unsafe {
             loop {
                 let (mut flags, mut time, mut read) = (0, 0, None);
@@ -412,6 +446,7 @@ pub fn probe(path: &Path) -> Result<(RgbaImage, u64), String> {
 
 /// When the last frame shows, read without decoding: a file cut short by a crash does not tell its length.
 pub fn last_frame(path: &Path) -> Result<i64, String> {
+    // SAFETY: Media Foundation is started on this thread by the `Frames::open` or `probe` that calls this.
     unsafe {
         let reader =
             MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
@@ -445,20 +480,26 @@ pub fn last_frame(path: &Path) -> Result<i64, String> {
 }
 
 /// The audio streams of a reader, by the reader's numbering, which is not the file's track order.
+/// # Safety
+/// Media Foundation is started on the calling thread (`init_thread`).
 unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
-    (0..)
-        .map_while(|index| Some((index, reader.GetNativeMediaType(index, 0).ok()?)))
-        .filter(|(_, kind)| {
-            kind.GetGUID(&MF_MT_MAJOR_TYPE)
-                .is_ok_and(|major| major == MFMediaType_Audio)
-        })
-        .map(|(index, _)| index)
-        .collect()
+    // SAFETY: Media Foundation is started on this thread (caller); no pointer is passed.
+    unsafe {
+        (0..)
+            .map_while(|index| Some((index, reader.GetNativeMediaType(index, 0).ok()?)))
+            .filter(|(_, kind)| {
+                kind.GetGUID(&MF_MT_MAJOR_TYPE)
+                    .is_ok_and(|major| major == MFMediaType_Audio)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
 }
 
 /// The video at `path` has a sound track.
 pub fn has_sound(path: &Path) -> bool {
     init_thread();
+    // SAFETY: `init_thread` started COM and Media Foundation on this thread.
     unsafe {
         MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
             .is_ok_and(|reader| !audio_streams(&reader).is_empty())
@@ -470,6 +511,9 @@ pub fn has_sound(path: &Path) -> bool {
 // ponytail: the whole cut is held in memory (11 MB a minute); stream it if hour-long videos come to be retouched.
 pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, String> {
     init_thread();
+    // SAFETY: `init_thread` started COM and Media Foundation on this thread. Each buffer is read while
+    // locked, as `size / 2` i16 samples (16-bit PCM, set above; Media Foundation buffers are aligned),
+    // and copied out before `Unlock`.
     unsafe {
         let reader =
             MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;

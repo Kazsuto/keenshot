@@ -116,7 +116,10 @@ fn blank(image: &RgbaImage, y: u32) -> bool {
 
 fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<String>, String> {
     let mut bgra = image.as_raw().clone();
-    bgra.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+    bgra.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|pixel| pixel.swap(0, 2));
     let writer = DataWriter::new().map_err(text)?;
     writer.WriteBytes(&bgra).map_err(text)?;
     let buffer = writer.DetachBuffer().map_err(text)?;

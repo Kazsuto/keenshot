@@ -510,6 +510,7 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
     );
 
     // The screen stays awake while recording.
+    // SAFETY: flags only, for this thread; reset to ES_CONTINUOUS when the recording ends below.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
     let (controls, orders) = mpsc::channel();
     if let Some(live) = LIVE.lock().unwrap().as_mut() {
@@ -538,6 +539,7 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
         }
     };
     // What this thread held until now: the proof the screen stayed awake (`powercfg /requests` needs an administrator).
+    // SAFETY: flags only: clears what this thread asked for above.
     let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     crate::commands::trace(format_args!("record awake held {:#x}", held.0));
     let Some(work) = outcome? else { return Ok(()) };

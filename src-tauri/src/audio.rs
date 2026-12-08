@@ -41,25 +41,40 @@ pub enum Input {
     System,
 }
 
+/// # Safety
+/// COM is initialized on the calling thread (`init_thread`).
 unsafe fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
-    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    // SAFETY: the caller initialized COM on this thread.
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 
+/// # Safety
+/// `text` is a null-terminated string allocated with `CoTaskMemAlloc`, unused after this call.
 unsafe fn take(text: PWSTR) -> String {
-    let value = text.to_string().unwrap_or_default();
-    CoTaskMemFree(Some(text.0 as *const _));
-    value
+    // SAFETY: the caller hands over a valid CoTaskMem string; it is read once, then freed once.
+    unsafe {
+        let value = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const _));
+        value
+    }
 }
 
+/// # Safety
+/// COM is initialized on the calling thread (`init_thread`).
 unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
-    let id = take(device.GetId()?);
-    let store = device.OpenPropertyStore(STGM_READ)?;
-    let name = take(PropVariantToStringAlloc(
-        &store.GetValue(&PKEY_Device_FriendlyName)?,
-    )?);
-    let muted = device
-        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
-        .and_then(|volume| volume.GetMute())
+    // SAFETY: COM is initialized (caller); `GetId` and `PropVariantToStringAlloc` return CoTaskMem
+    // strings, which `take` frees.
+    let (id, name) = unsafe {
+        let id = take(device.GetId()?);
+        let store = device.OpenPropertyStore(STGM_READ)?;
+        let name = take(PropVariantToStringAlloc(
+            &store.GetValue(&PKEY_Device_FriendlyName)?,
+        )?);
+        (id, name)
+    };
+    // SAFETY: COM is initialized on this thread (caller).
+    let muted = unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }
+        .and_then(|volume| unsafe { volume.GetMute() })
         .inspect_err(|error| eprintln!("microphone {name}: mute state: {error}"))
         .is_ok_and(|muted| muted.as_bool());
     Ok(Microphone { id, name, muted })
@@ -67,6 +82,7 @@ unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
 
 pub fn microphones() -> Result<Microphones, String> {
     init_thread();
+    // SAFETY: `init_thread` initialized COM on this thread.
     unsafe {
         let enumerator = enumerator().map_err(text)?;
         let all = enumerator
@@ -164,6 +180,8 @@ fn capture(
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     init_thread();
+    // SAFETY: `init_thread` initialized COM on this thread. `GetBuffer` returns `frames` frames of
+    // `CHANNELS` i16 samples (the format set below), valid until the matching `ReleaseBuffer`.
     unsafe {
         let enumerator = enumerator().map_err(text)?;
         let device = match &input {

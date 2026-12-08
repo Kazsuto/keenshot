@@ -205,6 +205,7 @@ pub fn monitor_rect(monitor: isize) -> Result<RECT, String> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `info` is a writable MONITORINFO with `cbSize` set; a stale monitor handle only makes the call fail.
     unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut c_void), &mut info) }
         .ok()
         .map_err(|_| "this screen is gone".to_string())?;
@@ -227,6 +228,7 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
                 right.min(width).saturating_sub(left) as i32,
                 bottom.min(height).saturating_sub(top) as i32,
             );
+            // SAFETY: `memory` is the live DC that `gdi` lends; the screen DC is released once, after the copy, and `w` by `h` fits the bitmap `gdi` made.
             gdi(w, h, |memory| unsafe {
                 let desktop = GetDC(None);
                 let copied = BitBlt(
@@ -252,8 +254,10 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
             // DWM gives the frame in physical pixels; a thread that is not DPI aware would get the window's
             // rectangle and picture scaled down, and the two would not line up.
             let previous =
+                // SAFETY: only changes this thread's DPI awareness; the previous context is restored right after.
                 unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             let shot = print_window(HWND(window as *mut c_void));
+            // SAFETY: `previous` is the context returned just above.
             unsafe { SetThreadDpiAwarenessContext(previous) };
             shot
         }
@@ -262,10 +266,12 @@ fn compatible(target: Target, cursor: bool) -> Result<RgbaImage, String> {
 
 fn print_window(hwnd: HWND) -> Result<RgbaImage, String> {
     let mut outer = RECT::default();
+    // SAFETY: `outer` is a writable RECT; an invalid window handle only makes the call fail.
     unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(crate::text)?;
     let frame = frame_bounds(hwnd).unwrap_or_default();
     let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
     // PW_RENDERFULLCONTENT: what the window shows, even when it draws with the GPU.
+    // SAFETY: `memory` is the live DC that `gdi` lends, holding a bitmap the size of the window rectangle.
     let full = gdi(w, h, |memory| unsafe {
         PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(2)).as_bool()
     })?;
@@ -277,6 +283,7 @@ fn print_window(hwnd: HWND) -> Result<RgbaImage, String> {
 pub(crate) fn frame_bounds(hwnd: HWND) -> Option<RECT> {
     let mut frame = RECT::default();
     let size = size_of::<RECT>() as u32;
+    // SAFETY: `frame` is a RECT and `size` its exact size, as DWMWA_EXTENDED_FRAME_BOUNDS expects.
     unsafe {
         DwmGetWindowAttribute(
             hwnd,
@@ -320,34 +327,40 @@ fn frame_crop(outer: RECT, frame: RECT, width: u32, height: u32) -> (u32, u32, u
 }
 
 /// Draws the pointer onto `memory`, a copy of the screen whose top left corner is at `x`, `y`.
+/// # Safety
+/// `memory` is a valid device context with a bitmap selected.
 unsafe fn draw_cursor(memory: HDC, x: i32, y: i32) {
-    let mut info = CURSORINFO {
-        cbSize: size_of::<CURSORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetCursorInfo(&mut info).is_err() || info.flags != CURSOR_SHOWING {
-        return;
-    }
-    let mut icon = ICONINFO::default();
-    if GetIconInfo(info.hCursor.into(), &mut icon).is_err() {
-        return;
-    }
-    let POINT { x: px, y: py } = info.ptScreenPos;
-    let (left, top) = (px - icon.xHotspot as i32 - x, py - icon.yHotspot as i32 - y);
-    let _ = DrawIconEx(
-        memory,
-        left,
-        top,
-        info.hCursor.into(),
-        0,
-        0,
-        0,
-        None,
-        DI_NORMAL,
-    );
-    let _ = DeleteObject(icon.hbmMask.into());
-    if !icon.hbmColor.is_invalid() {
-        let _ = DeleteObject(icon.hbmColor.into());
+    // SAFETY: `memory` is valid (caller); `info` and `icon` are writable structs with `cbSize` set where
+    // needed; the two bitmaps `GetIconInfo` creates are deleted once here.
+    unsafe {
+        let mut info = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut info).is_err() || info.flags != CURSOR_SHOWING {
+            return;
+        }
+        let mut icon = ICONINFO::default();
+        if GetIconInfo(info.hCursor.into(), &mut icon).is_err() {
+            return;
+        }
+        let POINT { x: px, y: py } = info.ptScreenPos;
+        let (left, top) = (px - icon.xHotspot as i32 - x, py - icon.yHotspot as i32 - y);
+        let _ = DrawIconEx(
+            memory,
+            left,
+            top,
+            info.hCursor.into(),
+            0,
+            0,
+            0,
+            None,
+            DI_NORMAL,
+        );
+        let _ = DeleteObject(icon.hbmMask.into());
+        if !icon.hbmColor.is_invalid() {
+            let _ = DeleteObject(icon.hbmColor.into());
+        }
     }
 }
 
@@ -371,6 +384,7 @@ pub(crate) fn gdi(
         },
         ..Default::default()
     };
+    // SAFETY: the DC and the DIB section are created, selected and deleted here in pairs; `bits` points to `width` * `height` 32-bit pixels while the bitmap lives, and is read before `DeleteObject`.
     unsafe {
         let memory = CreateCompatibleDC(None);
         let mut bits = std::ptr::null_mut();

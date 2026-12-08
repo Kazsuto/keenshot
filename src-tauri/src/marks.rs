@@ -199,13 +199,16 @@ const ALTGR_CTRL: u32 = 0x21D;
 /// The window under a point belongs to KeenShot (the control bar): its clicks stay out of the video.
 fn ours(point: POINT) -> bool {
     let mut process = 0;
+    // SAFETY: `process` is a writable u32; WindowFromPoint takes a POINT by value.
     unsafe { GetWindowThreadProcessId(WindowFromPoint(point), Some(&mut process)) };
+    // SAFETY: no argument.
     process == unsafe { GetCurrentProcessId() }
 }
 
 unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
-        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        // SAFETY: for `code >= 0`, `lparam` points to the MSLLHOOKSTRUCT Windows passes for this call.
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let now = Instant::now();
         let message = wparam.0 as u32;
         if let Some(input) = INPUT.lock().unwrap().as_mut() {
@@ -237,18 +240,21 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
         }
     }
-    CallNextHookEx(None, code, wparam, lparam)
+    // SAFETY: passes this hook's own arguments on, as Windows expects.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
-        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        // SAFETY: for `code >= 0`, `lparam` points to the KBDLLHOOKSTRUCT Windows passes for this call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         if let Some(input) = INPUT.lock().unwrap().as_mut() {
             note_key(input, info.vkCode, info.scanCode, down, Instant::now());
         }
     }
-    CallNextHookEx(None, code, wparam, lparam)
+    // SAFETY: passes this hook's own arguments on, as Windows expects.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 fn note_key(input: &mut Input, vk: u32, scan: u32, down: bool, now: Instant) {
@@ -314,11 +320,14 @@ fn typed(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<String> {
         state[VK_CONTROL.0 as usize] = 0x80;
         state[VK_MENU.0 as usize] = 0x80;
     }
+    // SAFETY: reads a key state, no pointer.
     state[VK_CAPITAL.0 as usize] = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } as u8 & 1;
     let mut buffer = [0u16; 8];
     let layout =
+        // SAFETY: handles passed by value; a null foreground window gives thread 0, which means the current layout.
         unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
     // Flag 4: the keyboard state is left alone, so a dead key still works in the application.
+    // SAFETY: `state` is the 256-byte key state and `buffer` a buffer whose length the slice gives; `length` is at most that length.
     let length = unsafe { ToUnicodeEx(key.0 as u32, scan, &state, &mut buffer, 4, Some(layout)) };
     let length = match length {
         0 => return None,
@@ -341,6 +350,7 @@ struct Listener {
 impl Listener {
     fn start(keys: bool) -> Result<Listener, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
+        // SAFETY: the hooks are set and removed on this thread, which pumps the messages they need; `mouse` and `keyboard` match HOOKPROC.
         let handle = thread::spawn(move || unsafe {
             let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0);
             let keyboard = keys.then(|| SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), None, 0));
@@ -372,6 +382,7 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        // SAFETY: posts to the hooks' thread id; a thread already gone only makes the call fail.
         unsafe {
             let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -773,6 +784,7 @@ struct Font {
 
 impl Font {
     fn new(pixels: i32) -> Font {
+        // SAFETY: the DC and the font are freed once, in `Drop`, in that order.
         unsafe {
             let dc = CreateCompatibleDC(None);
             let font = CreateFontW(
@@ -798,6 +810,7 @@ impl Font {
 
     fn measure(&self, text: &[u16]) -> SIZE {
         let mut size = SIZE::default();
+        // SAFETY: `self.dc` lives as long as `self`; `size` is a writable SIZE.
         let _ = unsafe { GetTextExtentPoint32W(self.dc, text, &mut size) };
         size
     }
@@ -805,6 +818,7 @@ impl Font {
     /// The text's coverage, 0 to 1, row by row over `size`.
     fn render(&self, text: &[u16], size: SIZE) -> Option<Vec<f64>> {
         let font = self.font;
+        // SAFETY: `dc` is the live DC `gdi` lends; `font` lives as long as `self`, and `gdi` deletes its DC before it ends.
         let image = crate::capture::gdi(size.cx, size.cy, |dc| unsafe {
             SelectObject(dc, font.into());
             SetBkMode(dc, TRANSPARENT);
@@ -823,6 +837,7 @@ impl Font {
 
 impl Drop for Font {
     fn drop(&mut self) {
+        // SAFETY: `dc` and `font` were created in `new` and are freed only here.
         unsafe {
             // The DC first: an object still selected in a DC must not be deleted.
             let _ = DeleteDC(self.dc);

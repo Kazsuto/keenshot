@@ -267,7 +267,7 @@ pub fn record_recover(app: AppHandle, keep: bool) -> Result<(), String> {
 
 /// The windows of the overlay's screen, front to back, for a click that captures or records one.
 #[tauri::command(async)]
-pub fn overlay_windows(window: WebviewWindow) -> Result<Vec<(isize, i32, i32, i32, i32)>, String> {
+pub fn overlay_windows(window: WebviewWindow) -> Result<Vec<pick::Aim>, String> {
     let screen = crate::capture::monitor_rect(surfaces::monitor_of(&window)?)?;
     Ok(pick::rects(screen))
 }

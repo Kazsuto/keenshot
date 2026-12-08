@@ -376,6 +376,7 @@ fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
     };
     Ok(Screen {
         overlay: format!("overlay-{index}"),
+        // SAFETY: takes a POINT by value and returns a handle, never null with MONITOR_DEFAULTTONEAREST.
         monitor: unsafe { MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST) }.0 as isize,
         scale: monitor.scale_factor(),
         size: (monitor.size().width, monitor.size().height),

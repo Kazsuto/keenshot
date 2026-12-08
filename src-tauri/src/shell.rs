@@ -71,9 +71,11 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// The local date and time, month and weekday named in the language of Windows, and `app` and `title`.
 pub fn moment(app: String, title: String) -> Moment {
+    // SAFETY: no argument; returns the local time by value.
     let now = unsafe { GetLocalTime() };
     let named = |pattern: PCWSTR| {
         let mut buffer = [0u16; 64];
+        // SAFETY: `now` lives for the call; `buffer` is a slice whose length the call takes, and `length` counts what it wrote.
         let length = unsafe {
             GetDateFormatEx(
                 PCWSTR::null(),
@@ -102,11 +104,13 @@ pub fn moment(app: String, title: String) -> Moment {
 
 /// The application in front, by the name of its program file, and the title of its window.
 pub fn foreground() -> (String, String) {
+    // SAFETY: no argument; returns a handle by value.
     window_source(unsafe { GetForegroundWindow() }.0 as isize)
 }
 
 /// The program file name of the application that owns `window` (`HWND`), and the window's title.
 pub fn window_source(window: isize) -> (String, String) {
+    // SAFETY: `title` and `program` are buffers whose lengths the calls take, and `length` and `size` count what they wrote; the process handle is closed once, after the read. A stale window handle only makes the calls fail.
     unsafe {
         let window = HWND(window as *mut std::ffi::c_void);
         let mut title = [0u16; 512];
@@ -140,6 +144,7 @@ pub fn window_source(window: isize) -> (String, String) {
 /// Moves the pointer by `dx`, `dy` physical pixels.
 pub fn nudge(dx: i32, dy: i32) {
     let mut point = POINT::default();
+    // SAFETY: `point` is a writable POINT.
     unsafe {
         if GetCursorPos(&mut point).is_ok() {
             let _ = SetCursorPos(point.x + dx, point.y + dy);
@@ -149,6 +154,7 @@ pub fn nudge(dx: i32, dy: i32) {
 
 /// The view of the desktop folder, which shows the desktop icons.
 fn desktop_view() -> Result<IFolderView2, String> {
+    // SAFETY: COM is joined on this thread first; every interface comes from a call that succeeded, and `window` is a writable i32.
     unsafe {
         // Any apartment will do: an error here only says the thread already has one.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -171,6 +177,7 @@ fn desktop_view() -> Result<IFolderView2, String> {
 
 pub fn icons_shown() -> bool {
     let flags =
+        // SAFETY: `view` is a live interface on the thread that made it.
         desktop_view().and_then(|view| unsafe { view.GetCurrentFolderFlags() }.map_err(text));
     flags.is_ok_and(|flags| flags & FWF_NOICONS.0 as u32 == 0)
 }
@@ -182,6 +189,7 @@ pub fn icons_shown() -> bool {
 pub fn show_icons(show: bool) {
     let flags = if show { FOLDERFLAGS(0) } else { FWF_NOICONS };
     if let Err(error) = desktop_view().and_then(|view| {
+        // SAFETY: `view` is a live interface on the thread that made it.
         unsafe { view.SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32) }.map_err(text)
     }) {
         eprintln!("desktop icons: {error}");
@@ -192,6 +200,7 @@ pub fn show_icons(show: bool) {
 // ponytail: one wallpaper for every screen; ask IDesktopWallpaper per monitor if screens differ.
 pub fn wallpaper() -> RgbaImage {
     wallpaper_file().unwrap_or_else(|| {
+        // SAFETY: an index, no pointer.
         let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
         RgbaImage::from_pixel(
             1,
@@ -203,6 +212,7 @@ pub fn wallpaper() -> RgbaImage {
 
 /// Changes when the wallpaper does: its files and their times, and the desktop's colour. Cheap, unlike reading it.
 pub fn wallpaper_stamp() -> String {
+    // SAFETY: an index, no pointer.
     let color = unsafe { GetSysColor(COLOR_BACKGROUND) };
     let files = wallpaper_paths().into_iter().map(|path| {
         let time = std::fs::metadata(&path)
@@ -219,6 +229,7 @@ pub fn wallpaper_stamp() -> String {
 /// The files the wallpaper is read from, the user's pick first; none when Windows does not say.
 fn wallpaper_paths() -> Vec<PathBuf> {
     let mut path = [0u16; 1024];
+    // SAFETY: `path` is a buffer of `path.len()` u16, the length passed, as SPI_GETDESKWALLPAPER expects.
     let asked = unsafe {
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,
@@ -278,9 +289,16 @@ fn bgra(image: &RgbaImage, bottom_up: bool, premultiply: bool) -> Vec<u8> {
 
 /// `bytes` in movable global memory, as the clipboard takes it.
 fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    // SAFETY: the block is allocated `bytes.len()` long and written only once locked, a null lock
+    // freeing it instead; the caller owns the block after.
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(text)?;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory) as *mut u8, bytes.len());
+        let target = GlobalLock(memory) as *mut u8;
+        if target.is_null() {
+            let _ = GlobalFree(Some(memory));
+            return Err("the clipboard memory cannot be locked".into());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
         let _ = GlobalUnlock(memory);
         Ok(memory)
     }
@@ -288,6 +306,7 @@ fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
 
 /// The bytes of a plain structure, as Windows lays it out.
 fn raw<T>(value: &T) -> Vec<u8> {
+    // SAFETY: reads `size_of::<T>()` bytes of a live `&T`; only used on plain Windows structs, which have no padding to read.
     unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }
         .to_vec()
 }
@@ -331,6 +350,7 @@ pub fn clip(image: &RgbaImage) -> Result<Clip, String> {
 
 /// `copy_image` with the clipboard's bytes already made.
 pub fn copy_clip(clip: &Clip, file: Option<&Path>) -> Result<(), String> {
+    // SAFETY: a static null-terminated name.
     let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
     let mut formats = vec![
         (CF_DIB, global(&clip.bitmap)?),
@@ -372,11 +392,13 @@ fn file_list(file: &Path) -> Vec<u8> {
 
 /// A number that changes whenever anything is copied: tells whether the clipboard still holds what we put.
 pub fn clipboard_sequence() -> u32 {
+    // SAFETY: no argument.
     unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Empties the clipboard and gives it `formats`.
 fn put(formats: Vec<(CLIPBOARD_FORMAT, HGLOBAL)>) -> Result<(), String> {
+    // SAFETY: the clipboard is opened, emptied and closed here in pairs; each global block goes to the clipboard or is freed, never both.
     unsafe {
         let opened = OpenClipboard(None).map_err(text);
         if opened.is_ok() {
@@ -410,6 +432,7 @@ pub enum Pasted {
 /// The image on the clipboard: a PNG (browsers and office applications put one), a bitmap, or an
 /// image file copied in File Explorer. `None` when it holds no image.
 pub fn paste() -> Result<Option<Pasted>, String> {
+    // SAFETY: `read_clipboard` runs between this `OpenClipboard` and its `CloseClipboard`.
     unsafe {
         OpenClipboard(None).map_err(text)?;
         let pasted = read_clipboard();
@@ -419,35 +442,47 @@ pub fn paste() -> Result<Option<Pasted>, String> {
 }
 
 /// The bytes of a clipboard format, if the clipboard holds it. The clipboard must be open.
+/// # Safety
+/// The clipboard is open (`OpenClipboard`) on this thread.
 unsafe fn clipboard_bytes(format: u32) -> Option<Vec<u8>> {
-    let handle = GetClipboardData(format).ok()?;
-    let memory = HGLOBAL(handle.0);
-    let pointer = GlobalLock(memory) as *const u8;
-    if pointer.is_null() {
-        return None;
+    // SAFETY: the clipboard is open (caller), so its handle stays valid; the block is read while locked, for the
+    // size Windows gives, and copied out before `GlobalUnlock`.
+    unsafe {
+        let handle = GetClipboardData(format).ok()?;
+        let memory = HGLOBAL(handle.0);
+        let pointer = GlobalLock(memory) as *const u8;
+        if pointer.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(pointer, GlobalSize(memory)).to_vec();
+        let _ = GlobalUnlock(memory);
+        Some(bytes)
     }
-    let bytes = std::slice::from_raw_parts(pointer, GlobalSize(memory)).to_vec();
-    let _ = GlobalUnlock(memory);
-    Some(bytes)
 }
 
+/// # Safety
+/// The clipboard is open (`OpenClipboard`) on this thread.
 unsafe fn read_clipboard() -> Result<Option<Pasted>, String> {
-    let png = RegisterClipboardFormatW(w!("PNG"));
-    if let Some(bytes) = (png != 0).then(|| clipboard_bytes(png)).flatten() {
-        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-            .map_err(crate::text)?;
-        return Ok(Some(Pasted::Image(image.to_rgba8())));
+    // SAFETY: the clipboard is open (caller); `path` is a buffer whose length the call takes, and `length` counts
+    // what it wrote.
+    unsafe {
+        let png = RegisterClipboardFormatW(w!("PNG"));
+        if let Some(bytes) = (png != 0).then(|| clipboard_bytes(png)).flatten() {
+            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .map_err(crate::text)?;
+            return Ok(Some(Pasted::Image(image.to_rgba8())));
+        }
+        if let Some(bytes) = clipboard_bytes(CF_DIB.0 as u32) {
+            return from_dib(&bytes).map(|image| Some(Pasted::Image(image)));
+        }
+        let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) else {
+            return Ok(None);
+        };
+        let mut path = [0u16; 1024];
+        let length = DragQueryFileW(HDROP(handle.0), 0, Some(&mut path)) as usize;
+        let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
+        Ok(is_image(&path).then_some(Pasted::File(path)))
     }
-    if let Some(bytes) = clipboard_bytes(CF_DIB.0 as u32) {
-        return from_dib(&bytes).map(|image| Some(Pasted::Image(image)));
-    }
-    let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) else {
-        return Ok(None);
-    };
-    let mut path = [0u16; 1024];
-    let length = DragQueryFileW(HDROP(handle.0), 0, Some(&mut path)) as usize;
-    let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
-    Ok(is_image(&path).then_some(Pasted::File(path)))
 }
 
 /// A device-independent bitmap of 24 or 32 bits, as the clipboard holds it, made RGBA.
@@ -523,6 +558,7 @@ pub fn recycle(path: &Path) -> Result<(), String> {
         fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
         ..Default::default()
     };
+    // SAFETY: `operation.pFrom` points to `from`, a double null-terminated list alive for the call.
     match unsafe { SHFileOperationW(&mut operation) } {
         0 => Ok(()),
         code => Err(format!("the recycle bin refused the file (code {code})")),
@@ -599,6 +635,7 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
         Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
+    // SAFETY: `dialog` points to `file` (of the length in `nMaxFile`), the double null-terminated `filters` and `extension`, all alive for the call.
     unsafe { GetSaveFileNameW(&mut dialog) }.as_bool().then(|| {
         let length = file.iter().position(|&unit| unit == 0).unwrap_or(0);
         PathBuf::from(String::from_utf16_lossy(&file[..length]))
@@ -637,6 +674,7 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
 fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
+    // SAFETY: COM is joined on this thread, single-threaded as the dialog needs; the display name is a CoTaskMem string, freed once after being read.
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog =
@@ -727,6 +765,7 @@ pub fn drag_on_main(
 
 /// True while Alt or Ctrl is held: the keys that keep a thumbnail after its file was dropped.
 fn keep_down() -> bool {
+    // SAFETY: reads key states, no pointer.
     unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }
 }
 
@@ -753,6 +792,7 @@ impl IDropSource_Impl for DropSource_Impl {
 /// Drags the file out of KeenShot, `preview` following the pointer if there is one, until the mouse button is released.
 /// True when a target took the file. Call it on the main thread while the button is down.
 fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
+    // SAFETY: runs on the main thread (caller), where OLE is initialized; `pixels` holds `width` * `height` 32-bit pixels for CreateBitmap, and the bitmap goes to the helper or is deleted.
     unsafe {
         // Already done by the window runtime on its thread; a second call only counts a reference.
         let _ = OleInitialize(None);
@@ -799,6 +839,7 @@ const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 /// KeenShot starts when the user signs in to Windows.
 pub fn autostart() -> bool {
+    // SAFETY: static null-terminated names; no value is read back.
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -821,6 +862,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             .encode_utf16()
             .chain([0])
             .collect();
+        // SAFETY: `line` is null-terminated and its byte length is passed.
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -832,6 +874,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             )
         }
     } else {
+        // SAFETY: static null-terminated names.
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot")) }
     };
     result.ok().map_err(text)
@@ -844,6 +887,7 @@ pub fn register_links() -> Result<(), String> {
     let set = |key: PCWSTR, name: PCWSTR, value: &str| {
         let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
         let bytes = (value.len() * 2) as u32;
+        // SAFETY: `value` is null-terminated and `bytes` is its byte length.
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -879,6 +923,7 @@ pub fn register_links() -> Result<(), String> {
 pub fn print_screen_reserved() -> bool {
     let mut value = 1u32;
     let mut size = 4u32;
+    // SAFETY: `value` is a u32 and `size` its 4 bytes, as RRF_RT_REG_DWORD expects.
     let _ = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,

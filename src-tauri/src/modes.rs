@@ -392,6 +392,7 @@ pub(crate) fn screen_under_pointer(app: &AppHandle) -> Result<(isize, f64), Stri
         x: cursor.x as i32,
         y: cursor.y as i32,
     };
+    // SAFETY: takes a POINT by value and returns a handle, never null with MONITOR_DEFAULTTONEAREST.
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }.0 as isize;
     let scale = app
         .monitor_from_point(cursor.x, cursor.y)

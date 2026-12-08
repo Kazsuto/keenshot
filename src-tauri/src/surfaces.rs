@@ -110,6 +110,7 @@ pub fn set_source(source: (String, String)) {
 /// The monitor (`HMONITOR`) a window is on.
 pub fn monitor_of(window: &WebviewWindow) -> Result<isize, String> {
     let handle = window.hwnd().map_err(crate::text)?;
+    // SAFETY: takes a window handle by value; with MONITOR_DEFAULTTONEAREST it returns a monitor even for a stale one.
     Ok(unsafe { MonitorFromWindow(HWND(handle.0), MONITOR_DEFAULTTONEAREST) }.0 as isize)
 }
 
@@ -285,19 +286,24 @@ fn through_margin(app: &AppHandle, window: &WebviewWindow) {
         // may be opening a glass window and waiting for this lock.
         let turned: Vec<(String, bool)> = {
             let mut ringed = RINGED.lock().unwrap();
+            // SAFETY: IsWindow accepts any handle value, valid or not.
             ringed.retain(|(_, handle, _)| unsafe { IsWindow(Some(HWND(*handle as _))) }.as_bool());
             if ringed.is_empty() {
                 return;
             }
             let mut pointer = POINT::default();
             // A drag begun on the glass (a slider, the title bar) goes on outside it.
+            // SAFETY: reads a key state, no pointer.
             let dragging = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            // SAFETY: `pointer` is a writable POINT.
             if dragging || unsafe { GetCursorPos(&mut pointer) }.is_err() {
                 continue;
             }
             let turn = |(label, handle, catching): &mut (String, isize, bool)| {
                 let (window, mut frame) = (HWND(*handle as _), RECT::default());
+                // SAFETY: `frame` is a writable RECT; a window closed meanwhile only makes the call fail.
                 unsafe { GetWindowRect(window, &mut frame) }.ok()?;
+                // SAFETY: takes a handle by value; a closed window returns 0.
                 let margin = (MARGIN * unsafe { GetDpiForWindow(window) } as f64 / 96.0) as i32;
                 let over = over_glass(pointer, frame, margin);
                 (over != std::mem::replace(catching, over)).then(|| (label.clone(), over))
@@ -481,10 +487,12 @@ pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), Stri
                 resync(app);
             }
         }
+        // SAFETY: passes this subclass procedure's own arguments on, as Windows expects.
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
     let _ = APP.set(app.clone());
     let handle = window.hwnd().map_err(crate::text)?;
+    // SAFETY: `handle` is the window this session keeps open, subclassed on its own (main) thread as the API requires; `on_message` matches SUBCLASSPROC.
     match unsafe { SetWindowSubclass(HWND(handle.0), Some(on_message), 1, 0) }.as_bool() {
         true => Ok(()),
         false => Err("cannot watch the screens".into()),

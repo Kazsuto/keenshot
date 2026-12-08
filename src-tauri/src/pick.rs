@@ -41,6 +41,7 @@ pub fn list() -> Vec<Listed> {
                 .filter(|title| !title.trim().is_empty())?;
             let mut cloaked = 0u32;
             let mut class = [0u16; 64];
+            // SAFETY: `cloaked` is a u32, the 4 bytes DWMWA_CLOAKED writes; `class` is a buffer whose length the slice gives, and `length` is clamped to what was written. A stale handle only makes the calls fail.
             let skip = unsafe {
                 let _ = DwmGetWindowAttribute(
                     hwnd,
@@ -61,12 +62,16 @@ pub fn list() -> Vec<Listed> {
         .collect()
 }
 
+/// A window a click can aim at: its handle, then the left, top, width and height of its visible frame.
+pub type Aim = (isize, i32, i32, i32, i32);
+
 /// Each window a click can aim at, front to back: its handle and its visible frame, in physical pixels from the
 /// top left corner of `screen` (virtual-screen coordinates), cut to it; windows off that screen, and the overlays
 /// of other applications that let clicks through, are left out.
-pub fn rects(screen: RECT) -> Vec<(isize, i32, i32, i32, i32)> {
+pub fn rects(screen: RECT) -> Vec<Aim> {
     list()
         .into_iter()
+        // SAFETY: reads a style of a window handle; a stale handle returns 0.
         .filter(|listed| unsafe { GetWindowLongW(HWND(listed.id as *mut c_void), GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as i32 == 0)
         .filter_map(|listed| {
             let frame = capture::frame_bounds(HWND(listed.id as *mut c_void))?;
@@ -103,6 +108,7 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     surfaces::set_source(shell::window_source(id));
     let (image, notice) = capture::shot(Target::Window(id), false, settings.method)?;
     let mut rect = RECT::default();
+    // SAFETY: `rect` is a writable RECT; a stale handle only makes the call fail.
     let _ = unsafe { GetWindowRect(HWND(id as *mut c_void), &mut rect) };
     let (x, y) = (
         ((rect.left + rect.right) / 2) as f64,
@@ -143,6 +149,7 @@ mod tests {
     /// On a window of its own, so that no window of another application can make it fail.
     #[test]
     fn a_window_is_captured_by_both_methods() {
+        // SAFETY: a built-in window class and static null-terminated names; the window is destroyed at the end of the test.
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -176,6 +183,7 @@ mod tests {
             let (image, _) = shot.unwrap();
             assert!(image.width() > 0 && image.height() > 0);
         }
+        // SAFETY: `window` was created above, on this thread, and is destroyed once.
         unsafe { DestroyWindow(window) }.unwrap();
     }
 }

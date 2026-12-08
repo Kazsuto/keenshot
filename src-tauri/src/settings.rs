@@ -377,6 +377,7 @@ impl Settings {
             Language::Fr => true,
             Language::En => false,
             Language::System => {
+                // SAFETY: no argument, no pointer: reads the user's UI language.
                 (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF)
                     == 0x0C
             }
