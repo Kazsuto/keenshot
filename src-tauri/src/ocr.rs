@@ -24,10 +24,32 @@ fn engine(language: Option<&str>) -> Result<OcrEngine, String> {
     .map_err(|_| NO_LANGUAGE.to_string())
 }
 
-/// The lines of text of `image`, top to bottom. It is read twice as large, which screen text needs: Segoe UI at
-/// 7 pt reads as nothing at its size, at 8 or 9 pt with wrong digits. Taller than the engine takes, it is read in
-/// bands, cut on a blank row when there is one so no line is cut in two.
+/// A line of text read: its words and the box of each, `[x, y, width, height]` in pixels of the image read.
+struct Line {
+    text: String,
+    words: Vec<[f32; 4]>,
+}
+
+/// The lines of text of `image`, top to bottom.
 pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, String> {
+    Ok(read(image, language)?
+        .into_iter()
+        .map(|line| line.text)
+        .collect())
+}
+
+/// The box of each word of `image`, line by line, top to bottom: `[x, y, width, height]` in its pixels.
+pub fn words(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Vec<[f32; 4]>>, String> {
+    Ok(read(image, language)?
+        .into_iter()
+        .map(|line| line.words)
+        .collect())
+}
+
+/// The lines of `image`. It is read twice as large, which screen text needs: Segoe UI at 7 pt reads as nothing
+/// at its size, at 8 or 9 pt with wrong digits. Taller than the engine takes, it is read in bands, cut on a blank
+/// row when there is one so no line is cut in two.
+fn read(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Line>, String> {
     let engine = engine(language)?;
     let max = OcrEngine::MaxImageDimension().map_err(text)? as f64;
     let scale = (max / image.width() as f64).min(2.0);
@@ -47,10 +69,26 @@ pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, S
             (part.width() as f64 * scale) as u32,
             (part.height() as f64 * scale) as u32,
         );
-        lines.extend(recognize(
+        let (width, height) = (width.max(1), height.max(1));
+        // Boxes come back in pixels of the enlarged band: back to the image's.
+        let (fx, fy) = (
+            part.width() as f32 / width as f32,
+            part.height() as f32 / height as f32,
+        );
+        let read = recognize(
             &engine,
-            &imageops::resize(&part, width.max(1), height.max(1), FilterType::CatmullRom),
-        )?);
+            &imageops::resize(&part, width, height, FilterType::CatmullRom),
+        )?;
+        lines.extend(read.into_iter().map(|line| {
+            Line {
+                words: line
+                    .words
+                    .iter()
+                    .map(|[x, y, w, h]| [x * fx, y * fy + top as f32, w * fx, h * fy])
+                    .collect(),
+                ..line
+            }
+        }));
         top = bottom;
     }
     Ok(lines)
@@ -114,7 +152,7 @@ fn blank(image: &RgbaImage, y: u32) -> bool {
     (1..image.width()).all(|x| image.get_pixel(x, y) == first)
 }
 
-fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<String>, String> {
+fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<Line>, String> {
     let mut bgra = image.as_raw().clone();
     bgra.as_chunks_mut::<4>()
         .0
@@ -139,7 +177,21 @@ fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<String>, Strin
         .Lines()
         .map_err(text)?
         .into_iter()
-        .map(|line| line.Text().map(|text| text.to_string()).map_err(text))
+        .map(|line| {
+            let words = line
+                .Words()
+                .map_err(text)?
+                .into_iter()
+                .map(|word| {
+                    let r = word.BoundingRect().map_err(text)?;
+                    Ok([r.X, r.Y, r.Width, r.Height])
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(Line {
+                text: line.Text().map_err(text)?.to_string(),
+                words,
+            })
+        })
         .collect()
 }
 
@@ -158,6 +210,27 @@ mod tests {
         assert_eq!(
             lines(&fixture(), None).unwrap(),
             ["Capture the text", "of any screen 2026"]
+        );
+    }
+
+    #[test]
+    fn finds_each_word_in_the_image() {
+        let image = fixture();
+        let read = words(&image, None).unwrap();
+        assert_eq!(read.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+        for line in &read {
+            for &[x, y, w, h] in line {
+                assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0, "{line:?}");
+                assert!(x + w <= image.width() as f32 && y + h <= image.height() as f32);
+            }
+            assert!(
+                line.windows(2).all(|pair| pair[0][0] < pair[1][0]),
+                "left to right: {line:?}"
+            );
+        }
+        assert!(
+            read[1][0][1] > read[0][0][1] + read[0][0][3] / 2.0,
+            "the second line is below: {read:?}"
         );
     }
 

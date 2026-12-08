@@ -102,6 +102,10 @@ Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2
 
 **Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can stay always visible in the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. With a selection, `Ctrl+C` copies the annotations and `Ctrl+X` cuts them; `Ctrl+V` pastes them, slightly offset, in this editor or another one, as long as nothing else was copied since. `Shift` while drawing makes a perfect shape or holds the angle.
 
+**Highlighter (`M`)** follows the text of the image: press on a word and drag to another, and each line between them gets its band, the height of the line; a click highlights one word. Away from text, it draws a straight horizontal band. It reads the text with the OCR languages installed in Windows, as **Copy text** does.
+
+**Text and callouts** are written in bold, italic, underlined or struck through, aligned left, centred or right, the whole block at once: from their settings, or with `Ctrl+B`, `Ctrl+I` and `Ctrl+U` while typing.
+
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
 
 **View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. `Ctrl+C` copies the image (when no annotation is selected), `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.

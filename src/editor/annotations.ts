@@ -57,10 +57,19 @@ export type Item = {
   letters: boolean;
   /** The picture of an image item: a key of `Scene.pictures`. */
   src: number;
+  /** How a text or a bubble is written, the whole block at once. */
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  align: Align;
 };
 
+export const ALIGNS = ["left", "center", "right"] as const;
+export type Align = (typeof ALIGNS)[number];
+
 /** The settings each tool remembers for its next annotation. */
-export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters"] as const;
+export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters", "bold", "italic", "underline", "strike", "align"] as const;
 export type Settings = Partial<Pick<Item, (typeof SETTINGS)[number] | "color">>;
 
 export const DEFAULTS: Record<Kind, Settings> = {
@@ -141,6 +150,11 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
     fill: false,
     letters: false,
     src: 0,
+    bold: true,
+    italic: false,
+    underline: false,
+    strike: false,
+    align: "left",
     ...DEFAULTS[kind],
     ...settings,
   };
@@ -166,7 +180,9 @@ export const LINE = 1.25;
 const BOXES = ["box", "pill", "monobox", "fill"];
 
 export const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-export const font = (size: number, mono = false) => (mono ? `500 ${size}px ${MONO}` : `700 ${size}px ${FONT}`);
+/** Bold is the look texts always had: 700, or 500 in mono. */
+export const font = (size: number, mono = false, bold = true, italic = false) =>
+  `${italic ? "italic " : ""}${bold ? (mono ? 500 : 700) : 400} ${size}px ${mono ? MONO : FONT}`;
 const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
 const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
 
@@ -174,10 +190,11 @@ const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" ||
 export function textLayout(item: Item, scale: number) {
   const size = item.size * scale;
   const mono = isMono(item);
-  measurer.font = font(size, mono);
+  measurer.font = font(size, mono, item.bold, item.italic);
   const metrics = measurer.measureText("Hg");
   const lines = item.text.split("\n");
-  const width = Math.max(size / 3, ...lines.map((line) => measurer.measureText(line).width));
+  const widths = lines.map((line) => measurer.measureText(line).width);
+  const width = Math.max(size / 3, ...widths);
   // The baseline sits where a text field puts it: the font's height centred in the line.
   const baseline = (size * LINE - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 + metrics.fontBoundingBoxAscent;
   const pad =
@@ -187,7 +204,7 @@ export function textLayout(item: Item, scale: number) {
     : { x: 0, y: 0 };
   const [w, h] = [width + 2 * pad.x, lines.length * size * LINE + 2 * pad.y];
   const [x, y] = item.kind === "bubble" ? [item.x1 - w / 2, item.y1 - h / 2] : [item.x1, item.y1];
-  return { lines, size, baseline, mono, pad, box: { x, y, w, h } };
+  return { lines, widths, width, size, baseline, mono, pad, box: { x, y, w, h } };
 }
 
 const extent = (points: Point[]): Box => {
@@ -379,7 +396,7 @@ export function moved(item: Item, dx: number, dy: number): Item {
 
 /** The item while it is drawn from `from` to `p`; Shift (or a square kind) holds the shape. */
 export function drawn(start: Item, from: Point, p: Point, shift: boolean): Item {
-  if (start.kind === "pencil" || start.kind === "hl") return start; // points are added as the pointer moves
+  if (start.kind === "pencil") return start; // points are added as the pointer moves
   const square = BOXED.includes(start.kind);
   const q = shift || SQUARE.includes(start.kind) ? held(from, p, square) : p;
   return { ...start, x2: q.x, y2: q.y };
@@ -431,6 +448,52 @@ export function dragged(start: Item, key: HandleKey, from: Point, p: Point, shif
   const [w, h] = [Math.abs(mx - fx), Math.abs(my - fy)];
   return { ...start, x1: middle.x - w / 2, y1: middle.y - h / 2, x2: middle.x + w / 2, y2: middle.y + h / 2 };
 }
+
+/** The box of each word of the image, `[x, y, width, height]`, line by line, as the OCR reads them. */
+export type Words = [number, number, number, number][][];
+/** Room a highlighted band leaves around its words, in heights of its line. */
+const HL_PAD = 0.15;
+
+/**
+ * What a highlighter dragged from `from` to `to` covers, as a text selection does: from the word pressed to the
+ * word reached, one band per line. Null when `from` is on no line of text.
+ */
+export function passage(lines: Words, from: Point, to: Point): Box[] | null {
+  const rows = lines
+    .filter((words) => words.length)
+    .map((words) => {
+      const [top, bottom] = [Math.min(...words.map((w) => w[1])), Math.max(...words.map((w) => w[1] + w[3]))];
+      const [left, right] = [Math.min(...words.map((w) => w[0])), Math.max(...words.map((w) => w[0] + w[2]))];
+      return { words, top, bottom, left, right, h: bottom - top };
+    });
+  // The press counts on a line within a quarter of its height above and below, and a height past its ends.
+  const start = rows.findIndex((r) => from.y >= r.top - r.h / 4 && from.y <= r.bottom + r.h / 4 && from.x >= r.left - r.h && from.x <= r.right + r.h);
+  if (start < 0) return null;
+  const off = (r: (typeof rows)[number]) => (to.y < r.top ? r.top - to.y : Math.max(0, to.y - r.bottom));
+  const end = rows.reduce((best, r, i) => (off(r) < off(rows[best]) ? i : best), start);
+  const wordAt = (words: Words[number], x: number) => {
+    const gap = (w: Words[number][number]) => (x < w[0] ? w[0] - x : Math.max(0, x - w[0] - w[2]));
+    return words.reduce((best, w, i) => (gap(w) < gap(words[best]) ? i : best), 0);
+  };
+  let [a, b] = [
+    { row: start, word: wordAt(rows[start].words, from.x) },
+    { row: end, word: wordAt(rows[end].words, to.x) },
+  ];
+  if (b.row < a.row || (b.row === a.row && b.word < a.word)) [a, b] = [b, a];
+  return rows.slice(a.row, b.row + 1).map((r, i) => {
+    const first = r.words[i === 0 ? a.word : 0];
+    const last = r.words[a.row + i === b.row ? b.word : r.words.length - 1];
+    const pad = r.h * HL_PAD;
+    return { x: first[0] - pad, y: r.top - pad, w: last[0] + last[2] - first[0] + 2 * pad, h: r.h + 2 * pad };
+  });
+}
+
+/** A highlighter band as the highlighter draws it: a stroke through its middle, as thick as the band. */
+export const highlightBand = (item: Item, box: Box, scale: number): Item => ({
+  ...item,
+  points: [{ x: box.x, y: box.y + box.h / 2 }, { x: box.x + box.w, y: box.y + box.h / 2 }],
+  size: box.h / scale,
+});
 
 /** Too small to keep: a click that drew nothing. */
 export function tiny(item: Item) {
@@ -543,8 +606,13 @@ function maskImage(item: Item, scene: Scene): { canvas: OffscreenCanvas; area: B
     // Fine noise over the blur: a blur alone could be undone.
     const data = ctx.getImageData(0, 0, w, h);
     const next = random(item.id ^ 0x5bd1e995);
-    for (let i = 0; i < data.data.length; i += 4) {
-      for (let ch = 0; ch < 3; ch++) data.data[i + ch] = clamp(data.data[i + ch] + Math.round((next() * 2 - 1) * 12), 0, 255);
+    for (let i = 0, py = 0; py < h; py++) {
+      for (let px = 0; px < w; px++, i += 4) {
+        for (let ch = 0; ch < 3; ch++) data.data[i + ch] = clamp(data.data[i + ch] + Math.round((next() * 2 - 1) * 12), 0, 255);
+        // Past the image's edge the blur reads transparency, which would let the original show through the mask.
+        // The colours read back are those of the image's pixels alone; the image's own opacity is put back.
+        data.data[i + 3] = scene.pixels.data[((y + py) * scene.pixels.width + x + px) * 4 + 3];
+      }
     }
     ctx.putImageData(data, 0, 0);
   }
@@ -610,7 +678,7 @@ function smooth(ctx: Context, points: Point[], straight = false) {
 }
 
 function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
-  const { lines, size, baseline, mono, pad, box } = textLayout(item, scale);
+  const { lines, widths, width, size, baseline, mono, pad, box } = textLayout(item, scale);
   let ink = item.color;
   if (item.kind === "bubble") {
     const tail = { x: item.tx, y: item.ty };
@@ -652,17 +720,21 @@ function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
     if (item.style === "fill") ink = "#ffffff";
   }
   if (!glyphs) return;
-  ctx.font = font(size, mono);
+  ctx.font = font(size, mono, item.bold, item.italic);
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = ink;
+  const shift = { left: 0, center: 0.5, right: 1 }[item.align] ?? 0;
+  const thick = Math.max(scale, size * 0.06);
   lines.forEach((line, index) => {
-    const [x, y] = [box.x + pad.x, box.y + pad.y + index * size * LINE + baseline];
+    const [x, y] = [box.x + pad.x + (width - widths[index]) * shift, box.y + pad.y + index * size * LINE + baseline];
     if (item.style === "outline") {
       ctx.lineWidth = size * 0.2;
       ctx.strokeStyle = "#ffffff";
       ctx.strokeText(line, x, y);
     }
     ctx.fillText(line, x, y);
+    if (item.underline) ctx.fillRect(x, y + size * 0.1, widths[index], thick);
+    if (item.strike) ctx.fillRect(x, y - size * 0.3 - thick / 2, widths[index], thick);
   });
 }
 

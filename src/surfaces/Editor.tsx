@@ -1,10 +1,12 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, call, editorOutput, editorProject } from "../commands";
+import { type EditorOutput, call, editorOutput, editorProject, editorWords } from "../commands";
 import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
+  ALIGNS,
   ARROW_STYLES,
+  type Align,
   type Box,
   COLORED,
   type HandleKey,
@@ -18,6 +20,8 @@ import {
   type Scene,
   type Settings,
   TEXT_STYLES,
+  type Words,
+  highlightBand,
   bounds,
   centre,
   clamp,
@@ -31,6 +35,7 @@ import {
   inside,
   make,
   moved,
+  passage,
   render,
   setSmoothPencil,
   textLayout,
@@ -74,6 +79,8 @@ type Gesture =
   | { kind: "pan"; x: number; y: number; left: number; top: number }
   | { kind: "marquee"; from: Point; add: boolean; base: number[] }
   | { kind: "draw"; id: number; from: Point; start: Item; before: Item[]; moved: boolean }
+  /** The highlighter: on text from the press, the words up to the pointer; elsewhere a straight band. */
+  | { kind: "highlight"; from: Point; start: Item; before: Item[]; ids: number[]; text: boolean }
   | { kind: "move"; ids: number[]; from: Point; starts: Item[]; before: Item[]; moved: boolean; copy: boolean }
   | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean }
   | { kind: "crop"; key: string; from: Point; start: Box }
@@ -196,6 +203,15 @@ export function loadPrefs(): Prefs {
 }
 
 const isKind = (tool: Tool): tool is Kind => !["select", "eraser", "crop", "cut", "background"].includes(tool);
+/** The marks of a text, the look of their button and their key with Ctrl while typing. */
+const MARKS: { field: "bold" | "italic" | "underline" | "strike"; look: CSSProperties; keys?: string }[] = [
+  { field: "bold", look: { fontWeight: 700 }, keys: "B" },
+  { field: "italic", look: { fontStyle: "italic", fontFamily: "Georgia, serif" }, keys: "I" },
+  { field: "underline", look: { textDecorationLine: "underline" }, keys: "U" },
+  { field: "strike", look: { textDecorationLine: "line-through" } },
+];
+const MARK_KEYS: Record<string, (typeof MARKS)[number]["field"]> = { b: "bold", i: "italic", u: "underline" };
+
 const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
 const hexOf = (pixels: ImageData, x: number, y: number) => {
   if (x < 0 || y < 0 || x >= pixels.width || y >= pixels.height) return "#000000";
@@ -220,11 +236,22 @@ export function Editor() {
   const [zoom, setZoom] = useState(1);
   const [prefs, setPrefs] = useState(loadPrefs);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  /** The words of the image, read once the highlighter is picked: what it snaps to. Empty while they are read. */
+  const words = useRef<{ pixels: ImageData; words: Words } | null>(null);
   /** Logs what failed and says so in the status line. */
   const fail = (what: string, key: Key = "editor.failed") => (error: unknown) => {
     console.error(`editor ${what}:`, error);
     setStatus({ text: t(key), error: true });
   };
+  useEffect(() => {
+    if (tool !== "hl" || !scene || words.current?.pixels === scene.pixels) return;
+    // A crop, a cut, a turn or a resize gives other pixels: they are read again.
+    const pixels = scene.pixels;
+    words.current = { pixels, words: [] };
+    editorWords(pixels)
+      .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, words: read })))
+      .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage") }) : console.error("editor words:", error)));
+  }, [tool, scene]);
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
@@ -753,7 +780,12 @@ export function Editor() {
       setItems([...items, { ...item, points: [p, p] }]);
       return;
     }
-    const start = tool === "pencil" || tool === "hl" ? { ...item, points: [p] } : item;
+    if (tool === "hl") {
+      setSelection([]);
+      gesture.current = { kind: "highlight", from: p, start: item, before: items, ids: [item.id], text: !!passage(words.current?.words ?? [], p, p) };
+      return;
+    }
+    const start = tool === "pencil" ? { ...item, points: [p] } : item;
     setItems([...items, start]);
     setSelection([item.id]);
     gesture.current = { kind: "draw", id: item.id, from: p, start, before: items, moved: false };
@@ -764,6 +796,15 @@ export function Editor() {
     if (event.button !== 0) return;
     view.current!.setPointerCapture(event.pointerId);
     gesture.current = { kind: "handle", id: item.id, key, from: point(event), start: item, before: items, moved: false };
+  };
+
+  /** The bands of a highlighter gesture with the pointer at `p`: the words passed, or one straight band, none when too short. */
+  const highlighted = (now: Extract<Gesture, { kind: "highlight" }>, p: Point) => {
+    const size = now.start.size * scale;
+    const boxes = now.text ? (passage(words.current?.words ?? [], now.from, p) ?? [])
+      : Math.abs(p.x - now.from.x) < 3 ? []
+      : [{ x: Math.min(now.from.x, p.x), y: now.from.y - size / 2, w: Math.abs(p.x - now.from.x), h: size }];
+    return boxes.map((box, i) => highlightBand({ ...now.start, id: (now.ids[i] ??= nextId.current++) }, box, scale));
   };
 
   const onMove = (event: PointerEvent) => {
@@ -827,6 +868,11 @@ export function Editor() {
       setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
       return;
     }
+    if (now.kind === "highlight") {
+      setActive(true);
+      setItems([...now.before, ...highlighted(now, p)]);
+      return;
+    }
     let next = items;
     if (now.kind === "move") {
       if (now.copy && !now.moved) {
@@ -859,7 +905,7 @@ export function Editor() {
       next = items.map((item) => {
         if (item.id !== now.id) return item;
         if (now.kind === "handle") return dragged(now.start, now.key, now.from, p, event.shiftKey, scale);
-        if (item.kind === "pencil" || item.kind === "hl") {
+        if (item.kind === "pencil") {
           const last = item.points[item.points.length - 1];
           return Math.hypot(p.x - last.x, p.y - last.y) < 1 ? item : { ...item, points: [...item.points, p] };
         }
@@ -888,6 +934,14 @@ export function Editor() {
       setSelection([...new Set([...now.base, ...picked])]);
       return;
     }
+    if (now.kind === "highlight") {
+      // A click on a word highlights it; a passage goes into the history as one step, its bands selected together.
+      const made = highlighted(now, point(event));
+      if (!made.length) return setItems(now.before);
+      commit([...now.before, ...made], now.before);
+      setSelection(made.map((item) => item.id));
+      return;
+    }
     if (now.kind === "draw") {
       let item = items.find((other) => other.id === now.id);
       if (item?.kind === "bubble") {
@@ -901,7 +955,7 @@ export function Editor() {
         return startTyping(now.id, now.before);
       }
       // Shift at the release straightens a freehand line.
-      if (item && (item.kind === "pencil" || item.kind === "hl") && event.shiftKey && item.points.length > 1) {
+      if (item && item.kind === "pencil" && event.shiftKey && item.points.length > 1) {
         item = { ...item, points: [item.points[0], item.points[item.points.length - 1]] };
       }
       // A click without a drag draws nothing.
@@ -1367,6 +1421,25 @@ export function Editor() {
       </select>
     );
     const cornerSeg = <Seg small label={t("editor.corners")} options={[0, 1, 2].map((value) => [value, t(`corner.${value}` as Key)])} value={item.corner} onChange={(corner) => restyle({ corner })} />;
+    // How a text or a bubble is written: four marks, each drawn the way it writes, and the alignment.
+    const writing = [
+      <span key="marks" className="inline-flex gap-0.5 rounded-[11px] bg-gc-fill p-[3px]">
+        {MARKS.map(({ field, look, keys }) => (
+          <button
+            key={field}
+            aria-label={t(`editor.${field}`)}
+            title={keys ? `${t(`editor.${field}`)} · Ctrl ${keys}` : t(`editor.${field}`)}
+            aria-pressed={item[field]}
+            onClick={() => restyle({ [field]: !item[field] })}
+            style={look}
+            className={`h-6 min-w-6 rounded-lg px-1.5 text-[12.5px] ${item[field] ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "text-gc-ink-2 hover:bg-gc-fill-h"}`}
+          >
+            {t(`editor.${field}Mark`)}
+          </button>
+        ))}
+      </span>,
+      select("editor.align", ALIGNS.map((align, i) => ({ value: align, label: t(`style.align${3 + i}` as Key) })), item.align, (align) => restyle({ align: align as Align })),
+    ];
     const sizes = (label: Key) =>
       select(label, TEXT_SIZES.map((size) => ({ value: size, label: String(size) })), item.size, (size) => restyle({ size: Number(size) }));
     const colored = COLORED.includes(item.kind) || item.kind === "zoom";
@@ -1435,10 +1508,11 @@ export function Editor() {
         parts.push(
           sizes("editor.size"),
           select("editor.textStyle", TEXT_STYLES.map((style) => ({ value: style, label: t(`textStyle.${style}`) })), item.style, (style) => restyle({ style })),
+          ...writing,
         );
         break;
       case "bubble":
-        parts.push(sizes("editor.size"), slider("editor.border", "value", 1, 8), cornerSeg);
+        parts.push(sizes("editor.size"), slider("editor.border", "value", 1, 8), cornerSeg, ...writing);
         break;
       case "count":
         parts.push(
@@ -1489,7 +1563,9 @@ export function Editor() {
       minWidth: item.size * scale * k * 0.34,
       color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
       caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      font: font(layout.size * k, layout.mono),
+      font: font(layout.size * k, layout.mono, item.bold, item.italic),
+      textAlign: item.align,
+      textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
       lineHeight: LINE,
       transform: item.rot ? `rotate(${item.rot}rad)` : undefined,
       transformOrigin: `${c.x * k - left}px ${c.y * k - top}px`,
@@ -1611,7 +1687,8 @@ export function Editor() {
     </>
   );
 
-  const outlined = chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
+  // No frame around an annotation being drawn: it shows once the pointer is released.
+  const outlined = active && gesture.current?.kind === "draw" ? [] : chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
   const flagged = items.filter((item) => item.id === hover || marked.includes(item.id));
 
   return (
@@ -1869,7 +1946,9 @@ export function Editor() {
                   })()}
                 {typing === null &&
                   outlined.map((item) => {
-                    const f = frame(item, scale);
+                    // A highlighter's frame is the line through its middle: its outline takes the band's height.
+                    let f = frame(item, scale);
+                    if (item.kind === "hl") f = { ...f, y: f.y - (item.size * scale) / 2, h: f.h + item.size * scale };
                     return (
                       <div
                         key={item.id}
@@ -1944,6 +2023,15 @@ export function Editor() {
                     onChange={(event) => setItems(items.map((item) => (item.id === typed.id ? { ...typed, text: event.target.value } : item)))}
                     onKeyDown={(event) => {
                       event.stopPropagation();
+                      const mark = event.ctrlKey && !event.altKey && !event.shiftKey ? MARK_KEYS[event.key.toLowerCase()] : undefined;
+                      if (mark) {
+                        // The typing's commit, at its end, takes the change with the text.
+                        event.preventDefault();
+                        const change = { [mark]: !typed[mark] };
+                        remember(typed.kind, change);
+                        setItems(items.map((item) => (item.id === typed.id ? { ...typed, ...change } : item)));
+                        return;
+                      }
                       if (event.key === "Escape" || (event.key === "Enter" && event.ctrlKey)) {
                         event.preventDefault();
                         endTyping();

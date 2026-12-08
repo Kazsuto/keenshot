@@ -397,6 +397,12 @@ export const editorOutput = (action: EditorOutput, image: ImageData) =>
     headers: { action, width: String(image.width) },
   });
 
+/** The box of each word of the editor's image, `[x, y, width, height]`, line by line, as the OCR reads them. */
+export const editorWords = (image: ImageData) =>
+  invoke<[number, number, number, number][][]>("editor_words", new Uint8Array(image.data.buffer), {
+    headers: { width: String(image.width) },
+  });
+
 /** Saves the calling editor's project (the bytes of its file, FORMAT.md) where the user chooses; resolves to the
  * file written, or `null` when the dialog was cancelled. */
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);

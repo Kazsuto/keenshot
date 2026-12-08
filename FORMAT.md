@@ -36,12 +36,14 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `corner` | number | Corners of a rectangle or a callout: `0` sharp, `1` rounded, `2` round. |
 | `bend` | number | How far the middle of an arrow is pushed sideways, in pixels. |
 | `tx`, `ty` | number | Where a callout points. |
-| `points` | array | The points `{ "x": …, "y": … }` of a path, a pencil line or a highlighter line. |
+| `points` | array | The points `{ "x": …, "y": … }` of a path, a pencil line or a highlighter line. A highlighter band has two, the middles of its left and right sides, and `size` for its height. |
 | `text` | string | The text of a text, a callout or the emoji itself. |
 | `closed` | boolean | A path joins its last point to its first. |
 | `fill` | boolean | A path is filled. |
 | `letters` | boolean | A counter shows letters instead of numbers. |
 | `src` | number | The picture of an `image` annotation: a key of `pictures`. |
+| `bold`, `italic`, `underline`, `strike` | boolean | How a text or a callout is written, the whole block. `bold` defaults to `true`, the others to `false`. |
+| `align` | string | Where the lines of a text or a callout sit in its block: `left` (the default), `center` or `right`. |
 
 Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
 
