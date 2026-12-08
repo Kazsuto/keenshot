@@ -6,6 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
@@ -57,8 +58,9 @@ use windows::Win32::UI::Shell::{
     SHFILEOPSTRUCTW, SIGDN_FILESYSPATH, SWC_DESKTOP, SWFO_NEEDDISPATCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, SetCursorPos,
-    SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
+    SetCursorPos, SystemParametersInfoW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 use crate::output::{Format, Moment};
@@ -197,17 +199,42 @@ pub fn show_icons(show: bool) {
 }
 
 /// The current desktop wallpaper, or one pixel of the desktop's plain colour when it has none or it cannot be read.
+/// Read once and kept until `wallpaper_stamp` changes: every window capture on the wallpaper needs it, and
+/// decoding the user's photo takes far longer than the capture.
 // ponytail: one wallpaper for every screen; ask IDesktopWallpaper per monitor if screens differ.
-pub fn wallpaper() -> RgbaImage {
-    wallpaper_file().unwrap_or_else(|| {
-        // SAFETY: an index, no pointer.
-        let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
-        RgbaImage::from_pixel(
-            1,
-            1,
-            image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]),
-        )
-    })
+pub fn wallpaper() -> Arc<RgbaImage> {
+    static KEPT: Mutex<Option<(String, Arc<RgbaImage>)>> = Mutex::new(None);
+    let stamp = wallpaper_stamp();
+    // Locked while it decodes: two captures at once read it once.
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((_, image)) = kept.as_ref().filter(|(at, _)| *at == stamp) {
+        return image.clone();
+    }
+    let image = Arc::new(match wallpaper_file() {
+        // No larger than covering every screen at once: a photo of 24 megapixels would keep 96 MB.
+        Some(image) => {
+            // SAFETY: indices, no pointer.
+            let (width, height) = unsafe {
+                (
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) as f64,
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as f64,
+                )
+            };
+            let cover = (width / image.width() as f64).max(height / image.height() as f64);
+            crate::thumbs::scaled(&image, cover)
+        }
+        None => {
+            // SAFETY: an index, no pointer.
+            let color = unsafe { GetSysColor(COLOR_BACKGROUND) }; // 0x00BBGGRR
+            RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([color as u8, (color >> 8) as u8, (color >> 16) as u8, 255]),
+            )
+        }
+    });
+    *kept = Some((stamp, image.clone()));
+    image
 }
 
 /// Changes when the wallpaper does: its files and their times, and the desktop's colour. Cheap, unlike reading it.

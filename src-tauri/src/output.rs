@@ -175,7 +175,7 @@ fn wallpaper(width: u32, height: u32) -> RgbaImage {
         side(image.width()).max(width),
         side(image.height()).max(height),
     );
-    let resized = imageops::resize(&image, w, h, imageops::FilterType::Triangle);
+    let resized = imageops::resize(&*image, w, h, imageops::FilterType::Triangle);
     imageops::crop_imm(&resized, (w - width) / 2, (h - height) / 2, width, height).to_image()
 }
 
