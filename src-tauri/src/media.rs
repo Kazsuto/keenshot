@@ -552,6 +552,8 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
         let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
         let mut mixed = vec![0i32; length * 2];
         let mut ended = vec![false; streams.len()];
+        // Where each track's last packet ended, in samples of the cut.
+        let mut next: Vec<Option<f64>> = vec![None; streams.len()];
         while ended.contains(&false) {
             let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
             reader
@@ -596,7 +598,15 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
             let channel =
                 |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
             let step = RATE as f64 / rate as f64;
-            let first = (time - start) as f64 * RATE as f64 / SECOND as f64;
+            let mut first = (time - start) as f64 * RATE as f64 / SECOND as f64;
+            // The decoder's times drift by a sample or so: a packet starting within 1 ms of where the
+            // track's last one ended follows it, or the sample at the seam would count twice or not at all.
+            if let Some(expected) =
+                next[at].filter(|expected| (first - expected).abs() < RATE as f64 / 1000.0)
+            {
+                first = expected;
+            }
+            next[at] = Some(first + frames as f64 * step);
             let begin = first.ceil().max(0.0) as usize;
             let stop = ((first + frames as f64 * step).ceil().max(0.0) as usize).min(length);
             for target in begin..stop {
