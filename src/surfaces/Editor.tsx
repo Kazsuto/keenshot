@@ -418,9 +418,22 @@ export function Editor() {
       if (dirty.current() && !confirm(t("editor.discard"))) event.preventDefault();
     });
     const offResize = current.onResized(() => current.isMaximized().then(setMaximized));
+    // A link or file dropped where nothing takes it would load in this window and lose the unsaved work.
+    // A field still takes dropped text.
+    const refuse = (event: globalThis.DragEvent) => {
+      if (event.defaultPrevented) return;
+      const files = event.dataTransfer?.types.includes("Files");
+      if (!files && (event.target as Element).closest?.("input, textarea, [contenteditable]")) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", refuse);
+    window.addEventListener("drop", refuse);
     return () => {
       offClose.then((off) => off());
       offResize.then((off) => off());
+      window.removeEventListener("dragover", refuse);
+      window.removeEventListener("drop", refuse);
     };
   }, []);
 
