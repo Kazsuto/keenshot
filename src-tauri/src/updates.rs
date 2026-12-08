@@ -149,6 +149,8 @@ fn latest() -> Result<Option<Update>, String> {
     // CREATE_NO_WINDOW: no console flashes on the screen.
     let output = Command::new(PathBuf::from(root).join(r"System32\curl.exe"))
         .args([
+            // First, or it is ignored: no `.curlrc` of the user's changes the request.
+            "-q",
             "--silent",
             "--max-time",
             "20",
@@ -178,6 +180,10 @@ fn release(release: &serde_json::Value) -> Option<Update> {
         .as_str()?
         .trim_start_matches(['v', 'V'])
         .to_owned();
+    // The version goes into window routes: digits and dots only.
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
     let body = release["body"].as_str().unwrap_or_default();
     let (english, french) = body.split_once("<!-- fr").unwrap_or((body, ""));
     let french = french.split_once("-->").map_or(french, |(block, _)| block);
@@ -246,6 +252,12 @@ mod tests {
         });
         let update = release(&json).unwrap();
         assert_eq!(update.version, "0.2.0");
+        for tag in ["v0.3.0&page=x", "v1.0.0-beta", "v", ""] {
+            assert!(
+                release(&serde_json::json!({ "tag_name": tag })).is_none(),
+                "{tag}"
+            );
+        }
         assert_eq!(
             update.notes,
             ["Text capture (OCR).", "Copy the path.", "One."]
