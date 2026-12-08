@@ -38,6 +38,8 @@ const NOTCH_EVERY: Duration = Duration::from_millis(200);
 const STILL_NOTCHES: u32 = 8;
 /// The width of the preview's box, in logical pixels; its height is the area's.
 const PREVIEW_WIDTH: f64 = 180.0;
+/// How often the loop looks for orders and the latest frame; the screen sends no frame faster.
+const TICK: Duration = Duration::from_millis(30);
 
 /// What the control bar, the shortcuts and Enter or Escape ask of the capture.
 #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -207,7 +209,7 @@ fn run(
 ) -> Result<Option<RgbaImage>, String> {
     let (left, top, right, bottom) = request.rect;
     let (width, height) = ((right - left) as usize, (bottom - top) as usize);
-    let (grabbing, latest) = Grab::open(request.monitor, request.rect, false, None)?;
+    let (grabbing, latest) = Grab::open(request.monitor, request.rect, false, Some(TICK))?;
     let screen = crate::capture::monitor_rect(request.monitor)?;
     let area = (
         screen.left + left as i32,
@@ -244,7 +246,7 @@ fn run(
     let mut shown = Instant::now();
     let (mut frames, mut busy_for) = (0u32, Duration::ZERO);
     let outcome = loop {
-        match orders.recv_timeout(Duration::from_millis(30)) {
+        match orders.recv_timeout(TICK) {
             Ok(Order::Done) => break true,
             Ok(Order::Cancel) => break false,
             Ok(order) => {
@@ -321,7 +323,7 @@ fn run(
     };
     drop(grabbing);
     crate::commands::trace(format_args!(
-        "scroll end {}x{} after {frames} frames, {:.0} ms each",
+        "scroll end {}x{} after {frames} frames of {seen} grabbed, {:.0} ms each",
         state.width,
         state.height,
         busy_for.as_secs_f64() * 1000.0 / frames.max(1) as f64
