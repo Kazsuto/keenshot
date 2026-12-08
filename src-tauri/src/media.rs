@@ -330,7 +330,8 @@ impl Frames {
         self.next_from(i64::MIN)
     }
 
-    /// The next frame that shows at `from` or later; earlier ones are passed without being converted.
+    /// The next frame that shows at `from` or later. Earlier ones are still decoded and converted by Media
+    /// Foundation, only not copied out.
     pub fn next_from(&mut self, from: i64) -> Result<Option<(i64, RgbaImage)>, String> {
         let Some((time, mut pixels)) = self.next_bgra(from)? else {
             return Ok(None);
