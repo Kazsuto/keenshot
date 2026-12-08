@@ -23,9 +23,14 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Tauri's own uninstaller removes the start with Windows (`shell::set_autostart`), except during an update.
   DeleteRegKey SHCTX "${KEENSHOT_ANNOTATE}"
   DeleteRegKey SHCTX "${KEENSHOT_PROJECT}"
-  DeleteRegKey SHCTX "${KEENSHOT_EXTENSION}"
+  ; `.keenshot` only while it still opens with KeenShot: another application may have taken it since.
+  ReadRegStr $0 SHCTX "${KEENSHOT_EXTENSION}" ""
+  ${If} $0 == "KeenShot.Project"
+    DeleteRegKey SHCTX "${KEENSHOT_EXTENSION}"
+  ${EndIf}
   ; KeenShot registers its keenshot:// links for the user at each launch (`shell::register_links`).
   DeleteRegKey HKCU "Software\Classes\keenshot"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
