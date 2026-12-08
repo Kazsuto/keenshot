@@ -374,7 +374,7 @@ export const storeSaved = (saved: Saved) => localStorage.setItem(SAVED, JSON.str
 export function presetStyle(id: string): Style | null {
   if (id === DEFAULT_ID) return DEFAULT_STYLE;
   const found = loadSaved().presets.find((preset) => preset.id === id);
-  return found ? { ...DEFAULT_STYLE, ...found.style } : null;
+  return found ? sanitizeStyle(found.style) : null;
 }
 
 /** "A different background at each capture": the next gradient, never the one of the capture before. */
@@ -384,11 +384,50 @@ export function nextGradient(): Fill {
   return { kind: "gradient", index: saved.turn % GRADIENTS.length };
 }
 
-export const clampStyle = (style: Style): Style => ({
-  ...style,
-  padding: clamp(Math.round(style.padding), 0, 200),
-  inset: clamp(Math.round(style.inset), 0, 200),
-  radius: clamp(Math.round(style.radius), 0, 50),
-  opacity: clamp(Math.round(style.opacity), 20, 100),
-  strength: clamp(Math.round(style.strength), 1, 10),
-});
+/** `#rrggbb`, or `#rrggbbaa` as the colour picker writes a colour with opacity. */
+const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
+const SHADOWS: readonly Style["shadow"][] = ["none", "spread", "hug"];
+const EFFECTS: readonly Style["effect"][] = ["none", "blur", "grain"];
+const oneOf = <T>(list: readonly T[], value: unknown, fallback: T) => (list.includes(value as T) ? (value as T) : fallback);
+const bounded = (value: unknown, min: number, max: number, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) ? clamp(Math.round(value), min, max) : fallback;
+const hex = (value: unknown) => (typeof value === "string" && HEX.test(value) ? value : null);
+
+function fillOf(value: unknown): Fill {
+  const fill = (typeof value === "object" && value ? value : {}) as Record<string, unknown>;
+  const color = hex(fill.color);
+  switch (fill.kind) {
+    case "gradient":
+      return { kind: "gradient", index: bounded(fill.index, 0, GRADIENTS.length - 1, 0) };
+    case "color":
+      return color ? { kind: "color", color } : DEFAULT_STYLE.fill;
+    case "transparent":
+    case "wallpaper":
+      return { kind: fill.kind };
+    case "picture":
+      return typeof fill.id === "string" ? { kind: "picture", id: fill.id } : DEFAULT_STYLE.fill;
+    default:
+      return DEFAULT_STYLE.fill;
+  }
+}
+
+/** A look from anywhere (a project file, a saved preset, a change in the panel) with every field known and in its
+ * range: what is missing or wrong takes the default. A project written by hand cannot ask for a giant canvas. */
+export function sanitizeStyle(look: unknown): Style {
+  const style = { ...DEFAULT_STYLE, ...(typeof look === "object" && look ? look : {}) } as Record<keyof Style, unknown>;
+  const base = DEFAULT_STYLE;
+  return {
+    fill: fillOf(style.fill),
+    padding: bounded(style.padding, 0, 200, base.padding),
+    inset: bounded(style.inset, 0, 200, base.inset),
+    insetColor: hex(style.insetColor),
+    radius: bounded(style.radius, 0, 50, base.radius),
+    shadow: oneOf(SHADOWS, style.shadow, base.shadow),
+    opacity: bounded(style.opacity, 20, 100, base.opacity),
+    effect: oneOf(EFFECTS, style.effect, base.effect),
+    strength: bounded(style.strength, 1, 10, base.strength),
+    align: bounded(style.align, 0, 8, base.align),
+    balance: typeof style.balance === "boolean" ? style.balance : base.balance,
+    format: oneOf(FORMATS, style.format, base.format),
+  };
+}

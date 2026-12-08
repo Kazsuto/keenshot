@@ -47,11 +47,11 @@ Spotlights share one darkness, and counters one first number and one numbering: 
 
 ## Look
 
-`look` is the background panel's setting, `null` when the image has none. A field missing from it takes the value of the default look.
+`look` is the background panel's setting, `null` when the image has none. A field missing from it, of the wrong type or not in its list takes the value of the default look; a number is rounded and brought within its range.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "color", "color": "#rrggbb" }`, `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
+| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "color", "color": "#rrggbb" }` (or `#rrggbbaa` with its opacity), `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
 | `padding` | number | Room between the edge of the image and the capture, 0 to 200. |
 | `inset` | number | A plain band around the capture, 0 to 200. |
 | `insetColor` | string or `null` | Its colour; `null` takes the colour found on the capture's edges. |

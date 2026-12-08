@@ -17,7 +17,7 @@ import {
   NAME_LENGTH,
   type Preset,
   type Style,
-  clampStyle,
+  sanitizeStyle,
   gradientCss,
   loadSaved,
   pictures,
@@ -53,7 +53,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const lastStyle = presetStyle(saved.last) ?? DEFAULT_STYLE;
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
-  const set = (change: Partial<Style>) => onLook(clampStyle({ ...current, ...change }));
+  const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
   const keep = (next: typeof saved) => {
     storeSaved(next);
     setSaved(next);
@@ -81,7 +81,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const create = () => {
     const named = name.trim().slice(0, NAME_LENGTH);
     if (!named) return;
-    const preset = { id: `s${Date.now()}`, name: named, style: current };
+    const preset = { id: `s${Date.now()}`, name: named, style: sanitizeStyle(current) };
     keep({ ...saved, presets: [...saved.presets, preset], last: preset.id });
     onLook(current);
     setName("");
@@ -94,7 +94,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   };
   const update = (preset: Preset) => {
     if (!confirm(t("style.updateConfirm").replace("{name}", preset.name))) return;
-    keep({ ...saved, presets: saved.presets.map((other) => (other.id === preset.id ? { ...other, style: current } : other)), last: preset.id });
+    keep({ ...saved, presets: saved.presets.map((other) => (other.id === preset.id ? { ...other, style: sanitizeStyle(current) } : other)), last: preset.id });
   };
   /** Gone at once. The look it gave goes back to the built-in one; every capture stops wearing it. */
   const remove = async (preset: Preset) => {
