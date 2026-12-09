@@ -134,6 +134,24 @@ pub fn read_line(reader: impl BufRead, max: usize) -> io::Result<Option<Vec<u8>>
     Ok(Some(line))
 }
 
+/// `bytes` in standard base64, padded: how an image travels to an agent's model in an MCP result.
+pub fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, &byte)| {
+            bits | u32::from(byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            text.push(match index <= chunk.len() {
+                true => DIGITS[(bits >> (18 - 6 * index) & 63) as usize] as char,
+                false => '=',
+            });
+        }
+    }
+    text
+}
+
 /// Memory Windows allocated for a result, freed with `LocalFree`.
 fn local(pointer: *mut core::ffi::c_void) -> Owned<HLOCAL> {
     // SAFETY: `pointer` was returned by an API that documents `LocalFree` as its release, and nothing else owns it.
@@ -395,6 +413,20 @@ mod tests {
             changed(r"C:\x;c:\users\a b\appdata\local\keenshot\", folder, false),
             r"C:\x"
         );
+    }
+
+    #[test]
+    fn base64_is_the_standard_one() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xff, 0xfe, 0x00], "//4A"),
+        ] {
+            assert_eq!(base64(bytes), text);
+        }
     }
 
     #[test]

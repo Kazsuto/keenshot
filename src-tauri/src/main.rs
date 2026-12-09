@@ -5,6 +5,7 @@
 mod agent;
 mod audio;
 mod capture;
+mod clients;
 mod commands;
 mod editor;
 mod feedback;
@@ -231,6 +232,8 @@ fn main() {
             commands::agents_set,
             commands::path_get,
             commands::path_set,
+            clients::agent_clients,
+            clients::agent_connect,
             commands::keyboard_settings_open,
             commands::welcome_done,
             commands::name_preview,

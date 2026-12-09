@@ -1,11 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type Action,
+  type AgentClient,
   type Corner,
   type Crosshair,
   type Folder,
   type Method,
   type Mics,
+  type Ran,
   type Settings,
   type ShortcutsView,
   type TrayClick,
@@ -782,9 +784,14 @@ function Files({ settings, change }: PageProps) {
   );
 }
 
-/** Consent for AI agents and `keenshot-cli`, and the command line in the PATH. */
+/** The longest side of a capture an agent's model sees, in px. */
+const IMAGE_SIZES = [1024, 1568, 2048, 2576];
+const CLIENT_NAMES = { claude: "prefs.clientClaude", codex: "prefs.clientCodex", opencode: "prefs.clientOpenCode" } as const satisfies Record<AgentClient["id"], Key>;
+const CLIENT_IDS = Object.keys(CLIENT_NAMES) as AgentClient["id"][];
+
+/** Consent for AI agents and `keenshot-cli`, the agents to connect, and the command line in the PATH. */
 function Agents({ settings, change }: PageProps) {
-  const { toggle } = rows(settings, change);
+  const { toggle, choose } = rows(settings, change);
   const [listed, setListed] = useState<boolean>();
   const [failed, setFailed] = useState(false);
   useEffect(() => void call("path_get").then(setListed).catch(console.error), []);
@@ -798,9 +805,14 @@ function Agents({ settings, change }: PageProps) {
         console.error(error);
         setFailed(true);
       });
+  const sizes = IMAGE_SIZES.map((size) => [size, t(size === 1568 ? "prefs.agentImageDefault" : "prefs.agentImagePx").replace("{n}", String(size))] as [number, string]);
   return (
     <>
-      <Group title={t("prefs.agentsAccess")}>{toggle("agents", "prefs.agents", "prefs.agentsHint")}</Group>
+      <Group title={t("prefs.agentsAccess")}>
+        {toggle("agents", "prefs.agents", "prefs.agentsHint")}
+        {choose("agentImageMax", "prefs.agentImage", sizes, "prefs.agentImageHint")}
+      </Group>
+      <Clients />
       <Group title={t("prefs.cli")}>
         <Row
           label={t("prefs.cliPath")}
@@ -821,6 +833,91 @@ function Agents({ settings, change }: PageProps) {
         </Row>
       </Group>
     </>
+  );
+}
+
+/** A button that copies `text`, and says so for a moment. */
+function CopyButton({ text, label }: { text: string; label: Key }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () =>
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }, console.error);
+  return (
+    <button onClick={copy} className={SECONDARY}>
+      {t(copied ? "prefs.copied" : label)}
+    </button>
+  );
+}
+
+/** Claude Code, Codex and OpenCode, each connected through its own command after a confirmation; any other MCP
+ * client gets a configuration block to copy. */
+function Clients() {
+  const [known, setKnown] = useState<{ cli: string; clients: AgentClient[] }>();
+  /** The agent whose command runs. */
+  const [running, setRunning] = useState<AgentClient["id"]>();
+  /** What the last command printed, under its agent's row. */
+  const [ran, setRan] = useState<{ id: AgentClient["id"]; result: Ran }>();
+  const load = () => call("agent_clients").then(setKnown).catch(console.error);
+  useEffect(() => void load(), []);
+
+  const connect = (client: AgentClient, on: boolean) => {
+    const name = t(CLIENT_NAMES[client.id]);
+    const command = on ? client.add : client.remove!;
+    if (!confirm(t(on ? "prefs.connectConfirm" : "prefs.disconnectConfirm").replace("{agent}", name).replace("{command}", command))) return;
+    setRunning(client.id);
+    call("agent_connect", { id: client.id, on })
+      .catch((error) => ({ ok: false, output: String(error) }))
+      .then((result) => setRan({ id: client.id, result }))
+      .then(load)
+      .finally(() => setRunning(undefined));
+  };
+
+  const config = known && JSON.stringify({ mcpServers: { keenshot: { command: known.cli, args: ["mcp"] } } }, null, 2);
+  return (
+    <Group title={t("prefs.agentsConnect")}>
+      {CLIENT_IDS.map((id) => {
+        const client = known?.clients.find((one) => one.id === id);
+        const state: Key = !client
+          ? "prefs.clientChecking"
+          : !client.found
+            ? "prefs.clientMissing"
+            : client.connected === null
+              ? "prefs.clientNoState"
+              : client.connected
+                ? "prefs.clientConnected"
+                : "prefs.clientNotConnected";
+        const output = ran?.id === id ? ran.result : undefined;
+        return (
+          <Row
+            key={id}
+            label={t(CLIENT_NAMES[id])}
+            hint={
+              <>
+                {t(state)}
+                {output && (
+                  <span role="status" className={`mt-1 block font-mono text-[12px] break-all whitespace-pre-wrap ${output.ok ? "" : "text-gc-record"}`}>
+                    {output.ok ? "" : `${t("prefs.connectFailed")} `}
+                    {output.output}
+                  </span>
+                )}
+              </>
+            }
+          >
+            {client && !client.found && <CopyButton text={client.add} label="prefs.copyCommand" />}
+            {client?.found && (
+              <button onClick={() => connect(client, !client.connected)} disabled={running !== undefined} className={`${SECONDARY} disabled:opacity-50`}>
+                {t(running === id ? "prefs.clientRunning" : client.connected ? "prefs.disconnect" : "prefs.connect")}
+              </button>
+            )}
+          </Row>
+        );
+      })}
+      <Row label={t("prefs.otherClients")} hint={t("prefs.otherClientsHint")}>
+        {config && <CopyButton text={config} label="prefs.copyConfig" />}
+      </Row>
+    </Group>
   );
 }
 

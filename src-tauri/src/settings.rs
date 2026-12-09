@@ -76,6 +76,8 @@ pub struct Settings {
     /// AI agents and `keenshot-cli` may use KeenShot through its channel (`pipe.rs`); off, they are told how to turn
     /// it on.
     pub agents: bool,
+    /// The longest side of a capture shown to an agent's model over MCP, 512 to 2 576 px; its file keeps every pixel.
+    pub agent_image_max: u16,
     /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
     pub updates: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
@@ -260,6 +262,7 @@ impl Default for Settings {
             autostart: false,
             links: false,
             agents: false,
+            agent_image_max: 1568,
             updates: true,
             shortcuts: shortcuts::defaults(),
             shortcuts_upgraded: true,
@@ -488,6 +491,7 @@ fn bound(settings: &mut Settings) {
     settings.timer = settings.timer.clamp(1, 99);
     settings.window_margin = settings.window_margin.clamp(1, 7);
     settings.history_days = settings.history_days.min(30);
+    settings.agent_image_max = settings.agent_image_max.clamp(512, 2576);
     settings.thumb_size = settings.thumb_size.clamp(1, 5);
     settings.thumb_delay = settings.thumb_delay.clamp(1, 60);
     settings.rec_countdown_seconds = settings.rec_countdown_seconds.clamp(1, 10);

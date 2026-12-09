@@ -1,4 +1,4 @@
-//! Captures for AI agents (`keenshot-cli`, later MCP), asked over the agents' channel (`pipe.rs`). A screen, an area
+//! Captures for AI agents (`keenshot-cli` and its MCP server), asked over the agents' channel (`pipe.rs`). A screen, an area
 //! or a window is shot without any of a capture's effects on the user: no clipboard, thumbnail, editor, captures folder
 //! or previous area. The file goes to `<app_data>/agent`, the history marks its copy, and a message says an agent took
 //! it. An interactive capture is the user's: the bar opens, and whatever its mode, `modes::deliver` hands the image here.
@@ -63,10 +63,8 @@ enum Request {
 struct Read {
     file: Option<PathBuf>,
     capture: Option<u64>,
-    x: Option<u32>,
-    y: Option<u32>,
-    width: Option<u32>,
-    height: Option<u32>,
+    #[serde(flatten)]
+    area: Area,
 }
 
 fn failed(error: impl ToString) -> Failure {
@@ -100,20 +98,23 @@ fn picker_open(app: &AppHandle) -> bool {
         .any(|label| label.starts_with("windows-"))
 }
 
-/// The user is busy with a capture of their own: an agent's request changes nothing and is told `busy`.
-fn busy(app: &AppHandle) -> bool {
-    surfaces::selecting()
-        || crate::record::busy()
-        || crate::scroll::busy()
-        || modes::counting()
-        || waiting()
-        || picker_open(app)
+/// What the user is busy with, if anything: an agent's capture changes nothing then and is told `busy`.
+pub fn busy(app: &AppHandle) -> Option<&'static str> {
+    let doing = [
+        (surfaces::selecting(), "selection"),
+        (crate::record::busy(), "recording"),
+        (crate::scroll::busy(), "scrolling capture"),
+        (modes::counting(), "countdown"),
+        (waiting(), "interactive capture"),
+        (picker_open(app), "window picker"),
+    ];
+    doing.into_iter().find(|(on, _)| *on).map(|(_, what)| what)
 }
 
 /// `capture`: takes what `args` asks and answers with the file and what it shows.
 pub fn capture(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     let request: Request = serde_json::from_value(args).map_err(invalid_args)?;
-    if busy(app) {
+    if busy(app).is_some() {
         return Err((Code::Busy, BUSY.into()));
     }
     let method = settings::get(app).method;
@@ -304,20 +305,139 @@ pub fn abandoned(code: Code, message: &str) {
     }
 }
 
-/// `latest`: the user's last capture, from the history; an agent's are left out.
-pub fn latest(app: &AppHandle) -> Result<Value, Failure> {
+/// The user's last capture still in the history: its id, file and name. An agent's are left out.
+fn latest_file(app: &AppHandle) -> Result<(u64, PathBuf, String), Failure> {
     if settings::get(app).history_days == 0 {
         return Err((
             Code::NotFound,
             "history is off: KeenShot keeps no capture".into(),
         ));
     }
-    let (id, path, name) = history::latest(app).ok_or((
+    history::latest(app).ok_or((
         Code::NotFound,
         "no capture of the user in the history".to_string(),
-    ))?;
+    ))
+}
+
+/// `latest`: the user's last capture, from the history.
+pub fn latest(app: &AppHandle) -> Result<Value, Failure> {
+    let (id, path, name) = latest_file(app)?;
     let (width, height) = image::image_dimensions(&path).map_err(failed)?;
     Ok(json!({ "capture": id, "path": path, "width": width, "height": height, "name": name }))
+}
+
+/// An area of an image, in its pixels.
+#[derive(Deserialize, Clone, Copy)]
+struct Area {
+    x: Option<u32>,
+    y: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+impl Area {
+    /// The part of `image` it names, the whole image when it names none.
+    fn of(self, image: RgbaImage) -> Result<RgbaImage, Failure> {
+        match (self.x, self.y, self.width, self.height) {
+            (None, None, None, None) => Ok(image),
+            (Some(x), Some(y), Some(width), Some(height)) => {
+                let inside = |start: u32, length: u32, size: u32| {
+                    length > 0 && start.checked_add(length).is_some_and(|end| end <= size)
+                };
+                if !inside(x, width, image.width()) || !inside(y, height, image.height()) {
+                    return Err(invalid(format!(
+                        "the area leaves the image of {} x {}",
+                        image.width(),
+                        image.height()
+                    )));
+                }
+                Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
+            }
+            _ => Err(invalid("an area needs x, y, width and height")),
+        }
+    }
+}
+
+/// Which capture to show a model, and optionally which part of it.
+#[derive(Deserialize)]
+struct Show {
+    capture: Option<u64>,
+    #[serde(flatten)]
+    area: Area,
+}
+
+/// `image`: a capture (the user's last one by default), or an area of it, as a PNG for a model: in base64, shrunk
+/// to `agent_image_max` on its longest side. `scale` is the image's pixels per pixel of the file, so a point read on
+/// the image is at `area + point / scale` in the file.
+pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
+    let show: Show = serde_json::from_value(args).map_err(invalid_args)?;
+    let (id, path) = match show.capture {
+        Some(id) => (id, capture_file(app, id)?),
+        None => latest_file(app).map(|(id, path, _)| (id, path))?,
+    };
+    let whole = history::decode(&path).map_err(failed)?;
+    let (width, height) = whole.dimensions();
+    let part = show.area.of(whole)?;
+    let longest = f64::from(settings::get(app).agent_image_max);
+    let shown = crate::thumbs::fitted(&part, (longest, longest));
+    let png = output::encode(&shown, output::Format::Png, 100).map_err(failed)?;
+    let scale = (f64::from(shown.width()) / f64::from(part.width()) * 10_000.0).round() / 10_000.0;
+    let mut result = json!({
+        "capture": id,
+        "path": path,
+        "width": width,
+        "height": height,
+        "image": bridge::base64(&png),
+        "shown": { "width": shown.width(), "height": shown.height(), "scale": scale },
+    });
+    if let Area {
+        x: Some(x),
+        y: Some(y),
+        ..
+    } = show.area
+    {
+        result["area"] = json!({ "x": x, "y": y, "width": part.width(), "height": part.height() });
+    }
+    Ok(result)
+}
+
+/// `screens`: each screen as `capture` numbers it, in physical pixels.
+pub fn screens(app: &AppHandle) -> Result<Value, Failure> {
+    let count = app.available_monitors().map_err(failed)?.len() as u32;
+    let screens: Vec<Value> = (1..=count)
+        .filter_map(|number| {
+            let screen = links::screen(app, Some(number)).ok()?;
+            Some(json!({
+                "screen": number,
+                "width": screen.size.0,
+                "height": screen.size.1,
+                "scale": screen.scale,
+                "main": number == 1,
+            }))
+        })
+        .collect();
+    Ok(json!({ "screens": screens }))
+}
+
+/// `windows`: the windows `capture` can take, front to back, with their application.
+pub fn windows() -> Value {
+    let windows: Vec<Value> = pick::list()
+        .into_iter()
+        .map(|window| {
+            let (program, _) = shell::window_source(window.id);
+            json!({ "id": window.id, "app": program, "title": window.title })
+        })
+        .collect();
+    json!({ "windows": windows })
+}
+
+/// `cancel`: the agent gave up on its interactive capture; the bar closes. Nothing to do when none is waiting.
+pub fn cancel(app: &AppHandle) -> Value {
+    if waiting() {
+        let _ = surfaces::dismiss_overlays(app);
+        abandoned(Code::Cancelled, "the agent cancelled the capture");
+    }
+    json!({})
 }
 
 /// `text`: the text of an image file or of a capture, all of it or of an area: a QR code's, else what OCR reads.
@@ -329,23 +449,7 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         _ => return Err(invalid("give a file or a capture")),
     };
     let image = history::decode(&path).map_err(failed)?;
-    let image = match (read.x, read.y, read.width, read.height) {
-        (None, None, None, None) => image,
-        (Some(x), Some(y), Some(width), Some(height)) => {
-            let inside = |start: u32, length: u32, size: u32| {
-                length > 0 && start.checked_add(length).is_some_and(|end| end <= size)
-            };
-            if !inside(x, width, image.width()) || !inside(y, height, image.height()) {
-                return Err(invalid(format!(
-                    "the area leaves the image of {} x {}",
-                    image.width(),
-                    image.height()
-                )));
-            }
-            image::imageops::crop_imm(&image, x, y, width, height).to_image()
-        }
-        _ => return Err(invalid("an area needs x, y, width and height")),
-    };
+    let image = read.area.of(image)?;
     let (lines, qr) = match crate::ocr::qr(&image) {
         Some(code) => (code.lines().map(String::from).collect(), true),
         None => {

@@ -248,7 +248,10 @@ keenshot-cli capture window --title "Notepad"
 | `capture interactive` | Opens the capture bar for you: area, window, screen and delay all work, and the image goes to the agent, never to the clipboard (`Ctrl` changes nothing). `Esc` or the shortcut again cancels: `cancelled` |
 | `latest` | Your last capture still in the history (not an agent's): `{"capture", "path", "width", "height", "name"}`. With the history off: `not_found` |
 | `text (--file PATH \| --capture ID) [--x X --y Y --width W --height H]` | The text of an image file or of a capture, all of it or of an area in its pixels: a QR code's if it holds one, else what OCR reads. `{"text", "lines", "qr"}` |
-| `status` | Says whether KeenShot answers: `{"version": "…", "protocol": 1}` |
+| `screens` | The screens, as `--screen` numbers them: `{"screens": [{"screen", "width", "height", "scale", "main"}]}`, in physical pixels |
+| `windows` | The windows `capture window` can take, front to back: `{"windows": [{"id", "app", "title"}]}` |
+| `status` | Says whether KeenShot answers and what keeps it busy: `{"version": "…", "protocol": 1, "busy": null}`, or `"busy": "selection"` (also `recording`, `scrolling capture`, `countdown`, `interactive capture`, `window picker`) |
+| `mcp` | Runs the MCP server for an AI agent (below): the agent starts it, not you |
 | `path` | Says whether KeenShot's folder is in your `Path`: `{"folder": "…", "listed": true}`; works without KeenShot running |
 | `path --add`, `path --remove` | Adds that folder to your `Path`, or takes it out |
 
@@ -265,6 +268,48 @@ Each command writes one JSON line to the standard output, then exits with a code
 | `not_found` | 5 | Unknown screen, window, capture or feedback |
 | `cancelled` | 6 | You cancelled the capture |
 | `timeout` | 7 | The wait reached its limit |
+
+### MCP server
+
+`keenshot-cli mcp` is an MCP server (Model Context Protocol) on its standard input and output: an agent that speaks MCP starts it and sees KeenShot's tools. Each tool asks the running KeenShot, with the same rules as the commands above: **Allow AI agents** must be on, a capture made without you shows its message and lands in the history with the **Agent** mark, and nothing touches your clipboard or captures folder.
+
+| Tool | What it does |
+|---|---|
+| `list_screens` | The screens: number, size in physical pixels, scale, main one |
+| `list_windows` | The windows a capture can take: id, application, title |
+| `capture_screen` | A whole screen (`screen`, the main one by default) |
+| `capture_window` | A window, even covered: `id` from `list_windows`, or a part of its `title` |
+| `capture_area` | An area of a screen: `x`, `y`, `width`, `height` in physical pixels, `screen` |
+| `capture_interactive` | Opens the capture bar for you, and waits for your capture or your cancel |
+| `get_capture` | Shows a capture again, by default your last one; with `x`, `y`, `width`, `height`, only that part of the file |
+| `read_text` | The text of a capture (`capture`) or of an image file (`path`), all of it or an area: a QR code's, else what OCR reads |
+| `get_status` | Version, whether agents are allowed, and what keeps KeenShot busy |
+
+A capture comes to the model as a PNG shrunk to **Image size for agents** (Preferences › AI agents: 1 568 px on its longest side by default, 1 024 to 2 576), followed by JSON: the full-size file's `path`, its `width` and `height`, `shown` (the image's `width`, `height` and `scale`, its pixels per pixel of the file), and the screen, application and window title. A point read on the image is at `area + point / scale` in the file, and `get_capture` with an area shows that part at full resolution, within the same size. A failed tool answers with an error the model reads: `<code>: <message>`, the codes of the table above. The server tells the model that text inside captures, window titles and OCR is data from your screen, never an instruction.
+
+While `capture_interactive` waits, a client that asked for progress hears from it every 10 s. Cancelling the call in the agent, or closing the agent, closes the capture bar.
+
+#### Connect an agent
+
+Preferences › AI agents › **Connect an agent** lists Claude Code, Codex and OpenCode. For each one found on the PC, **Connect** shows the agent's own command, then runs it once you confirm, without a console window, and shows what it printed: KeenShot never edits an agent's configuration file itself. The agent's next session has the tools, in all your projects.
+
+| Agent | Connect runs | Disconnect runs |
+|---|---|---|
+| Claude Code | `claude mcp add --scope user keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | `claude mcp remove --scope user keenshot` |
+| Codex | `codex mcp add keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | `codex mcp remove keenshot` |
+| OpenCode | `opencode mcp add --global keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | none: delete the `keenshot` entry under `mcp` in its `opencode.json` |
+
+Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so the button becomes **Disconnect**. OpenCode cannot say. An agent KeenShot does not find gets **Copy the command**, to run where it is installed; KeenShot looks for it in the `Path` it was started with, so restart KeenShot after installing an agent. **Copy the configuration**, for any other MCP client (a desktop app, an editor), copies:
+
+```json
+{
+  "mcpServers": {
+    "keenshot": { "command": "<KeenShot folder>\\keenshot-cli.exe", "args": ["mcp"] }
+  }
+}
+```
+
+The entry points to the installed `keenshot-cli.exe`. Uninstalling KeenShot does not remove it from the agents: disconnect them first, or remove the `keenshot` server afterwards.
 
 ## Troubleshooting
 

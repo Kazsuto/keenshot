@@ -98,6 +98,8 @@ export type Settings = {
   links: boolean;
   /** AI agents and `keenshot-cli` may use KeenShot through its channel. */
   agents: boolean;
+  /** Longest side of a capture shown to an agent's model over MCP, 512 to 2576 px. */
+  agentImageMax: number;
   /** Once a day, ask GitHub whether a newer version is published. */
   updates: boolean;
   /** Changed through `shortcut_set` only. */
@@ -220,6 +222,10 @@ export type Listed = { id: number; title: string };
 
 /** The captures folder, and whether KeenShot can write to it. */
 export type Folder = { path: string; usable: boolean };
+/** An AI agent KeenShot can connect itself to: found on this PC or not, connected or not (`null`: it cannot say). */
+export type AgentClient = { id: "claude" | "codex" | "opencode"; found: boolean; connected: boolean | null; add: string; remove: string | null };
+/** What an agent's own command printed. */
+export type Ran = { ok: boolean; output: string };
 
 /** Actions on one thumbnail; they need its `id`. */
 export type ThumbAction =
@@ -374,6 +380,10 @@ type Commands = {
   /** Whether `keenshot-cli`'s folder is in the user's PATH; `path_set` adds it or takes it out, and says which. */
   path_get: () => boolean;
   path_set: (request: { on: boolean }) => boolean;
+  /** The agents KeenShot knows, and `keenshot-cli.exe` for any other MCP client. Runs each agent's `mcp get`: slow. */
+  agent_clients: () => { cli: string; clients: AgentClient[] };
+  /** Connects an agent with its own `mcp add` command, or disconnects it with `mcp remove`. */
+  agent_connect: (request: { id: AgentClient["id"]; on: boolean }) => Ran;
   /** Opens Windows' keyboard settings, where Print Screen is given back to other applications. */
   keyboard_settings_open: () => void;
   /** The first-launch steps are over. */

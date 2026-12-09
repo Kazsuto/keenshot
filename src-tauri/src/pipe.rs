@@ -188,12 +188,18 @@ fn answer(app: &AppHandle, request: Request) -> Response {
         return Response::err(request.id, Code::Disabled, DISABLED);
     }
     let done = match request.op.as_str() {
-        "status" => {
-            Ok(json!({ "version": app.package_info().version.to_string(), "protocol": PROTOCOL }))
-        }
+        "status" => Ok(json!({
+            "version": app.package_info().version.to_string(),
+            "protocol": PROTOCOL,
+            "busy": agent::busy(app),
+        })),
         "capture" => agent::capture(app, request.args),
+        "cancel" => Ok(agent::cancel(app)),
+        "image" => agent::image(app, request.args),
         "latest" => agent::latest(app),
+        "screens" => agent::screens(app),
         "text" => agent::text(app, request.args),
+        "windows" => Ok(agent::windows()),
         op => Err((Code::Invalid, format!("unknown operation: {op}"))),
     };
     match done {

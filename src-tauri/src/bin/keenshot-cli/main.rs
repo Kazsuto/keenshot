@@ -1,6 +1,8 @@
 //! `keenshot-cli`: KeenShot for scripts and AI agents, in a terminal. A console program that does not load Tauri:
 //! it asks the running KeenShot over the user's channel (`bridge`), starting it if needed, and prints one JSON line,
-//! then exits with the code of `USAGE.md`.
+//! then exits with the code of `USAGE.md`. `keenshot-cli mcp` is the MCP server an agent starts (`mcp.rs`).
+
+mod mcp;
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -14,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | status | path [--add | --remove]";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | status | path [--add | --remove] | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -68,6 +70,9 @@ fn main() -> ExitCode {
         (Some(Ok((op, args))), _) => ask(op, args),
         (Some(Err(message)), _) => Response::err(0, Code::Invalid, format!("{message}; {USAGE}")),
         (None, ["status"]) => ask("status", json!({})),
+        (None, ["screens"]) => ask("screens", json!({})),
+        (None, ["windows"]) => ask("windows", json!({})),
+        (None, ["mcp"]) => return mcp::serve(),
         (None, ["path"]) => path(None),
         (None, ["path", "--add"]) => path(Some(true)),
         (None, ["path", "--remove"]) => path(Some(false)),

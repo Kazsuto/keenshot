@@ -614,7 +614,7 @@ pub fn agents_set(app: AppHandle, on: bool) -> Result<(), String> {
 }
 
 /// The folder of `keenshot.exe`, where `keenshot-cli.exe` is installed with it.
-fn install_folder() -> Result<PathBuf, String> {
+pub(crate) fn install_folder() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(crate::text)?;
     exe.parent().map(PathBuf::from).ok_or("no folder".into())
 }
