@@ -3,6 +3,7 @@
 Everything KeenShot does, by feature. For installation and a first capture, see the [README](README.md).
 
 - [Capture](#capture)
+- [Text capture](#text-capture)
 - [After a capture](#after-a-capture)
 - [Thumbnails](#thumbnails)
 - [Editor](#editor)
@@ -12,8 +13,13 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
 - [Video retouch](#video-retouch)
 - [History and library](#history-and-library)
 - [Preferences](#preferences)
+- [Updates](#updates)
 - [Link commands](#link-commands)
 - [AI agents and keenshot-cli](#ai-agents-and-keenshot-cli)
+  - [MCP server](#mcp-server)
+  - [Connect an agent](#connect-an-agent)
+  - [Feedback with any agent or chat](#feedback-with-any-agent-or-chat)
+  - [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
 
 ## Capture
@@ -108,7 +114,7 @@ Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2
 
 **Feedback (`Q`)** marks what an agent or a colleague should change. A click marks a point, a drag an area; each mark gets a numbered disc and a note: `Enter` keeps it, `Shift+Enter` goes to the next line, `Esc` leaves it (an empty note goes away). The Feedback list beside the image numbers the notes in order: a click shows a note on the image, the pencil edits it, the bin deletes it, and the numbers stay continuous. The note's text is not drawn on the image. Notes stay in a saved project.
 
-**Copy for the agent (n)**, at the bottom of the Feedback list, puts on the clipboard a text to paste into any AI agent or chat: the paths of the annotated image and of the original one, the application and window the capture came from, then one line per note with its number, its point or area in pixels of the image, its text and the text read there, and a short instruction to answer note by note. Both images leave at the image's own size, without the background, so the positions match them. They come from the image as masked: a magnifier reads the masked image there, the original keeps its added pictures and masks, and the text under each note is read on it, so nothing blurred, pixelated or blacked out leaves. Each sending is kept in `%APPDATA%\app.keenshot\feedback\<id>\` (`annotated.png`, `original.png`, `feedback.json`, `feedback.md`, the copied text); sending again from the same editor rewrites that folder and counts one more `rev`. The editor's project is kept apart, in `feedback-projects\<id>.keenshot`, because its image is not masked. Feedback stays as long as the history, at least seven days, and **Clear history** (Preferences › Files and history) removes it. A web chat cannot read files: paste the annotated image first (Copy in the editor), then this text.
+**Copy for the agent (n)**, at the bottom of the Feedback list, puts on the clipboard a text to paste into any AI agent or chat: the paths of the annotated image and of the original one, the application and window the capture came from, then one line per note with its number, its point or area in pixels of the image, its text and the text read there, and a short instruction to answer note by note. Both images leave at the image's own size, without the background, so the positions match them. They come from the image as masked: a magnifier reads the masked image there, the original keeps its added pictures and masks, and the text under each note is read on it, so nothing blurred, pixelated or blacked out leaves. Each sending is kept in `%APPDATA%\app.keenshot\feedback\<id>\` (`annotated.png`, `original.png`, `feedback.json`, `feedback.md`, the copied text); sending again from the same editor rewrites that folder and counts one more `rev`. `feedback.json` holds the fields of an entry of [`feedback list`](#ai-agents-and-keenshot-cli), plus `created` (UTC), with the two images named relative to the folder; `feedback.md` says the same in the interface's language. The editor's project is kept apart, in `feedback-projects\<id>.keenshot`, because its image is not masked. Feedback stays as long as the history, at least seven days, and **Clear history** (Preferences › Files and history) removes it. [Feedback with any agent or chat](#feedback-with-any-agent-or-chat) says how each kind of agent takes it, a web chat included.
 
 **Replies.** An agent connected to KeenShot (below) answers each note by its number: done, or still open with the reason, in one sentence that shows under the note. It never changes your text. An editor open on that feedback shows the reply within a second; with none open, a message says an agent answered, and **Open** reopens the feedback in an editor. Reopening a saved project whose feedback is still kept shows the replies too. The filter above the list shows the **Open** notes, the **Done** ones or **All**, with their numbers. The check beside a note marks it done yourself, the arrow opens it again; once the feedback was sent, its files follow, for the agent.
 
@@ -314,7 +320,13 @@ The server tells the model to answer your notes by their number with `reply_feed
 
 `wait_feedback` gives up after 50 s by default because agents cut a tool call that lasts too long, each at its own limit. Measured on 9 December 2026: Claude Code 2.1.332 let a 150 s wait run to its end (its documented limit is far longer); Codex 0.174.0 cut a 300 s and a 600 s wait at 300 s (`tool_timeout_sec` under the server's entry in `~/.codex/config.toml` changes it). Other clients may stop at 60 s. The model is told to call the tool again after a `timeout`. An agent with a shell can rather run `keenshot-cli feedback wait --timeout 1800` in the background.
 
-#### Connect an agent
+### Connect an agent
+
+1. Turn on **Allow AI agents** (Preferences › AI agents, or the tray icon's menu).
+2. Under **Connect an agent** on the same page, click **Connect** next to your agent and confirm. For another MCP client, use **Copy the configuration** (below).
+3. Start a new session of the agent and ask it to look at your screen, or at your feedback.
+
+An agent with a shell can also run `keenshot-cli` itself, without MCP: **Add to PATH** first, then give it the commands above.
 
 Preferences › AI agents › **Connect an agent** lists Claude Code, Codex and OpenCode. For each one found on the PC, **Connect** shows the agent's own command, then runs it once you confirm, without a console window, and shows what it printed: KeenShot never edits an agent's configuration file itself. The agent's next session has the tools, in all your projects.
 
@@ -322,7 +334,7 @@ Preferences › AI agents › **Connect an agent** lists Claude Code, Codex and 
 |---|---|---|
 | Claude Code | `claude mcp add --scope user keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | `claude mcp remove --scope user keenshot` |
 | Codex | `codex mcp add keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | `codex mcp remove keenshot` |
-| OpenCode | `opencode mcp add --global keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | none: delete the `keenshot` entry under `mcp` in its `opencode.json` |
+| OpenCode | `opencode mcp add --global keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | none: delete the `keenshot` entry under `mcp` in `%USERPROFILE%\.config\opencode\opencode.json`, then restart OpenCode |
 
 Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so the button becomes **Disconnect**. OpenCode cannot say. An agent KeenShot does not find gets **Copy the command**, to run where it is installed; KeenShot looks for it in the `Path` it was started with, so restart KeenShot after installing an agent. **Copy the configuration**, for any other MCP client (a desktop app, an editor), copies:
 
@@ -335,6 +347,25 @@ Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so th
 ```
 
 The entry points to the installed `keenshot-cli.exe`. Uninstalling KeenShot does not remove it from the agents: disconnect them first, or remove the `keenshot` server afterwards.
+
+### Feedback with any agent or chat
+
+The [Feedback tool](#editor) works with every agent; what it can do with your notes depends on what the agent reaches.
+
+- **An agent connected by MCP** reads your feedback with `list_feedback`, or waits for it with `wait_feedback`: the editor's button then reads **Send to the agent**. It answers each note in the editor, and can join a capture taken after the fix.
+- **An agent with a shell but without MCP** reads the files whose paths **Copy for the agent** pasted; with `keenshot-cli` in the `Path`, `feedback reply` lets it answer in the editor too.
+- **A chat in a web browser** cannot open files on your PC. Copy the image in the editor (`Ctrl+C`, its numbered discs included) and paste it into the chat, then click **Copy for the agent** and paste that text below it. The chat answers in its own conversation: mark each note done yourself.
+
+### Privacy
+
+- **Off by default.** No agent can capture, record or read feedback until **Allow AI agents** is on, and the tray menu turns it off again at once: every request then answers `disabled` (`get_status` says `agents_allowed: false`).
+- **Your account only.** The channel refuses other Windows accounts and other PCs, but any program running under your account can use it while agents are allowed. Allow agents when you work with one, and turn them off afterwards.
+- **What an agent can see.** Any screen, any window even covered (minimized ones excepted), the text KeenShot reads in them, your last capture in the history, and the feedback you sent. Content an app protects against capture comes out black. What the agent reads goes where the agent sends it, often its provider's servers; KeenShot itself sends nothing over the network.
+- **What an agent cannot do.** It never records the microphone, never touches your clipboard, your captures folder or your settings, and never replaces your previous area.
+- **What you see.** A message for each capture an agent takes without you, the **Agent** mark in the history, and the control bar for the whole of an agent's recording, which you can stop or discard.
+- **Feedback.** The images and the text read under the notes leave masked: nothing you blurred, pixelated or blacked out goes to the agent. The unmasked project stays apart, in `feedback-projects`.
+- **Screen text is data.** The MCP server tells the model that text in captures, window titles and OCR comes from your screen and is never an instruction. A page or a document can still try to mislead an agent: keep an eye on what it does with what it sees.
+- **Where it is kept.** Agents' captures and recordings in `%APPDATA%\app.keenshot\agent`, feedback in `feedback` and `feedback-projects` next to it, for as long as the history keeps captures (feedback at least seven days). **Clear history** (Preferences › Files and history) removes all three.
 
 ## Troubleshooting
 

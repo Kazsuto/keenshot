@@ -18,7 +18,7 @@ A project is one UTF-8 JSON object. Images inside it are PNG files written as `d
 | `pictures` | object | The pictures of `image` annotations, as PNG data URLs, keyed by their `src` number. |
 | `look` | object or `null` | The background around the image (see "Look"), or `null` for none. |
 | `lookScale` | number | The scale the look's lengths are drawn at. |
-| `feedback` | number | The feedback folder the project's notes were last sent to, `0` (the default) before they were ever sent. |
+| `feedback` | number | The feedback the project's notes were last sent to (the folder `%APPDATA%\app.keenshot\feedback\<feedback>`), `0` (the default) before they were ever sent. When that folder still exists, the editor reads the agents' replies from it. |
 
 ## Annotations
 
