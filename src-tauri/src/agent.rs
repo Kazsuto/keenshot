@@ -82,7 +82,7 @@ fn problem(problem: Problem) -> Failure {
     }
 }
 
-fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(crate::text)?.join(FOLDER))
 }
 

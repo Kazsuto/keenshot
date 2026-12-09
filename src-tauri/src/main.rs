@@ -174,6 +174,7 @@ fn main() {
             commands::editor_feedback,
             commands::editor_feedback_state,
             commands::editor_feedback_mark,
+            commands::editor_feedback_image,
             commands::agents_waiting,
             commands::retouch_info,
             commands::retouch_estimate,

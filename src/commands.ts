@@ -368,6 +368,8 @@ type Commands = {
   thumbs_state: () => ThumbsState;
   /** PNG of a thumbnail's image, at the size its box shows. */
   thumb_image: (thumb: { id: number }) => ArrayBuffer;
+  /** PNG of the capture an agent joined to a note of feedback `feedback`, after its fix. */
+  editor_feedback_image: (request: { feedback: number; after: number }) => ArrayBuffer;
   thumb_do: (request: { action: ThumbAction; id: number } | { action: StackAction }) => void;
   /** The pointer entered thumbnail `id`, or left the one it was on (`null`). */
   thumb_hover: (thumb: { id: number | null }) => void;

@@ -423,6 +423,16 @@ pub fn editor_feedback_mark(
     crate::feedback::mark(&app, feedback, note, state)
 }
 
+/// PNG of capture `after`, which an agent joined to a note of feedback `feedback`: the note's "after".
+#[tauri::command(async)]
+pub fn editor_feedback_image(
+    app: AppHandle,
+    feedback: u64,
+    after: u64,
+) -> Result<Response, String> {
+    crate::feedback::after_image(&app, feedback, after).map(Response::new)
+}
+
 /// How many agents wait for feedback: the editor's button sends to them instead of copying.
 #[tauri::command]
 pub fn agents_waiting() -> usize {

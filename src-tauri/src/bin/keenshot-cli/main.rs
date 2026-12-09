@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) | status | path [--add | --remove] | mcp";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE] | status | path [--add | --remove] | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -44,6 +44,7 @@ const REPLY: &[(&str, Kind)] = &[
     ("note", Kind::Number),
     ("done", Kind::Text),
     ("open", Kind::Text),
+    ("after", Kind::Number),
 ];
 
 #[derive(Clone, Copy)]
@@ -118,7 +119,8 @@ struct Output {
     error: Option<Failure>,
 }
 
-/// `feedback reply`'s options as the instance takes them: `--done TEXT` or `--open TEXT` give the status and the reply.
+/// `feedback reply`'s options as the instance takes them: `--done TEXT` or `--open TEXT` give the status and the reply,
+/// `--after` the capture taken after the fix.
 fn reply(mut args: Map<String, Value>) -> Result<(&'static str, Value), String> {
     let (status, reply) = match (args.remove("done"), args.remove("open")) {
         (Some(reply), None) => ("done", reply),
@@ -127,6 +129,9 @@ fn reply(mut args: Map<String, Value>) -> Result<(&'static str, Value), String> 
     };
     args.insert("status".into(), json!(status));
     args.insert("reply".into(), reply);
+    if let Some(capture) = args.remove("after") {
+        args.insert("after_capture".into(), capture);
+    }
     Ok(("feedback_reply", Value::Object(args)))
 }
 

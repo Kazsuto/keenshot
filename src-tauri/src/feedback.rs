@@ -354,6 +354,8 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         note: usize,
         status: State,
         reply: String,
+        /// An agent's capture of the place after the fix: the user sees it beside the place before.
+        after_capture: Option<u64>,
     }
     let asked: Reply = serde_json::from_value(args).map_err(|error| invalid(error.to_string()))?;
     let reply = asked.reply.trim();
@@ -385,6 +387,20 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             Code::NotFound,
             format!("no note {} in feedback {}", asked.note, asked.feedback),
         ))?;
+    if let Some(after) = asked.after_capture {
+        // Copied: the agent's files go sooner than the feedback.
+        let capture = agent::folder(app)
+            .map_err(failed)?
+            .join(format!("{after}.png"));
+        if !capture.is_file() {
+            return Err((
+                Code::NotFound,
+                format!("no agent capture {after}: take one with capture_window, capture_area or capture_screen"),
+            ));
+        }
+        fs::copy(&capture, folder.join(after_file(after))).map_err(failed)?;
+        note.after = Some(after);
+    }
     note.state = asked.status;
     note.reply = reply.to_string();
     save(app, &folder, &feedback).map_err(failed)?;
@@ -397,6 +413,17 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     Ok(
         json!({ "feedback": asked.feedback, "rev": asked.rev, "note": asked.note, "status": asked.status }),
     )
+}
+
+/// The copy of agent capture `after` in a feedback folder. Named by the capture, not by the note's number: a note
+/// keeps it when sending again numbers the notes anew.
+fn after_file(after: u64) -> String {
+    format!("after-{after}.png")
+}
+
+/// The PNG of capture `after` that an agent joined to a note of feedback `id`, for the editor.
+pub fn after_image(app: &AppHandle, id: u64, after: u64) -> Result<Vec<u8>, String> {
+    fs::read(folder_of(app, id)?.join(after_file(after))).map_err(text)
 }
 
 fn changes(feedback: &Feedback) -> Vec<Change> {
@@ -704,6 +731,10 @@ fn markdown(sent: &Feedback, folder: &Path, french: bool) -> String {
         if !note.reply.is_empty() {
             out += &format!("   {} {}\n", say("reply"), note.reply.replace('\n', " "));
         }
+        if let Some(after) = note.after {
+            let file = folder.join(after_file(after));
+            out += &format!("   {} {}\n", say("after"), file.display());
+        }
     }
     out + &format!("\n{}\n", fill("ask", &[("id", id), ("rev", rev)]))
 }
@@ -818,6 +849,7 @@ mod tests {
                 Sent {
                     state: State::Done,
                     reply: "Fixed the colour".into(),
+                    after: Some(1765290000999),
                     ..note(2, 0, 0, "Wrong colour", "")
                 },
             ],
@@ -843,6 +875,7 @@ mod tests {
             "2. ",
             "Wrong colour",
             "Fixed the colour",
+            &folder.join("after-1765290000999.png").display().to_string(),
             "reply_feedback",
         ] {
             assert!(

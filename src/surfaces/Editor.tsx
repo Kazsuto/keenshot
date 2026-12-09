@@ -43,6 +43,7 @@ import {
   textLayout,
   tiny,
 } from "../editor/annotations";
+import { BeforeAfter } from "../editor/BeforeAfter";
 import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
 import { decode, encode } from "../editor/project";
@@ -1315,6 +1316,7 @@ export function Editor() {
     const onKey = (event: KeyboardEvent) => {
       if (typingRef.current) return; // the text field takes every key
       const target = event.target as Element;
+      if (target.closest("dialog")) return; // a dialog over the editor keeps its keys, Escape closing it
       if (event.code === "Space") {
         if (target.closest("input, select, button")) return;
         event.preventDefault();
@@ -2222,7 +2224,7 @@ export function Editor() {
             </div>
             <ol className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
               {notes.map((note, index) => ({ note, n: index + 1 })).filter(({ note }) => noteFilter === "all" || (note.state === "done") === (noteFilter === "done")).map(({ note, n }) => (
-                <li key={note.id} className={`flex items-start gap-1 rounded-lg p-1 ${selection.includes(note.id) ? "bg-gc-fill-h" : "hover:bg-gc-fill"}`}>
+                <li key={note.id} className={`flex flex-wrap items-start gap-1 rounded-lg p-1 ${selection.includes(note.id) ? "bg-gc-fill-h" : "hover:bg-gc-fill"}`}>
                   <button onClick={() => showNote(note)} className="flex min-h-7 min-w-0 flex-1 items-start gap-2 rounded-md p-0.5 text-left">
                     <span className={`mt-px grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-bold text-white ${note.state === "done" ? "opacity-50" : ""}`} style={{ background: note.color }}>
                       {n}
@@ -2266,6 +2268,11 @@ export function Editor() {
                   >
                     {icons.trash}
                   </button>
+                  {note.after > 0 && base && feedback.current > 0 && (
+                    <div className="basis-full pl-7">
+                      <BeforeAfter base={base} note={note} n={n} feedback={feedback.current} onMark={() => markNote(note)} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>
