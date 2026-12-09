@@ -9,7 +9,7 @@ use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use image::{imageops, ImageBuffer, Rgba, RgbaImage};
+use image::{imageops, GenericImageView, ImageBuffer, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -357,9 +357,6 @@ fn turned(frame: &[u8], width: usize, height: usize) -> RgbaImage {
 /// The image so far fit to `bounds` (physical pixels), never enlarged, as width and height then RGBA.
 fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
     let rows = stitch.body.len() / (stitch.width * 4);
-    let view =
-        ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(stitch.width as u32, rows as u32, &stitch.body)
-            .expect("whole rows");
     let (width, height) = if sideways {
         (rows as f64, stitch.width as f64)
     } else {
@@ -372,9 +369,22 @@ fn preview_of(stitch: &Stitch, sideways: bool, bounds: (u32, u32)) -> Vec<u8> {
         ((width * fit) as u32).max(1),
         ((height * fit) as u32).max(1),
     );
+    // About eight stitched rows for each row of the preview are enough (fewer let lines of text show as
+    // stripes), so the preview costs the same however long the capture grows: one row in `step` is read, as
+    // the start of a row `step` times wider.
+    let along = if sideways { w } else { h } as usize;
+    let step = (rows / (8 * along)).max(1);
+    let taken = rows / step;
+    let wide = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(
+        (stitch.width * step) as u32,
+        taken as u32,
+        &stitch.body[..stitch.width * 4 * step * taken],
+    )
+    .expect("whole rows");
+    let view = wide.view(0, 0, stitch.width as u32, taken as u32);
     let mut small = match sideways {
-        true => imageops::rotate270(&imageops::thumbnail(&view, h, w)),
-        false => imageops::thumbnail(&view, w, h),
+        true => imageops::rotate270(&imageops::thumbnail(&*view, h, w)),
+        false => imageops::thumbnail(&*view, w, h),
     };
     // The frames are BGRA.
     small
