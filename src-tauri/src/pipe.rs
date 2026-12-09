@@ -23,7 +23,7 @@ use windows::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
-use crate::settings;
+use crate::{agent, settings};
 
 /// What a caller is told while the user has not allowed agents.
 const DISABLED: &str =
@@ -187,16 +187,18 @@ fn answer(app: &AppHandle, request: Request) -> Response {
     if !settings::get(app).agents {
         return Response::err(request.id, Code::Disabled, DISABLED);
     }
-    match request.op.as_str() {
-        "status" => Response::ok(
-            request.id,
-            json!({ "version": app.package_info().version.to_string(), "protocol": PROTOCOL }),
-        ),
-        op => Response::err(
-            request.id,
-            Code::Invalid,
-            format!("unknown operation: {op}"),
-        ),
+    let done = match request.op.as_str() {
+        "status" => {
+            Ok(json!({ "version": app.package_info().version.to_string(), "protocol": PROTOCOL }))
+        }
+        "capture" => agent::capture(app, request.args),
+        "latest" => agent::latest(app),
+        "text" => agent::text(app, request.args),
+        op => Err((Code::Invalid, format!("unknown operation: {op}"))),
+    };
+    match done {
+        Ok(result) => Response::ok(request.id, result),
+        Err((code, message)) => Response::err(request.id, code, message),
     }
 }
 

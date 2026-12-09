@@ -11,10 +11,37 @@ use std::time::{Duration, Instant};
 
 use bridge::{Code, Failure, Response};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli status | path [--add | --remove]";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | status | path [--add | --remove]";
+
+/// The options of each command and their kind; the instance checks their values.
+const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
+const WINDOW: &[(&str, Kind)] = &[("id", Kind::Number), ("title", Kind::Text)];
+const AREA: &[(&str, Kind)] = &[
+    ("x", Kind::Number),
+    ("y", Kind::Number),
+    ("width", Kind::Number),
+    ("height", Kind::Number),
+    ("screen", Kind::Number),
+];
+const TEXT: &[(&str, Kind)] = &[
+    ("file", Kind::Path),
+    ("capture", Kind::Number),
+    ("x", Kind::Number),
+    ("y", Kind::Number),
+    ("width", Kind::Number),
+    ("height", Kind::Number),
+];
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Number,
+    Text,
+    /// A file, made whole from the current folder.
+    Path,
+}
 
 /// How long a KeenShot started for a request has to open its channel.
 const START: Duration = Duration::from_secs(15);
@@ -22,11 +49,28 @@ const START: Duration = Duration::from_secs(15);
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let response = match args.as_slice() {
-        ["status"] => ask("status", json!({})),
-        ["path"] => path(None),
-        ["path", "--add"] => path(Some(true)),
-        ["path", "--remove"] => path(Some(false)),
+    let capture = |target: &str, rest: &[&str], known| {
+        options(rest, known).map(|mut args| {
+            args.insert("target".into(), json!(target));
+            ("capture", Value::Object(args))
+        })
+    };
+    let asked = match args.as_slice() {
+        ["capture", "screen", rest @ ..] => Some(capture("screen", rest, SCREEN)),
+        ["capture", "window", rest @ ..] => Some(capture("window", rest, WINDOW)),
+        ["capture", "area", rest @ ..] => Some(capture("area", rest, AREA)),
+        ["capture", "interactive"] => Some(Ok(("capture", json!({ "target": "interactive" })))),
+        ["latest"] => Some(Ok(("latest", json!({})))),
+        ["text", rest @ ..] => Some(options(rest, TEXT).map(|args| ("text", Value::Object(args)))),
+        _ => None,
+    };
+    let response = match (asked, args.as_slice()) {
+        (Some(Ok((op, args))), _) => ask(op, args),
+        (Some(Err(message)), _) => Response::err(0, Code::Invalid, format!("{message}; {USAGE}")),
+        (None, ["status"]) => ask("status", json!({})),
+        (None, ["path"]) => path(None),
+        (None, ["path", "--add"]) => path(Some(true)),
+        (None, ["path", "--remove"]) => path(Some(false)),
         _ => Response::err(0, Code::Invalid, USAGE),
     };
     let code = response.error.as_ref().map_or(0, |error| error.code.exit());
@@ -48,6 +92,33 @@ struct Output {
     result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Failure>,
+}
+
+/// `--name value` pairs into the request's arguments: only the options of `known`, a number where one is expected,
+/// a file made whole from the current folder.
+fn options(rest: &[&str], known: &[(&str, Kind)]) -> Result<Map<String, Value>, String> {
+    let mut args = Map::new();
+    let mut rest = rest.iter();
+    while let Some(option) = rest.next() {
+        let name = option.strip_prefix("--").unwrap_or_default();
+        let Some(&(name, kind)) = known.iter().find(|(known, _)| *known == name) else {
+            return Err(format!("unknown option {option}"));
+        };
+        let value = rest.next().ok_or(format!("--{name} needs a value"))?;
+        let value = match kind {
+            Kind::Number => json!(value
+                .parse::<i64>()
+                .map_err(|_| format!("--{name} must be a whole number"))?),
+            Kind::Text => json!(value),
+            Kind::Path => {
+                json!(std::path::absolute(value).map_err(|_| format!("--{name} is not a path"))?)
+            }
+        };
+        if args.insert(name.into(), value).is_some() {
+            return Err(format!("--{name} is given twice"));
+        }
+    }
+    Ok(args)
 }
 
 /// The folder of this program, where `keenshot.exe` is installed too.

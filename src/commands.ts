@@ -198,7 +198,7 @@ export type ShortcutsView = {
 
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
-export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null };
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean };
 /** The history, newest first, and the folder of its copies. `enabled` is false when the settings keep none. */
 export type HistoryView = { folder: string; enabled: boolean; entries: HistoryEntry[] };
 export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "copy_path" | "preview" | "delete" | "menu";

@@ -41,9 +41,24 @@ pub struct Entry {
     /// A recording's length.
     #[serde(default, rename = "durationMs")]
     pub duration_ms: Option<u64>,
+    /// Taken by an AI agent, not by the user.
+    #[serde(default)]
+    pub agent: bool,
 }
 
 impl Entry {
+    /// An entry taken now.
+    fn new(kind: Kind, name: String, duration_ms: Option<u64>) -> Self {
+        Entry {
+            id: now_id(),
+            name,
+            kind,
+            bytes: 0,
+            duration_ms,
+            agent: false,
+        }
+    }
+
     fn file(&self) -> String {
         let extension = match self.kind {
             Kind::Image => "png",
@@ -170,6 +185,7 @@ fn rebuilt(folder: &Path) -> Vec<Entry> {
                 kind,
                 bytes,
                 duration_ms: None,
+                agent: false,
             })
         })
         .collect();
@@ -210,7 +226,8 @@ fn changed(app: &AppHandle) {
 /// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
 /// copied instead; the image is encoded if that copy fails.
 pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<PathBuf>) {
-    keep(app, Kind::Image, name, None, move |app, path| {
+    let entry = Entry::new(Kind::Image, name, None);
+    keep(app, entry, move |app, path| {
         match png.map(|file| crate::link_or_copy(&file, path)) {
             Some(Ok(_)) => Ok(()),
             _ => thumbs::write(app, &image, path),
@@ -225,17 +242,27 @@ pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u6
     } else {
         Kind::Video
     };
-    keep(app, kind, name, Some(duration_ms), move |_, path| {
-        crate::link_or_copy(&file, path)
-    });
+    keep(
+        app,
+        Entry::new(kind, name, Some(duration_ms)),
+        move |_, path| crate::link_or_copy(&file, path),
+    );
 }
 
-/// Writes a copy with `write` on a thread of its own, then adds its entry, unless the history is off.
+/// Keeps a copy of an agent's capture `id`, its PNG `file`, marked as an agent's, unless the history is off.
+pub fn record_agent(app: &AppHandle, id: u64, file: PathBuf, name: String) {
+    let entry = Entry {
+        id,
+        agent: true,
+        ..Entry::new(Kind::Image, name, None)
+    };
+    keep(app, entry, move |_, path| crate::link_or_copy(&file, path));
+}
+
+/// Writes a copy of `entry` with `write` on a thread of its own, then adds it, unless the history is off.
 fn keep(
     app: &AppHandle,
-    kind: Kind,
-    name: String,
-    duration_ms: Option<u64>,
+    entry: Entry,
     write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
 ) {
     if settings::get(app).history_days == 0 {
@@ -243,13 +270,6 @@ fn keep(
     }
     let app = app.clone();
     thread::spawn(move || {
-        let entry = Entry {
-            id: now_id(),
-            name,
-            kind,
-            bytes: 0,
-            duration_ms,
-        };
         let written = folder(&app).and_then(|folder| {
             let path = folder.join(entry.file());
             fs::create_dir_all(&folder).map_err(crate::text)?;
@@ -288,11 +308,25 @@ fn remove(app: &AppHandle, ids: &[u64]) {
     changed(app);
 }
 
-/// Empties the history, and the feedback sent to agents with it.
+/// Empties the history, and the agents' captures and the feedback sent to agents with it.
 pub fn clear(app: &AppHandle) {
     let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
     remove(app, &all);
     crate::feedback::clear(app);
+    crate::agent::clear(app);
+}
+
+/// The user's last capture the history keeps, an image not taken by an agent: its id, copy and name.
+pub fn latest(app: &AppHandle) -> Option<(u64, PathBuf, String)> {
+    prune(app);
+    let entry = with(|entries| {
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == Kind::Image && !entry.agent)
+            .cloned()
+    })?;
+    Some((entry.id, folder(app).ok()?.join(entry.file()), entry.name))
 }
 
 pub fn view(app: &AppHandle) -> Result<View, String> {
@@ -376,6 +410,7 @@ mod tests {
             kind: Kind::Image,
             bytes: 0,
             duration_ms: None,
+            agent: false,
         }
     }
 

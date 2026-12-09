@@ -237,22 +237,31 @@ AI agents are **off** until you turn on **Allow AI agents** (Preferences › AI 
 
 ```powershell
 keenshot-cli status
+keenshot-cli capture window --title "Notepad"
 ```
 
 | Command | What it does |
 |---|---|
+| `capture screen [--screen N]` | Captures a whole screen: `1` is the main one, and the default (not the screen under the pointer) |
+| `capture window (--id HWND \| --title TEXT)` | Captures a window, even covered: by its handle, or the frontmost window whose title contains the text (any case). Minimized windows cannot be captured |
+| `capture area --x X --y Y --width W --height H [--screen N]` | Captures an area, in physical pixels of the screen (main one by default) |
+| `capture interactive` | Opens the capture bar for you: area, window, screen and delay all work, and the image goes to the agent, never to the clipboard (`Ctrl` changes nothing). `Esc` or the shortcut again cancels: `cancelled` |
+| `latest` | Your last capture still in the history (not an agent's): `{"capture", "path", "width", "height", "name"}`. With the history off: `not_found` |
+| `text (--file PATH \| --capture ID) [--x X --y Y --width W --height H]` | The text of an image file or of a capture, all of it or of an area in its pixels: a QR code's if it holds one, else what OCR reads. `{"text", "lines", "qr"}` |
 | `status` | Says whether KeenShot answers: `{"version": "…", "protocol": 1}` |
 | `path` | Says whether KeenShot's folder is in your `Path`: `{"folder": "…", "listed": true}`; works without KeenShot running |
 | `path --add`, `path --remove` | Adds that folder to your `Path`, or takes it out |
+
+A capture answers `{"capture": <id>, "path": "…\\agent\\<id>.png", "width", "height", "screen", "app", "title"}`: the PNG, in physical pixels, without the pointer or the capture style; the application and window title in front (for a window, its own); `screen` is left out for an interactive capture. `"notice": "black"` means Windows blacked out content protected against capture: trying again gives the same. An agent's capture never touches the clipboard, opens no thumbnail or editor, and writes nothing in your captures folder; the previous area stays yours. It lands in `%APPDATA%\app.keenshot\agent`, kept as long as the history keeps captures (emptied at start and exit when the history is off, and by **Clear history**). The history shows it with an **Agent** mark, and a message says an agent took it, except for an interactive capture, which you take yourself. While a selection, a recording, a scrolling capture, a countdown or the window grid is in progress, a capture answers `busy` and changes nothing.
 
 Each command writes one JSON line to the standard output, then exits with a code: `{"ok":true,"result":{…}}` and `0`, or `{"ok":false,"error":{"code":"…","message":"…"}}` and the code's number. Messages are in English and stable.
 
 | Code | Exit | Meaning |
 |---|---|---|
 | `failed` | 1 | KeenShot could not do it, did not start, or was updated while the command ran (start it again) |
-| `invalid` | 2 | Unknown command or option |
+| `invalid` | 2 | Unknown command or option, or a value out of range (an area leaving the screen) |
 | `disabled` | 3 | **Allow AI agents** is off |
-| `busy` | 4 | A selection, a recording or a scrolling capture is in progress |
+| `busy` | 4 | A selection, a recording, a scrolling capture, a countdown or the window grid is in progress |
 | `not_found` | 5 | Unknown screen, window, capture or feedback |
 | `cancelled` | 6 | You cancelled the capture |
 | `timeout` | 7 | The wait reached its limit |

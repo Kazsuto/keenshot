@@ -21,8 +21,8 @@ const THUMB: (u32, u32) = (340, 220);
 #[derive(Serialize)]
 pub struct Listed {
     /// The window's `HWND`.
-    id: isize,
-    title: String,
+    pub(crate) id: isize,
+    pub(crate) title: String,
 }
 
 /// The windows a user can pick, front to back: visible, titled, not minimized, on this virtual desktop,
@@ -124,16 +124,13 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     let how = Dress::of(&settings, held.shift, true);
     let transparent = !settings.window_wallpaper || held.shift || how == Dress::Window;
     let shadow = settings.window_shadow && !held.alt && how != Dress::Window;
-    let image = output::frame_window(image, scale, &settings, transparent, shadow);
-    modes::deliver(
-        app,
-        image,
-        scale,
-        modes::then(held.ctrl),
-        notice,
-        how,
-        held.shift,
-    );
+    // An agent gets the window's own pixels, undressed.
+    let then = modes::then(held.ctrl);
+    let image = match then {
+        modes::Then::Agent => image,
+        _ => output::frame_window(image, scale, &settings, transparent, shadow),
+    };
+    modes::deliver(app, image, scale, then, notice, how, held.shift);
     Ok(())
 }
 

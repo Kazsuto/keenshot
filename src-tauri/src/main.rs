@@ -2,6 +2,7 @@
 // the UI renders and sends the typed commands of `commands.rs`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod audio;
 mod capture;
 mod commands;
@@ -299,6 +300,7 @@ fn main() {
             }
             history::init(app.handle());
             feedback::prune(app.handle());
+            agent::clean(app.handle());
             pipe::start(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
@@ -415,12 +417,15 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to start KeenShot")
-        .run(|_, event| match event {
+        .run(|app, event| match event {
             // KeenShot lives in the tray: closing the last visible window must not end it.
             RunEvent::ExitRequested {
                 api, code: None, ..
             } => api.prevent_exit(),
-            RunEvent::Exit => modes::restore_icons(),
+            RunEvent::Exit => {
+                modes::restore_icons();
+                agent::clean(app);
+            }
             _ => {}
         });
 }

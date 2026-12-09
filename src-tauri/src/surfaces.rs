@@ -538,28 +538,33 @@ pub fn warm_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 /// each one is shot before any overlay shows, while a menu or a hover state is still there.
 /// For the bar, that overlay shows the all-in-one bar and the others stay inert.
 pub fn show_overlays(app: &AppHandle, start: Start) -> tauri::Result<()> {
-    show_overlays_on(app, start, None, None, modes::Then::Settings)
+    show_overlays_on(app, start, None, None, modes::Then::Settings).map(drop)
 }
 
 /// `show_overlays` as a link asks: the keyboard and the bar on the overlay `screen`
 /// rather than the one under the pointer, opening with `area`; the capture of the selection does `then`.
+/// False when the screens are taken and no selection opened.
 pub fn show_overlays_on(
     app: &AppHandle,
     start: Start,
     screen: Option<&str>,
     area: Option<(u32, u32, u32, u32)>,
     then: modes::Then,
-) -> tauri::Result<()> {
+) -> tauri::Result<bool> {
     // A recording or a scrolling capture owns the screens until it ends, and an open selection keeps its
     // action, mode and area: a link or the taskbar never takes it over (the selection shortcuts dismiss it first).
     if crate::record::busy() || crate::scroll::busy() || selecting() {
         crate::commands::trace(format_args!("selection refused: the screens are taken"));
-        return Ok(());
+        return Ok(false);
     }
     // An overlay closed by something else (a WM_CLOSE from another program) is made again for the next
     // selection, off this thread as `sync_overlays` asks.
     if overlays(app).count() < SCREENS.lock().unwrap().len() {
         resync(app.clone());
+    }
+    // Any other selection ends an agent's wait for an interactive capture.
+    if then != modes::Then::Agent {
+        crate::agent::abandoned(bridge::Code::Cancelled, "another selection started");
     }
     modes::expect(then);
     TO_EDITOR.store(start == Start::Editor, Ordering::SeqCst);
@@ -591,7 +596,8 @@ pub fn show_overlays_on(
             host = Some(window.label().to_string());
         }
     }
-    app.emit("overlay:show", Showing { start, host, area })
+    app.emit("overlay:show", Showing { start, host, area })?;
+    Ok(true)
 }
 
 /// The selection becomes the recording: the overlays let the pointer through and dim the screens around
@@ -867,7 +873,7 @@ pub fn toggle_overlays(app: &AppHandle, start: Start, then: modes::Then) -> taur
     if SELECTING.load(Ordering::SeqCst) {
         dismiss_overlays(app)
     } else {
-        show_overlays_on(app, start, None, None, then)
+        show_overlays_on(app, start, None, None, then).map(drop)
     }
 }
 
@@ -1175,8 +1181,11 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         if error_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
             return;
         }
-    } else if !matches!(key, "linksOff" | "linkUnknown" | "linkInvalid") {
-        // A link's refusal never holds back a confirmation: any page can open a link.
+    } else if !matches!(
+        key,
+        "linksOff" | "linkUnknown" | "linkInvalid" | "agentCapture"
+    ) {
+        // A link's refusal never holds back a confirmation: any page can open a link. Neither does an agent's capture.
         *error_at = Some(Instant::now());
     }
     drop(error_at);

@@ -76,7 +76,7 @@ enum Command {
 }
 
 #[derive(Debug, PartialEq)]
-enum Problem {
+pub(crate) enum Problem {
     Unknown,
     Invalid(String),
 }
@@ -314,7 +314,11 @@ fn file(
     let Some(path) = params.get("file") else {
         return Ok(None);
     };
-    let path = PathBuf::from(path);
+    local_file(PathBuf::from(path), kind).map(Some)
+}
+
+/// `path`, when it is a whole path on a drive of this PC to an existing file of a kind `kind` accepts.
+pub(crate) fn local_file(path: PathBuf, kind: impl Fn(&Path) -> bool) -> Result<PathBuf, Problem> {
     let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
     if !on_a_drive || !path.is_absolute() {
         return Err(invalid(format!(
@@ -329,21 +333,21 @@ fn file(
         )));
     }
     match path.is_file() {
-        true => Ok(Some(path)),
+        true => Ok(path),
         false => Err(invalid(format!("no file {}", path.display()))),
     }
 }
 
 /// A screen the way the core captures it: the overlay that covers it, its monitor (`HMONITOR`), scale and size.
-struct Screen {
-    overlay: String,
-    monitor: isize,
-    scale: f64,
-    size: (u32, u32),
+pub(crate) struct Screen {
+    pub(crate) overlay: String,
+    pub(crate) monitor: isize,
+    pub(crate) scale: f64,
+    pub(crate) size: (u32, u32),
 }
 
 /// Screen `number` (1 is the main one, then the others in Windows' order), or the one under the pointer.
-fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
+pub(crate) fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
     let failed = |error: tauri::Error| invalid(error.to_string());
     let monitors = app.available_monitors().map_err(failed)?;
     // The overlays were made in this order: `overlay-<index>`.
@@ -386,7 +390,7 @@ fn screen(app: &AppHandle, number: Option<u32>) -> Result<Screen, Problem> {
 
 /// The area as the core captures it (left, top, right, bottom), all of the screen without one. An area
 /// that leaves the screen is invalid.
-fn rect(screen: &Screen, area: Option<(u32, u32, u32, u32)>) -> Result<Rect, Problem> {
+pub(crate) fn rect(screen: &Screen, area: Option<(u32, u32, u32, u32)>) -> Result<Rect, Problem> {
     let Some((x, y, width, height)) = area else {
         return Ok(WHOLE);
     };
@@ -414,7 +418,9 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
     let select = |start: Start, place: Place, then: Then| {
         let on = screen(app, place.screen)?;
         rect(&on, place.area)?;
-        surfaces::show_overlays_on(app, start, Some(&on.overlay), place.area, then).or_else(window)
+        surfaces::show_overlays_on(app, start, Some(&on.overlay), place.area, then)
+            .map(drop)
+            .or_else(window)
     };
     // An open selection owns the screens: no countdown or scrolling capture starts over it. The other captures
     // refuse it where they start (`show_overlays_on`, `open_windows`, `modes::shoot`).

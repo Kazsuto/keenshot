@@ -126,6 +126,7 @@ pub fn selection_start(
         None,
         then.unwrap_or(modes::Then::Settings),
     )
+    .map(drop)
 }
 
 /// The bar's Text switch: the capture of the selection copies its text, or does what the settings want.
@@ -197,11 +198,22 @@ pub fn scroll_start(
     let monitor = surfaces::monitor_of(&window)?;
     let scale = window.scale_factor().map_err(crate::text)?;
     let rect = (x, y, x + width, y + height);
+    // A scrolling capture is the user's own: an agent waiting for this selection is told it was cancelled.
+    let then = match modes::then(false) {
+        modes::Then::Agent => {
+            crate::agent::abandoned(
+                bridge::Code::Cancelled,
+                "the selection became a scrolling capture",
+            );
+            modes::Then::Settings
+        }
+        then => then,
+    };
     let request = crate::scroll::Request {
         monitor,
         rect,
         scale,
-        then: modes::then(false),
+        then,
         auto: false,
     };
     crate::scroll::start(&app, request, Some(window.label().to_string()))
@@ -440,6 +452,7 @@ pub fn selection_capture(
         plain,
         delay.unwrap_or(0),
     )
+    .inspect_err(|error| crate::agent::abandoned(bridge::Code::Failed, error))
 }
 
 /// Ends the selection and captures the whole screen of the calling overlay. `copy`: Ctrl was held at the click;
@@ -453,6 +466,7 @@ pub fn screen_capture(
     delay: Option<u8>,
 ) -> Result<(), String> {
     modes::screen(&app, &window, copy, plain, delay.unwrap_or(0))
+        .inspect_err(|error| crate::agent::abandoned(bridge::Code::Failed, error))
 }
 
 /// What the calling overlay shows behind the selection: width and height as little-endian `u32`, then RGBA.
@@ -515,7 +529,7 @@ pub fn window_capture(
     }
     let result = pick::capture(&app, id, held);
     trace(format_args!("window_capture {id} {result:?}"));
-    result
+    result.inspect_err(|error| crate::agent::abandoned(bridge::Code::Failed, error))
 }
 
 #[tauri::command]

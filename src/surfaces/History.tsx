@@ -108,6 +108,11 @@ export function History() {
                       draggable={false}
                       className={`aspect-[1.5] w-[118px] rounded-[9px] object-cover ${entry.kind === "video" ? "bg-[#1b1c24]" : "bg-gc-fill"} ${chosen ? "shadow-[0_0_0_2px_var(--gc-primary-h),0_0_0_5px_var(--gc-glow)]" : "shadow-[0_0_0_1px_var(--gc-line)]"}`}
                     />
+                    {entry.agent && (
+                      <em title={t("history.agentTitle")} className="absolute top-1 left-1 rounded-[5px] bg-black/55 px-1.5 text-[10px] leading-4 font-semibold text-white not-italic">
+                        {t("history.agent")}
+                      </em>
+                    )}
                     {entry.kind !== "image" && (
                       <em className="pointer-events-none absolute inset-x-1.5 bottom-1 flex justify-between font-mono text-[10px] text-white not-italic [text-shadow:0_1px_2px_rgba(0,0,0,.6)]">
                         <span>{entry.kind === "gif" ? "GIF" : t("library.video")}</span>

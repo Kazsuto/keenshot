@@ -40,23 +40,46 @@ pub enum Then {
     Pin,
     /// The text read in the shot, copied; no thumbnail, file or history entry.
     Text,
+    /// Handed to the agent waiting for an interactive capture (`agent.rs`); never asked by a page or a link.
+    #[serde(skip_deserializing)]
+    Agent,
 }
 
 /// What the next capture of a selection or of the window picker does, set when one opens.
 static THEN: Mutex<Then> = Mutex::new(Then::Settings);
 
-/// The selection or window picker about to open delivers its capture as `then` says.
+/// The selection or window picker about to open delivers its capture as `then` says. An agent's pending capture keeps
+/// its way through the bar's Text switch and the window grid the bar opens.
 pub fn expect(then: Then) {
-    *THEN.lock().unwrap() = then;
+    // Read before taking `THEN`: `agent::abandoned` takes its own lock, then `THEN`.
+    let waiting = crate::agent::waiting();
+    let mut expected = THEN.lock().unwrap();
+    if *expected != Then::Agent || !waiting {
+        *expected = then;
+    }
 }
 
-/// What the capture of the selection or window picker does; Ctrl held at the capture only copies it.
+/// What the capture of the selection or window picker does; Ctrl held at the capture only copies it, unless an agent
+/// waits for it: its image never goes to the clipboard.
 pub fn then(copy_only: bool) -> Then {
     let expected = std::mem::replace(&mut *THEN.lock().unwrap(), Then::Settings);
-    if copy_only {
+    if copy_only && expected != Then::Agent {
         Then::Copy
     } else {
         expected
+    }
+}
+
+/// True while the next capture of the selection or window picker goes to an agent.
+pub fn for_agent() -> bool {
+    *THEN.lock().unwrap() == Then::Agent
+}
+
+/// The next capture no longer goes to an agent: it gave up on it.
+pub fn forget_agent() {
+    let mut expected = THEN.lock().unwrap();
+    if *expected == Then::Agent {
+        *expected = Then::Settings;
     }
 }
 
@@ -154,6 +177,10 @@ pub fn deliver(
     }
     tell(app, notice);
     let opened = match then {
+        Then::Agent => {
+            crate::agent::delivered(image, notice);
+            Ok(())
+        }
         Then::Annotate => crate::editor::open_capture(app, image, scale, how == Dress::Plain),
         Then::Pin => {
             let image = crate::output::finish(image, scale, &settings::get(app));
@@ -233,11 +260,13 @@ pub fn delayed(
             true => capture(&app),
             false => {
                 restore_icons();
+                crate::agent::abandoned(bridge::Code::Cancelled, "the countdown was cancelled");
                 Ok(())
             }
         };
         if let Err(error) = result {
             eprintln!("delayed capture: {error}");
+            crate::agent::abandoned(bridge::Code::Failed, &error);
         }
     });
 }
@@ -275,8 +304,9 @@ pub fn area(
     plain: bool,
     delay: u8,
 ) -> Result<(), String> {
+    let then = then(copy_only);
     if delay > 0 {
-        return after(app, overlay, delay, rect, false, plain, then(copy_only));
+        return after(app, overlay, delay, rect, false, plain, then);
     }
     let (x, y, width, height) = (rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1);
     let frozen = surfaces::take_frozen(overlay.label());
@@ -314,7 +344,10 @@ pub fn area(
         image.height(),
         start.elapsed().as_secs_f64() * 1000.0
     ));
-    *LAST.lock().unwrap() = Some((monitor, rect, scale));
+    // The previous area stays the user's own.
+    if then != Then::Agent {
+        *LAST.lock().unwrap() = Some((monitor, rect, scale));
+    }
     if surfaces::to_editor() {
         tell(app, notice);
         if let Some(label) = crate::editor::take_target() {
@@ -323,7 +356,7 @@ pub fn area(
         return crate::editor::open_capture(app, image, scale, plain);
     }
     let how = Dress::of(&settings::get(app), plain, false);
-    deliver(app, image, scale, then(copy_only), notice, how, plain);
+    deliver(app, image, scale, then, notice, how, plain);
     Ok(())
 }
 
@@ -422,7 +455,7 @@ pub fn shoot(
     });
     restore_icons();
     let (image, notice) = shot?;
-    if rect != WHOLE {
+    if rect != WHOLE && then != Then::Agent {
         *LAST.lock().unwrap() = Some((monitor, rect, scale));
     }
     deliver(
