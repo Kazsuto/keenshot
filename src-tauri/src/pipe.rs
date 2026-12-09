@@ -1,0 +1,319 @@
+//! The agents' channel, served by the instance: a named pipe that only the user's own account may open, one thread
+//! per connection. `bridge` holds its name, its protocol and the client `keenshot-cli` uses.
+
+use std::fs::File;
+use std::io::{self, BufReader, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use bridge::{Code, Request, Response, MAX_LINE, PROTOCOL};
+use serde_json::json;
+use tauri::AppHandle;
+use windows::core::{Owned, HSTRING};
+use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, HLOCAL};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+
+use crate::settings;
+
+/// What a caller is told while the user has not allowed agents.
+const DISABLED: &str =
+    "AI agents are off in KeenShot: turn on Preferences > AI agents > Allow AI agents, \
+                        or the switch in the menu of KeenShot's tray icon";
+
+/// A security descriptor whose owner is the user and whose only entry gives the user alone full access. The
+/// default one would let every account read the channel.
+struct Descriptor(Owned<HLOCAL>);
+
+// SAFETY: plain memory that Windows only reads once it is made; the thread that serves the channel owns it.
+unsafe impl Send for Descriptor {}
+
+impl Descriptor {
+    fn for_user(sid: &str) -> io::Result<Self> {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let text = HSTRING::from(format!("O:{sid}D:P(A;;GA;;;{sid})"));
+        // SAFETY: `text` lives through the call; `descriptor` receives a `LocalFree` allocation, owned below.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &text,
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )?
+        };
+        // SAFETY: made by the call above, owned by nothing else.
+        Ok(Descriptor(unsafe { Owned::new(HLOCAL(descriptor.0)) }))
+    }
+
+    /// A new instance of the channel `name`; `first` fails when another process already serves that name.
+    fn create(&self, name: &HSTRING, first: bool) -> io::Result<File> {
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0 .0,
+            bInheritHandle: false.into(),
+        };
+        let open = if first {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX
+        };
+        // SAFETY: `name` and `attributes` (whose descriptor `self` keeps alive) live through the call.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name,
+                open,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                Some(&attributes),
+            )
+        };
+        if handle.is_invalid() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a valid handle just made, which the `File` alone owns and closes.
+        Ok(unsafe { File::from_raw_handle(handle.0) })
+    }
+}
+
+/// Serves the channel `name` on a thread of its own, each connection on another, with `answer` for each request.
+/// Fails at once when the channel cannot be made, or when another process serves it already.
+fn serve(
+    name: &str,
+    answer: impl Fn(Request) -> Response + Send + Sync + 'static,
+) -> io::Result<()> {
+    let descriptor = Descriptor::for_user(&bridge::user_sid()?)?;
+    let name = HSTRING::from(name);
+    let mut pipe = descriptor.create(&name, true)?;
+    let answer = Arc::new(answer);
+    thread::Builder::new()
+        .name("agents channel".into())
+        .spawn(move || loop {
+            // SAFETY: `pipe` is a server end of the channel, open until it is replaced below.
+            let connected = unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) }
+                .or_else(
+                    |error| match error.code() == ERROR_PIPE_CONNECTED.to_hresult() {
+                        true => Ok(()),
+                        false => Err(error),
+                    },
+                );
+            // The next instance before this one is served: a second caller never finds the channel busy.
+            let next = loop {
+                match descriptor.create(&name, false) {
+                    Ok(next) => break next,
+                    Err(error) => {
+                        eprintln!("agents channel: {error}");
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            };
+            let caller = std::mem::replace(&mut pipe, next);
+            match connected {
+                Ok(()) => {
+                    let answer = answer.clone();
+                    thread::spawn(move || talk(caller, &*answer));
+                }
+                Err(error) => eprintln!("agents channel: {error}"),
+            }
+        })?;
+    Ok(())
+}
+
+/// Answers a caller's requests, line by line, until it hangs up or sends a line too long.
+fn talk(pipe: File, answer: &(dyn Fn(Request) -> Response + Sync)) {
+    let mut reader = BufReader::new(&pipe);
+    loop {
+        let (response, more) = match bridge::read_line(&mut reader, MAX_LINE) {
+            Ok(Some(line)) => (reply(&line, answer), true),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                (Response::err(0, Code::Invalid, error.to_string()), false)
+            }
+            _ => break,
+        };
+        let Ok(mut line) = serde_json::to_vec(&response) else {
+            break;
+        };
+        line.push(b'\n');
+        if (&pipe).write_all(&line).is_err() || !more {
+            break;
+        }
+    }
+    // What was written reaches the caller before the channel closes.
+    let _ = pipe.sync_all();
+}
+
+/// The response to one request line.
+fn reply(line: &[u8], answer: &(dyn Fn(Request) -> Response + Sync)) -> Response {
+    match serde_json::from_slice::<Request>(line) {
+        Ok(request) if request.v != PROTOCOL => Response::err(
+            request.id,
+            Code::Failed,
+            "KeenShot was updated: restart the agent or the command",
+        ),
+        Ok(request) => answer(request),
+        Err(error) => {
+            let id = serde_json::from_slice::<serde_json::Value>(line)
+                .ok()
+                .and_then(|value| value.get("id")?.as_u64())
+                .unwrap_or(0);
+            Response::err(id, Code::Invalid, format!("not a request: {error}"))
+        }
+    }
+}
+
+/// Opens the user's channel for agents and `keenshot-cli`. Not fatal: KeenShot works without it.
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    let served =
+        bridge::pipe_name().and_then(|name| serve(&name, move |request| answer(&app, request)));
+    if let Err(error) = served {
+        eprintln!("agents channel: {error}");
+    }
+}
+
+/// The instance's answer to a request. The channel is open even while agents are off, to say how to turn them on.
+fn answer(app: &AppHandle, request: Request) -> Response {
+    if !settings::get(app).agents {
+        return Response::err(request.id, Code::Disabled, DISABLED);
+    }
+    match request.op.as_str() {
+        "status" => Response::ok(
+            request.id,
+            json!({ "version": app.package_info().version.to_string(), "protocol": PROTOCOL }),
+        ),
+        op => Response::err(
+            request.id,
+            Code::Invalid,
+            format!("unknown operation: {op}"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::BufRead;
+
+    use windows::core::PWSTR;
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+
+    use super::*;
+
+    /// The security of an open handle's object, in SDDL.
+    fn sddl(file: &File) -> String {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        // SAFETY: `file` is open; `descriptor` receives a `LocalFree` allocation, owned below.
+        unsafe {
+            GetSecurityInfo(
+                HANDLE(file.as_raw_handle()),
+                SE_KERNEL_OBJECT,
+                what,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut descriptor),
+            )
+        }
+        .ok()
+        .unwrap();
+        // SAFETY: made by the call above.
+        let _descriptor = unsafe { Owned::new(HLOCAL(descriptor.0)) };
+        let mut text = PWSTR::null();
+        // SAFETY: `descriptor` is valid; `text` receives a `LocalFree` allocation, owned below.
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                what,
+                &mut text,
+                None,
+            )
+        }
+        .unwrap();
+        // SAFETY: made by the call above.
+        let _text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
+        // SAFETY: a NUL-terminated string, alive until `_text` drops.
+        unsafe { text.to_string() }.unwrap()
+    }
+
+    /// A raw caller, which may send what `bridge` never would. Like `bridge::connect`, it waits while the next
+    /// instance of the channel is being made (ERROR_PIPE_BUSY).
+    fn raw(name: &str) -> File {
+        loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(name)
+            {
+                Err(error) if error.raw_os_error() == Some(231) => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                opened => return opened.unwrap(),
+            }
+        }
+    }
+
+    fn response(file: &File) -> Response {
+        let mut line = String::new();
+        BufReader::new(file).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn the_channel_answers_its_user_alone() {
+        let name = format!(r"\\.\pipe\keenshot-test-{}", std::process::id());
+        serve(&name, |request| Response::ok(request.id, json!(request.op))).unwrap();
+        assert!(
+            serve(&name, |request| Response::ok(request.id, json!(null))).is_err(),
+            "a second server of the same name is refused"
+        );
+
+        // Two callers at once, neither told the channel is busy.
+        let mut first = bridge::connect(&name).unwrap();
+        let mut second = bridge::connect(&name).unwrap();
+        let answered = first.call(1, "status", json!({})).unwrap();
+        assert_eq!((answered.id, answered.result), (1, Some(json!("status"))));
+        assert_eq!(second.call(2, "other", json!({})).unwrap().id, 2);
+        assert_eq!(first.call(3, "again", json!({})).unwrap().id, 3);
+
+        // Only the user, who owns it.
+        let sid = bridge::user_sid().unwrap();
+        assert_eq!(sddl(&raw(&name)), format!("O:{sid}D:P(A;;FA;;;{sid})"));
+
+        let caller = raw(&name);
+        (&caller).write_all(b"not json\n").unwrap();
+        let refused = response(&caller);
+        assert_eq!(refused.error.unwrap().code, Code::Invalid);
+        (&caller)
+            .write_all(b"{\"v\":0,\"id\":7,\"op\":\"status\"}\n")
+            .unwrap();
+        let old = response(&caller);
+        assert_eq!((old.id, old.error.unwrap().code), (7, Code::Failed));
+
+        // A line over 1 MB: refused, then the connection closes.
+        let caller = raw(&name);
+        (&caller).write_all(&vec![b'a'; MAX_LINE + 1]).unwrap();
+        let mut reader = BufReader::new(&caller);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let refused: Response = serde_json::from_str(&line).unwrap();
+        assert_eq!(refused.error.unwrap().code, Code::Invalid);
+        line.clear();
+        assert_eq!(reader.read_line(&mut line).unwrap_or(0), 0, "closed");
+    }
+}

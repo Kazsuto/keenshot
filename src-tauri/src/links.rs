@@ -19,7 +19,7 @@ use crate::surfaces::{self, Start};
 use crate::{pins, settings, shell, thumbs};
 
 /// The pages of the preferences, as `PAGES` in `Preferences.tsx` names them.
-const PAGES: [&str; 9] = [
+const PAGES: [&str; 10] = [
     "general",
     "shortcuts",
     "after",
@@ -28,6 +28,7 @@ const PAGES: [&str; 9] = [
     "recording",
     "editor",
     "files",
+    "agents",
     "about",
 ];
 

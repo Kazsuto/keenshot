@@ -5,6 +5,22 @@
 !define KEENSHOT_PROJECT "Software\Classes\KeenShot.Project"
 !define KEENSHOT_EXTENSION "Software\Classes\.keenshot"
 
+; Tauri's template closes a running keenshot.exe only, while an agent keeps `keenshot-cli.exe mcp` open for its
+; whole session: the same question for it, so its file can be replaced or deleted. The agent starts it again.
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\keenshot-cli.exe" "keenshot-cli"
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\keenshot-cli.exe" "keenshot-cli"
+  ; Takes its folder out of the user's PATH, if "Add to PATH" put it there; an update keeps it.
+  ${If} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\keenshot-cli.exe"
+    nsExec::Exec '"$INSTDIR\keenshot-cli.exe" path --remove'
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   StrCpy $0 "Annotate with KeenShot"
   StrCpy $1 "KeenShot project"

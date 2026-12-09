@@ -96,6 +96,8 @@ export type Settings = {
   autostart: boolean;
   /** `keenshot://` links may start captures and open surfaces. */
   links: boolean;
+  /** AI agents and `keenshot-cli` may use KeenShot through its channel. */
+  agents: boolean;
   /** Once a day, ask GitHub whether a newer version is published. */
   updates: boolean;
   /** Changed through `shortcut_set` only. */
@@ -367,6 +369,11 @@ type Commands = {
   /** KeenShot starts when the user signs in to Windows. */
   autostart_get: () => boolean;
   autostart_set: (request: { on: boolean }) => boolean;
+  /** Allows AI agents or not, from the tray menu. */
+  agents_set: (request: { on: boolean }) => void;
+  /** Whether `keenshot-cli`'s folder is in the user's PATH; `path_set` adds it or takes it out, and says which. */
+  path_get: () => boolean;
+  path_set: (request: { on: boolean }) => boolean;
   /** Opens Windows' keyboard settings, where Print Screen is given back to other applications. */
   keyboard_settings_open: () => void;
   /** The first-launch steps are over. */

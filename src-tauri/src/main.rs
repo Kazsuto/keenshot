@@ -18,6 +18,7 @@ mod ocr;
 mod output;
 mod pick;
 mod pins;
+mod pipe;
 mod record;
 mod retouch;
 mod scroll;
@@ -226,6 +227,9 @@ fn main() {
             commands::shortcuts_suspend,
             commands::autostart_get,
             commands::autostart_set,
+            commands::agents_set,
+            commands::path_get,
+            commands::path_set,
             commands::keyboard_settings_open,
             commands::welcome_done,
             commands::name_preview,
@@ -295,6 +299,7 @@ fn main() {
             }
             history::init(app.handle());
             feedback::prune(app.handle());
+            pipe::start(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
             if let Err(error) = shell::register_links() {

@@ -93,7 +93,7 @@ const VIDEO_MAX = [
 const GIF_FPS = [15, 12, 10];
 const GIF_WIDTHS = [800, 1200, 0];
 
-/** The nine pages, in the order of the side list. */
+/** The ten pages, in the order of the side list. */
 const PAGES = [
   ["general", "prefs.pageGeneral", "prefs.pageGeneralLead", icons.gear],
   ["shortcuts", "prefs.pageShortcuts", "prefs.pageShortcutsLead", icons.keys],
@@ -103,12 +103,13 @@ const PAGES = [
   ["recording", "prefs.pageRecording", "prefs.pageRecordingLead", icons.record],
   ["editor", "prefs.pageEditor", "prefs.pageEditorLead", icons.pencil],
   ["files", "prefs.pageFiles", "prefs.pageFilesLead", icons.folder],
+  ["agents", "prefs.pageAgents", "prefs.pageAgentsLead", icons.agent],
   ["about", "prefs.pageAbout", "prefs.pageAboutLead", icons.info],
 ] as const satisfies [string, Key, Key, ReactNode][];
 type Page = (typeof PAGES)[number][0];
 const pageOf = (name: string | null) => PAGES.find(([page]) => page === name)?.[0] ?? "general";
 
-/** Preferences window: nine pages in a side list. Every change applies at once and is kept; nothing waits for a button. */
+/** Preferences window: ten pages in a side list. Every change applies at once and is kept; nothing waits for a button. */
 export function Preferences() {
   // A link may open the preferences on a page, or turn the open ones to it.
   const [page, setPage] = useState<Page>(() => pageOf(new URLSearchParams(location.search).get("page")));
@@ -168,6 +169,7 @@ export function Preferences() {
               {page === "recording" && <Recording settings={settings} change={change} />}
               {page === "editor" && <EditorPage settings={settings} change={change} />}
               {page === "files" && <Files settings={settings} change={change} />}
+              {page === "agents" && <Agents settings={settings} change={change} />}
               {page === "about" && update && <About update={update} setUpdate={setUpdate} />}
             </main>
           </div>
@@ -775,6 +777,48 @@ function Files({ settings, change }: PageProps) {
       </Group>
       <Group title={t("prefs.automation")}>
         {toggle("links", "prefs.links", "prefs.linksHint")}
+      </Group>
+    </>
+  );
+}
+
+/** Consent for AI agents and `keenshot-cli`, and the command line in the PATH. */
+function Agents({ settings, change }: PageProps) {
+  const { toggle } = rows(settings, change);
+  const [listed, setListed] = useState<boolean>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => void call("path_get").then(setListed).catch(console.error), []);
+  const switchPath = () =>
+    call("path_set", { on: !listed })
+      .then((now) => {
+        setListed(now);
+        setFailed(false);
+      })
+      .catch((error) => {
+        console.error(error);
+        setFailed(true);
+      });
+  return (
+    <>
+      <Group title={t("prefs.agentsAccess")}>{toggle("agents", "prefs.agents", "prefs.agentsHint")}</Group>
+      <Group title={t("prefs.cli")}>
+        <Row
+          label={t("prefs.cliPath")}
+          hint={
+            <>
+              {t("prefs.cliPathHint")}
+              {failed && (
+                <span role="alert" className="block text-gc-record">
+                  {t("prefs.pathFailed")}
+                </span>
+              )}
+            </>
+          }
+        >
+          <button onClick={switchPath} disabled={listed === undefined} className={`${SECONDARY} disabled:opacity-50`}>
+            {t(listed ? "prefs.pathRemove" : "prefs.pathAdd")}
+          </button>
+        </Row>
       </Group>
     </>
   );

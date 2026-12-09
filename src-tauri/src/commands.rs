@@ -593,6 +593,30 @@ pub fn autostart_set(app: AppHandle, on: bool) -> Result<bool, String> {
     Ok(crate::shell::autostart())
 }
 
+/// Allows AI agents or not: the switch of the tray menu, which has no settings of its own to send whole.
+#[tauri::command(async)]
+pub fn agents_set(app: AppHandle, on: bool) -> Result<(), String> {
+    settings::update(&app, |settings| settings.agents = on).map(|_| ())
+}
+
+/// The folder of `keenshot.exe`, where `keenshot-cli.exe` is installed with it.
+fn install_folder() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(crate::text)?;
+    exe.parent().map(PathBuf::from).ok_or("no folder".into())
+}
+
+/// Whether `keenshot-cli` is in the user's `Path`.
+#[tauri::command(async)]
+pub fn path_get() -> Result<bool, String> {
+    bridge::path_has(&install_folder()?).map_err(crate::text)
+}
+
+/// Adds `keenshot-cli`'s folder to the user's `Path`, or takes it out; returns whether it is listed.
+#[tauri::command(async)]
+pub fn path_set(on: bool) -> Result<bool, String> {
+    bridge::path_set(&install_folder()?, on).map_err(crate::text)
+}
+
 /// Opens Windows' keyboard settings, where Print Screen is given back to other applications.
 #[tauri::command(async)]
 pub fn keyboard_settings_open() -> Result<(), String> {

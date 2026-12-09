@@ -13,6 +13,7 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
 - [History and library](#history-and-library)
 - [Preferences](#preferences)
 - [Link commands](#link-commands)
+- [AI agents and keenshot-cli](#ai-agents-and-keenshot-cli)
 - [Troubleshooting](#troubleshooting)
 
 ## Capture
@@ -181,7 +182,7 @@ Both open from the tray menu.
 
 ## Preferences
 
-Nine pages: General, Shortcuts, After capture, Thumbnail, Captures, Recording, Editor, Files and history, About. Changes apply at once in every open window. Settings live in `%APPDATA%\app.keenshot\settings.json`.
+Ten pages: General, Shortcuts, After capture, Thumbnail, Captures, Recording, Editor, Files and history, AI agents, About. Changes apply at once in every open window. Settings live in `%APPDATA%\app.keenshot\settings.json`.
 
 ## Updates
 
@@ -218,13 +219,43 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 | `history` | | Opens the history, without taking the keyboard from the application in use |
 | `reopen` | | Brings back the last thumbnail closed |
 | `icons` | `show` | Shows or hides the desktop icons; without `show`, switches them |
-| `preferences` | `page`: `general`, `shortcuts`, `after`, `thumb`, `captures`, `recording`, `editor`, `files`, `about` | Opens the preferences on that page |
+| `preferences` | `page`: `general`, `shortcuts`, `after`, `thumb`, `captures`, `recording`, `editor`, `files`, `agents`, `about` | Opens the preferences on that page |
 
 - `x`, `y`, `width`, `height`: physical pixels from the screen's top-left corner, all four together. An area that leaves the screen is invalid.
 - `screen`: `1` for the main screen, then `2`, `3`… Default: the screen under the pointer.
 - `action`: `copy`, `save`, `annotate`, `pin` or `text` (copies the [text](#text-capture) it reads). Default: the "After capture" preferences.
 - `cursor`, `show`, `start`, `autoscroll`: `true` or `false`. `cursor` defaults to the preference.
 - `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`) are refused, and so is a file the command does not open, by its extension: an image for `pin`, an image or a video for `thumbnail`, an image, a project or a video for `edit`.
+
+## AI agents and keenshot-cli
+
+`keenshot-cli.exe`, installed next to `keenshot.exe`, lets a terminal, a script or an AI agent ask KeenShot for things and read the answer. It talks to the running KeenShot, and starts it if needed (up to 15 s).
+
+AI agents are **off** until you turn on **Allow AI agents** (Preferences › AI agents, or the same switch in the tray icon's menu). While they are off, every request answers `disabled` and says where to turn them on. KeenShot answers on a channel of your own Windows account only: another account of the PC, or another PC, cannot reach it. Any program of your account can, once agents are allowed.
+
+**Add to PATH** (Preferences › AI agents) adds KeenShot's folder to your user `Path`, so a new terminal finds `keenshot-cli`; **Remove from PATH** takes it out, leaving the rest of the `Path` as it was. Uninstalling KeenShot takes it out too.
+
+```powershell
+keenshot-cli status
+```
+
+| Command | What it does |
+|---|---|
+| `status` | Says whether KeenShot answers: `{"version": "…", "protocol": 1}` |
+| `path` | Says whether KeenShot's folder is in your `Path`: `{"folder": "…", "listed": true}`; works without KeenShot running |
+| `path --add`, `path --remove` | Adds that folder to your `Path`, or takes it out |
+
+Each command writes one JSON line to the standard output, then exits with a code: `{"ok":true,"result":{…}}` and `0`, or `{"ok":false,"error":{"code":"…","message":"…"}}` and the code's number. Messages are in English and stable.
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `failed` | 1 | KeenShot could not do it, did not start, or was updated while the command ran (start it again) |
+| `invalid` | 2 | Unknown command or option |
+| `disabled` | 3 | **Allow AI agents** is off |
+| `busy` | 4 | A selection, a recording or a scrolling capture is in progress |
+| `not_found` | 5 | Unknown screen, window, capture or feedback |
+| `cancelled` | 6 | You cancelled the capture |
+| `timeout` | 7 | The wait reached its limit |
 
 ## Troubleshooting
 

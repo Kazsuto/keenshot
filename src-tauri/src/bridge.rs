@@ -1,0 +1,409 @@
+//! What `keenshot.exe` and `keenshot-cli.exe` share, without Tauri: the agents' channel (its name, its protocol,
+//! its client) and the user's PATH. A `[lib]` target of the package, so both binaries compile it once.
+//!
+//! The channel is a named pipe of the user's own (`\\.\pipe\keenshot-agents-<SID>`): one JSON request per line,
+//! one JSON response per line.
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use windows::core::{Owned, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HANDLE, HLOCAL, LPARAM, WPARAM};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    TOKEN_QUERY, TOKEN_USER,
+};
+use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_EXPAND_SZ,
+    REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+};
+
+/// The version of the requests and responses. An agent's `keenshot-cli` left running across an update of KeenShot
+/// sends the old one, and is told to restart.
+pub const PROTOCOL: u32 = 1;
+
+/// The longest request line the instance reads: a longer one is refused and its connection closed.
+pub const MAX_LINE: usize = 1 << 20;
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Request {
+    /// `PROTOCOL` of the sender.
+    pub v: u32,
+    pub id: u64,
+    pub op: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Response {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
+}
+
+/// Why a request failed. The message is in English and stable: a script or an agent reads it, not the interface.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Failure {
+    pub code: Code,
+    pub message: String,
+}
+
+/// The error codes of `USAGE.md`, each with its exit code for `keenshot-cli`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    Failed,
+    Invalid,
+    Disabled,
+    Busy,
+    NotFound,
+    Cancelled,
+    Timeout,
+}
+
+impl Code {
+    pub fn exit(self) -> u8 {
+        match self {
+            Code::Failed => 1,
+            Code::Invalid => 2,
+            Code::Disabled => 3,
+            Code::Busy => 4,
+            Code::NotFound => 5,
+            Code::Cancelled => 6,
+            Code::Timeout => 7,
+        }
+    }
+}
+
+impl Response {
+    pub fn ok(id: u64, result: Value) -> Self {
+        Response {
+            id,
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: u64, code: Code, message: impl Into<String>) -> Self {
+        Response {
+            id,
+            ok: false,
+            result: None,
+            error: Some(Failure {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+/// One line of `reader`, its `\n` included; `None` at the end. A line longer than `max` is an `InvalidData` error.
+pub fn read_line(reader: impl BufRead, max: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    reader
+        .take(max.saturating_add(1) as u64)
+        .read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.len() > max && line.last() != Some(&b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "request longer than 1 MB",
+        ));
+    }
+    Ok(Some(line))
+}
+
+/// Memory Windows allocated for a result, freed with `LocalFree`.
+fn local(pointer: *mut core::ffi::c_void) -> Owned<HLOCAL> {
+    // SAFETY: `pointer` was returned by an API that documents `LocalFree` as its release, and nothing else owns it.
+    unsafe { Owned::new(HLOCAL(pointer)) }
+}
+
+/// A SID as text (`S-1-5-21-…`).
+fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = PWSTR::null();
+    // SAFETY: `sid` points to a valid SID that outlives the call; `text` receives a `LocalFree` allocation.
+    unsafe { ConvertSidToStringSidW(sid, &mut text)? };
+    let _owned = local(text.0.cast());
+    // SAFETY: on success `text` is a NUL-terminated string, alive until `_owned` drops.
+    unsafe { text.to_string() }.map_err(io::Error::other)
+}
+
+/// The SID of the user this process runs as.
+pub fn user_sid() -> io::Result<String> {
+    let mut token = HANDLE::default();
+    // SAFETY: the pseudo handle of this process is always valid; `token` receives a handle owned below.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
+    // SAFETY: `token` was just opened and is owned here alone.
+    let token = unsafe { Owned::new(token) };
+    let mut size = 0;
+    // SAFETY: a size query: no buffer, `size` receives the length needed. It fails with "insufficient buffer".
+    let _ = unsafe { GetTokenInformation(*token, TokenUser, None, 0, &mut size) };
+    // u64 words: TOKEN_USER holds a pointer and must be aligned for it.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: `buffer` is `size` bytes or more, writable, and aligned for TOKEN_USER.
+    unsafe {
+        GetTokenInformation(
+            *token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size,
+            &mut size,
+        )?
+    };
+    // SAFETY: the call filled `buffer` with a TOKEN_USER whose SID points inside `buffer`, alive here.
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    sid_text(user.User.Sid)
+}
+
+/// The name of the user's channel.
+pub fn pipe_name() -> io::Result<String> {
+    Ok(format!(r"\\.\pipe\keenshot-agents-{}", user_sid()?))
+}
+
+/// The SID that owns a handle's object, as text.
+fn owner(handle: HANDLE) -> io::Result<String> {
+    let mut sid = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `handle` is open for the call; `sid` points into `descriptor`, a `LocalFree` allocation owned below.
+    let error = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut sid),
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+    };
+    error.ok()?;
+    let _owned = local(descriptor.0);
+    sid_text(sid)
+}
+
+/// An open channel to the user's KeenShot.
+pub struct Channel(BufReader<File>);
+
+/// Opens `name`, a channel that must belong to this user: another account could have taken the name first.
+/// `NotFound` when no KeenShot serves it.
+pub fn connect(name: &str) -> io::Result<Channel> {
+    let file = loop {
+        // Identification only: the instance may learn who calls, never act as them.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION.0)
+            .open(name);
+        match opened {
+            // ERROR_PIPE_BUSY: every instance is taken for a moment; wait for the next one.
+            Err(error) if error.raw_os_error() == Some(231) => {
+                // SAFETY: `name` lives through the call.
+                if !unsafe { WaitNamedPipeW(&HSTRING::from(name), 2000) }.as_bool() {
+                    return Err(error);
+                }
+            }
+            opened => break opened?,
+        }
+    };
+    if owner(HANDLE(file.as_raw_handle()))? != user_sid()? {
+        return Err(io::Error::other("the KeenShot channel is not yours"));
+    }
+    Ok(Channel(BufReader::new(file)))
+}
+
+impl Channel {
+    /// Sends a request and reads its response.
+    pub fn call(&mut self, id: u64, op: &str, args: Value) -> io::Result<Response> {
+        let request = Request {
+            v: PROTOCOL,
+            id,
+            op: op.into(),
+            args,
+        };
+        let mut line = serde_json::to_vec(&request)?;
+        line.push(b'\n');
+        self.0.get_mut().write_all(&line)?;
+        // Responses come from the user's own KeenShot, which may send an image: no limit.
+        let line = read_line(&mut self.0, usize::MAX)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "KeenShot closed the channel")
+        })?;
+        Ok(serde_json::from_slice(&line)?)
+    }
+}
+
+const ENVIRONMENT: PCWSTR = windows::core::w!("Environment");
+const PATH: PCWSTR = windows::core::w!("Path");
+
+/// The user's `Path` as stored (variables unexpanded) and its type; empty when there is none.
+fn user_path() -> io::Result<(String, REG_VALUE_TYPE)> {
+    let mut kind = REG_EXPAND_SZ;
+    let mut size = 0u32;
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    // SAFETY: a size query: no buffer, `size` receives the length in bytes.
+    let error = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            ENVIRONMENT,
+            PATH,
+            flags,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if error == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+        return Ok((String::new(), REG_EXPAND_SZ));
+    }
+    error.ok()?;
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: `buffer` holds `size` bytes, writable.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            ENVIRONMENT,
+            PATH,
+            flags,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()?;
+    let text = &buffer[..(size as usize / 2).min(buffer.len())];
+    let text = text.split(|&unit| unit == 0).next().unwrap_or_default();
+    Ok((String::from_utf16_lossy(text), kind))
+}
+
+/// Whether a `Path` segment names `folder`, whatever its case or a final `\`.
+fn same(segment: &str, folder: &str) -> bool {
+    let plain = |text: &str| text.trim().trim_end_matches('\\').to_lowercase();
+    plain(segment) == plain(folder)
+}
+
+/// `path` with `folder` added at its end, or taken out of it, every other byte left as it was.
+fn changed(path: &str, folder: &str, on: bool) -> String {
+    let rest = path
+        .split(';')
+        .filter(|segment| !same(segment, folder))
+        .collect::<Vec<_>>()
+        .join(";");
+    if !on {
+        return rest;
+    }
+    match rest.as_str() {
+        "" => folder.into(),
+        // A final `;` stays final, so taking the folder out again gives the value back as it was.
+        text if text.ends_with(';') => format!("{text}{folder};"),
+        text => format!("{text};{folder}"),
+    }
+}
+
+/// Whether the user's `Path` lists `folder`.
+pub fn path_has(folder: &Path) -> io::Result<bool> {
+    let folder = folder.to_string_lossy();
+    Ok(user_path()?
+        .0
+        .split(';')
+        .any(|segment| same(segment, &folder)))
+}
+
+/// Adds `folder` to the user's `Path`, or takes it out, and tells running programs; new terminals see it. Returns
+/// whether it is now listed.
+pub fn path_set(folder: &Path, on: bool) -> io::Result<bool> {
+    let (path, kind) = user_path()?;
+    let next = changed(&path, &folder.to_string_lossy(), on);
+    if next == path {
+        return Ok(on);
+    }
+    let error = if next.is_empty() {
+        // SAFETY: constant names; deletes one value of the user's environment.
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, ENVIRONMENT, PATH) }
+    } else {
+        let data: Vec<u16> = next.encode_utf16().chain([0]).collect();
+        // SAFETY: `data` is NUL-terminated and its length in bytes is given.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                ENVIRONMENT,
+                PATH,
+                kind.0,
+                Some(data.as_ptr().cast()),
+                (data.len() * 2) as u32,
+            )
+        }
+    };
+    error.ok()?;
+    let area = HSTRING::from("Environment");
+    // SAFETY: `area` lives through the call; an application that hangs is skipped after 5 s.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(area.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        )
+    };
+    Ok(on)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_path_comes_back_as_it_was() {
+        let folder = r"C:\Users\A B\AppData\Local\KeenShot";
+        for path in [
+            "",
+            r"C:\x",
+            r"C:\x;",
+            r"C:\x;%USERPROFILE%\y",
+            r"C:\x;;D:\z",
+        ] {
+            let added = changed(path, folder, true);
+            assert!(added.split(';').any(|segment| same(segment, folder)));
+            assert_eq!(changed(&added, folder, false), path, "from {path:?}");
+            assert_eq!(changed(&added, folder, true), added, "added once");
+        }
+        assert_eq!(
+            changed(r"C:\x;c:\users\a b\appdata\local\keenshot\", folder, false),
+            r"C:\x"
+        );
+    }
+
+    #[test]
+    fn a_line_is_read_up_to_its_limit() {
+        let mut short = &b"{\"a\":1}\nnext"[..];
+        assert_eq!(read_line(&mut short, 8).unwrap().unwrap(), b"{\"a\":1}\n");
+        assert_eq!(read_line(&mut short, 8).unwrap().unwrap(), b"next");
+        assert!(read_line(&mut short, 8).unwrap().is_none());
+        let mut long = &b"123456789\n"[..];
+        assert!(read_line(&mut long, 8).is_err());
+    }
+}

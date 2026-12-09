@@ -4,6 +4,7 @@ import { type Action, type HistoryAction, type Mode, type PinAction, type Shortc
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
+import { appSettings } from "../settings";
 import { keyNames } from "../shortcuts";
 
 
@@ -132,6 +133,12 @@ export function Menu() {
       },
     ],
     [
+      // Says what a click will do, like the icons entry.
+      {
+        icon: icons.agent,
+        label: t(appSettings().agents ? "menu.agentsOff" : "menu.agentsOn"),
+        run: () => call("agents_set", { on: !appSettings().agents }),
+      },
       { icon: icons.preferences, label: t("preferences.title"), run: () => call("preferences_open") },
       { icon: icons.quit, label: t("menu.quit"), run: () => call("quit") },
     ],

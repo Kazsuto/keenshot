@@ -73,6 +73,9 @@ pub struct Settings {
     pub autostart: bool,
     /// `keenshot://` links may start captures and open surfaces (`links.rs`).
     pub links: bool,
+    /// AI agents and `keenshot-cli` may use KeenShot through its channel (`pipe.rs`); off, they are told how to turn
+    /// it on.
+    pub agents: bool,
     /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
     pub updates: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
@@ -256,6 +259,7 @@ impl Default for Settings {
             onboarded: false,
             autostart: false,
             links: false,
+            agents: false,
             updates: true,
             shortcuts: shortcuts::defaults(),
             shortcuts_upgraded: true,

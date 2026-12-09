@@ -32,9 +32,9 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 8 × 28 + 11 + 2 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 2 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 8 × 28 + 11 + 2 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 3 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 608.0;
+pub const TRAY_MENU: f64 = 636.0;
 /// The recording's control bar, its glass in logical pixels, and its distance to the recorded area.
 const RECORD_BAR: (f64, f64) = (196.0, 40.0);
 const RECORD_BAR_GAP: f64 = 12.0;
