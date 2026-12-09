@@ -10,7 +10,7 @@ use std::sync::Once;
 use image::RgbaImage;
 use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt64;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt64, PROPVARIANT};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::text;
@@ -328,6 +328,18 @@ impl Frames {
     /// The next frame and when it shows, `None` at the end.
     pub fn next(&mut self) -> Result<Option<(i64, RgbaImage)>, String> {
         self.next_from(i64::MIN)
+    }
+
+    /// Moves the reading to a key frame at or before `time`, where Media Foundation typically lands, so that
+    /// `next_from(time)` decodes from there instead of from the start.
+    pub fn seek(&mut self, time: i64) -> Result<(), String> {
+        // SAFETY: Media Foundation was started on the thread that opened this reader; GUID_NULL with a VT_I8
+        // position is the format every source takes.
+        unsafe {
+            self.reader
+                .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time))
+        }
+        .map_err(text)
     }
 
     /// The next frame that shows at `from` or later. Earlier ones are still decoded and converted by Media
@@ -658,6 +670,9 @@ pub struct Cut {
 /// Writes the part of the video at `from` that `cut` keeps, as an MP4 at `to`.
 pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     let mut frames = Frames::open(from, Some(cut.width))?;
+    if cut.start > 0 {
+        frames.seek(cut.start)?;
+    }
     let source = (frames.width, frames.height);
     let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
     let fps = (frames.fps.round() as u32).clamp(1, 120);
