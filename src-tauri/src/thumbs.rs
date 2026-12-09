@@ -577,7 +577,7 @@ pub fn add_recording(
         refresh(app);
     }
     if fresh {
-        crate::history::record_file(app, file, name, duration_ms);
+        crate::history::record_file(app, file, name, duration_ms, false);
     }
     deliver(app, id, after, None);
     if after.retouch {

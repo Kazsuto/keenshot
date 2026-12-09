@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use bridge::Code;
 use image::RgbaImage;
@@ -20,6 +21,7 @@ use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST}
 use crate::capture::{self, Notice, Target, WHOLE};
 use crate::links::{self, Problem};
 use crate::modes::{self, Then};
+use crate::record::{self, Action};
 use crate::surfaces::{self, Start};
 use crate::{history, output, pick, settings, shell};
 
@@ -140,19 +142,7 @@ pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<
             shoot(app, &on, rect, number)
         }
         Request::Window { id, title } => {
-            let listed = pick::list();
-            let found = match (id, title) {
-                (Some(id), None) => listed.into_iter().find(|window| window.id == id),
-                (None, Some(title)) if !title.trim().is_empty() => {
-                    let title = title.to_lowercase();
-                    // `list` runs front to back: the frontmost of the windows that match.
-                    listed
-                        .into_iter()
-                        .find(|window| window.title.to_lowercase().contains(&title))
-                }
-                _ => return Err(invalid("give the window's id or a part of its title")),
-            };
-            let window = found.ok_or((Code::NotFound, "no such window".to_string()))?;
+            let window = find_window(id, title)?;
             let source = shell::window_source(window.id);
             let (image, notice) =
                 capture::shot(Target::Window(window.id), false, method).map_err(failed)?;
@@ -165,6 +155,23 @@ pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<
             kept
         }
     }
+}
+
+/// A window by its handle, or the frontmost whose title holds `title`, in any case.
+fn find_window(id: Option<isize>, title: Option<String>) -> Result<pick::Listed, Failure> {
+    let listed = pick::list();
+    let found = match (id, title) {
+        (Some(id), None) => listed.into_iter().find(|window| window.id == id),
+        (None, Some(title)) if !title.trim().is_empty() => {
+            let title = title.to_lowercase();
+            // `list` runs front to back: the frontmost of the windows that match.
+            listed
+                .into_iter()
+                .find(|window| window.title.to_lowercase().contains(&title))
+        }
+        _ => return Err(invalid("give the window's id or a part of its title")),
+    };
+    found.ok_or((Code::NotFound, "no such window".to_string()))
 }
 
 fn invalid_args(error: serde_json::Error) -> Failure {
@@ -341,11 +348,20 @@ struct Area {
 }
 
 impl Area {
+    /// Its left, top, width and height, `None` when it names no area.
+    fn given(self) -> Result<Option<(u32, u32, u32, u32)>, Failure> {
+        match (self.x, self.y, self.width, self.height) {
+            (None, None, None, None) => Ok(None),
+            (Some(x), Some(y), Some(width), Some(height)) => Ok(Some((x, y, width, height))),
+            _ => Err(invalid("an area needs x, y, width and height")),
+        }
+    }
+
     /// The part of `image` it names, the whole image when it names none.
     fn of(self, image: RgbaImage) -> Result<RgbaImage, Failure> {
-        match (self.x, self.y, self.width, self.height) {
-            (None, None, None, None) => Ok(image),
-            (Some(x), Some(y), Some(width), Some(height)) => {
+        match self.given()? {
+            None => Ok(image),
+            Some((x, y, width, height)) => {
                 let inside = |start: u32, length: u32, size: u32| {
                     length > 0 && start.checked_add(length).is_some_and(|end| end <= size)
                 };
@@ -358,7 +374,6 @@ impl Area {
                 }
                 Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
             }
-            _ => Err(invalid("an area needs x, y, width and height")),
         }
     }
 }
@@ -521,5 +536,211 @@ pub fn clear(app: &AppHandle) {
         if error.kind() != std::io::ErrorKind::NotFound {
             eprintln!("agent files: {error}");
         }
+    }
+}
+
+const NO_RECORDING: &str = "no recording of an agent is in progress";
+
+/// What an agent asks to record: a screen (the main one by default), an area of it, or the rectangle of a window.
+#[derive(Deserialize)]
+struct Recording {
+    screen: Option<u32>,
+    #[serde(flatten)]
+    area: Area,
+    window: Option<isize>,
+    title: Option<String>,
+    max_seconds: u32,
+    #[serde(default)]
+    gif: bool,
+    #[serde(default)]
+    system_sound: bool,
+}
+
+/// `record_start`: records a screen, an area of one or the rectangle a window has now, for `max_seconds` at most,
+/// never with the microphone. The control bar shows whatever the settings say: the user can stop or discard the
+/// recording at any time, which `record_get` tells.
+pub fn record_start(app: &AppHandle, args: Value) -> Result<Value, Failure> {
+    let asked: Recording = serde_json::from_value(args).map_err(invalid_args)?;
+    if !(1..=3600).contains(&asked.max_seconds) {
+        return Err(invalid("max_seconds goes from 1 to 3600"));
+    }
+    let area = asked.area.given()?;
+    if busy(app).is_some() {
+        return Err((Code::Busy, BUSY.into()));
+    }
+    let (on, number, rect) = match (asked.window, asked.title) {
+        (None, None) => {
+            let (on, number) = screen_of(app, asked.screen)?;
+            let rect = match links::rect(&on, area).map_err(problem)? {
+                WHOLE => (0, 0, on.size.0, on.size.1),
+                rect => rect,
+            };
+            (on, number, rect)
+        }
+        _ if asked.screen.is_some() || area.is_some() => {
+            return Err(invalid("a window takes no screen or area"))
+        }
+        (id, title) => window_rect(app, find_window(id, title)?.id)?,
+    };
+    let (left, top, right, bottom) = rect;
+    // H.264 needs sides of 2 pixels at least.
+    if right - left < 2 || bottom - top < 2 {
+        return Err(invalid("the area is too small to record"));
+    }
+    let request = record::Request {
+        monitor: on.monitor,
+        rect,
+        scale: on.scale,
+        gif: asked.gif,
+        mic: false,
+        system: asked.system_sound,
+        delay: 0,
+        agent: Some(asked.max_seconds),
+    };
+    // The overlay of the screen is found by its monitor, and the window in front names the file.
+    record::start(app, request, None).map_err(|error| (Code::Busy, error))?;
+    Ok(json!({
+        "state": "recording",
+        "screen": number,
+        "x": left,
+        "y": top,
+        "width": right - left,
+        "height": bottom - top,
+        "max_seconds": asked.max_seconds,
+    }))
+}
+
+/// The rectangle window `id` has now on its screen, in that screen's physical pixels, cut to it.
+fn window_rect(app: &AppHandle, id: isize) -> Result<(links::Screen, u32, capture::Rect), Failure> {
+    let hwnd = HWND(id as *mut _);
+    let frame = capture::frame_bounds(hwnd).ok_or_else(|| failed("the window has no frame"))?;
+    // SAFETY: takes a window handle by value; with MONITOR_DEFAULTTONEAREST it returns a monitor even for a stale one.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    let number = number_of(app, monitor).ok_or_else(|| failed("the window's screen is unknown"))?;
+    let (on, _) = screen_of(app, Some(number))?;
+    let screen = capture::monitor_rect(monitor).map_err(failed)?;
+    let (left, top) = (frame.left.max(screen.left), frame.top.max(screen.top));
+    let (right, bottom) = (
+        frame.right.min(screen.right),
+        frame.bottom.min(screen.bottom),
+    );
+    if right <= left || bottom <= top {
+        return Err(invalid("the window is off its screen"));
+    }
+    let (x, y) = (screen.left, screen.top);
+    let rect = (
+        (left - x) as u32,
+        (top - y) as u32,
+        (right - x) as u32,
+        (bottom - y) as u32,
+    );
+    Ok((on, number, rect))
+}
+
+/// An order of an agent to its recording.
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Control {
+    Pause,
+    Resume,
+    Stop,
+    Abandon,
+}
+
+#[derive(Deserialize)]
+struct Order {
+    action: Control,
+}
+
+/// `record_control`: pauses or resumes the agent's recording, or stops it and answers with the file once it is made,
+/// or throws it away. The user's own recording takes no order from an agent.
+pub fn record_control(
+    app: &AppHandle,
+    args: Value,
+    gone: crate::pipe::Gone,
+) -> Result<Value, Failure> {
+    let Order { action } = serde_json::from_value(args).map_err(invalid_args)?;
+    // Stopped already, its file being made: a stop waits for it.
+    let converting = record::agents().is_some_and(|(state, ..)| state.converting);
+    if converting && action == Control::Stop {
+        return ended(gone);
+    }
+    let (state, ..) = taking_orders()?;
+    match action {
+        Control::Pause | Control::Resume => {
+            let pause = action == Control::Pause;
+            if state.paused != pause {
+                record::act(app, Action::Pause);
+                // The recording answers within a frame: the next order reads the state it left.
+                let since = Instant::now();
+                while record::agents().is_some_and(|(state, ..)| state.paused != pause)
+                    && since.elapsed() < Duration::from_secs(1)
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Ok(record_get())
+        }
+        Control::Stop | Control::Abandon => {
+            let order = match action {
+                Control::Stop => Action::Stop,
+                _ => Action::Abandon,
+            };
+            record::act(app, order);
+            ended(gone)
+        }
+    }
+}
+
+/// How the agent's recording ended, once its file is made, a GIF's conversion included. A caller that hangs up stops
+/// waiting, not the recording.
+fn ended(gone: crate::pipe::Gone) -> Result<Value, Failure> {
+    while record::agents().is_some() {
+        if gone() {
+            return Err(failed("the caller left"));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let outcome = record::outcome().ok_or_else(|| failed("the recording was lost"))?;
+    match outcome.error {
+        Some(error) => Err(failed(error)),
+        None => serde_json::to_value(outcome).map_err(failed),
+    }
+}
+
+/// The agent's recording, once it has started and before it ends.
+fn taking_orders() -> Result<(record::State, u32, bool), Failure> {
+    match record::agents() {
+        None => Err((Code::NotFound, NO_RECORDING.into())),
+        Some((state, ..)) if state.converting => Err((
+            Code::Busy,
+            "the recording is being made into its file".into(),
+        )),
+        Some((_, _, false)) => Err((Code::Busy, "the recording is starting".into())),
+        Some(live) => Ok(live),
+    }
+}
+
+/// `record_get`: the agent's recording in progress (`starting`, `recording`, `paused`, `converting`), or how the last
+/// one ended (`stopped`, `max_reached`, `abandoned`, `failed`), the user's stop or discard from the bar included;
+/// `none` before any.
+pub fn record_get() -> Value {
+    if let Some((state, max_seconds, _)) = record::agents() {
+        let now = match state {
+            _ if state.converting => "converting",
+            _ if !state.recording => "starting",
+            _ if state.paused => "paused",
+            _ => "recording",
+        };
+        return json!({
+            "state": now,
+            "elapsed_ms": state.elapsed_ms,
+            "max_seconds": max_seconds,
+            "gif": state.gif,
+        });
+    }
+    match record::outcome() {
+        Some(outcome) => serde_json::to_value(outcome).unwrap_or_default(),
+        None => json!({ "state": "none" }),
     }
 }

@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE] | status | path [--add | --remove] | mcp";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE] | record start --max SECONDS [--screen N] [--x X --y Y --width W --height H | --id HWND | --title TEXT] [--gif] [--system-sound] | record (pause | resume | stop | abandon | status) | status | path [--add | --remove] | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -47,12 +47,27 @@ const REPLY: &[(&str, Kind)] = &[
     ("after", Kind::Number),
 ];
 
+const RECORD: &[(&str, Kind)] = &[
+    ("max", Kind::Number),
+    ("screen", Kind::Number),
+    ("x", Kind::Number),
+    ("y", Kind::Number),
+    ("width", Kind::Number),
+    ("height", Kind::Number),
+    ("id", Kind::Number),
+    ("title", Kind::Text),
+    ("gif", Kind::Flag),
+    ("system-sound", Kind::Flag),
+];
+
 #[derive(Clone, Copy)]
 enum Kind {
     Number,
     Text,
     /// A file, made whole from the current folder.
     Path,
+    /// An option without a value, true when given.
+    Flag,
 }
 
 /// How long a KeenShot started for a request has to open its channel.
@@ -84,6 +99,22 @@ fn main() -> ExitCode {
             ("feedback_wait", Value::Object(args))
         })),
         ["feedback", "reply", rest @ ..] => Some(options(rest, REPLY).and_then(reply)),
+        ["record", "start", rest @ ..] => Some(options(rest, RECORD).map(|mut args| {
+            for (option, name) in [
+                ("max", "max_seconds"),
+                ("id", "window"),
+                ("system-sound", "system_sound"),
+            ] {
+                if let Some(value) = args.remove(option) {
+                    args.insert(name.into(), value);
+                }
+            }
+            ("record_start", Value::Object(args))
+        })),
+        ["record", "status"] => Some(Ok(("record_get", json!({})))),
+        ["record", action @ ("pause" | "resume" | "stop" | "abandon")] => {
+            Some(Ok(("record_control", json!({ "action": action }))))
+        }
         _ => None,
     };
     let response = match (asked, args.as_slice()) {
@@ -145,14 +176,15 @@ fn options(rest: &[&str], known: &[(&str, Kind)]) -> Result<Map<String, Value>, 
         let Some(&(name, kind)) = known.iter().find(|(known, _)| *known == name) else {
             return Err(format!("unknown option {option}"));
         };
-        let value = rest.next().ok_or(format!("--{name} needs a value"))?;
+        let mut value = || rest.next().ok_or(format!("--{name} needs a value"));
         let value = match kind {
-            Kind::Number => json!(value
+            Kind::Flag => json!(true),
+            Kind::Number => json!(value()?
                 .parse::<i64>()
                 .map_err(|_| format!("--{name} must be a whole number"))?),
-            Kind::Text => json!(value),
+            Kind::Text => json!(value()?),
             Kind::Path => {
-                json!(std::path::absolute(value).map_err(|_| format!("--{name} is not a path"))?)
+                json!(std::path::absolute(value()?).map_err(|_| format!("--{name} is not a path"))?)
             }
         };
         if args.insert(name.into(), value).is_some() {

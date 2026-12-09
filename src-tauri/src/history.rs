@@ -235,8 +235,9 @@ pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<
     });
 }
 
-/// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off.
-pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64) {
+/// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off; `agent` marks
+/// an agent's.
+pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64, agent: bool) {
     let kind = if file.extension().is_some_and(|extension| extension == "gif") {
         Kind::Gif
     } else {
@@ -244,7 +245,10 @@ pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u6
     };
     keep(
         app,
-        Entry::new(kind, name, Some(duration_ms)),
+        Entry {
+            agent,
+            ..Entry::new(kind, name, Some(duration_ms))
+        },
         move |_, path| crate::link_or_copy(&file, path),
     );
 }

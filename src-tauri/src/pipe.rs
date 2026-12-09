@@ -215,6 +215,9 @@ fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
         "feedback_reply" => feedback::reply(app, request.args),
         "feedback_wait" => feedback::wait(app, request.args, gone),
         "feedback_cancel" => feedback::cancel(app, request.args),
+        "record_start" => agent::record_start(app, request.args),
+        "record_control" => agent::record_control(app, request.args, gone),
+        "record_get" => Ok(agent::record_get()),
         op => Err((Code::Invalid, format!("unknown operation: {op}"))),
     };
     match done {

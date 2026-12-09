@@ -177,6 +177,7 @@ pub fn record_start(
         mic,
         system,
         delay: delay.unwrap_or(0),
+        agent: None,
     };
     record::start(&app, request, Some(window.label().to_string()))
 }

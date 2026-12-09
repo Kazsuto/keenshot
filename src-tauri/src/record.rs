@@ -44,6 +44,9 @@ pub enum Action {
     Restart,
     /// Stops and throws the recording away.
     Abandon,
+    /// An agent's recording reached its longest time; never sent by the bar.
+    #[serde(skip)]
+    Limit,
 }
 
 /// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -57,6 +60,9 @@ pub struct Request {
     pub system: bool,
     /// Seconds the capture bar asked to wait, counted instead of the settings' countdown; 0 for none.
     pub delay: u8,
+    /// Set for an agent's recording: the longest it records, in seconds. It writes none of the user's settings, shows
+    /// its bar whatever they say, and starts without a countdown.
+    pub agent: Option<u32>,
 }
 
 /// What the control bar shows.
@@ -72,6 +78,31 @@ pub struct State {
     pub converting: bool,
 }
 
+/// How an agent's last recording ended, as `get_recording` tells it.
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Outcome {
+    /// `stopped`, `max_reached`, `abandoned` or `failed`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Outcome {
+    fn ended(state: &'static str) -> Outcome {
+        Outcome {
+            state,
+            ..Default::default()
+        }
+    }
+}
+
+/// The outcome of the last agent's recording, emptied when another starts.
+static OUTCOME: Mutex<Option<Outcome>> = Mutex::new(None);
+
 /// Written next to a recording in progress: what a recovery needs to finish it.
 #[derive(Serialize, Deserialize, Clone)]
 struct Meta {
@@ -86,6 +117,8 @@ struct Live {
     /// `None` during the countdown.
     controls: Option<mpsc::Sender<Action>>,
     state: State,
+    /// An agent's recording: its longest time, in seconds.
+    agent: Option<u32>,
 }
 
 /// True from the start of a recording (its countdown included) until its file is delivered.
@@ -99,6 +132,19 @@ pub fn state() -> State {
         .as_ref()
         .map(|live| live.state.clone())
         .unwrap_or_default()
+}
+
+/// The agent's recording in progress: its state, its longest time in seconds, and whether it takes orders yet (not
+/// while it starts). `None` without one, and while the recording in progress is the user's.
+pub fn agents() -> Option<(State, u32, bool)> {
+    let live = LIVE.lock().unwrap();
+    let live = live.as_ref()?;
+    Some((live.state.clone(), live.agent?, live.controls.is_some()))
+}
+
+/// How the last agent's recording ended; `None` while one runs, and before any.
+pub fn outcome() -> Option<Outcome> {
+    OUTCOME.lock().unwrap().clone()
 }
 
 fn set_state(app: &AppHandle, change: impl FnOnce(&mut State)) {
@@ -174,6 +220,7 @@ pub fn toggle_screen(app: &AppHandle) {
             mic: settings.rec_mic,
             system: settings.rec_system,
             delay: 0,
+            agent: None,
         };
         start(app, request, None)
     };
@@ -213,25 +260,37 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
                 gif: request.gif,
                 ..Default::default()
             },
+            agent: request.agent,
         });
+    }
+    if request.agent.is_some() {
+        *OUTCOME.lock().unwrap() = None;
     }
     // Without a selection, which reads the window in front as it opens, the name's {app} and {title} are read here.
     if overlay.is_none() {
         surfaces::set_source(crate::shell::foreground());
     }
     crate::commands::trace(format_args!("record start {request:?}"));
-    // A settings file that cannot be written does not stop the recording, which is live already: the switches
-    // are kept in memory, only not for the next launch.
-    let settings = settings::update(app, |settings| {
-        (settings.rec_gif, settings.rec_mic, settings.rec_system) =
-            (request.gif, request.mic, request.system);
-    })
-    .unwrap_or_else(|error| {
-        eprintln!("record settings: {error}");
-        settings::get(app)
-    });
-    // A GIF is silent.
-    let mic = request.mic && !request.gif;
+    let settings = match request.agent {
+        // An agent changes none of the user's settings, and its bar, shown at once, tells the user it records.
+        Some(_) => Settings {
+            rec_bar: true,
+            rec_countdown: false,
+            ..settings::get(app)
+        },
+        // A settings file that cannot be written does not stop the recording, which is live already: the switches
+        // are kept in memory, only not for the next launch.
+        None => settings::update(app, |settings| {
+            (settings.rec_gif, settings.rec_mic, settings.rec_system) =
+                (request.gif, request.mic, request.system);
+        })
+        .unwrap_or_else(|error| {
+            eprintln!("record settings: {error}");
+            settings::get(app)
+        }),
+    };
+    // A GIF is silent; an agent never hears the microphone.
+    let mic = request.mic && !request.gif && request.agent.is_none();
     if mic {
         match audio::microphones() {
             Ok(audio::Microphones { list: all, default }) => {
@@ -254,13 +313,21 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             match seconds == 0 || modes::count_down(&app, seconds) {
                 true => record(&app, request, mic, &settings),
-                false => Ok(()),
+                false => Ok(Outcome::ended("abandoned")),
             }
         }))
         .unwrap_or_else(|_| Err("the recording thread panicked".into()));
-        if let Err(error) = result {
+        let outcome = result.unwrap_or_else(|error| {
             eprintln!("recording: {error}");
             surfaces::toast(&app, "recordFailed");
+            Outcome {
+                error: Some(error),
+                ..Outcome::ended("failed")
+            }
+        });
+        // Before `end`: once `busy()` is false, an agent waiting for the end reads it.
+        if request.agent.is_some() {
+            *OUTCOME.lock().unwrap() = Some(outcome);
         }
         end(&app);
     });
@@ -495,7 +562,12 @@ fn mix(tracks: &[Vec<i16>], channels: u32) -> Vec<i16> {
 const SOUND_LAG: i64 = SECOND / 5;
 
 /// Records until stopped or abandoned, again from zero on each restart, then makes and delivers the file.
-fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> Result<(), String> {
+fn record(
+    app: &AppHandle,
+    request: Request,
+    mic: bool,
+    settings: &Settings,
+) -> Result<Outcome, String> {
     let folder = work_folder(app)?;
     fs::create_dir_all(&folder).map_err(crate::text)?;
     let (left, top, _, _) = request.rect;
@@ -534,7 +606,7 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
                     break Ok(None);
                 }
             }
-            Ok(_) => break Ok(Some(work)),
+            Ok(order) => break Ok(Some((work, order))),
             Err(error) => {
                 let _ = fs::remove_file(&note);
                 break Err(error);
@@ -547,12 +619,22 @@ fn record(app: &AppHandle, request: Request, mic: bool, settings: &Settings) -> 
     // SAFETY: flags only: clears what this thread asked for above.
     let held = unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     crate::commands::trace(format_args!("record awake held {:#x}", held.0));
-    let Some(work) = outcome? else { return Ok(()) };
+    let Some((work, order)) = outcome? else {
+        return Ok(Outcome::ended("abandoned"));
+    };
     set_state(app, |state| {
         (state.recording, state.converting) = (false, true)
     });
     surfaces::undim(app);
-    finish(app, &work, &meta, settings)
+    let (path, duration) = finish(app, &work, &meta, settings, request.agent.is_some())?;
+    Ok(Outcome {
+        path: Some(path),
+        duration_ms: Some(duration),
+        ..Outcome::ended(match order {
+            Action::Limit => "max_reached",
+            _ => "stopped",
+        })
+    })
 }
 
 /// One take, from zero, until an order other than pause ends it. Returns that order.
@@ -637,6 +719,12 @@ fn take(
             Err(mpsc::RecvTimeoutError::Disconnected) => break Action::Stop,
         }
         let now = clock.active();
+        if request
+            .agent
+            .is_some_and(|max| now >= i64::from(max) * SECOND)
+        {
+            break Action::Limit;
+        }
         if told.elapsed() >= Duration::from_millis(250) {
             told = Instant::now();
             set_state(app, |state| state.elapsed_ms = (now / 10_000) as u64);
@@ -683,7 +771,7 @@ fn take(
         )?;
     };
     drop(grabbing);
-    if order == Action::Stop {
+    if matches!(order, Action::Stop | Action::Limit) {
         write_sound(
             &mut writer,
             &mut sources,
@@ -728,21 +816,33 @@ fn write_sound(
 }
 
 /// Makes the file of a recording written at `work`: a plain MP4, or a GIF (with the MP4 kept beside it if
-/// the settings say so), then hands it to the stack of thumbnails and to the history.
-fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Result<(), String> {
+/// the settings say so), then hands it to the stack of thumbnails and to the history. An agent's goes to its folder
+/// and to the history, marked, nowhere else. Returns the file and its duration in ms.
+fn finish(
+    app: &AppHandle,
+    work: &Path,
+    meta: &Meta,
+    settings: &Settings,
+    agent: bool,
+) -> Result<(PathBuf, u64), String> {
     let started = Instant::now();
-    let folder = thumbs::temp().join(format!("rec-{}", crate::history::now_id()));
-    fs::create_dir_all(&folder).map_err(crate::text)?;
+    let id = crate::history::now_id();
     let stem = Path::new(&meta.name)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("KeenShot")
         .to_string();
-    let mp4 = folder.join(format!("{stem}.mp4"));
+    // An agent's file is named by its id, as its captures are.
+    let (folder, file_stem) = match agent {
+        true => (crate::agent::folder(app)?, id.to_string()),
+        false => (thumbs::temp().join(format!("rec-{id}")), stem.clone()),
+    };
+    fs::create_dir_all(&folder).map_err(crate::text)?;
+    let mp4 = folder.join(format!("{file_stem}.mp4"));
     // The recording is the MP4 already, complete, or readable up to the crash that cut it short. It leaves the
     // work folder only once it is read: one that fails stays there, offered for recovery at the next launch.
     let (poster, duration) = media::probe(work)?;
-    let gif = meta.gif.then(|| folder.join(format!("{stem}.gif")));
+    let gif = meta.gif.then(|| folder.join(format!("{file_stem}.gif")));
     if let Some(gif) = &gif {
         let options = GifOptions {
             fps: settings.gif_fps as u32,
@@ -761,10 +861,20 @@ fn finish(app: &AppHandle, work: &Path, meta: &Meta, settings: &Settings) -> Res
         poster.height(),
         started.elapsed().as_secs_f64()
     ));
-    let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
-    thumbs::add_recording(app, file, raw, poster, duration, true);
+    if agent {
+        // An agent's GIF keeps no MP4 beside it: no thumbnail holds it.
+        if file != mp4 {
+            let _ = fs::remove_file(&mp4);
+        }
+        let extension = if meta.gif { "gif" } else { "mp4" };
+        let name = format!("{stem}.{extension}");
+        crate::history::record_file(app, file.clone(), name, duration, true);
+    } else {
+        let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
+        thumbs::add_recording(app, file.clone(), raw, poster, duration, true);
+    }
     let _ = fs::remove_file(work.with_extension("json"));
-    Ok(())
+    Ok((file, duration))
 }
 
 /// Recordings a crash left behind, oldest first.
@@ -810,7 +920,7 @@ pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
             gif: false,
         });
         let done = match keep {
-            true => finish(app, &work, &meta, &settings),
+            true => finish(app, &work, &meta, &settings, false).map(drop),
             false => shell::recycle(&work).map(|_| {
                 let _ = fs::remove_file(&note);
             }),
