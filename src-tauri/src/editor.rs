@@ -32,6 +32,8 @@ struct Doc {
     look: Look,
     /// A capture taken from the editor, waiting for its page to fetch it.
     added: Option<Arc<RgbaImage>>,
+    /// The feedback its notes went to (`feedback.rs`), 0 for none: an agent's replies reach this editor.
+    feedback: u64,
 }
 
 /// The look the editor opens with: a preset's (by its id in the UI's store), or one already worn (JSON);
@@ -86,6 +88,7 @@ pub fn open(
         source,
         look,
         added: None,
+        feedback: 0,
     });
     let (width, height) = pixels.unwrap_or((1280, 800));
     let size = |scale: f64, room: (f64, f64)| {
@@ -120,6 +123,28 @@ fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
         .find(|doc| doc.label == label)
         .map(read)
         .ok_or("this editor is closed".into())
+}
+
+/// Editor `label`'s notes went to feedback `id`, or it opened them again.
+pub fn link(label: &str, id: u64) {
+    if let Some(doc) = DOCS
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|doc| doc.label == label)
+    {
+        doc.feedback = id;
+    }
+}
+
+/// The editors open on feedback `id`.
+pub fn on_feedback(id: u64) -> Vec<String> {
+    DOCS.lock()
+        .unwrap()
+        .iter()
+        .filter(|doc| doc.feedback == id)
+        .map(|doc| doc.label.clone())
+        .collect()
 }
 
 /// Application and window title editor `label`'s capture was taken from, empty when unknown.

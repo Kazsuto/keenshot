@@ -19,11 +19,17 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
-use crate::{agent, settings};
+use crate::{agent, feedback, settings};
+
+/// Says whether the caller of a request hung up: a long answer (a wait) checks it and gives up for nobody.
+pub type Gone<'a> = &'a dyn Fn() -> bool;
+
+/// How a request is answered: from the request, and whether its caller is still there.
+type Answer = dyn Fn(Request, Gone) -> Response + Send + Sync;
 
 /// What a caller is told while the user has not allowed agents.
 const DISABLED: &str =
@@ -91,12 +97,12 @@ impl Descriptor {
 /// Fails at once when the channel cannot be made, or when another process serves it already.
 fn serve(
     name: &str,
-    answer: impl Fn(Request) -> Response + Send + Sync + 'static,
+    answer: impl Fn(Request, Gone) -> Response + Send + Sync + 'static,
 ) -> io::Result<()> {
     let descriptor = Descriptor::for_user(&bridge::user_sid()?)?;
     let name = HSTRING::from(name);
     let mut pipe = descriptor.create(&name, true)?;
-    let answer = Arc::new(answer);
+    let answer: Arc<Answer> = Arc::new(answer);
     thread::Builder::new()
         .name("agents channel".into())
         .spawn(move || loop {
@@ -131,11 +137,16 @@ fn serve(
 }
 
 /// Answers a caller's requests, line by line, until it hangs up or sends a line too long.
-fn talk(pipe: File, answer: &(dyn Fn(Request) -> Response + Sync)) {
+fn talk(pipe: File, answer: &Answer) {
+    // ERROR_BROKEN_PIPE once the caller closed its end; a request it already sent next is no reason to stop.
+    // SAFETY: `pipe` is open while `talk` runs, and no buffer is passed: the call only reports the state of the pipe.
+    let gone = || unsafe {
+        PeekNamedPipe(HANDLE(pipe.as_raw_handle()), None, 0, None, None, None).is_err()
+    };
     let mut reader = BufReader::new(&pipe);
     loop {
         let (response, more) = match bridge::read_line(&mut reader, MAX_LINE) {
-            Ok(Some(line)) => (reply(&line, answer), true),
+            Ok(Some(line)) => (reply(&line, &|request| answer(request, &gone)), true),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 (Response::err(0, Code::Invalid, error.to_string()), false)
             }
@@ -154,7 +165,7 @@ fn talk(pipe: File, answer: &(dyn Fn(Request) -> Response + Sync)) {
 }
 
 /// The response to one request line.
-fn reply(line: &[u8], answer: &(dyn Fn(Request) -> Response + Sync)) -> Response {
+fn reply(line: &[u8], answer: &dyn Fn(Request) -> Response) -> Response {
     match serde_json::from_slice::<Request>(line) {
         Ok(request) if request.v != PROTOCOL => Response::err(
             request.id,
@@ -175,15 +186,15 @@ fn reply(line: &[u8], answer: &(dyn Fn(Request) -> Response + Sync)) -> Response
 /// Opens the user's channel for agents and `keenshot-cli`. Not fatal: KeenShot works without it.
 pub fn start(app: &AppHandle) {
     let app = app.clone();
-    let served =
-        bridge::pipe_name().and_then(|name| serve(&name, move |request| answer(&app, request)));
+    let served = bridge::pipe_name()
+        .and_then(|name| serve(&name, move |request, gone| answer(&app, request, gone)));
     if let Err(error) = served {
         eprintln!("agents channel: {error}");
     }
 }
 
 /// The instance's answer to a request. The channel is open even while agents are off, to say how to turn them on.
-fn answer(app: &AppHandle, request: Request) -> Response {
+fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
     if !settings::get(app).agents {
         return Response::err(request.id, Code::Disabled, DISABLED);
     }
@@ -193,13 +204,17 @@ fn answer(app: &AppHandle, request: Request) -> Response {
             "protocol": PROTOCOL,
             "busy": agent::busy(app),
         })),
-        "capture" => agent::capture(app, request.args),
+        "capture" => agent::capture(app, request.args, gone),
         "cancel" => Ok(agent::cancel(app)),
         "image" => agent::image(app, request.args),
         "latest" => agent::latest(app),
         "screens" => agent::screens(app),
         "text" => agent::text(app, request.args),
         "windows" => Ok(agent::windows()),
+        "feedback_list" => feedback::list(app, request.args),
+        "feedback_reply" => feedback::reply(app, request.args),
+        "feedback_wait" => feedback::wait(app, request.args, gone),
+        "feedback_cancel" => feedback::cancel(app, request.args),
         op => Err((Code::Invalid, format!("unknown operation: {op}"))),
     };
     match done {
@@ -285,9 +300,12 @@ mod tests {
     #[test]
     fn the_channel_answers_its_user_alone() {
         let name = format!(r"\\.\pipe\keenshot-test-{}", std::process::id());
-        serve(&name, |request| Response::ok(request.id, json!(request.op))).unwrap();
+        serve(&name, |request, _| {
+            Response::ok(request.id, json!(request.op))
+        })
+        .unwrap();
         assert!(
-            serve(&name, |request| Response::ok(request.id, json!(null))).is_err(),
+            serve(&name, |request, _| Response::ok(request.id, json!(null))).is_err(),
             "a second server of the same name is refused"
         );
 

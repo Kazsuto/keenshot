@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, call, editorFeedback, editorOutput, editorProject, editorWords } from "../commands";
+import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorWords, on as onEvent } from "../commands";
 import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
@@ -215,6 +215,14 @@ const MARKS: { field: "bold" | "italic" | "underline" | "strike"; look: CSSPrope
 ];
 const MARK_KEYS: Record<string, (typeof MARKS)[number]["field"]> = { b: "bold", i: "italic", u: "underline" };
 
+/** `items` with what an agent's reply, or a mark, changed in its notes: their state, the reply, the capture after. */
+const withChanges = (items: Item[], changes: NoteChange[]) => {
+  const by = new Map(changes.map((change) => [change.id, change]));
+  return items.map((item) => {
+    const change = item.kind === "note" ? by.get(item.id) : undefined;
+    return change ? { ...item, state: change.state, reply: change.reply, after: change.after } : item;
+  });
+};
 const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
 const hexOf = (pixels: ImageData, x: number, y: number) => {
   if (x < 0 || y < 0 || x >= pixels.width || y >= pixels.height) return "#000000";
@@ -301,6 +309,10 @@ export function Editor() {
   const pictures = useRef(new Map<number, ImageBitmap>());
   /** The feedback folder the project's notes went to, kept from the project it opened. */
   const feedback = useRef(0);
+  /** How many agents wait for feedback: the main button of the notes then sends to them. */
+  const [agents, setAgents] = useState(0);
+  /** Which notes the panel lists. */
+  const [noteFilter, setNoteFilter] = useState<"open" | "done" | "all">("all");
   /** Items and image when the image last left the editor: closing with others asks first. */
   const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
   /** Whether closing would lose changes: worked out only when asked, not at every render. */
@@ -365,6 +377,9 @@ export function Editor() {
         scaleRef.current = project.scale;
         for (const [src, picture] of project.pictures) pictures.current.set(src, picture);
         feedback.current = project.feedback;
+        // What the agent answered since, read from the feedback while it is kept.
+        const changes = project.feedback ? await call("editor_feedback_state", { feedback: project.feedback }).catch(() => null) : null;
+        if (changes) project.items = withChanges(project.items, changes);
         nextId.current = Math.max(0, ...project.items.map((item) => item.id)) + 1;
         setItems(project.items);
       } else if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
@@ -1104,6 +1119,20 @@ export function Editor() {
     );
     return () => void off.then((stop) => stop());
   }, []);
+  // An agent's replies, and agents starting or stopping to wait.
+  useEffect(() => {
+    const stops = [
+      onEvent("feedback:changed", ({ feedback: id, notes }) => {
+        if (id !== feedback.current) return;
+        // Not a change of the user's: closing does not ask about it.
+        setItems((now) => withChanges(now, notes));
+        clean.current = { ...clean.current, items: withChanges(clean.current.items, notes) };
+      }),
+      onEvent("agents:waiting", setAgents),
+    ];
+    call("agents_waiting").then(setAgents, console.error);
+    return () => stops.forEach((stop) => void stop.then((off) => off()));
+  }, []);
   const addCapture = () => {
     endTyping();
     finishPath(false);
@@ -1170,11 +1199,19 @@ export function Editor() {
     });
     try {
       const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current);
-      feedback.current = (await editorFeedback(annotated, original, listed, project, feedback.current)).feedback;
-      setStatus({ text: t("editor.copiedForAgent") });
+      const sending = await editorFeedback(annotated, original, listed, project, feedback.current);
+      feedback.current = sending.feedback;
+      setStatus({ text: t(sending.sent ? "editor.sentToAgent" : "editor.copiedForAgent") });
     } catch (error) {
       fail("feedback")(error);
     }
+  };
+
+  /** The user marks a note done, or opens it again; a feedback already sent says so too. */
+  const markNote = (note: Item) => {
+    const state = note.state === "done" ? "open" : "done";
+    commit(items.map((item) => (item.id === note.id ? { ...item, state } : item)));
+    if (feedback.current) call("editor_feedback_mark", { feedback: feedback.current, note: note.id, state }).catch(fail("feedback"));
   };
 
   const placePicture = async (file: File) => {
@@ -2170,16 +2207,42 @@ export function Editor() {
               {t("editor.notes")}
               <span className="font-mono font-normal text-gc-muted tabular-nums">{notes.length}</span>
             </h2>
+            <div className="px-3 pb-2">
+              <Seg
+                small
+                label={t("editor.notesShown")}
+                value={noteFilter}
+                onChange={setNoteFilter}
+                options={[
+                  ["open", `${t("editor.notesOpen")} ${notes.filter((note) => note.state !== "done").length}`],
+                  ["done", `${t("editor.notesDone")} ${notes.filter((note) => note.state === "done").length}`],
+                  ["all", `${t("editor.notesAll")} ${notes.length}`],
+                ]}
+              />
+            </div>
             <ol className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-              {notes.map((note, index) => (
+              {notes.map((note, index) => ({ note, n: index + 1 })).filter(({ note }) => noteFilter === "all" || (note.state === "done") === (noteFilter === "done")).map(({ note, n }) => (
                 <li key={note.id} className={`flex items-start gap-1 rounded-lg p-1 ${selection.includes(note.id) ? "bg-gc-fill-h" : "hover:bg-gc-fill"}`}>
                   <button onClick={() => showNote(note)} className="flex min-h-7 min-w-0 flex-1 items-start gap-2 rounded-md p-0.5 text-left">
-                    <span className="mt-px grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-bold text-white" style={{ background: note.color }}>
-                      {index + 1}
+                    <span className={`mt-px grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-bold text-white ${note.state === "done" ? "opacity-50" : ""}`} style={{ background: note.color }}>
+                      {n}
                     </span>
-                    <span className={`min-w-0 flex-1 pt-px text-[12.5px] break-words whitespace-pre-wrap ${note.text ? "text-gc-ink" : "text-gc-muted italic"}`}>
-                      {note.text || t("editor.notePlaceholder")}
+                    <span className="min-w-0 flex-1 pt-px text-[12.5px] break-words whitespace-pre-wrap">
+                      <span className={note.text ? (note.state === "done" ? "text-gc-ink-2" : "text-gc-ink") : "text-gc-muted italic"}>{note.text || t("editor.notePlaceholder")}</span>
+                      {note.reply && (
+                        <span className="mt-1 block text-[12px] font-[450] text-gc-ink-2">
+                          <span className="font-[650]">{t("editor.noteReply")}</span> {note.reply}
+                        </span>
+                      )}
                     </span>
+                  </button>
+                  <button
+                    aria-label={t(note.state === "done" ? "editor.noteReopen" : "editor.noteDone")}
+                    title={t(note.state === "done" ? "editor.noteReopen" : "editor.noteDone")}
+                    onClick={() => markNote(note)}
+                    className={`${plain} shrink-0 ${note.state === "done" ? "text-gc-success" : ""}`}
+                  >
+                    {note.state === "done" ? icons.undo : icons.check}
                   </button>
                   <button
                     aria-label={t("editor.noteEdit")}
@@ -2208,12 +2271,12 @@ export function Editor() {
             </ol>
             <div className="border-t border-gc-line p-2.5">
               <button
-                title={t("editor.copyForAgentHint")}
+                title={t(agents ? "editor.sendToAgentHint" : "editor.copyForAgentHint")}
                 disabled={!base}
                 onClick={copyForAgent}
                 className="h-8 w-full rounded-full bg-gc-primary px-3 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
               >
-                {t("editor.copyForAgent").replace("{n}", String(notes.length))}
+                {t(agents ? "editor.sendToAgent" : "editor.copyForAgent").replace("{n}", String(notes.length))}
               </button>
             </div>
           </aside>

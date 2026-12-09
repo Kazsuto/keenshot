@@ -83,8 +83,8 @@ pub fn quit(app: AppHandle) {
 
 /// The button of a message (`Toast.tsx`).
 #[tauri::command]
-pub fn toast_act(key: String) -> Result<(), String> {
-    surfaces::toast_act(&key)
+pub fn toast_act(app: AppHandle, key: String) -> Result<(), String> {
+    surfaces::toast_act(&app, &key)
 }
 
 /// "Check now" in the preferences, which show the outcome.
@@ -399,6 +399,34 @@ pub fn editor_feedback(
         project,
         header(&request, "feedback").parse().unwrap_or(0),
     )
+}
+
+/// What the agent and the user changed in the notes of feedback `feedback` since it was sent, for the calling editor,
+/// which hears of the next replies; `null` once the feedback is no longer kept.
+#[tauri::command(async)]
+pub fn editor_feedback_state(
+    app: AppHandle,
+    window: WebviewWindow,
+    feedback: u64,
+) -> Result<Option<Vec<crate::feedback::Change>>, String> {
+    crate::feedback::state(&app, window.label(), feedback)
+}
+
+/// The user marked note `note` (its id) of feedback `feedback` done or open again.
+#[tauri::command(async)]
+pub fn editor_feedback_mark(
+    app: AppHandle,
+    feedback: u64,
+    note: u64,
+    state: crate::feedback::State,
+) -> Result<(), String> {
+    crate::feedback::mark(&app, feedback, note, state)
+}
+
+/// How many agents wait for feedback: the editor's button sends to them instead of copying.
+#[tauri::command]
+pub fn agents_waiting() -> usize {
+    crate::feedback::waiting()
 }
 
 /// The calling retouch's video: where it is, its size, length and sound.

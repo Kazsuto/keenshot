@@ -1183,15 +1183,16 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         }
     } else if !matches!(
         key,
-        "linksOff" | "linkUnknown" | "linkInvalid" | "agentCapture"
+        "linksOff" | "linkUnknown" | "linkInvalid" | "agentCapture" | "agentReplied"
     ) {
-        // A link's refusal never holds back a confirmation: any page can open a link. Neither does an agent's capture.
+        // A link's refusal never holds back a confirmation: any page can open a link. Neither does an agent's
+        // capture or reply.
         *error_at = Some(Instant::now());
     }
     drop(error_at);
     let width = match key {
         "recovery" => 460.0,
-        "saved" | "noOcrLanguage" | "linkFound" => 400.0,
+        "saved" | "noOcrLanguage" | "linkFound" | "agentReplied" => 400.0,
         _ => 360.0,
     };
     if let Err(error) = floating(
@@ -1261,10 +1262,11 @@ pub fn toast_saved(app: &AppHandle, path: PathBuf) {
     toast(app, "saved");
 }
 
-/// The button of a message: shows the saved file, opens the link found in a text capture, or the language
-/// settings of Windows.
-pub fn toast_act(key: &str) -> Result<(), String> {
+/// The button of a message: shows the saved file, opens the link found in a text capture, the language settings
+/// of Windows, or the feedback an agent answered.
+pub fn toast_act(app: &AppHandle, key: &str) -> Result<(), String> {
     match key {
+        "agentReplied" => crate::feedback::reopen(app),
         "saved" => crate::shell::reveal(SAVED.lock().unwrap().as_deref().ok_or("nothing saved")?),
         "linkFound" => crate::shell::open(std::path::Path::new(
             LINK.lock().unwrap().as_deref().ok_or("no link")?,

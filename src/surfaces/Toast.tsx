@@ -39,6 +39,7 @@ const MESSAGES = {
   linkInvalid: ["toast.linkInvalid", "toast.linkInvalidDetail", "error"],
   recovery: ["toast.recovery", "toast.recoveryDetail", "ask"],
   agentCapture: ["toast.agentCapture", "toast.agentCaptureDetail", "notice"],
+  agentReplied: ["toast.agentReplied", "toast.agentRepliedDetail", "notice", "toast.agentRepliedOpen"],
 } satisfies Record<string, [Key, Key, Tone, Key?]>;
 
 const icon = iconMaker(12, 2);

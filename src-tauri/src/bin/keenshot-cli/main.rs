@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | status | path [--add | --remove] | mcp";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) | status | path [--add | --remove] | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -35,6 +35,15 @@ const TEXT: &[(&str, Kind)] = &[
     ("y", Kind::Number),
     ("width", Kind::Number),
     ("height", Kind::Number),
+];
+const LIST: &[(&str, Kind)] = &[("state", Kind::Text), ("feedback", Kind::Number)];
+const WAIT: &[(&str, Kind)] = &[("timeout", Kind::Number)];
+const REPLY: &[(&str, Kind)] = &[
+    ("feedback", Kind::Number),
+    ("rev", Kind::Number),
+    ("note", Kind::Number),
+    ("done", Kind::Text),
+    ("open", Kind::Text),
 ];
 
 #[derive(Clone, Copy)]
@@ -64,6 +73,16 @@ fn main() -> ExitCode {
         ["capture", "interactive"] => Some(Ok(("capture", json!({ "target": "interactive" })))),
         ["latest"] => Some(Ok(("latest", json!({})))),
         ["text", rest @ ..] => Some(options(rest, TEXT).map(|args| ("text", Value::Object(args)))),
+        ["feedback", "list", rest @ ..] => {
+            Some(options(rest, LIST).map(|args| ("feedback_list", Value::Object(args))))
+        }
+        ["feedback", "wait", rest @ ..] => Some(options(rest, WAIT).map(|mut args| {
+            if let Some(seconds) = args.remove("timeout") {
+                args.insert("timeout_seconds".into(), seconds);
+            }
+            ("feedback_wait", Value::Object(args))
+        })),
+        ["feedback", "reply", rest @ ..] => Some(options(rest, REPLY).and_then(reply)),
         _ => None,
     };
     let response = match (asked, args.as_slice()) {
@@ -97,6 +116,18 @@ struct Output {
     result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Failure>,
+}
+
+/// `feedback reply`'s options as the instance takes them: `--done TEXT` or `--open TEXT` give the status and the reply.
+fn reply(mut args: Map<String, Value>) -> Result<(&'static str, Value), String> {
+    let (status, reply) = match (args.remove("done"), args.remove("open")) {
+        (Some(reply), None) => ("done", reply),
+        (None, Some(reply)) => ("open", reply),
+        _ => return Err("give --done TEXT or --open TEXT".into()),
+    };
+    args.insert("status".into(), json!(status));
+    args.insert("reply".into(), reply);
+    Ok(("feedback_reply", Value::Object(args)))
 }
 
 /// `--name value` pairs into the request's arguments: only the options of `known`, a number where one is expected,

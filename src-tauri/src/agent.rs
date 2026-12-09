@@ -111,15 +111,16 @@ pub fn busy(app: &AppHandle) -> Option<&'static str> {
     doing.into_iter().find(|(on, _)| *on).map(|(_, what)| what)
 }
 
-/// `capture`: takes what `args` asks and answers with the file and what it shows.
-pub fn capture(app: &AppHandle, args: Value) -> Result<Value, Failure> {
+/// `capture`: takes what `args` asks and answers with the file and what it shows. An interactive capture whose caller
+/// hangs up (`gone`) closes its bar.
+pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<Value, Failure> {
     let request: Request = serde_json::from_value(args).map_err(invalid_args)?;
     if busy(app).is_some() {
         return Err((Code::Busy, BUSY.into()));
     }
     let method = settings::get(app).method;
     match request {
-        Request::Interactive => interactive(app),
+        Request::Interactive => interactive(app, gone),
         Request::Screen { screen } => {
             let (on, number) = screen_of(app, screen)?;
             shoot(app, &on, WHOLE, number)
@@ -240,7 +241,7 @@ fn keep(
 }
 
 /// Opens the bar for the user and waits for its capture, whatever its mode, or for its end without one.
-fn interactive(app: &AppHandle) -> Result<Value, Failure> {
+fn interactive(app: &AppHandle, gone: crate::pipe::Gone) -> Result<Value, Failure> {
     let (sender, inbox) = mpsc::channel();
     {
         let mut waiting = WAITING.lock().unwrap();
@@ -257,22 +258,26 @@ fn interactive(app: &AppHandle) -> Result<Value, Failure> {
         }
         Err(error) => abandoned(Code::Failed, &error.to_string()),
     }
-    let (image, notice) = wait(app, &inbox)?;
+    let (image, notice) = wait(app, &inbox, gone)?;
     keep(app, image, notice, surfaces::source(), None)
 }
 
 /// The interactive capture's image, or why there is none. Escape, the selection shortcut, a selection that becomes
 /// a recording, a window grid closed without a pick: the selection ends and nothing is left that could still deliver,
 /// which this notices within about 2 s: the bar's Window mode ends the selection a moment before it captures, and
-/// its grid of windows takes a moment to open.
-// ponytail: an agent that hangs up meanwhile is not noticed; the user's capture then only lands in `agent/`.
-fn wait(app: &AppHandle, inbox: &mpsc::Receiver<Delivery>) -> Delivery {
+/// its grid of windows takes a moment to open. A caller that hangs up meanwhile closes the bar: nobody would get the
+/// capture.
+fn wait(app: &AppHandle, inbox: &mpsc::Receiver<Delivery>, gone: crate::pipe::Gone) -> Delivery {
     let mut idle = 0;
     loop {
         match inbox.recv_timeout(Duration::from_millis(250)) {
             Ok(delivery) => return delivery,
             Err(RecvTimeoutError::Disconnected) => return Err(failed("the capture was lost")),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        if gone() {
+            cancel(app);
+            continue;
         }
         // Once taken from `modes`, the capture is under way: it delivers, or its error ends the wait.
         let open =
@@ -378,17 +383,14 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     let whole = history::decode(&path).map_err(failed)?;
     let (width, height) = whole.dimensions();
     let part = show.area.of(whole)?;
-    let longest = f64::from(settings::get(app).agent_image_max);
-    let shown = crate::thumbs::fitted(&part, (longest, longest));
-    let png = output::encode(&shown, output::Format::Png, 100).map_err(failed)?;
-    let scale = (f64::from(shown.width()) / f64::from(part.width()) * 10_000.0).round() / 10_000.0;
+    let (image, shown) = for_model(app, &part)?;
     let mut result = json!({
         "capture": id,
         "path": path,
         "width": width,
         "height": height,
-        "image": bridge::base64(&png),
-        "shown": { "width": shown.width(), "height": shown.height(), "scale": scale },
+        "image": image,
+        "shown": shown,
     });
     if let Area {
         x: Some(x),
@@ -399,6 +401,17 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         result["area"] = json!({ "x": x, "y": y, "width": part.width(), "height": part.height() });
     }
     Ok(result)
+}
+
+/// `image` as a model sees it: a PNG in base64, shrunk to `agent_image_max` on its longest side, and its `shown` size
+/// and scale (its pixels per pixel of `image`).
+pub fn for_model(app: &AppHandle, image: &RgbaImage) -> Result<(String, Value), Failure> {
+    let longest = f64::from(settings::get(app).agent_image_max);
+    let shown = crate::thumbs::fitted(image, (longest, longest));
+    let png = output::encode(&shown, output::Format::Png, 100).map_err(failed)?;
+    let scale = (f64::from(shown.width()) / f64::from(image.width()) * 10_000.0).round() / 10_000.0;
+    let size = json!({ "width": shown.width(), "height": shown.height(), "scale": scale });
+    Ok((bridge::base64(&png), size))
 }
 
 /// `screens`: each screen as `capture` numbers it, in physical pixels.

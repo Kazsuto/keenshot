@@ -304,6 +304,13 @@ type Commands = {
   editor_capture: () => void;
   /** The capture the calling editor asked for: width and height as little-endian u32 then RGBA pixels. */
   editor_added: () => ArrayBuffer;
+  /** What the agent and the user changed in the notes of a feedback since it was sent, `null` once it is no longer
+   * kept; the calling editor then hears of the next replies (`feedback:changed`). */
+  editor_feedback_state: (request: { feedback: number }) => NoteChange[] | null;
+  /** The user marked note `note` (its id) done or open again: the feedback's files follow. */
+  editor_feedback_mark: (request: { feedback: number; note: number; state: NoteState }) => void;
+  /** How many agents wait for feedback: the editor sends to them instead of copying. */
+  agents_waiting: () => number;
   /** Ends the selection and captures this rectangle of the calling overlay's screen, in physical pixels.
    * `copy`: Ctrl was held at the release, the shot is only copied; `plain`: Shift was, no preset dresses it. */
   retouch_info: () => RetouchInfo;
@@ -427,16 +434,20 @@ export const editorWords = (image: ImageData) =>
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);
 
 /** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */
-export type FeedbackNote = { id: number; x: number; y: number; width: number; height: number; text: string; state: "open" | "done"; reply: string; after: number };
+export type NoteState = "open" | "done";
+export type FeedbackNote = { id: number; x: number; y: number; width: number; height: number; text: string; state: NoteState; reply: string; after: number };
+/** What an agent's reply, or the user's mark, changed in a note, by its id. */
+export type NoteChange = { id: number; state: NoteState; reply: string; after: number };
 
 /** Sends the calling editor's notes to an agent: the annotated image and the masked original (same size), the notes and
  * the project; `feedback` is the folder of an earlier sending, 0 for a new one. The core writes the feedback folder and
- * copies the text to paste; resolves to the feedback and its sending number. */
+ * hands it to the agents waiting, or copies the text to paste; resolves to the feedback, its sending number, and
+ * whether an agent got it (`sent`). */
 export const editorFeedback = (annotated: ImageData, original: ImageData, notes: FeedbackNote[], project: Uint8Array, feedback: number) => {
   const listed = new TextEncoder().encode(JSON.stringify(notes));
   const body = new Uint8Array(2 * annotated.data.length + listed.length + project.length);
   [annotated.data, original.data, listed, project].reduce((at, part) => (body.set(part, at), at + part.length), 0);
-  return invoke<{ feedback: number; rev: number }>("editor_feedback", body, {
+  return invoke<{ feedback: number; rev: number; sent: boolean }>("editor_feedback", body, {
     headers: { width: String(annotated.width), height: String(annotated.height), notes: String(listed.length), feedback: String(feedback) },
   });
 };
@@ -495,6 +506,10 @@ export type Events = {
   "settings:changed": Settings;
   /** A newer version was found. */
   "updates:changed": null;
+  /** Sent to the editors open on a feedback: an agent answered one of its notes. */
+  "feedback:changed": { feedback: number; notes: NoteChange[] };
+  /** How many agents now wait for feedback. */
+  "agents:waiting": number;
 };
 
 export const on = <K extends keyof Events>(name: K, handler: (payload: Events[K]) => void) =>

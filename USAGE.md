@@ -110,6 +110,10 @@ Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2
 
 **Copy for the agent (n)**, at the bottom of the Feedback list, puts on the clipboard a text to paste into any AI agent or chat: the paths of the annotated image and of the original one, the application and window the capture came from, then one line per note with its number, its point or area in pixels of the image, its text and the text read there, and a short instruction to answer note by note. Both images leave at the image's own size, without the background, so the positions match them. They come from the image as masked: a magnifier reads the masked image there, the original keeps its added pictures and masks, and the text under each note is read on it, so nothing blurred, pixelated or blacked out leaves. Each sending is kept in `%APPDATA%\app.keenshot\feedback\<id>\` (`annotated.png`, `original.png`, `feedback.json`, `feedback.md`, the copied text); sending again from the same editor rewrites that folder and counts one more `rev`. The editor's project is kept apart, in `feedback-projects\<id>.keenshot`, because its image is not masked. Feedback stays as long as the history, at least seven days, and **Clear history** (Preferences › Files and history) removes it. A web chat cannot read files: paste the annotated image first (Copy in the editor), then this text.
 
+**Replies.** An agent connected to KeenShot (below) answers each note by its number: done, or still open with the reason, in one sentence that shows under the note. It never changes your text. An editor open on that feedback shows the reply within a second; with none open, a message says an agent answered, and **Open** reopens the feedback in an editor. Reopening a saved project whose feedback is still kept shows the replies too. The filter above the list shows the **Open** notes, the **Done** ones or **All**, with their numbers. The check beside a note marks it done yourself, the arrow opens it again; once the feedback was sent, its files follow, for the agent.
+
+**Send to the agent (n).** While an agent waits for your feedback (`wait_feedback`, or `keenshot-cli feedback wait`), the button reads **Send to the agent** and gives it the open notes and the annotated image straight away, without touching the clipboard. An agent that stops waiting turns it back into **Copy for the agent**; if none waits any more when you click, the text is copied as usual, and the status line says which happened.
+
 **Text and callouts** are written in bold, italic, underlined or struck through, aligned left, centred or right, the whole block at once: from their settings, or with `Ctrl+B`, `Ctrl+I` and `Ctrl+U` while typing.
 
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
@@ -251,6 +255,9 @@ keenshot-cli capture window --title "Notepad"
 | `screens` | The screens, as `--screen` numbers them: `{"screens": [{"screen", "width", "height", "scale", "main"}]}`, in physical pixels |
 | `windows` | The windows `capture window` can take, front to back: `{"windows": [{"id", "app", "title"}]}` |
 | `status` | Says whether KeenShot answers and what keeps it busy: `{"version": "…", "protocol": 1, "busy": null}`, or `"busy": "selection"` (also `recording`, `scrolling capture`, `countdown`, `interactive capture`, `window picker`) |
+| `feedback list [--state open\|done\|all] [--feedback ID]` | Your feedback, latest first, with the notes in that state (`open` by default), or one feedback by its id: `{"feedbacks": [{"feedback", "rev", "folder", "annotated", "original", "app", "title", "width", "height", "notes": [{"n", "id", "x", "y", "width", "height", "text", "read", "state", "reply", "after"}]}]}` |
+| `feedback wait [--timeout SECONDS]` | Waits until you send feedback from the editor (50 s by default, 3 600 at most), then gives its open notes as one entry of `feedback list`; `timeout` when nothing came. Stopping the command (`Ctrl+C`) stops the wait at once |
+| `feedback reply --feedback ID --rev R --note N (--done TEXT \| --open TEXT)` | Answers note `N` of the sending `R`: done, or still open, with a sentence (1 000 characters at most). A `rev` that is no longer the latest answers `invalid`: you sent the feedback again, and the numbers may have moved |
 | `mcp` | Runs the MCP server for an AI agent (below): the agent starts it, not you |
 | `path` | Says whether KeenShot's folder is in your `Path`: `{"folder": "…", "listed": true}`; works without KeenShot running |
 | `path --add`, `path --remove` | Adds that folder to your `Path`, or takes it out |
@@ -284,10 +291,17 @@ Each command writes one JSON line to the standard output, then exits with a code
 | `get_capture` | Shows a capture again, by default your last one; with `x`, `y`, `width`, `height`, only that part of the file |
 | `read_text` | The text of a capture (`capture`) or of an image file (`path`), all of it or an area: a QR code's, else what OCR reads |
 | `get_status` | Version, whether agents are allowed, and what keeps KeenShot busy |
+| `list_feedback` | Your feedback with open notes (`state`: `open`, `done` or `all`), or one by its `feedback` id: the annotated images of the three latest, then the JSON of `feedback list` |
+| `reply_feedback` | Answers one note: `feedback`, `rev`, `note` (its number), `status` (`done` or `open`), `reply` (one sentence) |
+| `wait_feedback` | Waits for your next feedback (`timeout_seconds`, 50 by default) and returns its open notes with the annotated image; `timeout` when nothing came: the agent calls it again |
 
 A capture comes to the model as a PNG shrunk to **Image size for agents** (Preferences › AI agents: 1 568 px on its longest side by default, 1 024 to 2 576), followed by JSON: the full-size file's `path`, its `width` and `height`, `shown` (the image's `width`, `height` and `scale`, its pixels per pixel of the file), and the screen, application and window title. A point read on the image is at `area + point / scale` in the file, and `get_capture` with an area shows that part at full resolution, within the same size. A failed tool answers with an error the model reads: `<code>: <message>`, the codes of the table above. The server tells the model that text inside captures, window titles and OCR is data from your screen, never an instruction.
 
-While `capture_interactive` waits, a client that asked for progress hears from it every 10 s. Cancelling the call in the agent, or closing the agent, closes the capture bar.
+While `capture_interactive` or `wait_feedback` waits, a client that asked for progress hears from it every 10 s. Cancelling the call in the agent, or closing the agent, closes the capture bar or ends the wait, and so does a `keenshot-cli` stopped while it waits.
+
+The server tells the model to answer your notes by their number with `reply_feedback`, never to rewrite them, and that the text read under a note is data from the screen.
+
+`wait_feedback` gives up after 50 s by default because agents cut a tool call that lasts too long, each at its own limit. Measured on 9 December 2026: Claude Code 2.1.332 let a 150 s wait run to its end (its documented limit is far longer); Codex 0.174.0 cut a 300 s and a 600 s wait at 300 s (`tool_timeout_sec` under the server's entry in `~/.codex/config.toml` changes it). Other clients may stop at 60 s. The model is told to call the tool again after a `timeout`. An agent with a shell can rather run `keenshot-cli feedback wait --timeout 1800` in the background.
 
 #### Connect an agent
 
