@@ -18,6 +18,7 @@ A project is one UTF-8 JSON object. Images inside it are PNG files written as `d
 | `pictures` | object | The pictures of `image` annotations, as PNG data URLs, keyed by their `src` number. |
 | `look` | object or `null` | The background around the image (see "Look"), or `null` for none. |
 | `lookScale` | number | The scale the look's lengths are drawn at. |
+| `feedback` | number | The feedback folder the project's notes were last sent to, `0` (the default) before they were ever sent. |
 
 ## Annotations
 
@@ -25,27 +26,32 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier) or `image`. |
+| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image` or `note` (a numbered feedback note). |
 | `id` | number | Unique in the project. |
 | `color` | string | CSS colour, `#rrggbb` or `#rrggbbaa`. |
-| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. |
+| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. |
 | `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
-| `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier. |
+| `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier; the diameter of a note's numbered disc. |
 | `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
 | `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`) or redaction mode (`pixels`, `blur`, `safe`, `black`). |
 | `corner` | number | Corners of a rectangle or a callout: `0` sharp, `1` rounded, `2` round. |
 | `bend` | number | How far the middle of an arrow is pushed sideways, in pixels. |
 | `tx`, `ty` | number | Where a callout points. |
 | `points` | array | The points `{ "x": …, "y": … }` of a path, a pencil line or a highlighter line. A highlighter band has two, the middles of its left and right sides, and `size` for its height. |
-| `text` | string | The text of a text, a callout or the emoji itself. |
+| `text` | string | The text of a text, a callout or the emoji itself. The text of a note, which is not drawn on the image. |
 | `closed` | boolean | A path joins its last point to its first. |
 | `fill` | boolean | A path is filled. |
 | `letters` | boolean | A counter shows letters instead of numbers. |
 | `src` | number | The picture of an `image` annotation: a key of `pictures`. |
 | `bold`, `italic`, `underline`, `strike` | boolean | How a text or a callout is written, the whole block. `bold` defaults to `true`, the others to `false`. |
 | `align` | string | Where the lines of a text or a callout sit in its block: `left` (the default), `center` or `right`. |
+| `state` | string | A note is `open` (the default) or `done`. |
+| `reply` | string | The reply an agent gave to a note, `""` (the default) for none. |
+| `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |
 
 Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
+
+A note's number is not stored: it is the note's rank among the notes of `items`, from 1, so the numbering stays continuous when a note is deleted. KeenShot 0.2.3 and earlier leave notes out, like any unknown `kind`.
 
 ## Look
 

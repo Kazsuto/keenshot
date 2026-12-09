@@ -21,6 +21,8 @@ export type Project = {
   /** The look around the image, `null` for none, and the scale its lengths are drawn at. */
   look: Style | null;
   lookScale: number;
+  /** The feedback folder its notes were last sent to, `0` before the first sending. */
+  feedback: number;
 };
 
 const asPng = async (source: ImageBitmap | OffscreenCanvas | ImageData) => {
@@ -38,7 +40,7 @@ const asPng = async (source: ImageBitmap | OffscreenCanvas | ImageData) => {
 };
 
 /** The project of an editor, as the bytes of its file. Only the pictures its items use are kept. */
-export async function encode(pixels: ImageData, scale: number, items: Item[], pictures: Map<number, ImageBitmap>, look: Style | null, lookScale: number) {
+export async function encode(pixels: ImageData, scale: number, items: Item[], pictures: Map<number, ImageBitmap>, look: Style | null, lookScale: number, feedback = 0) {
   const used = [...new Set(items.filter((item) => item.kind === "image").map((item) => item.src))].filter((src) => pictures.has(src));
   const project: Project = {
     keenshot: VERSION,
@@ -50,6 +52,7 @@ export async function encode(pixels: ImageData, scale: number, items: Item[], pi
     pictures: Object.fromEntries(await Promise.all(used.map(async (src) => [src, await asPng(pictures.get(src)!)]))),
     look,
     lookScale,
+    feedback,
   };
   return new TextEncoder().encode(JSON.stringify(project));
 }
@@ -86,5 +89,5 @@ export async function decode(bytes: ArrayBuffer) {
       return { ...make(item.kind, id, "#ff4f8b", {}, { x: 0, y: 0 }), ...item, id };
     });
   const scale = positive(project.scale, devicePixelRatio);
-  return { image, scale, items, pictures, look: project.look ? sanitizeStyle(project.look) : null, lookScale: positive(project.lookScale, scale) };
+  return { image, scale, items, pictures, look: project.look ? sanitizeStyle(project.look) : null, lookScale: positive(project.lookScale, scale), feedback: positive(project.feedback, 0) };
 }

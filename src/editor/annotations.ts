@@ -19,7 +19,8 @@ export type Kind =
   | "mask"
   | "spot"
   | "zoom"
-  | "image";
+  | "image"
+  | "note";
 
 /**
  * One annotation. Positions are in pixels of the image; `size` (a stroke width or a font size) is in logical
@@ -63,6 +64,10 @@ export type Item = {
   underline: boolean;
   strike: boolean;
   align: Align;
+  /** A note: open, or done once its problem is fixed; the agent's reply; the id of the capture taken after the fix, 0 for none. */
+  state: "open" | "done";
+  reply: string;
+  after: number;
 };
 
 export const ALIGNS = ["left", "center", "right"] as const;
@@ -90,6 +95,7 @@ export const DEFAULTS: Record<Kind, Settings> = {
   spot: { value: 55 },
   zoom: { size: 120, value: 2, color: "#ffffff" },
   image: {},
+  note: { size: 24 },
 };
 
 export const ARROW_STYLES = ["straight", "curved", "double", "thin"] as const;
@@ -97,7 +103,7 @@ export const TEXT_STYLES = ["standard", "mono", "outline", "box", "pill", "monob
 export const MASK_MODES = ["pixels", "blur", "safe", "black"] as const;
 
 /** Kinds drawn in the current colour; the loupe keeps a ring colour of its own. */
-export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count"];
+export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count", "note"];
 /** Kinds that keep two corners and resize by eight handles. */
 const BOXED: Kind[] = ["rect", "rectf", "ell", "ellf", "mask", "spot", "zoom", "emoji", "image"];
 /** Kinds that turn by a handle; a point kind turns its points. */
@@ -155,6 +161,9 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
     underline: false,
     strike: false,
     align: "left",
+    state: "open",
+    reply: "",
+    after: 0,
     ...DEFAULTS[kind],
     ...settings,
   };
@@ -227,10 +236,18 @@ export function curveMiddle(item: Item): Point {
   return { x: (item.x1 + 2 * c.x + item.x2) / 4, y: (item.y1 + 2 * c.y + item.y2) / 4 };
 }
 
+/** A note marks a point when its two corners meet, an area otherwise. */
+export const isPoint = (item: Item) => item.x1 === item.x2 && item.y1 === item.y2;
+
+/** A note's numbered disc: on its point, or on the top-left corner of its area. */
+export function badge(item: Item, scale: number) {
+  return { x: Math.min(item.x1, item.x2), y: Math.min(item.y1, item.y2), r: (item.size * scale) / 2 };
+}
+
 /** The box an annotation turns about and resizes by, before its turn and without its stroke. */
 export function frame(item: Item, scale: number): Box {
   if (item.kind === "text" || item.kind === "bubble") return textLayout(item, scale).box;
-  if (item.kind === "count") {
+  if (item.kind === "count" || (item.kind === "note" && isPoint(item))) {
     const r = (item.size * scale) / 2;
     return { x: item.x1 - r, y: item.y1 - r, w: 2 * r, h: 2 * r };
   }
@@ -249,6 +266,11 @@ export const turn = (p: Point, o: Point, angle: number): Point => {
 /** The rectangle an annotation covers on the image, its stroke, its turn and a bubble's tail included. */
 export function bounds(item: Item, scale: number): Box {
   const box = frame(item, scale);
+  if (item.kind === "note") {
+    const b = badge(item, scale);
+    const out = extent([{ x: box.x, y: box.y }, { x: box.x + box.w, y: box.y + box.h }, { x: b.x - b.r, y: b.y - b.r }, { x: b.x + b.r, y: b.y + b.r }]);
+    return { x: out.x - scale, y: out.y - scale, w: out.w + 2 * scale, h: out.h + 2 * scale };
+  }
   const c = centre(box);
   const corners = [
     { x: box.x, y: box.y },
@@ -327,6 +349,14 @@ export function hits(item: Item, p: Point, scale: number, reach: number) {
       return polylineDistance(q, item.points, false) <= half;
     case "bubble":
       return inBox || segmentDistance(q, centre(box), { x: item.tx, y: item.ty }) <= reach + 4 * scale;
+    case "note": {
+      // Its disc, or the outline of its area: another note can go inside the area.
+      const b = badge(item, scale);
+      if (Math.hypot(q.x - b.x, q.y - b.y) <= b.r + reach) return true;
+      const edge = scale + reach;
+      const near = q.x >= box.x - edge && q.x <= box.x + box.w + edge && q.y >= box.y - edge && q.y <= box.y + box.h + edge;
+      return !isPoint(item) && near && !(q.x > box.x + edge && q.x < box.x + box.w - edge && q.y > box.y + edge && q.y < box.y + box.h - edge);
+    }
     default:
       return inBox;
   }
@@ -353,7 +383,7 @@ export function handlesOf(item: Item, scale: number, lift: number): { key: Handl
     return turn({ x, y }, c, item.rot);
   };
   const out: { key: HandleKey; p: Point }[] = [];
-  if (BOXED.includes(item.kind)) {
+  if (BOXED.includes(item.kind) || (item.kind === "note" && !isPoint(item))) {
     const keys = SQUARE.includes(item.kind) ? SIDES.filter((key) => key.length === 2) : SIDES;
     out.push(...keys.map((key) => ({ key, p: at(key) })));
   }
@@ -397,7 +427,7 @@ export function moved(item: Item, dx: number, dy: number): Item {
 /** The item while it is drawn from `from` to `p`; Shift (or a square kind) holds the shape. */
 export function drawn(start: Item, from: Point, p: Point, shift: boolean): Item {
   if (start.kind === "pencil") return start; // points are added as the pointer moves
-  const square = BOXED.includes(start.kind);
+  const square = BOXED.includes(start.kind) || start.kind === "note";
   const q = shift || SQUARE.includes(start.kind) ? held(from, p, square) : p;
   return { ...start, x2: q.x, y2: q.y };
 }
@@ -738,6 +768,21 @@ function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
   });
 }
 
+/** A numbered disc in the current fill colour, ringed in white: a counter, or a note's number. */
+function disc(ctx: Context, c: Point, r: number, label: string, scale: number) {
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, r, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.lineWidth = 1.5 * scale;
+  ctx.strokeStyle = "rgba(255, 255, 255, .9)";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = font(2 * r * (label.length > 2 ? 0.38 : label.length > 1 ? 0.48 : 0.56));
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, c.x, c.y + 2 * r * 0.03);
+}
+
 /** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
 function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = "") {
   const scale = scene.scale;
@@ -803,19 +848,19 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
     case "bubble":
       paintText(ctx, item, scale, glyphs);
       break;
-    case "count": {
-      const c = centre(box);
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, box.w / 2, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.lineWidth = 1.5 * scale;
-      ctx.strokeStyle = "rgba(255, 255, 255, .9)";
-      ctx.stroke();
-      ctx.fillStyle = "#ffffff";
-      ctx.font = font(box.w * (label.length > 2 ? 0.38 : label.length > 1 ? 0.48 : 0.56));
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, c.x, c.y + box.w * 0.03);
+    case "count":
+      disc(ctx, centre(box), box.w / 2, label, scale);
+      break;
+    case "note": {
+      // The note's text is not drawn: it goes to the agent beside the image.
+      if (!isPoint(item)) {
+        ctx.lineWidth = 2 * scale;
+        ctx.beginPath();
+        ctx.roundRect(box.x, box.y, box.w, box.h, 3 * scale);
+        ctx.stroke();
+      }
+      const b = badge(item, scale);
+      disc(ctx, b, b.r, label, scale);
       break;
     }
     case "emoji":
@@ -876,7 +921,7 @@ function withPictures(scene: Scene, images: Item[]): Scene {
 /**
  * The image and its annotations, from the back: the image, the added pictures, the masks (which hide both), the
  * loupes (which show both as they are, unmasked), the spotlight's veil, the other annotations in the order drawn,
- * then the counters, always on top.
+ * then the counters and the notes, always on top.
  */
 export function render(ctx: Context, scene: Scene, items: Item[], typing?: number) {
   const { base } = scene;
@@ -907,10 +952,14 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   }
   const counters = items.filter((item) => item.kind === "count");
   for (const item of items) {
-    if (!["image", "mask", "zoom", "spot", "count"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
+    if (!["image", "mask", "zoom", "spot", "count", "note"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
   }
   counters.forEach((item, index) => paint(ctx, item, scene, true, counterLabel(counters[0], index)));
+  notesOf(items).forEach((item, index) => paint(ctx, item, scene, true, String(index + 1)));
 }
+
+/** The notes in their order: a note's number is its rank here, so deleting one keeps the numbering continuous. */
+export const notesOf = (items: Item[]) => items.filter((item) => item.kind === "note");
 
 export function flatten(scene: Scene, items: Item[]) {
   const ctx = new OffscreenCanvas(scene.base.width, scene.base.height).getContext("2d")!;

@@ -23,6 +23,7 @@ import {
   type Words,
   highlightBand,
   bounds,
+  notesOf,
   centre,
   clamp,
   dragged,
@@ -105,7 +106,7 @@ function bounded(past: Step[], shown: Scene): Step[] {
   return kept;
 }
 
-/** The 22 tools and their keys. */
+/** The 23 tools and their keys. */
 export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
@@ -125,6 +126,7 @@ export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] =
   { tool: "mask", key: "P", label: "editor.mask", icon: icons.mask },
   { tool: "spot", key: "H", label: "editor.spot", icon: icons.spot },
   { tool: "zoom", key: "Z", label: "editor.loupe", icon: icons.loupe },
+  { tool: "note", key: "Q", label: "editor.note", icon: icons.note },
   { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop },
   { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut },
   { tool: "image", key: "I", label: "editor.image", icon: icons.image },
@@ -296,6 +298,8 @@ export function Editor() {
   const gesture = useRef<Gesture>(undefined);
   const nextId = useRef(1);
   const pictures = useRef(new Map<number, ImageBitmap>());
+  /** The feedback folder the project's notes went to, kept from the project it opened. */
+  const feedback = useRef(0);
   /** Items and image when the image last left the editor: closing with others asks first. */
   const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
   /** Whether closing would lose changes: worked out only when asked, not at every render. */
@@ -359,6 +363,7 @@ export function Editor() {
         bitmap = project.image;
         scaleRef.current = project.scale;
         for (const [src, picture] of project.pictures) pictures.current.set(src, picture);
+        feedback.current = project.feedback;
         nextId.current = Math.max(0, ...project.items.map((item) => item.id)) + 1;
         setItems(project.items);
       } else if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
@@ -944,6 +949,14 @@ export function Editor() {
     }
     if (now.kind === "draw") {
       let item = items.find((other) => other.id === now.id);
+      if (item?.kind === "note") {
+        // A click marks a point, a drag an area; then the note is written.
+        const [x1, y1, x2, y2] = tiny(item) ? [item.x1, item.y1, item.x1, item.y1]
+          : [Math.min(item.x1, item.x2), Math.min(item.y1, item.y2), Math.max(item.x1, item.x2), Math.max(item.y1, item.y2)];
+        const placed = { ...item, x1, y1, x2, y2 };
+        setItems(items.map((other) => (other.id === now.id ? placed : other)));
+        return startTyping(now.id, now.before);
+      }
       if (item?.kind === "bubble") {
         if (!now.moved) {
           // A click without a drag: a bubble above the point, or under it when there is no room above.
@@ -1118,7 +1131,7 @@ export function Editor() {
     if (!scene) return;
     endTyping();
     try {
-      const file = await editorProject(await encode(scene.pixels, scale, items, pictures.current, look, lookScale));
+      const file = await editorProject(await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current));
       if (!file) return; // the dialog was cancelled
       clean.current = { items, base: scene.base, look };
       setStatus({ text: t("editor.projectSaved") });
@@ -1304,6 +1317,18 @@ export function Editor() {
   });
 
   const typed = items.find((item) => item.id === typing && (item.kind === "text" || item.kind === "bubble"));
+  /** The note being written, and the notes in their numbered order. */
+  const noting = items.find((item) => item.id === typing && item.kind === "note");
+  const notes = notesOf(items);
+  const noteBox = noting && bounds(noting, scale);
+  /** Selects a note and brings it to the middle of the view. */
+  const showNote = (item: Item) => {
+    setSelection([item.id]);
+    const f = bounds(item, scale);
+    const [s, v] = [stage.current!.getBoundingClientRect(), view.current!.getBoundingClientRect()];
+    view.current!.scrollLeft += s.left + (f.x + f.w / 2) * k - (v.left + v.width / 2);
+    view.current!.scrollTop += s.top + (f.y + f.h / 2) * k - (v.top + v.height / 2);
+  };
   const box = one && bounds(one, scale);
   const cssHeight = base ? base.height * k : 0;
   // The settings sit under the item, or above it when the image ends first.
@@ -1748,6 +1773,8 @@ export function Editor() {
                 </div>
               </span>
               {(["spot", "zoom"] as Tool[]).map(toolButton)}
+              {sep}
+              {toolButton("note")}
             </div>
             {prefs.pins.length > 0 && (
               <div className={capsule} aria-label={t("editor.pinned")}>
@@ -1877,7 +1904,7 @@ export function Editor() {
           onDrop={onDrop}
           onDoubleClick={(event) => {
             if (draft.current) return finishPath(false);
-            const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble");
+            const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble" || item.kind === "note");
             if (target && tool !== "eraser") startTyping(target.id, items);
           }}
         >
@@ -2042,7 +2069,35 @@ export function Editor() {
                     style={fieldStyle(typed)}
                   />
                 )}
-                {one && box && !active && (
+                {noting && noteBox && (
+                  // The note is written under its mark; Enter keeps it, Shift+Enter goes to the next line.
+                  <div
+                    onPointerDown={(event) => event.stopPropagation()}
+                    className="absolute z-10 w-[260px] rounded-xl bg-(--gc-glass) p-2 shadow-[var(--gc-sh-panel),var(--gc-edge)] backdrop-blur-[28px]"
+                    style={{ left: noteBox.x * k, top: (noteBox.y + noteBox.h) * k + 8, cursor: "default" }}
+                  >
+                    <textarea
+                      ref={field}
+                      value={noting.text}
+                      rows={2}
+                      aria-label={`${t("editor.note")} ${notes.indexOf(noting) + 1}`}
+                      placeholder={t("editor.notePlaceholder")}
+                      onChange={(event) => setItems(items.map((item) => (item.id === noting.id ? { ...noting, text: event.target.value } : item)))}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Escape" || (event.key === "Enter" && !event.shiftKey)) {
+                          event.preventDefault();
+                          endTyping();
+                        }
+                      }}
+                      onBlur={endTyping}
+                      className="block max-h-40 min-h-12 w-full resize-none rounded-lg bg-gc-fill px-2 py-1.5 text-[13px] text-gc-ink outline-none [field-sizing:content]"
+                    />
+                    <p className="mt-1 px-0.5 text-[11.5px] text-gc-muted">{t("editor.noteHint")}</p>
+                  </div>
+                )}
+                {one && box && !active && !noting && (
                   <div
                     onPointerDown={(event) => {
                       event.stopPropagation();
@@ -2072,6 +2127,50 @@ export function Editor() {
             </div>
           )}
         </div>
+        {notes.length > 0 && !trimming && (
+          <aside aria-label={t("editor.notes")} className="flex w-[272px] shrink-0 flex-col border-l border-gc-line">
+            <h2 className="flex items-center gap-1.5 px-3 pt-3 pb-2 text-[12.5px] font-[650] text-gc-ink">
+              {t("editor.notes")}
+              <span className="font-mono font-normal text-gc-muted tabular-nums">{notes.length}</span>
+            </h2>
+            <ol className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+              {notes.map((note, index) => (
+                <li key={note.id} className={`flex items-start gap-1 rounded-lg p-1 ${selection.includes(note.id) ? "bg-gc-fill-h" : "hover:bg-gc-fill"}`}>
+                  <button onClick={() => showNote(note)} className="flex min-h-7 min-w-0 flex-1 items-start gap-2 rounded-md p-0.5 text-left">
+                    <span className="mt-px grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-bold text-white" style={{ background: note.color }}>
+                      {index + 1}
+                    </span>
+                    <span className={`min-w-0 flex-1 pt-px text-[12.5px] break-words whitespace-pre-wrap ${note.text ? "text-gc-ink" : "text-gc-muted italic"}`}>
+                      {note.text || t("editor.notePlaceholder")}
+                    </span>
+                  </button>
+                  <button
+                    aria-label={t("editor.noteEdit")}
+                    title={t("editor.noteEdit")}
+                    onClick={() => {
+                      showNote(note);
+                      startTyping(note.id, items);
+                    }}
+                    className={`${plain} shrink-0`}
+                  >
+                    {icons.pencil}
+                  </button>
+                  <button
+                    aria-label={t("editor.delete")}
+                    title={t("editor.delete")}
+                    onClick={() => {
+                      commit(items.filter((item) => item.id !== note.id));
+                      setSelection(selection.filter((id) => id !== note.id));
+                    }}
+                    className={`${plain} shrink-0`}
+                  >
+                    {icons.trash}
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </aside>
+        )}
         </div>
         {pipette && aim && (
           <div className="pointer-events-none fixed z-20 grid gap-1 text-center" style={{ left: aim.cx + 18, top: aim.cy + 18 }}>

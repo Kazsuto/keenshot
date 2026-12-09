@@ -99,10 +99,13 @@ Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2
 | `U` | Callout | `Z` | Magnifier |
 | `I` | Image | `K` | Crop |
 | `B` | Background panel | `X` | Cut out |
+| `Q` | Feedback | | |
 
 **Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can stay always visible in the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. With a selection, `Ctrl+C` copies the annotations and `Ctrl+X` cuts them; `Ctrl+V` pastes them, slightly offset, in this editor or another one, as long as nothing else was copied since. `Shift` while drawing makes a perfect shape or holds the angle.
 
 **Highlighter (`M`)** follows the text of the image: press on a word and drag to another, and each line between them gets its band, the height of the line; a click highlights one word. Away from text, it draws a straight horizontal band. It reads the text with the OCR languages installed in Windows, as **Copy text** does.
+
+**Feedback (`Q`)** marks what an agent or a colleague should change. A click marks a point, a drag an area; each mark gets a numbered disc and a note: `Enter` keeps it, `Shift+Enter` goes to the next line, `Esc` leaves it (an empty note goes away). The Feedback list beside the image numbers the notes in order: a click shows a note on the image, the pencil edits it, the bin deletes it, and the numbers stay continuous. The note's text is not drawn on the image. Notes stay in a saved project.
 
 **Text and callouts** are written in bold, italic, underlined or struck through, aligned left, centred or right, the whole block at once: from their settings, or with `Ctrl+B`, `Ctrl+I` and `Ctrl+U` while typing.
 
