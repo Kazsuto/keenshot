@@ -59,7 +59,11 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         ".{}.part",
         path.file_name().ok_or("no file name")?.to_string_lossy()
     ));
-    std::fs::write(&part, bytes).map_err(text)?;
+    // On the disk before the rename: NTFS keeps a rename across a power cut, not data still in the cache.
+    let mut file = std::fs::File::create(&part).map_err(text)?;
+    std::io::Write::write_all(&mut file, bytes).map_err(text)?;
+    file.sync_all().map_err(text)?;
+    drop(file);
     std::fs::rename(part, path).map_err(text)
 }
 
@@ -279,7 +283,8 @@ fn main() {
                 })
                 .build(app)?
                 .set_visible(settings::get(app.handle()).tray_icon)?;
-            surfaces::sync_overlays(app.handle())?;
+            // Not fatal: a missing overlay is made again at the next change of screens, and KeenShot stays in the tray.
+            report("overlays", surfaces::sync_overlays(app.handle()));
             thumbs::init(app.handle())?;
             if let Some(thumbs) = app.get_webview_window("thumbs") {
                 if let Err(error) = surfaces::watch_screens(app.handle(), &thumbs) {
@@ -292,6 +297,24 @@ fn main() {
             if let Err(error) = shell::register_links() {
                 eprintln!("register links: {error}");
             }
+            // The installer of an update uninstalls the previous version first, which removes the start at sign-in:
+            // write it again, for this executable. A value left by a version without the setting counts as on.
+            // Not from a debug build, which would point Windows at itself.
+            #[cfg(not(debug_assertions))]
+            {
+                if !settings::get(app.handle()).autostart && shell::autostart_listed() {
+                    if let Err(error) =
+                        settings::update(app.handle(), |settings| settings.autostart = true)
+                    {
+                        eprintln!("autostart: {error}");
+                    }
+                }
+                if settings::get(app.handle()).autostart {
+                    if let Err(error) = shell::set_autostart(true) {
+                        eprintln!("autostart: {error}");
+                    }
+                }
+            }
             let cwd = std::env::current_dir().unwrap_or_default();
             open_args(app.handle(), &args, &cwd, true);
             shortcuts::apply(app.handle());
@@ -300,7 +323,7 @@ fn main() {
             }
             updates::start(app.handle());
             if !settings::get(app.handle()).onboarded {
-                surfaces::open_welcome(app.handle())?;
+                report("open welcome", surfaces::open_welcome(app.handle()));
             }
 
             // Debug builds only: KEENSHOT_DEV_OPEN=preferences,select,wait,fullscreen... opens surfaces and

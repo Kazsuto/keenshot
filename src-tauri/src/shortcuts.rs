@@ -73,6 +73,7 @@ fn all() -> impl Iterator<Item = Action> {
 /// The keys of a shortcut, written as the plugin reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty
 /// when it has none; `on` false gives them back to the other applications.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
 pub struct Binding {
     pub keys: String,
     pub on: bool,

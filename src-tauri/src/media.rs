@@ -818,13 +818,19 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
         encoder.write_frame(&frame).map_err(crate::text)
     };
     // A frame counts for the time it is due when it shows less than half a centisecond before.
-    while let Some((_, image)) = frames.next_from(((due - 0.5) * 100_000.0) as i64)? {
-        if let Some(before) = pending.replace(image) {
-            let delay = (due.round() as u64).saturating_sub(shown);
-            shown += delay;
-            write(before, delay as u16, &mut drawn)?;
+    while let Some((time, image)) = frames.next_from(((due - 0.5) * 100_000.0) as i64)? {
+        // A frame shows at its own time: after a gap the recorder left, or in a video slower than the GIF, the one
+        // before stays on screen until then instead of the next ones playing slowed down.
+        let at = due.max(time as f64 / 100_000.0);
+        match pending.replace(image) {
+            Some(before) => {
+                let delay = (at.round() as u64).saturating_sub(shown);
+                shown += delay;
+                write(before, delay as u16, &mut drawn)?;
+            }
+            None => shown = at.round() as u64,
         }
-        due += step;
+        due = at + step;
     }
     if let Some(last) = pending {
         write(last, step.round() as u16, &mut drawn)?;
@@ -977,6 +983,39 @@ mod tests {
             "the length read without decoding"
         );
         println!("recovered {frames} of 60 frames");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_video_slower_than_the_gif_keeps_its_pace() {
+        let folder = std::env::temp_dir().join(format!("keenshot-pace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (raw, animated) = (folder.join("slow.mp4"), folder.join("slow.gif"));
+        // 2 s at 10 frames a second, made into a GIF at 15: each frame shows 10 cs, not one GIF step of 6.7.
+        let source = (320, 180);
+        let mut writer = Writer::create(&raw, source, source, 10, &[2], SCREEN_BPP).unwrap();
+        for index in 0..20i64 {
+            let frame = vec![(index * 10) as u8; (source.0 * source.1 * 4) as usize];
+            writer.video(&frame, index * SECOND / 10).unwrap();
+            let silence = vec![0i16; RATE as usize / 10 * 2];
+            writer.audio(0, &silence, index * SECOND / 10).unwrap();
+        }
+        writer.finish().unwrap();
+        let options = GifOptions {
+            fps: 15,
+            width: 0,
+            optimize: false,
+            quality: 50,
+        };
+        gif(&raw, &animated, options).unwrap();
+        let mut decoder = gif::DecodeOptions::new()
+            .read_info(std::fs::File::open(&animated).unwrap())
+            .unwrap();
+        let mut total = 0u32;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            total += frame.delay as u32;
+        }
+        assert!((190..=210).contains(&total), "{total} cs for 2 s");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

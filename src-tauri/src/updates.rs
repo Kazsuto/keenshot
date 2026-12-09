@@ -203,7 +203,10 @@ fn release(release: &serde_json::Value) -> Option<Update> {
                 .is_some_and(|name| name.ends_with("-setup.exe"))
         })
         .find_map(|asset| asset["browser_download_url"].as_str().map(str::to_owned))
-        // Only an installer of this project's releases goes to File Explorer, whatever the answer says.
+        // Only an installer of this project's releases goes to File Explorer, whatever the answer says: checked as the
+        // browser will read it, `..` and `%2e%2e` segments resolved.
+        .and_then(|url| tauri::Url::parse(&url).ok())
+        .map(String::from)
         .filter(|url| url.starts_with(DOWNLOADS) && crate::shell::plain_url(url));
     Some(Update {
         version,
@@ -272,6 +275,8 @@ mod tests {
             r"\\host\share\KeenShot-setup.exe",
             "https://example.com/KeenShot-setup.exe",
             "https://github.com/Kazsuto/keenshot/releases/download/v1/a,/root,C:\\-setup.exe",
+            "https://github.com/Kazsuto/keenshot/releases/download/../../../x/y/releases/download/v1/a-setup.exe",
+            "https://github.com/Kazsuto/keenshot/releases/download/%2e%2e/%2E%2E/%2e%2e/x/y/releases/download/v1/a-setup.exe",
         ] {
             let json = serde_json::json!({ "tag_name": "v0.2.0", "assets": [{ "name": "a-setup.exe", "browser_download_url": url }] });
             assert_eq!(release(&json).unwrap().installer, None, "{url}");

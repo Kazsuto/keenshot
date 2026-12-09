@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -67,6 +68,9 @@ pub struct Settings {
     pub tray_icon: bool,
     /// The first-launch steps were gone through.
     pub onboarded: bool,
+    /// KeenShot starts at sign-in. Kept here as well as in Windows' `Run` value, which the installer of an update
+    /// removes along with the previous version: each launch writes the value again. Changed only through `autostart_set`.
+    pub autostart: bool,
     /// `keenshot://` links may start captures and open surfaces (`links.rs`).
     pub links: bool,
     /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
@@ -250,6 +254,7 @@ impl Default for Settings {
             tray_click: TrayClick::Area,
             tray_icon: true,
             onboarded: false,
+            autostart: false,
             links: false,
             updates: true,
             shortcuts: shortcuts::defaults(),
@@ -335,19 +340,77 @@ fn file(app: &AppHandle) -> Result<PathBuf, String> {
         .join("settings.json"))
 }
 
-/// The settings saved last time. A file KeenShot cannot read is kept aside as `settings.json.bad`
-/// instead of being overwritten by the next change.
+/// The settings of a file. A field that does not read (a value of another version, a number out of its range) takes
+/// its factory value, not the whole file; the error says the file needs setting aside all the same.
+fn parse(text: &str) -> (Settings, Option<serde_json::Error>) {
+    // Notepad may start the file with a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
+    let error = match serde_json::from_str(text) {
+        Ok(settings) => return (settings, None),
+        Err(error) => error,
+    };
+    let mut kept = serde_json::to_value(Settings::default()).unwrap_or_default();
+    if let (Ok(serde_json::Value::Object(file)), Some(fields)) =
+        (serde_json::from_str(text), kept.as_object_mut())
+    {
+        for (key, value) in file {
+            let before = fields.insert(key.clone(), value);
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(fields.clone()))
+                .is_err()
+            {
+                match before {
+                    Some(before) => fields.insert(key, before),
+                    None => fields.remove(&key),
+                };
+            }
+        }
+    }
+    (
+        serde_json::from_value(kept).unwrap_or_default(),
+        Some(error),
+    )
+}
+
+/// The settings saved last time. A file KeenShot cannot read or understand is kept aside as
+/// `settings.json.<seconds>.bad`, one per time, instead of being overwritten by the next change; what of it reads
+/// is kept.
 pub fn load(app: &AppHandle) -> Store {
     let settings = file(app).ok().and_then(|path| {
-        let text = fs::read_to_string(&path).ok()?;
-        serde_json::from_str(&text)
-            .inspect_err(|error| {
-                eprintln!("settings: {error}");
-                let _ = fs::rename(&path, path.with_extension("json.bad"));
-            })
-            .ok()
+        // Whether the file is now aside: only then may what of it reads be written in its place.
+        let aside = |error: &dyn std::fmt::Display| {
+            eprintln!("settings: {error}");
+            let seconds = std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |time| time.as_secs());
+            fs::rename(&path, path.with_extension(format!("json.{seconds}.bad"))).is_ok()
+        };
+        // A file locked for a moment at sign-in (a sync client, an antivirus) is read again rather than taken for none.
+        // ponytail: still locked after 2 s, it cannot be set aside either, and the next change writes over it.
+        let mut read = fs::read_to_string(&path);
+        for _ in 0..10 {
+            match &read {
+                Err(error)
+                    if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    read = fs::read_to_string(&path);
+                }
+                _ => break,
+            }
+        }
+        match read {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                aside(&error);
+                None
+            }
+            Ok(text) => {
+                let (settings, error) = parse(&text);
+                Some((settings, error.is_some_and(|error| aside(&error))))
+            }
+        }
     });
-    let mut settings: Settings = settings.unwrap_or_default();
+    let (mut settings, salvaged) = settings.unwrap_or_default();
     // Once: a shortcut the user sets later on three modifiers stays there.
     if !settings.shortcuts_upgraded {
         shortcuts::upgrade(&mut settings.shortcuts);
@@ -355,6 +418,18 @@ pub fn load(app: &AppHandle) -> Store {
     }
     // `USAGE.md` says where the file is, so a hand edit may leave the bounds.
     bound(&mut settings);
+    // What of a file set aside reads is written in its place: otherwise the next launch finds no file at all.
+    if salvaged {
+        let written = file(app).and_then(|path| {
+            crate::write_whole(
+                &path,
+                &serde_json::to_vec_pretty(&settings).map_err(crate::text)?,
+            )
+        });
+        if let Err(error) = written {
+            eprintln!("settings: {error}");
+        }
+    }
     Store(Mutex::new(settings))
 }
 
@@ -385,16 +460,19 @@ impl Settings {
     }
 }
 
-/// Changes the settings, keeps them within bounds and writes them. Returns what is now in force.
+/// Changes the settings, keeps them within bounds and writes them. Returns what is now in force; a change that could
+/// not be written is not in force.
 pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
     let store = app.state::<Store>();
     let mut settings = store.0.lock().unwrap();
-    change(&mut settings);
-    bound(&mut settings);
+    let mut next = settings.clone();
+    change(&mut next);
+    bound(&mut next);
     crate::write_whole(
         &file(app)?,
-        &serde_json::to_vec_pretty(&*settings).map_err(crate::text)?,
+        &serde_json::to_vec_pretty(&next).map_err(crate::text)?,
     )?;
+    *settings = next;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);
     Ok(settings.clone())
@@ -446,4 +524,34 @@ pub fn usable(folder: &Path) -> Result<(), String> {
     let probe = folder.join(format!(".keenshot-{}", std::process::id()));
     fs::File::create_new(&probe).map_err(crate::text)?;
     fs::remove_file(probe).map_err(crate::text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_that_does_not_read_keeps_the_others() {
+        // Saved by Notepad, a number out of its range, a theme of another version, a shortcut without `on`.
+        let (settings, error) = parse(
+            "\u{feff}{\"timer\": 300, \"quality\": 50, \"theme\": \"nope\", \"onboarded\": true, \
+             \"shortcuts\": {\"area\": {\"keys\": \"PrintScreen\"}}}",
+        );
+        assert!(error.is_some(), "the file is still set aside");
+        assert_eq!(settings.quality, 50);
+        assert!(settings.onboarded);
+        assert_eq!(settings.timer, Settings::default().timer);
+        assert!(matches!(settings.theme, Theme::System));
+        assert_eq!(
+            settings.shortcuts[&Action::Area],
+            Binding {
+                keys: "PrintScreen".into(),
+                on: true
+            }
+        );
+        assert!(
+            parse("{\"quality\": 50}").1.is_none(),
+            "a good file is not set aside"
+        );
+    }
 }

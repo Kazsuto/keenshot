@@ -13,7 +13,7 @@ use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use windows::core::{implement, w, Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-    HANDLE, HGLOBAL, HWND, POINT, SIZE, S_OK,
+    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, POINT, SIZE, S_OK,
 };
 use windows::Win32::Globalization::GetDateFormatEx;
 use windows::Win32::Graphics::Gdi::{
@@ -35,8 +35,8 @@ use windows::Win32::System::Ole::{
     CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD,
-    RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
@@ -878,9 +878,17 @@ fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
 }
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+/// Where Task Manager's startup apps page turns a `Run` value off without removing it.
+const APPROVED: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 
-/// KeenShot starts when the user signs in to Windows.
+/// KeenShot starts when the user signs in to Windows: its `Run` value is there and Task Manager has not turned it off.
 pub fn autostart() -> bool {
+    autostart_listed() && !autostart_turned_off()
+}
+
+/// The `Run` value is there, whatever Task Manager says of it.
+pub fn autostart_listed() -> bool {
     // SAFETY: static null-terminated names; no value is read back.
     unsafe {
         RegGetValueW(
@@ -894,6 +902,33 @@ pub fn autostart() -> bool {
         )
     }
     .is_ok()
+}
+
+/// Task Manager turned the start at sign-in off: the first byte of its 12-byte value is odd (0x03 off, 0x02 or 0x06 on).
+fn autostart_turned_off() -> bool {
+    let mut data = [0u8; 64];
+    let mut size = data.len() as u32;
+    // SAFETY: static null-terminated names; `data` has room for the `size` bytes the call may write.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            APPROVED,
+            w!("KeenShot"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .is_ok()
+        && size > 0
+        && data[0] & 1 == 1
+}
+
+/// Forgets what Task Manager said of the start at sign-in, so turning it on in KeenShot turns it on in Windows too.
+pub fn approve_autostart() {
+    // SAFETY: static null-terminated names. Without the value there is nothing to forget.
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, w!("KeenShot")) };
 }
 
 /// Makes KeenShot start at sign-in, this executable, or stop doing so.
@@ -917,7 +952,11 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         }
     } else {
         // SAFETY: static null-terminated names.
-        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot")) }
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("KeenShot")) } {
+            // Already gone, as an update's installer leaves it.
+            ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
+            result => result,
+        }
     };
     result.ok().map_err(text)
 }

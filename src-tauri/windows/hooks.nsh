@@ -23,7 +23,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; Tauri's own uninstaller removes the start with Windows (`shell::set_autostart`), except during an update.
+  ; Tauri's own uninstaller removes the start with Windows (`shell::set_autostart`) unless given `/UPDATE`, which an
+  ; installer run by hand over an older version does not pass: KeenShot writes it again at launch from its settings.
   DeleteRegKey SHCTX "${KEENSHOT_ANNOTATE}"
   DeleteRegKey SHCTX "${KEENSHOT_PROJECT}"
   ; `.keenshot` only while it still opens with KeenShot: another application may have taken it since.

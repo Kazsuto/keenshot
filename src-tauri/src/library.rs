@@ -110,7 +110,13 @@ pub fn tile(app: &AppHandle, address: &str) -> Result<(Vec<u8>, &'static str), S
     };
     let _turn = Turn::take();
     let image = match crate::retouch::is_video(&path) {
-        true => crate::media::probe(&path)?.0,
+        // The first frame made small by Media Foundation, wide enough to cover a 16:9 tile: no length is read.
+        true => {
+            crate::media::Frames::open(&path, Some(480))?
+                .next()?
+                .ok_or("the video has no frame")?
+                .1
+        }
         false => match crate::history::decode(&path) {
             Ok(image) => image,
             Err(_) => return Ok((fs::read(&path).map_err(crate::text)?, image_type(&path))),

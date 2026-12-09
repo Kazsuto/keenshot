@@ -490,6 +490,7 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, Stri
             folder: current.folder.clone(),
             counter: current.counter,
             shortcuts: current.shortcuts.clone(),
+            autostart: current.autostart,
             ..settings
         }
     })?;
@@ -537,8 +538,16 @@ pub fn autostart_get() -> bool {
 }
 
 #[tauri::command(async)]
-pub fn autostart_set(on: bool) -> Result<bool, String> {
+pub fn autostart_set(app: AppHandle, on: bool) -> Result<bool, String> {
+    let before = crate::shell::autostart_listed();
     crate::shell::set_autostart(on)?;
+    // Windows and the setting agree, or neither changes: a setting left on would write the value again at launch.
+    if let Err(error) = settings::update(&app, |settings| settings.autostart = on) {
+        let _ = crate::shell::set_autostart(before);
+        return Err(error);
+    }
+    // Turned on here, it is on in Windows too, even where Task Manager had turned it off.
+    crate::shell::approve_autostart();
     Ok(crate::shell::autostart())
 }
 

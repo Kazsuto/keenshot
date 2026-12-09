@@ -92,6 +92,8 @@ export type Settings = {
   trayIcon: boolean;
   /** The first-launch steps were gone through. */
   onboarded: boolean;
+  /** Starts at sign-in. Changed through `autostart_set` only. */
+  autostart: boolean;
   /** `keenshot://` links may start captures and open surfaces. */
   links: boolean;
   /** Once a day, ask GitHub whether a newer version is published. */

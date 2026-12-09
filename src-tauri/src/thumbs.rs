@@ -288,6 +288,10 @@ pub(crate) fn save_new(
 /// while the file of a fresh capture is still being written waits for it instead of reading half of it.
 fn ensure(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
     static WRITING: Mutex<()> = Mutex::new(());
+    // A file is there only once whole (`write_whole` renames it in): no need to wait for another image's encoding.
+    if file.exists() {
+        return Ok(());
+    }
     let _one = WRITING.lock().unwrap();
     if file.exists() {
         return Ok(());
