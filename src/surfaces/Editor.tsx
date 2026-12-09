@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, call, editorOutput, editorProject, editorWords } from "../commands";
+import { type EditorOutput, call, editorFeedback, editorOutput, editorProject, editorWords } from "../commands";
 import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
@@ -34,6 +34,7 @@ import {
   handlesOf,
   hits,
   inside,
+  isPoint,
   make,
   moved,
   passage,
@@ -1140,6 +1141,42 @@ export function Editor() {
     }
   };
 
+  /**
+   * Copies the notes for an agent. The image leaves twice at its own size, without the look, so the notes' positions
+   * are the image's: annotated, loupes reading the masked image; and as it is under the annotations, its pictures
+   * and masks kept. The core reads the text under each note on the second, writes the feedback folder and copies the
+   * text to paste; the project goes with them, to reopen this feedback later.
+   */
+  const copyForAgent = async () => {
+    if (!scene) return;
+    endTyping();
+    const { width, height } = scene.base;
+    const annotated = flatten(scene, items, true).getImageData(0, 0, width, height);
+    const masked = items.filter((item) => item.kind === "image" || item.kind === "mask");
+    const original = flatten(scene, masked, true).getImageData(0, 0, width, height);
+    const listed = notes.map((note) => {
+      const point = isPoint(note);
+      return {
+        id: note.id,
+        x: Math.round(Math.min(note.x1, note.x2)),
+        y: Math.round(Math.min(note.y1, note.y2)),
+        width: point ? 0 : Math.round(Math.abs(note.x2 - note.x1)),
+        height: point ? 0 : Math.round(Math.abs(note.y2 - note.y1)),
+        text: note.text,
+        state: note.state,
+        reply: note.reply,
+        after: note.after,
+      };
+    });
+    try {
+      const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current);
+      feedback.current = (await editorFeedback(annotated, original, listed, project, feedback.current)).feedback;
+      setStatus({ text: t("editor.copiedForAgent") });
+    } catch (error) {
+      fail("feedback")(error);
+    }
+  };
+
   const placePicture = async (file: File) => {
     if (!base) return;
     try {
@@ -2169,6 +2206,16 @@ export function Editor() {
                 </li>
               ))}
             </ol>
+            <div className="border-t border-gc-line p-2.5">
+              <button
+                title={t("editor.copyForAgentHint")}
+                disabled={!base}
+                onClick={copyForAgent}
+                className="h-8 w-full rounded-full bg-gc-primary px-3 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
+              >
+                {t("editor.copyForAgent").replace("{n}", String(notes.length))}
+              </button>
+            </div>
           </aside>
         )}
         </div>

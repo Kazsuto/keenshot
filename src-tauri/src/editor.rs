@@ -122,6 +122,11 @@ fn with<T>(label: &str, read: impl FnOnce(&Doc) -> T) -> Result<T, String> {
         .ok_or("this editor is closed".into())
 }
 
+/// Application and window title editor `label`'s capture was taken from, empty when unknown.
+pub fn source(label: &str) -> Result<(String, String), String> {
+    with(label, |doc| doc.source.clone())
+}
+
 /// What the UI needs before the image: whether it comes as a file to decode, and from a thumbnail.
 #[derive(Serialize)]
 pub struct Info {

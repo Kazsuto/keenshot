@@ -6,6 +6,7 @@ mod audio;
 mod capture;
 mod commands;
 mod editor;
+mod feedback;
 mod glass;
 mod history;
 mod library;
@@ -167,6 +168,7 @@ fn main() {
             commands::editor_capture,
             commands::editor_added,
             commands::editor_project,
+            commands::editor_feedback,
             commands::retouch_info,
             commands::retouch_estimate,
             commands::retouch_output,
@@ -292,6 +294,7 @@ fn main() {
                 }
             }
             history::init(app.handle());
+            feedback::prune(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
             if let Err(error) = shell::register_links() {

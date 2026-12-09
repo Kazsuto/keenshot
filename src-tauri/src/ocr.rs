@@ -25,9 +25,9 @@ fn engine(language: Option<&str>) -> Result<OcrEngine, String> {
 }
 
 /// A line of text read: its words and the box of each, `[x, y, width, height]` in pixels of the image read.
-struct Line {
-    text: String,
-    words: Vec<[f32; 4]>,
+pub(crate) struct Line {
+    pub(crate) text: String,
+    pub(crate) words: Vec<[f32; 4]>,
 }
 
 /// The lines of text of `image`, top to bottom.
@@ -49,7 +49,7 @@ pub fn words(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Vec<[f32; 
 /// The lines of `image`. It is read twice as large, which screen text needs: Segoe UI at 7 pt reads as nothing
 /// at its size, at 8 or 9 pt with wrong digits. Taller than the engine takes, it is read in bands, cut on a blank
 /// row when there is one so no line is cut in two.
-fn read(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Line>, String> {
+pub(crate) fn read(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Line>, String> {
     let engine = engine(language)?;
     let max = OcrEngine::MaxImageDimension().map_err(text)? as f64;
     let scale = (max / image.width() as f64).min(2.0);

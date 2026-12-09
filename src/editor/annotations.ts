@@ -875,7 +875,7 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
       break;
     }
     case "zoom": {
-      // The loupe shows the image and its pictures as they are, whatever mask lies under it.
+      // The loupe shows the image and its pictures as they are, whatever mask lies under it, unless sealed (`render`).
       const c = centre(box);
       const r = box.w / 2;
       const seen = r / item.value;
@@ -920,10 +920,11 @@ function withPictures(scene: Scene, images: Item[]): Scene {
 
 /**
  * The image and its annotations, from the back: the image, the added pictures, the masks (which hide both), the
- * loupes (which show both as they are, unmasked), the spotlight's veil, the other annotations in the order drawn,
- * then the counters and the notes, always on top.
+ * loupes (which show both as they are, unmasked, unless `sealed`: then they show the masked image, so nothing
+ * masked leaves for an agent), the spotlight's veil, the other annotations in the order drawn, then the counters
+ * and the notes, always on top.
  */
-export function render(ctx: Context, scene: Scene, items: Item[], typing?: number) {
+export function render(ctx: Context, scene: Scene, items: Item[], typing?: number, sealed = false) {
   const { base } = scene;
   ctx.clearRect(0, 0, base.width, base.height);
   ctx.drawImage(base, 0, 0);
@@ -935,7 +936,10 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   for (const item of items) if (item.kind === "mask") paint(ctx, item, under, true);
   // A mask gone (deleted, or a copy dragged off with an id of its own) leaves the cache with it.
   for (const id of masks.keys()) if (!items.some((item) => item.id === id && item.kind === "mask")) masks.delete(id);
-  for (const item of items) if (item.kind === "zoom") paint(ctx, item, under, true);
+  const loupes = items.filter((item) => item.kind === "zoom");
+  // Sealed, a loupe reads what is drawn so far: the image, its pictures and its masks.
+  const lens = sealed && loupes.length ? { ...scene, base: copyOf(ctx.canvas) } : under;
+  for (const item of loupes) paint(ctx, item, lens, true);
   const spots = items.filter((item) => item.kind === "spot");
   if (spots.length) {
     // One veil for every spotlight: its areas stay clear, the rest darkens once.
@@ -961,8 +965,15 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
 /** The notes in their order: a note's number is its rank here, so deleting one keeps the numbering continuous. */
 export const notesOf = (items: Item[]) => items.filter((item) => item.kind === "note");
 
-export function flatten(scene: Scene, items: Item[]) {
+const copyOf = (canvas: HTMLCanvasElement | OffscreenCanvas) => {
+  const copy = new OffscreenCanvas(canvas.width, canvas.height);
+  copy.getContext("2d")!.drawImage(canvas, 0, 0);
+  return copy;
+};
+
+/** The image and its annotations on a canvas of the image's size, without the look; `sealed` as `render` says. */
+export function flatten(scene: Scene, items: Item[], sealed = false) {
   const ctx = new OffscreenCanvas(scene.base.width, scene.base.height).getContext("2d")!;
-  render(ctx, scene, items);
+  render(ctx, scene, items, undefined, sealed);
   return ctx;
 }

@@ -409,6 +409,21 @@ export const editorWords = (image: ImageData) =>
  * file written, or `null` when the dialog was cancelled. */
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);
 
+/** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */
+export type FeedbackNote = { id: number; x: number; y: number; width: number; height: number; text: string; state: "open" | "done"; reply: string; after: number };
+
+/** Sends the calling editor's notes to an agent: the annotated image and the masked original (same size), the notes and
+ * the project; `feedback` is the folder of an earlier sending, 0 for a new one. The core writes the feedback folder and
+ * copies the text to paste; resolves to the feedback and its sending number. */
+export const editorFeedback = (annotated: ImageData, original: ImageData, notes: FeedbackNote[], project: Uint8Array, feedback: number) => {
+  const listed = new TextEncoder().encode(JSON.stringify(notes));
+  const body = new Uint8Array(2 * annotated.data.length + listed.length + project.length);
+  [annotated.data, original.data, listed, project].reduce((at, part) => (body.set(part, at), at + part.length), 0);
+  return invoke<{ feedback: number; rev: number }>("editor_feedback", body, {
+    headers: { width: String(annotated.width), height: String(annotated.height), notes: String(listed.length), feedback: String(feedback) },
+  });
+};
+
 /** The calling pin shows its image; `decoded` holds the pixels it decoded from a file. The core then sizes and shows its window. */
 export const pinReady = (width: number, height: number, decoded?: ImageData) =>
   invoke<void>("pin_ready", decoded ? new Uint8Array(decoded.data.buffer) : new Uint8Array(), {

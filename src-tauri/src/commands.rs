@@ -347,6 +347,48 @@ pub fn editor_project(
     editor::save_project(&app, &window, project)
 }
 
+/// Sends the calling editor's notes to an agent (`feedback.rs`) and copies what to paste. The body holds, one after
+/// the other: the annotated image and the original one, masked (raw RGBA, `width` by `height` each), the notes as
+/// JSON (`notes` bytes), then the project. The `feedback` header names an earlier sending's folder, `0` for none.
+#[tauri::command(async)]
+pub fn editor_feedback(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request,
+) -> Result<crate::feedback::Sending, String> {
+    let InvokeBody::Raw(body) = request.body() else {
+        return Err("the feedback is missing".into());
+    };
+    let number = |name: &str| {
+        header(&request, name)
+            .parse::<u32>()
+            .map_err(|_| format!("the feedback has no {name}"))
+    };
+    let (width, height, notes) = (number("width")?, number("height")?, number("notes")?);
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or("the image is too large")?;
+    let (annotated, rest) = body.split_at_checked(size).ok_or("an image is missing")?;
+    let (original, rest) = rest.split_at_checked(size).ok_or("an image is missing")?;
+    let (notes, project) = rest
+        .split_at_checked(notes as usize)
+        .ok_or("the notes are missing")?;
+    let image = |rgba: &[u8]| {
+        image::RgbaImage::from_raw(width, height, rgba.to_vec())
+            .ok_or("the image does not match its size")
+    };
+    crate::feedback::send(
+        &app,
+        window.label(),
+        image(annotated)?,
+        image(original)?,
+        serde_json::from_slice(notes).map_err(crate::text)?,
+        project,
+        header(&request, "feedback").parse().unwrap_or(0),
+    )
+}
+
 /// The calling retouch's video: where it is, its size, length and sound.
 #[tauri::command(async)]
 pub fn retouch_info(window: WebviewWindow) -> Result<retouch::Info, String> {

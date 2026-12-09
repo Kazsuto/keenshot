@@ -48,7 +48,7 @@ impl Modifier {
     }
 }
 
-/// The interface's texts, English then French, for the names of the keys (`key.<id>`).
+/// The interface's texts, English then French: the names of the keys (`key.<id>`), and the feedback sent to an agent.
 static TEXTS: LazyLock<[serde_json::Map<String, serde_json::Value>; 2]> = LazyLock::new(|| {
     let parse = |json: &str| serde_json::from_str(json).expect("the interface's texts are JSON");
     [
@@ -57,11 +57,16 @@ static TEXTS: LazyLock<[serde_json::Map<String, serde_json::Value>; 2]> = LazyLo
     ]
 });
 
-fn lookup(id: &str, french: bool) -> Option<String> {
+/// A text of the interface by its key (`editor.notes`), in English or French.
+pub fn interface(key: &str, french: bool) -> Option<String> {
     TEXTS[french as usize]
-        .get(&format!("key.{id}"))?
+        .get(key)?
         .as_str()
         .map(str::to_string)
+}
+
+fn lookup(id: &str, french: bool) -> Option<String> {
+    interface(&format!("key.{id}"), french)
 }
 
 /// A key's name in the app's language; its id if the text were missing, which a test rules out.

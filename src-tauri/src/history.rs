@@ -288,10 +288,11 @@ fn remove(app: &AppHandle, ids: &[u64]) {
     changed(app);
 }
 
-/// Empties the history.
+/// Empties the history, and the feedback sent to agents with it.
 pub fn clear(app: &AppHandle) {
     let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
     remove(app, &all);
+    crate::feedback::clear(app);
 }
 
 pub fn view(app: &AppHandle) -> Result<View, String> {
