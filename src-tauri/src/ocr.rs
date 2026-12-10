@@ -81,18 +81,40 @@ pub(crate) fn read(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Line
             &imageops::resize(&part, width, height, FilterType::CatmullRom),
         )?;
         lines.extend(read.into_iter().map(|line| {
-            Line {
+            mended(Line {
                 words: line
                     .words
                     .iter()
                     .map(|[x, y, w, h]| [x * fx, y * fy + top as f32, w * fx, h * fy])
                     .collect(),
                 ..line
-            }
+            })
         }));
         top = bottom;
     }
     Ok(lines)
+}
+
+/// `line` without the letters Windows reads in a box too flat to hold one: a dash drawn as a list bullet comes back
+/// as the word "o-", 3 pixels high in a line of 17.
+fn mended(mut line: Line) -> Line {
+    let mut heights: Vec<f32> = line.words.iter().map(|word| word[3]).collect();
+    heights.sort_by(f32::total_cmp);
+    let Some(&usual) = heights.get(heights.len() / 2) else {
+        return line;
+    };
+    let mut changed = false;
+    for (word, text) in line.words.iter().zip(line.texts.iter_mut()) {
+        let kept: String = text.chars().filter(|c| !c.is_alphanumeric()).collect();
+        if word[3] * 3.0 < usual && !kept.is_empty() && kept != *text {
+            *text = kept;
+            changed = true;
+        }
+    }
+    if changed {
+        line.text = line.texts.join(" ");
+    }
+    line
 }
 
 /// The text of the first QR code found in `image`.
@@ -197,6 +219,31 @@ fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<Line>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_dash_read_with_a_letter_keeps_the_dash_only() {
+        // As Windows read a Notepad list in Cascadia Mono.
+        let line = |words: &[(&str, f32)]| Line {
+            text: words
+                .iter()
+                .map(|(text, _)| *text)
+                .collect::<Vec<_>>()
+                .join(" "),
+            words: words
+                .iter()
+                .map(|&(_, height)| [0.0, 0.0, 8.0, height])
+                .collect(),
+            texts: words.iter().map(|(text, _)| text.to_string()).collect(),
+        };
+        assert_eq!(mended(line(&[("o-", 3.0), ("Pian", 17.0)])).text, "- Pian");
+        assert_eq!(mended(line(&[("a", 11.0), ("Pian", 17.0)])).text, "a Pian");
+        assert_eq!(mended(line(&[("—", 2.0), ("Pian", 17.0)])).text, "— Pian");
+        assert_eq!(
+            mended(line(&[("o-", 3.0)])).text,
+            "o-",
+            "alone, nothing to compare"
+        );
+    }
 
     fn fixture() -> RgbaImage {
         image::load_from_memory(include_bytes!("../fixtures/ocr.png"))

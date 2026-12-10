@@ -669,7 +669,9 @@ fn under(image: &RgbaImage, notes: &[Note], language: Option<&str>) -> Vec<Strin
             if note.width == 0 && note.height == 0 {
                 let lines =
                     whole.get_or_insert_with(|| ocr::read(image, language).unwrap_or_else(failed));
-                return line_at(lines, note.x as f32, note.y as f32).unwrap_or_default();
+                return line_at(lines, note.x as f32, note.y as f32)
+                    .unwrap_or_default()
+                    .to_string();
             }
             let clip = |at: i64, length: u32, most: u32| {
                 (
@@ -690,49 +692,21 @@ fn under(image: &RgbaImage, notes: &[Note], language: Option<&str>) -> Vec<Strin
         .collect()
 }
 
-/// The line one of whose words holds the point, or else the nearest one within `NEAR` pixels, cut to the words
-/// beside that word. Windows may join into one line text that only lies at the same height, such as a large digit
-/// of another window left of a list: a word off the height of the one at the point, or further from its neighbour
-/// than twice the line's usual word height, ends the run.
-fn line_at(lines: &[ocr::Line], x: f32, y: f32) -> Option<String> {
+/// The line one of whose words holds the point, or else the nearest one within `NEAR` pixels.
+fn line_at(lines: &[ocr::Line], x: f32, y: f32) -> Option<&str> {
     let distance = |&[left, top, width, height]: &[f32; 4]| {
         let dx = (left - x).max(x - left - width).max(0.0);
         let dy = (top - y).max(y - top - height).max(0.0);
         dx.hypot(dy)
     };
-    let (_, line, at) = lines
+    lines
         .iter()
         .filter_map(|line| {
-            let (at, nearest) = line
-                .words
-                .iter()
-                .map(distance)
-                .enumerate()
-                .min_by(|a, b| a.1.total_cmp(&b.1))?;
-            (nearest <= NEAR).then_some((nearest, line, at))
+            let nearest = line.words.iter().map(distance).min_by(f32::total_cmp)?;
+            (nearest <= NEAR).then_some((nearest, line.text.as_str()))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))?;
-    let mut heights: Vec<f32> = line.words.iter().map(|word| word[3]).collect();
-    heights.sort_by(f32::total_cmp);
-    let height = heights[heights.len() / 2];
-    let middle = |word: &[f32; 4]| word[1] + word[3] / 2.0;
-    let level = middle(&line.words[at]);
-    let beside = |a: usize, b: usize| {
-        let ([ax, _, aw, _], [bx, _, bw, _]) = (line.words[a], line.words[b]);
-        let gap = (bx - ax - aw).max(ax - bx - bw);
-        (middle(&line.words[b]) - level).abs() <= height && gap <= 2.0 * height
-    };
-    let (mut first, mut last) = (at, at);
-    while first > 0 && beside(first, first - 1) {
-        first -= 1;
-    }
-    while last + 1 < line.words.len() && beside(last, last + 1) {
-        last += 1;
-    }
-    Some(match first == 0 && last + 1 == line.words.len() {
-        true => line.text.clone(),
-        false => line.texts[first..=last].join(" "),
-    })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, text)| text)
 }
 
 /// The time now in UTC, as `2026-12-09T10:12:00Z`.
@@ -887,44 +861,19 @@ mod tests {
         let lines = [
             line(
                 "Save the order",
-                &[
-                    [10.0, 10.0, 40.0, 12.0],
-                    [56.0, 10.0, 20.0, 12.0],
-                    [80.0, 10.0, 30.0, 12.0],
-                ],
+                &[[10.0, 10.0, 40.0, 12.0], [60.0, 10.0, 30.0, 12.0]],
             ),
             line("Cancel", &[[10.0, 60.0, 50.0, 12.0]]),
         ];
-        let at = |x, y| line_at(&lines, x, y);
-        assert_eq!(at(90.0, 15.0).as_deref(), Some("Save the order"));
-        assert_eq!(at(30.0, 45.0).as_deref(), Some("Cancel"), "nearer below");
+        assert_eq!(line_at(&lines, 70.0, 15.0), Some("Save the order"));
+        assert_eq!(line_at(&lines, 30.0, 45.0), Some("Cancel"), "nearer below");
         assert_eq!(
-            at(30.0, 35.0).as_deref(),
+            line_at(&lines, 30.0, 35.0),
             Some("Save the order"),
             "nearer above"
         );
-        assert_eq!(at(300.0, 15.0), None, "too far");
+        assert_eq!(line_at(&lines, 300.0, 15.0), None, "too far");
         assert_eq!(line_at(&[], 0.0, 0.0), None);
-    }
-
-    #[test]
-    fn a_point_leaves_out_what_windows_joined_to_its_line() {
-        // A tall digit of another window, far left and higher, read on the line of a list item.
-        let joined = line(
-            "0 - Bread",
-            &[
-                [0.0, 120.0, 20.0, 110.0],
-                [60.0, 255.0, 10.0, 3.0],
-                [84.0, 248.0, 48.0, 18.0],
-            ],
-        );
-        assert_eq!(line_at(&[joined], 100.0, 257.0).as_deref(), Some("- Bread"));
-        // A wide gap ends the run too.
-        let apart = line(
-            "Bread Total",
-            &[[10.0, 10.0, 50.0, 12.0], [400.0, 10.0, 50.0, 12.0]],
-        );
-        assert_eq!(line_at(&[apart], 20.0, 15.0).as_deref(), Some("Bread"));
     }
 
     fn sent() -> Feedback {
