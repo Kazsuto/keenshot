@@ -1,0 +1,3 @@
+# Skip crate versions published less than 3 days ago when resolving: most malicious releases are pulled by then.
+[registry]
+global-min-publish-age = "3 days"
