@@ -108,6 +108,9 @@ static OUTCOME: Mutex<Option<Outcome>> = Mutex::new(None);
 struct Meta {
     name: String,
     gif: bool,
+    /// Started by an agent: a crash discards it rather than offering it to the user. Absent from older notes.
+    #[serde(default)]
+    agent: bool,
 }
 
 /// The recording in progress, `None` when there is none. Set from the panel's start to the file's delivery.
@@ -575,6 +578,7 @@ fn record(
     let meta = Meta {
         name,
         gif: request.gif,
+        agent: request.agent.is_some(),
     };
     // Clicks and keys are noted from here to the end, takes and pauses included.
     let screen = crate::capture::monitor_rect(request.monitor)?;
@@ -626,7 +630,7 @@ fn record(
         (state.recording, state.converting) = (false, true)
     });
     surfaces::undim(app);
-    let (path, duration) = finish(app, &work, &meta, settings, request.agent.is_some())?;
+    let (path, duration) = finish(app, &work, &meta, settings)?;
     Ok(Outcome {
         path: Some(path),
         duration_ms: Some(duration),
@@ -823,8 +827,8 @@ fn finish(
     work: &Path,
     meta: &Meta,
     settings: &Settings,
-    agent: bool,
 ) -> Result<(PathBuf, u64), String> {
+    let agent = meta.agent;
     let started = Instant::now();
     let id = crate::history::now_id();
     let stem = Path::new(&meta.name)
@@ -877,11 +881,20 @@ fn finish(
     Ok((file, duration))
 }
 
-/// Recordings a crash left behind, oldest first.
-fn leftovers(app: &AppHandle) -> Vec<PathBuf> {
-    let Ok(folder) = work_folder(app) else {
-        return Vec::new();
-    };
+/// The note written next to a recording, if it can be read.
+fn meta_of(work: &Path) -> Option<Meta> {
+    let bytes = fs::read(work.with_extension("json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Recordings a crash left behind, oldest first: the user's, then the agents'.
+fn leftovers(app: &AppHandle) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    work_folder(app)
+        .map(|folder| leftovers_in(&folder))
+        .unwrap_or_default()
+}
+
+fn leftovers_in(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut found: Vec<PathBuf> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -891,11 +904,27 @@ fn leftovers(app: &AppHandle) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found
+        .into_iter()
+        .partition(|work| !meta_of(work).is_some_and(|meta| meta.agent))
 }
 
-/// At launch: a recording that a crash interrupted is offered for recovery.
+/// Puts an interrupted recording in the recycle bin, its note deleted.
+fn discard(work: &Path) -> Result<(), String> {
+    shell::recycle(work)?;
+    let _ = fs::remove_file(work.with_extension("json"));
+    Ok(())
+}
+
+/// At launch: a recording that a crash interrupted is offered for recovery. An agent's is discarded unasked: it
+/// is no recording of the user's.
 pub fn init(app: &AppHandle) {
-    if !leftovers(app).is_empty() {
+    let (mine, agents) = leftovers(app);
+    for work in agents {
+        if let Err(error) = discard(&work) {
+            eprintln!("discard {}: {error}", work.display());
+        }
+    }
+    if !mine.is_empty() {
         surfaces::toast(app, "recovery");
     }
 }
@@ -910,20 +939,15 @@ pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
     }
     let settings = settings::get(app);
     let mut failed = Ok(());
-    for work in leftovers(app) {
-        let note = work.with_extension("json");
-        let meta = fs::read(&note)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
-        let meta = meta.unwrap_or_else(|| Meta {
+    for work in leftovers(app).0 {
+        let meta = meta_of(&work).unwrap_or_else(|| Meta {
             name: thumbs::next_name(app, Default::default()),
             gif: false,
+            agent: false,
         });
         let done = match keep {
-            true => finish(app, &work, &meta, &settings, false).map(drop),
-            false => shell::recycle(&work).map(|_| {
-                let _ = fs::remove_file(&note);
-            }),
+            true => finish(app, &work, &meta, &settings).map(drop),
+            false => discard(&work),
         };
         if let Err(error) = done {
             eprintln!("recover {}: {error}", work.display());
@@ -1026,5 +1050,44 @@ mod tests {
         ahead.resize(4 + RATE as usize + 10, 2);
         assert_eq!(give(&mut ahead, 2), [2, 2, 2, 2], "the 10 oldest dropped");
         assert_eq!(ahead.len(), RATE as usize);
+    }
+
+    #[test]
+    fn an_agent_recording_cut_short_is_never_offered_for_recovery() {
+        let folder = std::env::temp_dir().join(format!("keenshot-left-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let leave = |stem: &str, note: Option<Vec<u8>>| {
+            fs::write(folder.join(format!("{stem}.mp4")), b"").unwrap();
+            if let Some(note) = note {
+                fs::write(folder.join(format!("{stem}.json")), note).unwrap();
+            }
+        };
+        let meta = |agent| {
+            let name = "KeenShot.png".into();
+            serde_json::to_vec(&Meta {
+                name,
+                gif: false,
+                agent,
+            })
+            .unwrap()
+        };
+        leave("1", Some(br#"{"name":"KeenShot.png","gif":true}"#.to_vec()));
+        leave("2", Some(meta(true)));
+        leave("3", Some(meta(false)));
+        leave("4", None);
+        let (mine, agents) = leftovers_in(&folder);
+        let paths = |stems: &[&str]| -> Vec<PathBuf> {
+            stems
+                .iter()
+                .map(|stem| folder.join(format!("{stem}.mp4")))
+                .collect()
+        };
+        assert_eq!(agents, paths(&["2"]), "the agent's is discarded");
+        assert_eq!(
+            mine,
+            paths(&["1", "3", "4"]),
+            "a note without the mark, or no note, is the user's"
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 }
