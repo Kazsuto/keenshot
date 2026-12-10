@@ -134,6 +134,8 @@ export function Overlay() {
   const [preview, setPreview] = useState<ImageData>();
   const frozen = useRef<HTMLCanvasElement>(null);
   const keys = useRef<(event: KeyboardEvent) => void>(undefined);
+  /** False in a selection a `keenshot://` link opened until the user clicks in it: Enter starts nothing before. */
+  const armed = useRef(true);
 
   useEffect(() => {
     const clear = () => {
@@ -151,8 +153,9 @@ export function Overlay() {
       setPreview(undefined);
     };
     const listeners = Promise.all([
-      on("overlay:show", ({ start, host, area: given }) => {
+      on("overlay:show", ({ start, host, area: given, link }) => {
         const here = host === getCurrentWindow().label;
+        armed.current = !link;
         // A recording starts from the bar, in its Video mode.
         const role = start === "area" || start === "editor" ? "trace" : !here ? "inert" : start === "record" ? "bar" : start;
         setRole(role);
@@ -201,13 +204,17 @@ export function Overlay() {
 
     const onKey = (event: KeyboardEvent) => keys.current?.(event);
     const onBlur = () => setAlt(false);
+    // The bar's own buttons stop their press from reaching the overlay: arm on the way down.
+    const onPress = () => (armed.current = true);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("pointerdown", onPress, true);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pointerdown", onPress, true);
       listeners.then((offs) => offs.forEach((off) => off()));
     };
   }, []);
@@ -273,10 +280,14 @@ export function Overlay() {
     }
     if (event.type !== "keydown") return;
     const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
-    if (role === "scroll" && event.key === "Enter") scroll();
+    if (role === "scroll" && event.key === "Enter") {
+      event.preventDefault(); // a focused Start button would also take Enter as a click
+      if (armed.current) scroll();
+    }
     if (role === "bar" && event.key === "Enter" && !listing) {
       event.preventDefault(); // a focused button would also take Enter as a click
       if (typing) (event.target as HTMLElement).blur();
+      else if (!armed.current) return;
       else start(event.ctrlKey, event.shiftKey);
     }
     if (role === "bar") {
@@ -613,7 +624,8 @@ function ScrollStart({ area, onStart }: { area: Area; onStart: () => void }) {
     <div className="absolute cursor-default" style={{ left, top, width }} onPointerDown={(event) => event.stopPropagation()}>
       <Glass thickness="standard" className="rounded-[18px]">
         <div className="grid justify-items-center gap-2 p-3 text-center">
-          <button autoFocus onClick={onStart} className="flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-primary px-4 text-[13px] font-semibold text-white outline-none hover:bg-(--gc-primary-h) focus-visible:shadow-[0_0_0_2px_var(--gc-primary-h)]">
+          {/* Not focused: Enter goes through `keys`, which a link-opened selection holds back. */}
+          <button onClick={onStart} className="flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-primary px-4 text-[13px] font-semibold text-white outline-none hover:bg-(--gc-primary-h) focus-visible:shadow-[0_0_0_2px_var(--gc-primary-h)]">
             {t("scroll.start")}
             <span className="rounded-md bg-white/20 px-1.5 font-mono text-[11px] leading-5">↵</span>
           </button>

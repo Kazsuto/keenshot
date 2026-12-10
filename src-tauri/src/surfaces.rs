@@ -72,6 +72,8 @@ struct Showing {
     host: Option<String>,
     /// The area the bar opens with (x, y, width, height in physical pixels), from a link.
     area: Option<(u32, u32, u32, u32)>,
+    /// A `keenshot://` link opened it: Enter starts nothing until the user clicks in the selection.
+    link: bool,
 }
 
 /// An area being recorded, for the overlays: `host` dims around it, or only frames it when `dim` is off;
@@ -612,7 +614,16 @@ pub fn show_overlays_on(
             host = Some(window.label().to_string());
         }
     }
-    app.emit("overlay:show", Showing { start, host, area })?;
+    let link = crate::links::running();
+    app.emit(
+        "overlay:show",
+        Showing {
+            start,
+            host,
+            area,
+            link,
+        },
+    )?;
     Ok(true)
 }
 
