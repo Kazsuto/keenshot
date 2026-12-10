@@ -479,10 +479,17 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
         &file(app)?,
         &serde_json::to_vec_pretty(&next).map_err(crate::text)?,
     )?;
+    let revoked = settings.agents && !next.agents;
     *settings = next;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);
-    Ok(settings.clone())
+    let now = settings.clone();
+    // Released first: what the agents had under way reads the settings as it ends.
+    drop(settings);
+    if revoked {
+        crate::agent::revoke(app);
+    }
+    Ok(now)
 }
 
 /// Brings every setting back within its bounds, so no reader has to check them again.

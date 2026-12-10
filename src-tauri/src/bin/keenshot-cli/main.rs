@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE [--after-area X,Y,W,H]] | record start --max SECONDS [--screen N] [--x X --y Y --width W --height H | --id HWND | --title TEXT] [--gif] [--system-sound] | record (pause | resume | stop | abandon | status) | status | path [--add | --remove] | agents (--disconnect | --reconnect) | mcp";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE [--after-area X,Y,W,H]] | record start --max SECONDS [--screen N] [--x X --y Y --width W --height H | --id HWND | --title TEXT] [--gif] [--system-sound] | record (pause | resume | stop | abandon | status) | status | path [--add | --remove | --restore] | agents (--disconnect | --reconnect) | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -128,6 +128,7 @@ fn main() -> ExitCode {
         (None, ["path"]) => path(None),
         (None, ["path", "--add"]) => path(Some(true)),
         (None, ["path", "--remove"]) => path(Some(false)),
+        (None, ["path", "--restore"]) => path_restore(),
         (None, ["agents", "--disconnect"]) => agents_disconnect(),
         (None, ["agents", "--reconnect"]) => agents_reconnect(),
         _ => Response::err(0, Code::Invalid, USAGE),
@@ -215,10 +216,7 @@ fn options(rest: &[&str], known: &[(&str, Kind)]) -> Result<Map<String, Value>, 
 
 /// The folder of this program, where `keenshot.exe` is installed too.
 fn folder() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    exe.parent()
-        .map(PathBuf::from)
-        .ok_or_else(|| "no folder".into())
+    bridge::install_folder().map_err(|error| error.to_string())
 }
 
 /// Asks the running KeenShot; starts it first when none runs.
@@ -285,14 +283,30 @@ fn wait(name: &str) -> Result<bridge::Channel, String> {
     }
 }
 
-/// The agents the uninstaller took KeenShot out of, for the installer that may follow: a hand update uninstalls the
+/// What the uninstaller took out (`name`), noted for the installer that may follow: a hand update uninstalls the
 /// older version first, without saying it is an update.
-fn reconnect_note() -> PathBuf {
-    std::env::temp_dir().join("keenshot-agents-reconnect.json")
+fn note(name: &str) -> PathBuf {
+    std::env::temp_dir().join(name)
 }
 
-/// A note older than this is from an uninstall, not from an update: its agents are not connected again.
+/// The agents taken out of KeenShot.
+const AGENTS_NOTE: &str = "keenshot-agents-reconnect.json";
+/// KeenShot's folder taken out of the `Path`.
+const PATH_NOTE: &str = "keenshot-path-restore";
+
+/// A note older than this is from an uninstall, not from an update: what it names is not put back.
 const NOTE_KEPT: Duration = Duration::from_secs(600);
+
+/// Note `name`'s content while it is recent enough, `None` otherwise; the note is deleted either way.
+fn take_note(name: &str) -> Option<Vec<u8>> {
+    let note = note(name);
+    let fresh = std::fs::metadata(&note)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|written| written.elapsed().is_ok_and(|age| age < NOTE_KEPT));
+    let bytes = std::fs::read(&note).ok().filter(|_| fresh);
+    let _ = std::fs::remove_file(&note);
+    bytes
+}
 
 /// For the uninstaller: takes KeenShot out of every agent whose own command can remove it, and notes which ones.
 /// OpenCode has no such command; its entry stays (`USAGE.md`). Local: it needs no KeenShot running.
@@ -306,7 +320,7 @@ fn agents_disconnect() -> Response {
         })
         .collect();
     if !removed.is_empty() {
-        if let Err(error) = std::fs::write(reconnect_note(), json!(removed).to_string()) {
+        if let Err(error) = std::fs::write(note(AGENTS_NOTE), json!(removed).to_string()) {
             return Response::err(0, Code::Failed, error.to_string());
         }
     }
@@ -316,22 +330,12 @@ fn agents_disconnect() -> Response {
 /// For the installer: connects again, to this folder's `keenshot-cli.exe`, the agents the uninstaller just took
 /// KeenShot out of, then drops the note.
 fn agents_reconnect() -> Response {
-    let note = reconnect_note();
-    let fresh = std::fs::metadata(&note)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|written| written.elapsed().is_ok_and(|age| age < NOTE_KEPT));
-    let ids: Vec<String> = std::fs::read(&note)
-        .ok()
+    let ids: Vec<String> = take_note(AGENTS_NOTE)
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(|_| fresh)
         .unwrap_or_default();
-    let _ = std::fs::remove_file(&note);
-    let server = match folder() {
-        Ok(folder) => [
-            folder.join("keenshot-cli.exe").into_os_string(),
-            "mcp".into(),
-        ],
-        Err(message) => return Response::err(0, Code::Failed, message),
+    let server = match bridge::mcp_server() {
+        Ok(server) => server,
+        Err(error) => return Response::err(0, Code::Failed, error.to_string()),
     };
     let added: Vec<&str> = bridge::AGENTS
         .iter()
@@ -345,11 +349,25 @@ fn agents_reconnect() -> Response {
     Response::ok(0, json!({ "reconnected": added }))
 }
 
+/// For the installer: adds this folder to the user's `Path` again when the uninstaller just took it out.
+fn path_restore() -> Response {
+    match take_note(PATH_NOTE) {
+        Some(_) => path(Some(true)),
+        None => path(None),
+    }
+}
+
 /// Whether this folder is in the user's `Path`, after adding it (`Some(true)`) or taking it out (`Some(false)`).
 /// Local: it needs no KeenShot running, and the uninstaller calls it.
 fn path(on: Option<bool>) -> Response {
     let result = folder().and_then(|folder| {
         let listed = match on {
+            // Taken out, it is noted for the installation that may follow (`path --restore`).
+            Some(false) if bridge::path_has(&folder).unwrap_or(false) => {
+                bridge::path_set(&folder, false).inspect(|_| {
+                    let _ = std::fs::write(note(PATH_NOTE), "");
+                })
+            }
             Some(on) => bridge::path_set(&folder, on),
             None => bridge::path_has(&folder),
         };

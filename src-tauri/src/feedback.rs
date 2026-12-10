@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::agent::{self, Failure};
+use crate::agent::{self, failed, fits, invalid, invalid_args, Failure};
 use crate::{editor, history, marks, ocr, settings, shell, surfaces, text, thumbs};
 
 const FOLDER: &str = "feedback";
@@ -166,14 +166,6 @@ fn save(app: &AppHandle, folder: &Path, feedback: &Feedback) -> Result<String, S
     let markdown = markdown(feedback, folder, settings::get(app).french());
     crate::write_whole(&folder.join(MARKDOWN), markdown.as_bytes())?;
     Ok(markdown)
-}
-
-fn failed(error: impl ToString) -> Failure {
-    (Code::Failed, error.to_string())
-}
-
-fn invalid(why: impl Into<String>) -> Failure {
-    (Code::Invalid, why.into())
 }
 
 /// Sends editor `label`'s notes: writes the feedback folder `feedback` (a new one when 0), keeps the project apart,
@@ -323,8 +315,7 @@ pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         #[serde(default)]
         images: bool,
     }
-    let asked: Listing =
-        serde_json::from_value(args).map_err(|error| invalid(error.to_string()))?;
+    let asked: Listing = serde_json::from_value(args).map_err(invalid_args)?;
     let root = data(app).map_err(failed)?.join(FOLDER);
     let mut ids: Vec<u64> = match asked.feedback {
         Some(id) => vec![id],
@@ -375,7 +366,7 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         /// Where the fix shows in that capture: the editor shows this part of it.
         after_area: Option<Area>,
     }
-    let asked: Reply = serde_json::from_value(args).map_err(|error| invalid(error.to_string()))?;
+    let asked: Reply = serde_json::from_value(args).map_err(invalid_args)?;
     let reply = asked.reply.trim();
     if reply.is_empty() {
         return Err(invalid(
@@ -444,9 +435,6 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
 
 /// Whether `area` is a part of a capture of `size`, in its pixels.
 fn inside(area: Area, (width, height): (u32, u32)) -> Result<(), String> {
-    let fits = |at: u32, length: u32, most: u32| {
-        length > 0 && at.checked_add(length).is_some_and(|end| end <= most)
-    };
     match fits(area.x, area.width, width) && fits(area.y, area.height, height) {
         true => Ok(()),
         false => Err(format!(
@@ -566,8 +554,7 @@ pub fn wait(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<Val
         images: bool,
     }
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let asked: Waiting =
-        serde_json::from_value(args).map_err(|error| invalid(error.to_string()))?;
+    let asked: Waiting = serde_json::from_value(args).map_err(invalid_args)?;
     let seconds = asked.timeout_seconds.unwrap_or(WAIT);
     if !(1..=LONGEST_WAIT).contains(&seconds) {
         return Err(invalid(format!(
@@ -621,24 +608,36 @@ pub fn cancel(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     let token = args["token"]
         .as_str()
         .ok_or_else(|| invalid("token is missing"))?;
-    let cancelled: Vec<Waiter> = {
+    end_waits(
+        app,
+        |waiter| waiter.token.as_deref() == Some(token),
+        (Code::Cancelled, "the agent cancelled its wait"),
+    );
+    Ok(json!({}))
+}
+
+/// Why what an agent had under way ended when agents were turned off.
+pub const REVOKED: &str = "AI agents were turned off in KeenShot";
+
+/// Agents were turned off: every wait ends, and the next sending goes to none.
+pub fn revoke(app: &AppHandle) {
+    end_waits(app, |_| true, (Code::Disabled, REVOKED));
+}
+
+/// Ends the waits that `which` names, each told `why`.
+fn end_waits(app: &AppHandle, which: impl Fn(&Waiter) -> bool, (code, why): (Code, &str)) {
+    let ended: Vec<Waiter> = {
         let mut waiters = WAITERS.lock().unwrap();
-        let (cancelled, kept) = std::mem::take(&mut *waiters)
-            .into_iter()
-            .partition(|waiter| waiter.token.as_deref() == Some(token));
+        let (ended, kept) = std::mem::take(&mut *waiters).into_iter().partition(which);
         *waiters = kept;
-        cancelled
+        ended
     };
-    for waiter in &cancelled {
-        let _ = waiter.sender.send(Err((
-            Code::Cancelled,
-            "the agent cancelled its wait".into(),
-        )));
+    for waiter in &ended {
+        let _ = waiter.sender.send(Err((code, why.into())));
     }
-    if !cancelled.is_empty() {
+    if !ended.is_empty() {
         waiting_changed(app);
     }
-    Ok(json!({}))
 }
 
 /// The editor's project, out of the folder the agent reads, naming its feedback: what reopens this feedback later.

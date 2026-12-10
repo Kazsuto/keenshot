@@ -244,8 +244,8 @@ export function Overlay() {
     else if (chosen === "area" || chosen === "ocr") {
       if (area && area.width > 0 && area.height > 0) call("selection_capture", { ...area, copy, plain, delay }).catch(console.error);
     } else if (chosen === "fullscreen") call("screen_capture", { copy, plain, delay }).catch(console.error);
-    // A window hidden behind others is picked from the grid.
-    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain })).catch(console.error);
+    // A window hidden behind others is picked from the grid, which keeps an agent's pending capture (`bar`).
+    else call("overlay_dismiss").then(() => call("capture_mode", { mode: chosen, plain, bar: true })).catch(console.error);
   };
 
   /** The window under a point of this screen, in physical pixels. */

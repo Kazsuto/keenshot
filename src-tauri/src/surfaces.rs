@@ -1135,6 +1135,10 @@ pub fn open_windows(app: &AppHandle, then: modes::Then) -> tauri::Result<()> {
     {
         return open.set_focus();
     }
+    // Only the bar of an agent's capture opens a grid for it: any other ends its wait.
+    if then != modes::Then::Agent {
+        crate::agent::abandoned(bridge::Code::Cancelled, "another selection started");
+    }
     modes::expect(then);
     floating(app, "windows", "windows", (560.0, 452.0), At::Center, true)
 }

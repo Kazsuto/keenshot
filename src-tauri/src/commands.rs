@@ -530,10 +530,15 @@ pub fn cursor_nudge(dx: i32, dy: i32) {
 /// Starts a capture mode of the tray menu: full screen, previous area, window, timer, desktop icons.
 /// Hides the menu first, so the shot never shows it, and returns at once, so it closes during the timer's countdown.
 /// `plain`: Shift was held, the capture leaves without the preset of every capture.
+/// `bar`: the selection bar switched to it; its window grid keeps an agent's pending capture, which any other ends.
 #[tauri::command]
-pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool) {
+pub fn capture_mode(app: AppHandle, mode: Mode, plain: bool, bar: Option<bool>) {
     surfaces::hide_menu(&app);
-    modes::spawn(&app, mode, plain, modes::Then::Settings);
+    let then = match bar == Some(true) && matches!(mode, Mode::Window) && modes::for_agent() {
+        true => modes::Then::Agent,
+        false => modes::Then::Settings,
+    };
+    modes::spawn(&app, mode, plain, then);
 }
 
 /// Cancels the countdown of the timer.
@@ -652,22 +657,16 @@ pub fn agents_set(app: AppHandle, on: bool) -> Result<(), String> {
     settings::update(&app, |settings| settings.agents = on).map(|_| ())
 }
 
-/// The folder of `keenshot.exe`, where `keenshot-cli.exe` is installed with it.
-pub(crate) fn install_folder() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(crate::text)?;
-    exe.parent().map(PathBuf::from).ok_or("no folder".into())
-}
-
 /// Whether `keenshot-cli` is in the user's `Path`.
 #[tauri::command(async)]
 pub fn path_get() -> Result<bool, String> {
-    bridge::path_has(&install_folder()?).map_err(crate::text)
+    bridge::path_has(&bridge::install_folder().map_err(crate::text)?).map_err(crate::text)
 }
 
 /// Adds `keenshot-cli`'s folder to the user's `Path`, or takes it out; returns whether it is listed.
 #[tauri::command(async)]
 pub fn path_set(on: bool) -> Result<bool, String> {
-    bridge::path_set(&install_folder()?, on).map_err(crate::text)
+    bridge::path_set(&bridge::install_folder().map_err(crate::text)?, on).map_err(crate::text)
 }
 
 /// Opens Windows' keyboard settings, where Print Screen is given back to other applications.

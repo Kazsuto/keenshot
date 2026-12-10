@@ -326,8 +326,8 @@ type Commands = {
   overlay_shot: () => ArrayBuffer;
   /** Moves the pointer by physical pixels. */
   cursor_nudge: (by: { dx: number; dy: number }) => void;
-  /** `plain`: Shift was held, no preset dresses the capture. */
-  capture_mode: (request: { mode: Mode; plain: boolean }) => void;
+  /** `plain`: Shift was held, no preset dresses the capture. `bar`: the selection bar's own switch to another mode. */
+  capture_mode: (request: { mode: Mode; plain: boolean; bar?: boolean }) => void;
   timer_cancel: () => void;
   windows_list: () => Listed[];
   /** PNG of a window, for the picker's grid. */

@@ -23,7 +23,7 @@
   !insertmacro KEENSHOT_CLOSE_CLI
   ; Takes its folder out of the user's PATH, if "Add to PATH" put it there, and KeenShot out of the agents connected
   ; to it, whose entry would point to a file gone; an update keeps both. An update made by hand uninstalls first,
-  ; without saying it is one: the agents taken out are noted for the installation that follows (POSTINSTALL).
+  ; without saying it is one: both are noted for the installation that follows (POSTINSTALL).
   ${If} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\keenshot-cli.exe"
     nsExec::Exec '"$INSTDIR\keenshot-cli.exe" path --remove'
@@ -48,8 +48,10 @@
   WriteRegStr SHCTX "${KEENSHOT_EXTENSION}" "" "KeenShot.Project"
   ; SHCNE_ASSOCCHANGED: File Explorer shows the new icon and handler without a restart.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
-  ; The agents the uninstaller of a version just replaced took KeenShot out of, connected again (PREUNINSTALL).
+  ; What the uninstaller of a version just replaced took out (PREUNINSTALL): the agents and the PATH entry, put back.
   nsExec::Exec '"$INSTDIR\keenshot-cli.exe" agents --reconnect'
+  Pop $0
+  nsExec::Exec '"$INSTDIR\keenshot-cli.exe" path --restore'
   Pop $0
 !macroend
 

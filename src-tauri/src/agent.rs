@@ -72,11 +72,11 @@ struct Read {
     area: Area,
 }
 
-fn failed(error: impl ToString) -> Failure {
+pub(crate) fn failed(error: impl ToString) -> Failure {
     (Code::Failed, error.to_string())
 }
 
-fn invalid(why: impl Into<String>) -> Failure {
+pub(crate) fn invalid(why: impl Into<String>) -> Failure {
     (Code::Invalid, why.into())
 }
 
@@ -177,7 +177,7 @@ fn find_window(id: Option<isize>, title: Option<String>) -> Result<pick::Listed,
     found.ok_or((Code::NotFound, "no such window".to_string()))
 }
 
-fn invalid_args(error: serde_json::Error) -> Failure {
+pub(crate) fn invalid_args(error: serde_json::Error) -> Failure {
     invalid(format!("invalid arguments: {error}"))
 }
 
@@ -373,10 +373,7 @@ impl Area {
         match self.given()? {
             None => Ok(image),
             Some((x, y, width, height)) => {
-                let inside = |start: u32, length: u32, size: u32| {
-                    length > 0 && start.checked_add(length).is_some_and(|end| end <= size)
-                };
-                if !inside(x, width, image.width()) || !inside(y, height, image.height()) {
+                if !fits(x, width, image.width()) || !fits(y, height, image.height()) {
                     return Err(invalid(format!(
                         "the area leaves the image of {} x {}",
                         image.width(),
@@ -387,6 +384,11 @@ impl Area {
             }
         }
     }
+}
+
+/// Whether `length` pixels from `at` are not empty and end within `most`.
+pub(crate) fn fits(at: u32, length: u32, most: u32) -> bool {
+    length > 0 && at.checked_add(length).is_some_and(|end| end <= most)
 }
 
 /// Which capture to show a model, and optionally which part of it.
@@ -477,6 +479,19 @@ pub fn cancel(app: &AppHandle) -> Value {
         abandoned(Code::Cancelled, "the agent cancelled the capture");
     }
     json!({})
+}
+
+/// Agents were just turned off: nothing they had under way goes on, neither an interactive capture, a recording,
+/// which is thrown away, nor a wait for feedback.
+pub fn revoke(app: &AppHandle) {
+    if waiting() {
+        let _ = surfaces::dismiss_overlays(app);
+        abandoned(Code::Disabled, crate::feedback::REVOKED);
+    }
+    if record::agents().is_some() {
+        record::act(app, Action::Abandon);
+    }
+    crate::feedback::revoke(app);
 }
 
 /// `text`: the text of an image file or of a capture, all of it or of an area: a QR code's, else what OCR reads.

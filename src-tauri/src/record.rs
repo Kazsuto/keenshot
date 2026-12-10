@@ -612,6 +612,10 @@ fn record(
             }
             Ok(order) => break Ok(Some((work, order))),
             Err(error) => {
+                // An agent's take is no recording of the user's: without its note, the next launch would offer it.
+                if meta.agent {
+                    let _ = fs::remove_file(&work);
+                }
                 let _ = fs::remove_file(&note);
                 break Err(error);
             }
@@ -915,13 +919,16 @@ fn discard(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// At launch: a recording that a crash interrupted is offered for recovery. An agent's is discarded unasked: it
-/// is no recording of the user's.
+/// At launch: a recording that a crash interrupted is offered for recovery. An agent's is deleted unasked, not put
+/// in the recycle bin: it is no recording of the user's, and no agent's file outlives the history.
 pub fn init(app: &AppHandle) {
     let (mine, agents) = leftovers(app);
     for work in agents {
-        if let Err(error) = discard(&work) {
-            eprintln!("discard {}: {error}", work.display());
+        match fs::remove_file(&work) {
+            Ok(()) => {
+                let _ = fs::remove_file(work.with_extension("json"));
+            }
+            Err(error) => eprintln!("discard {}: {error}", work.display()),
         }
     }
     if !mine.is_empty() {

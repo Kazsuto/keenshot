@@ -10,8 +10,7 @@ use serde::Serialize;
 
 /// The server's command: `keenshot-cli.exe mcp`.
 fn server() -> Result<[OsString; 2], String> {
-    let cli = crate::commands::install_folder()?.join("keenshot-cli.exe");
-    Ok([cli.into_os_string(), "mcp".into()])
+    bridge::mcp_server().map_err(crate::text)
 }
 
 /// A command as a user would type it, quoting what holds a space.

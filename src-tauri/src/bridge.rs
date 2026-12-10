@@ -425,6 +425,20 @@ pub const AGENTS: [Agent; 3] = [
     },
 ];
 
+/// The folder of the running program: `keenshot.exe` and `keenshot-cli.exe` are installed together.
+pub fn install_folder() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    exe.parent()
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("no folder"))
+}
+
+/// The server's command an agent registers: `keenshot-cli.exe mcp`, from KeenShot's folder.
+pub fn mcp_server() -> io::Result<[OsString; 2]> {
+    let cli = install_folder()?.join("keenshot-cli.exe");
+    Ok([cli.into_os_string(), "mcp".into()])
+}
+
 /// Agent `id`'s program in the `Path`: an `.exe`, or the `.cmd` a package manager installs (never its `.ps1` or the
 /// shell script beside it).
 // ponytail: the `Path` this process was started with: KeenShot finds an agent installed since once restarted.
