@@ -867,6 +867,19 @@ mod tests {
         }
         if finish {
             writer.finish().unwrap();
+            return;
+        }
+        // A crash keeps only what the sink wrote before it, and the encoder lags behind the frames: given all at
+        // once, a busy machine can still hold every one, leaving no frame on disk. A real recording, paced by the
+        // clock, has written fragments long before it crashes; wait for the first one, as it would have.
+        let start = std::time::Instant::now();
+        while !std::fs::read(path)
+            .unwrap_or_default()
+            .windows(4)
+            .any(|name| name == b"mdat")
+        {
+            assert!(start.elapsed().as_secs() < 30, "no fragment written");
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 
