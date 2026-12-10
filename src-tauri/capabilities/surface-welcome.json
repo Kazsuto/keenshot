@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-welcome",
+  "description": "The commands the Welcome page sends (`src/surfaces/Welcome.tsx` and what it imports).",
+  "windows": [
+    "welcome"
+  ],
+  "permissions": [
+    "allow-autostart-get",
+    "allow-autostart-set",
+    "allow-folder-info",
+    "allow-folder-pick",
+    "allow-glass-backdrop",
+    "allow-keyboard-settings-open",
+    "allow-selection-start",
+    "allow-shortcut-set",
+    "allow-shortcuts-get",
+    "allow-shortcuts-suspend",
+    "allow-thumbs-state",
+    "allow-welcome-done"
+  ]
+}

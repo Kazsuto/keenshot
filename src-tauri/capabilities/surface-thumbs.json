@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-thumbs",
+  "description": "The commands the Thumbs page sends (`src/surfaces/Thumbs.tsx` and what it imports).",
+  "windows": [
+    "thumbs"
+  ],
+  "permissions": [
+    "allow-style-result",
+    "allow-style-source",
+    "allow-thumb-do",
+    "allow-thumb-drag",
+    "allow-thumb-hover",
+    "allow-thumb-image",
+    "allow-thumbs-state",
+    "allow-wallpaper-image",
+    "allow-wallpaper-stamp"
+  ]
+}

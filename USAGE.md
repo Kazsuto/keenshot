@@ -94,6 +94,8 @@ A recording's thumbnail shows its length and weight; copying it puts the file on
 
 Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2`, from the tray menu (an image file or the clipboard's image), from File Explorer's right-click menu on images ("Annotate with KeenShot", under "Show more options"), by double-clicking a `.keenshot` project, or with `keenshot --edit <file>`.
 
+A file on a network share (`\\server\share\…`, or a drive letter mapped to one), named on the command line, copied in File Explorer for **Paste into the editor**, or given to a link, is refused with a message, without reaching the share: Windows could send your identity to its server. Open it with **Open a file in the editor**, whose dialog takes any file.
+
 | Key | Tool | Key | Tool |
 | --- | --- | --- | --- |
 | `V` | Select | `C` | Counter |
@@ -206,6 +208,8 @@ Scripts and other tools start KeenShot's features with `keenshot://<command>?<pa
 
 Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link, and a capture it starts follows **After capture**, so it may land on the clipboard (`action=copy` and `action=text` copy in any case). A link can also open the capture bar in Video mode, start a scrolling capture that scrolls the window in front, hide or show the desktop icons (a File Explorer setting), and open images, videos and projects on this PC, the history and the preferences. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller. While an area selection is open, a link that captures or selects does nothing, so it never changes the selection in progress; neither do the full screen, previous area, window and timer shortcuts.
 
+A window a link opens (editor, video retouch, pin, preferences, window picker, history) shows without taking the keyboard from the application in use: click it to type in it. In a window picker a link opened, Enter captures nothing until you pick a window, and in a video retouch a link opened, **Replace the original** asks first.
+
 ```powershell
 Start-Process "keenshot://fullscreen?screen=2"
 ```
@@ -228,7 +232,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 | `edit` | `file` | Opens an image, a project or a video, or asks for one |
 | `clipboard` | | Opens the clipboard's image in the editor |
 | `thumbnail` | `file` (required) | Adds a thumbnail for an image or a video; a BMP or GIF comes as a PNG |
-| `history` | | Opens the history, without taking the keyboard from the application in use |
+| `history` | | Opens the history |
 | `reopen` | | Brings back the last thumbnail closed |
 | `icons` | `show` | Shows or hides the desktop icons; without `show`, switches them |
 | `preferences` | `page`: `general`, `shortcuts`, `after`, `thumb`, `captures`, `recording`, `editor`, `files`, `agents`, `about` | Opens the preferences on that page |
@@ -237,7 +241,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 - `screen`: `1` for the main screen, then `2`, `3`… Default: the screen under the pointer.
 - `action`: `copy`, `save`, `annotate`, `pin` or `text` (copies the [text](#text-capture) it reads). Default: the "After capture" preferences.
 - `cursor`, `show`, `start`, `autoscroll`: `true` or `false`. `cursor` defaults to the preference.
-- `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`) are refused, and so is a file the command does not open, by its extension: an image for `pin`, an image or a video for `thumbnail`, an image, a project or a video for `edit`.
+- `file`: a full path on a local drive, URL-encoded (space `%20`, `+` `%2B`). Network paths (`\\server\share\…`, or a drive letter mapped to a share) are refused, and so is a file the command does not open, by its extension: an image for `pin`, an image or a video for `thumbnail`, an image, a project or a video for `edit`.
 
 ## AI agents and keenshot-cli
 
@@ -338,7 +342,7 @@ Preferences › AI agents › **Connect an agent** lists Claude Code, Codex and 
 | Codex | `codex mcp add keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | `codex mcp remove keenshot` |
 | OpenCode | `opencode mcp add --global keenshot -- "<KeenShot folder>\keenshot-cli.exe" mcp` | none: delete the `keenshot` entry under `mcp` in `%USERPROFILE%\.config\opencode\opencode.json`, then restart OpenCode |
 
-Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so the button becomes **Disconnect**. OpenCode cannot say. An agent KeenShot does not find gets **Copy the command**, to run where it is installed; KeenShot looks for it in the `Path` it was started with, so restart KeenShot after installing an agent. **Copy the configuration**, for any other MCP client (a desktop app, an editor), copies:
+Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so the button becomes **Disconnect**. Opening the page runs none of them: **Check** asks them, and Connect or Disconnect asks again after its command. OpenCode cannot say. An agent KeenShot does not find gets **Copy the command**, to run where it is installed; KeenShot looks for it in the `Path` it was started with, so restart KeenShot after installing an agent. **Copy the configuration**, for any other MCP client (a desktop app, an editor), copies:
 
 ```json
 {
@@ -361,7 +365,8 @@ The [Feedback tool](#editor) works with every agent; what it can do with your no
 ### Privacy
 
 - **Off by default.** No agent can capture, record or read feedback until **Allow AI agents** is on, and the tray menu turns it off again at once: every request then answers `disabled` (`get_status` says `agents_allowed: false`), and what agents had under way ends: a wait for feedback, an interactive capture, a recording, which is thrown away.
-- **Your account only.** The channel refuses other Windows accounts and other PCs, but any program running under your account can use it while agents are allowed. Allow agents when you work with one, and turn them off afterwards.
+- **Your account only.** The channel refuses other Windows accounts and other PCs, but any program running under your account can use it while agents are allowed. Allow agents when you work with one, and turn them off afterwards. Agents turn on from the preferences and the tray menu alone, link commands from the preferences alone.
+- **The real KeenShot only.** `keenshot-cli` talks only to the `keenshot.exe` installed next to it, and refuses a channel another program serves, saying which one. When KeenShot cannot open its channel because another program holds it, a message says so while agents are allowed, and Preferences › AI agents shows it: restart Windows, then KeenShot.
 - **What an agent can see.** Any screen, any window even covered (minimized ones excepted), the text KeenShot reads in them, your last capture in the history, and the feedback you sent. Content an app protects against capture comes out black. What the agent reads goes where the agent sends it, often its provider's servers; KeenShot itself sends nothing over the network.
 - **What an agent cannot do.** It never records the microphone, never touches your clipboard, your captures folder or your settings, and never replaces your previous area.
 - **What you see.** A message for each capture an agent takes without you, the **Agent** mark in the history, and the control bar for the whole of an agent's recording, which you can stop or discard.

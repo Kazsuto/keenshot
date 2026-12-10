@@ -95,11 +95,14 @@ fn open_args(
         links::open(app, link, at_launch);
         return true;
     }
-    // A relative path names a file of the launch's folder, not of this one's.
+    // A relative path names a file of the launch's folder, not of this one's. Never looked for on a share: the
+    // check alone would reach it (`editor::from_args` refuses it).
     let args: Vec<String> = args
         .iter()
         .map(|arg| match cwd.join(arg) {
-            path if !arg.starts_with('-') && path.is_file() => path.to_string_lossy().into_owned(),
+            path if !arg.starts_with('-') && links::on_this_pc(&path) && path.is_file() => {
+                path.to_string_lossy().into_owned()
+            }
             _ => arg.clone(),
         })
         .collect();
@@ -435,4 +438,31 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// The quoted names of `text` between `start` and the next `]`.
+    fn names(text: &str, start: &str, quoted: bool) -> Vec<String> {
+        let list = text.split_once(start).expect(start).1;
+        let list = list.split_once(']').expect("]").0;
+        list.split(',')
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .map(|item| match quoted {
+                true => item.trim_matches('"').to_string(),
+                false => item.rsplit("::").next().unwrap_or(item).to_string(),
+            })
+            .collect()
+    }
+
+    /// A command registered without its permission in `build.rs` would be refused to every window.
+    #[test]
+    fn every_command_is_declared_to_tauri() {
+        let mut handled = names(include_str!("main.rs"), "generate_handler![", false);
+        let mut declared = names(include_str!("../build.rs"), "= &[", true);
+        handled.sort();
+        declared.sort();
+        assert_eq!(handled, declared);
+    }
 }

@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-countdown",
+  "description": "The commands the Countdown page sends (`src/surfaces/Countdown.tsx` and what it imports).",
+  "windows": [
+    "countdown-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-timer-cancel"
+  ]
+}

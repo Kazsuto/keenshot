@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-recordbar",
+  "description": "The commands the RecordBar page sends (`src/surfaces/RecordBar.tsx` and what it imports).",
+  "windows": [
+    "recbar-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-record-do",
+    "allow-record-state"
+  ]
+}

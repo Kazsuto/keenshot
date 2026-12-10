@@ -15,6 +15,9 @@ const SCALES = [1, 0.75, 0.5, 0.25];
 
 const stamp = (ms: number) => clock(ms, true);
 
+/** Opened by a `keenshot://` link, which any web page can open: replacing the original asks first. */
+const linked = new URLSearchParams(location.search).has("link");
+
 const plain = "grid size-7 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink";
 const label = "text-[12px] font-semibold text-gc-muted";
 
@@ -134,6 +137,7 @@ export function Retouch() {
   };
 
   const out = (place: "replace" | "beside") => {
+    if (place === "replace" && linked && !window.confirm(t("retouch.replaceConfirm"))) return;
     video.current?.pause();
     setPlaying(false);
     setWorking(true);

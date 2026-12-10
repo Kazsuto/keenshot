@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-retouch",
+  "description": "The commands the Retouch page sends (`src/surfaces/Retouch.tsx` and what it imports).",
+  "windows": [
+    "retouch-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-retouch-estimate",
+    "allow-retouch-info",
+    "allow-retouch-output"
+  ]
+}

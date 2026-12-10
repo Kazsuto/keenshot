@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-history",
+  "description": "The commands the History page sends (`src/surfaces/History.tsx` and what it imports).",
+  "windows": [
+    "history"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-history-do",
+    "allow-history-list",
+    "allow-preferences-open"
+  ]
+}

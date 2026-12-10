@@ -219,6 +219,25 @@ fn folder() -> Result<PathBuf, String> {
     bridge::install_folder().map_err(|error| error.to_string())
 }
 
+/// The user's channel, once sure the `keenshot.exe` of this folder serves it: another program of the user's that
+/// took the name first would read every request and answer what it likes.
+fn connect(name: &str) -> std::io::Result<bridge::Channel> {
+    let channel = bridge::connect(name)?;
+    let server = channel.server()?;
+    let ours = bridge::install_folder()?.join("keenshot.exe");
+    // Canonical: the same file whatever the case, short names or `..` of either path.
+    let canonical = |path: &PathBuf| std::fs::canonicalize(path).ok();
+    if canonical(&server).is_none() || canonical(&server) != canonical(&ours) {
+        return Err(std::io::Error::other(format!(
+            "the KeenShot channel is served by {}, not by the KeenShot installed with keenshot-cli ({}): \
+             quit that program, then start KeenShot again",
+            server.display(),
+            ours.display()
+        )));
+    }
+    Ok(channel)
+}
+
 /// Asks the running KeenShot; starts it first when none runs.
 fn ask(op: &str, args: Value) -> Response {
     let failed = |message: String| Response::err(0, Code::Failed, message);
@@ -226,7 +245,7 @@ fn ask(op: &str, args: Value) -> Response {
         Ok(name) => name,
         Err(error) => return failed(error.to_string()),
     };
-    let mut channel = match bridge::connect(&name) {
+    let mut channel = match connect(&name) {
         Ok(channel) => channel,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match start().and_then(|()| wait(&name)) {
@@ -272,7 +291,7 @@ fn start() -> Result<(), String> {
 fn wait(name: &str) -> Result<bridge::Channel, String> {
     let since = Instant::now();
     loop {
-        match bridge::connect(name) {
+        match connect(name) {
             Ok(channel) => return Ok(channel),
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error.to_string())

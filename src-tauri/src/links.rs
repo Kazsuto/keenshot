@@ -11,6 +11,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Url};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 
 use crate::capture::{Rect, WHOLE};
 use crate::editor;
@@ -89,12 +90,23 @@ pub fn find(args: &[String]) -> Option<&String> {
     })
 }
 
+thread_local! {
+    static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs a link. Any web page can open one, so a window it opens must not take the
+/// keyboard: keys typed for the application in use would reach it (`surfaces::surface`, `open_plain`).
+pub fn running() -> bool {
+    RUNNING.with(std::cell::Cell::get)
+}
+
 /// Runs a link on a thread of its own: windows cannot be built from an event handler. A link that started
 /// KeenShot waits for its pages to load first.
 // ponytail: a fixed wait, like KEENSHOT_DEV_OPEN's; wait for the overlays' `overlay_ready` if 2 s falls short.
 pub fn open(app: &AppHandle, link: &str, at_launch: bool) {
     let (app, link) = (app.clone(), link.to_string());
     thread::spawn(move || {
+        RUNNING.with(|running| running.set(true));
         if at_launch {
             thread::sleep(Duration::from_secs(2));
         }
@@ -317,10 +329,43 @@ fn file(
     local_file(PathBuf::from(path), kind).map(Some)
 }
 
+/// Whether `path` is a whole path on a drive of this PC: not a network share (`\\host\share`, WebDAV), a device,
+/// a relative path, or a drive letter mapped to a share. Decided on the text and on the device Windows names for
+/// the drive letter, so nothing reaches a host: even checking that a file exists on a share would, and Windows may
+/// send the user's identity with it.
+// ponytail: a link (junction, symlink) on a local drive to a share still reaches it; resolve it first if that matters.
+pub(crate) fn on_this_pc(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    if !path.is_absolute() {
+        return false;
+    }
+    let drive: Vec<u16> = format!("{}:", letter as char)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut target = [0u16; 1024];
+    // SAFETY: `drive` is NUL-terminated and outlives the call, which writes into `target` at most its length.
+    let length =
+        unsafe { QueryDosDeviceW(windows::core::PCWSTR(drive.as_ptr()), Some(&mut target)) }
+            as usize;
+    // An unknown letter names no device: nothing to reach, and the file will not be found.
+    let target = String::from_utf16_lossy(&target[..length.min(target.len())]).to_ascii_lowercase();
+    // `\Device\HarddiskVolume3` is local; `\Device\LanmanRedirector\;Z:…\host\share`, `\Device\WebDavRedirector`,
+    // `\Device\Mup`, `\Device\RdpDr` and `\??\UNC\host\share` lead to another computer.
+    let device = target.split('\\').nth(2).unwrap_or_default();
+    !["mup", "rdr", "redirector", "unc"]
+        .iter()
+        .any(|remote| device.contains(remote))
+}
+
 /// `path`, when it is a whole path on a drive of this PC to an existing file of a kind `kind` accepts.
 pub(crate) fn local_file(path: PathBuf, kind: impl Fn(&Path) -> bool) -> Result<PathBuf, Problem> {
-    let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
-    if !on_a_drive || !path.is_absolute() {
+    if !on_this_pc(&path) {
         return Err(invalid(format!(
             "{} is not a whole path on a drive of this PC",
             path.display()
@@ -532,7 +577,7 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
         Command::Edit(None) => editor::open_file_dialog(app).or_else(failed),
         Command::Clipboard => editor::open_clipboard(app).or_else(failed),
         Command::Thumbnail(path) => thumbs::add_file(app, &path).map_err(Problem::Invalid),
-        Command::History => surfaces::history_band(app, false).or_else(window),
+        Command::History => surfaces::open_history(app).or_else(window),
         Command::Reopen => thumbs::act(app, thumbs::Action::Reopen, None).or_else(failed),
         Command::Icons(show) => {
             shell::show_icons(show.unwrap_or(!shell::icons_shown()));
@@ -548,6 +593,50 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_paths_are_told_apart_without_reaching_them() {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{
+            DefineDosDeviceW, DDD_EXACT_MATCH_ON_REMOVE, DDD_RAW_TARGET_PATH, DDD_REMOVE_DEFINITION,
+        };
+        for path in [
+            r"\\host\share\a.png",
+            "//host/share/a.png",
+            r"\\host@SSL\DavWWWRoot\a.png",
+            r"\\?\UNC\host\share\a.png",
+            r"\\.\pipe\a",
+            "a.png",
+            "C:a.png",
+        ] {
+            assert!(!on_this_pc(Path::new(path)), "{path}");
+        }
+        assert!(on_this_pc(&std::env::current_exe().unwrap()));
+        // A drive letter mapped to a share as `net use` makes it, defined for this test only.
+        let free = |letter: &char| {
+            let mut target = [0u16; 8];
+            // SAFETY: a NUL-terminated name that outlives the call, and a buffer of the length given.
+            unsafe { QueryDosDeviceW(&HSTRING::from(format!("{letter}:")), Some(&mut target)) == 0 }
+        };
+        let letter = ('G'..='Y').rev().find(free).expect("a free drive letter");
+        let (drive, target) = (
+            HSTRING::from(format!("{letter}:")),
+            HSTRING::from(format!(r"\Device\LanmanRedirector\;{letter}:0\host\share")),
+        );
+        // SAFETY: NUL-terminated strings that outlive the calls.
+        unsafe { DefineDosDeviceW(DDD_RAW_TARGET_PATH, &drive, &target) }.unwrap();
+        let mapped = on_this_pc(Path::new(&format!(r"{letter}:\a.png")));
+        // SAFETY: as above; removes exactly the definition made here.
+        unsafe {
+            DefineDosDeviceW(
+                DDD_RAW_TARGET_PATH | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE,
+                &drive,
+                &target,
+            )
+        }
+        .unwrap();
+        assert!(!mapped, "{letter}: mapped to a share");
+    }
 
     #[test]
     fn links_read_into_commands_or_say_why_not() {

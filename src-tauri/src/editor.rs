@@ -316,6 +316,11 @@ pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
             Default::default(),
             Default::default(),
         ),
+        // A file copied from a share is not read: Windows may send the user's identity to its host.
+        Some(shell::Pasted::File(path)) if !crate::links::on_this_pc(&path) => {
+            surfaces::toast(app, "networkFile");
+            Ok(())
+        }
         Some(shell::Pasted::File(path)) => open(
             app,
             Image::File(path),
@@ -331,16 +336,24 @@ pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
 }
 
 /// The file the command line names: after `--edit`, as File Explorer's "Annotate with KeenShot" passes it, or
-/// alone, the way Windows opens a file with a program. A `keenshot://` link is no file and stays out.
+/// alone, the way Windows opens a file with a program. A `keenshot://` link is no file and stays out. A whole path
+/// that is not on this PC is taken without looking for it: the check alone would reach its host.
 pub fn file_arg(args: &[String]) -> Option<&String> {
     match args.iter().position(|arg| arg == "--edit") {
         Some(at) => args.get(at + 1),
-        None => args.iter().skip(1).find(|arg| Path::new(arg).is_file()),
+        None => args.iter().skip(1).find(|arg| {
+            let path = Path::new(arg);
+            match crate::links::on_this_pc(path) {
+                true => path.is_file(),
+                false => path.is_absolute(),
+            }
+        }),
     }
 }
 
-/// The file the command line names (`file_arg`) opens, a video in the retouch. A second launch hands its
-/// arguments to the running KeenShot, which comes here. False when they name no file.
+/// The file the command line names (`file_arg`) opens, a video in the retouch; one on a network share is refused
+/// with a message, unread. A second launch hands its arguments to the running KeenShot, which comes here. False
+/// when they name no file.
 pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
     let Some(path) = file_arg(args) else {
         return false;
@@ -348,6 +361,10 @@ pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
     let (app, path) = (app.clone(), PathBuf::from(path));
     // Windows deadlocks when a window is created from an event handler: build it on another thread.
     thread::spawn(move || {
+        if !crate::links::on_this_pc(&path) {
+            eprintln!("edit {}: not on a drive of this PC", path.display());
+            return surfaces::toast(&app, "networkFile");
+        }
         if let Err(error) = open_path(&app, path) {
             eprintln!("edit: {error}");
         }
@@ -448,5 +465,11 @@ mod tests {
         assert_eq!(file_arg(&args(&[&exe])), Some(&exe));
         assert_eq!(file_arg(&args(&["keenshot://capture/region"])), None);
         assert_eq!(file_arg(&args(&[])), None);
+        // Taken unlooked-for, for `from_args` to refuse; a relative name that is no file stays out.
+        assert_eq!(
+            file_arg(&args(&[r"\\host\share\a.png"])).map(String::as_str),
+            Some(r"\\host\share\a.png")
+        );
+        assert_eq!(file_arg(&args(&["a.png"])), None);
     }
 }

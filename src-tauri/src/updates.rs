@@ -143,6 +143,9 @@ fn badge(app: &AppHandle) {
     }
 }
 
+/// The most a release's answer may weigh: its notes and a few assets take tens of kilobytes.
+const MOST: usize = 1 << 20;
+
 /// The latest release, `None` while none is published.
 fn latest() -> Result<Option<Update>, String> {
     let root = std::env::var_os("SystemRoot").ok_or("no SystemRoot")?;
@@ -152,6 +155,12 @@ fn latest() -> Result<Option<Update>, String> {
             // First, or it is ignored: no `.curlrc` of the user's changes the request.
             "-q",
             "--silent",
+            // HTTPS only, and no redirect is followed (no `--location`).
+            "--proto",
+            "=https",
+            // A larger answer stops the transfer (mid-way from curl 8.4; earlier ones only read the announced size).
+            "--max-filesize",
+            &MOST.to_string(),
             "--max-time",
             "20",
             "--write-out",
@@ -163,6 +172,9 @@ fn latest() -> Result<Option<Update>, String> {
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|error| format!("curl: {error}"))?;
+    if output.stdout.len() > MOST + 4 {
+        return Err("the answer is too large for a release".into());
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     let (body, status) = text.rsplit_once('\n').ok_or("no answer")?;
     match status {
@@ -216,17 +228,17 @@ fn release(release: &serde_json::Value) -> Option<Update> {
     })
 }
 
-/// Whether the release `tag` (`v1.2.0`) is a later version than `current` (`1.1.3`).
+/// Whether the release `tag` (`v1.2.0`) is a later version than `current` (`1.1.3`). Each must be three
+/// numbers: `v0.2.1.0` is no version at all, so never a later one.
 fn newer(tag: &str, current: &str) -> bool {
-    let parts = |version: &str| -> Vec<u64> {
+    let parts = |version: &str| -> Option<[u64; 3]> {
         let version = version.trim_start_matches(['v', 'V']);
-        let version = version.split(['-', '+']).next().unwrap_or_default();
-        version
-            .split('.')
-            .map(|part| part.parse().unwrap_or(0))
-            .collect()
+        let version = version.split(['-', '+']).next()?;
+        let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
+        let three = [parts.next()??, parts.next()??, parts.next()??];
+        parts.next().is_none().then_some(three)
     };
-    parts(tag) > parts(current)
+    matches!((parts(tag), parts(current)), (Some(tag), Some(current)) if tag > current)
 }
 
 #[cfg(test)]
@@ -241,6 +253,10 @@ mod tests {
         assert!(!newer("v0.1.0", "0.1.0"));
         assert!(!newer("v0.1.0-beta", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+        // Four numbers, or fewer than three, make no version.
+        assert!(!newer("v0.2.1.0", "0.2.1"));
+        assert!(!newer("v0.3", "0.2.1"));
+        assert!(!newer("v1..0", "0.2.1"));
     }
 
     #[test]

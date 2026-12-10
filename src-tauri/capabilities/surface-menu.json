@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-menu",
+  "description": "The commands the Menu page sends (`src/surfaces/Menu.tsx` and what it imports).",
+  "windows": [
+    "menu"
+  ],
+  "permissions": [
+    "allow-agents-set",
+    "allow-capture-mode",
+    "allow-editor-open",
+    "allow-glass-backdrop",
+    "allow-history-do",
+    "allow-history-open",
+    "allow-library-open",
+    "allow-pin-do",
+    "allow-pin-open",
+    "allow-preferences-open",
+    "allow-quit",
+    "allow-record-do",
+    "allow-record-screen",
+    "allow-selection-start",
+    "allow-shortcuts-get",
+    "allow-shortcuts-suspend",
+    "allow-thumb-do",
+    "allow-updates-get"
+  ]
+}

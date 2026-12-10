@@ -1,0 +1,30 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-overlay",
+  "description": "The commands the Overlay page sends (`src/surfaces/Overlay.tsx` and what it imports).",
+  "windows": [
+    "overlay-*"
+  ],
+  "permissions": [
+    "allow-capture-mode",
+    "allow-cursor-nudge",
+    "allow-glass-backdrop",
+    "allow-overlay-dismiss",
+    "allow-overlay-hide",
+    "allow-overlay-mode",
+    "allow-overlay-ready",
+    "allow-overlay-shot",
+    "allow-overlay-text",
+    "allow-overlay-windows",
+    "allow-record-level",
+    "allow-record-meter",
+    "allow-record-microphones",
+    "allow-record-start",
+    "allow-screen-capture",
+    "allow-scroll-preview",
+    "allow-scroll-start",
+    "allow-selection-capture",
+    "allow-settings-set",
+    "allow-window-capture"
+  ]
+}

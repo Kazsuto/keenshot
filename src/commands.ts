@@ -222,8 +222,9 @@ export type Listed = { id: number; title: string };
 
 /** The captures folder, and whether KeenShot can write to it. */
 export type Folder = { path: string; usable: boolean };
-/** An AI agent KeenShot can connect itself to: found on this PC or not, connected or not (`null`: it cannot say). */
-export type AgentClient = { id: "claude" | "codex" | "opencode"; found: boolean; connected: boolean | null; add: string; remove: string | null };
+/** An AI agent KeenShot can connect itself to: found on this PC or not, whether its command can say if it is connected
+ *  (`checkable`), and connected or not (`null`: it cannot say, or was not asked). */
+export type AgentClient = { id: "claude" | "codex" | "opencode"; found: boolean; checkable: boolean; connected: boolean | null; add: string; remove: string | null };
 /** What an agent's own command printed. */
 export type Ran = { ok: boolean; output: string };
 
@@ -390,7 +391,9 @@ type Commands = {
   path_get: () => boolean;
   path_set: (request: { on: boolean }) => boolean;
   /** The agents KeenShot knows, and `keenshot-cli.exe` for any other MCP client. Runs each agent's `mcp get`: slow. */
-  agent_clients: () => { cli: string; clients: AgentClient[] };
+  /** `check` runs each agent's program to ask whether it is connected: on the user's request only. `channel`: why
+   *  the agents' channel is not open, if it is not. */
+  agent_clients: (request: { check: boolean }) => { cli: string; clients: AgentClient[]; channel: string | null };
   /** Connects an agent with its own `mcp add` command, or disconnects it with `mcp remove`. */
   agent_connect: (request: { id: AgentClient["id"]; on: boolean }) => Ran;
   /** Opens Windows' keyboard settings, where Print Screen is given back to other applications. */

@@ -1,0 +1,36 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-preferences",
+  "description": "The commands the Preferences page sends (`src/surfaces/Preferences.tsx` and what it imports).",
+  "windows": [
+    "preferences"
+  ],
+  "permissions": [
+    "allow-agent-clients",
+    "allow-agent-connect",
+    "allow-autostart-get",
+    "allow-autostart-set",
+    "allow-folder-info",
+    "allow-folder-pick",
+    "allow-glass-backdrop",
+    "allow-history-clear",
+    "allow-keyboard-settings-open",
+    "allow-name-preview",
+    "allow-ocr-languages",
+    "allow-path-get",
+    "allow-path-set",
+    "allow-quit",
+    "allow-record-microphones",
+    "allow-settings-set",
+    "allow-shortcut-set",
+    "allow-shortcuts-get",
+    "allow-shortcuts-suspend",
+    "allow-style-result",
+    "allow-style-source",
+    "allow-updates-check",
+    "allow-updates-get",
+    "allow-updates-state",
+    "allow-wallpaper-image",
+    "allow-wallpaper-stamp"
+  ]
+}

@@ -245,13 +245,19 @@ pub fn wait_all_shut_out() {
 const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
 
+/// A surface's window. One a `keenshot://` link opens is built unfocusable, so showing it cannot take the
+/// keyboard (`focused(false)` lasts only while it is built), and its page reads `link=1`: `shown` makes it
+/// focusable once on screen, and a click then gives it the keyboard.
 pub fn surface<'a>(
     app: &'a AppHandle,
     label: &str,
     route: &str,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let url = WebviewUrl::App(format!("index.html?surface={route}").into());
+    let linked = crate::links::running();
+    let link = if linked { "&link=1" } else { "" };
+    let url = WebviewUrl::App(format!("index.html?surface={route}{link}").into());
     WebviewWindowBuilder::new(app, label, url)
+        .focusable(!linked)
         .additional_browser_args(BROWSER_ARGS)
         .title("KeenShot")
         .transparent(true)
@@ -399,7 +405,15 @@ pub fn open_plain(
         }
     });
     window.show()?;
-    window.set_focus()
+    shown(&window)
+}
+
+/// A surface just shown takes the keyboard, unless a link opened it: then it only becomes focusable (`surface`).
+pub fn shown(window: &WebviewWindow) -> tauri::Result<()> {
+    match crate::links::running() {
+        true => window.set_focusable(true),
+        false => window.set_focus(),
+    }
 }
 
 fn overlays(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
@@ -457,10 +471,12 @@ pub fn sync_overlays(app: &AppHandle) -> tauri::Result<()> {
         let label = format!("overlay-{index}");
         let window = match app.get_webview_window(&label) {
             Some(window) => window,
+            // Focusable even when a link remade it: the overlays last, and take Escape.
             None => surface(app, &label, "overlay")
                 .skip_taskbar(true)
                 .always_on_top(true)
                 .visible(false)
+                .focusable(true)
                 .focused(false)
                 .build()?,
         };
@@ -891,7 +907,7 @@ pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result
         if let Some(page) = page {
             window.emit("preferences:page", page)?;
         }
-        return window.set_focus();
+        return shown(&window);
     }
     let route = match page {
         Some(page) => format!("preferences&page={page}"),
@@ -900,8 +916,11 @@ pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result
     let window = surface(app, "preferences", &route)
         .inner_size(920.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
+        .visible(false)
         .build()?;
     through_margin(app, &window);
+    window.show()?;
+    shown(&window)?;
     // Closed while a shortcut field listened: the shortcuts it gave back come back.
     let app = app.clone();
     window.on_window_event(move |event| {
@@ -934,15 +953,11 @@ pub fn open_welcome(app: &AppHandle) -> tauri::Result<()> {
 
 /// Opens the history band at the top of the screen under the pointer, or brings it forward. The rest of the
 /// screen stays usable: it keeps its place until it is closed, so several captures can be restored.
+/// A `keenshot://` link opens it without the keyboard (`shown`): keys typed for the application in use must
+/// not reach the band, where `Delete` removes a copy for good.
 pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
-    history_band(app, true)
-}
-
-/// The history band, with the keyboard or not. A `keenshot://` link opens it without: keys typed for the
-/// application in use must not reach the band, where `Delete` removes a copy for good.
-pub fn history_band(app: &AppHandle, focus: bool) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("history") {
-        return if focus { window.set_focus() } else { Ok(()) };
+        return shown(&window);
     }
     let monitor = pointer_monitor(app)?;
     let (scale, area) = (monitor.scale_factor(), monitor.work_area());
@@ -956,9 +971,6 @@ pub fn history_band(app: &AppHandle, focus: bool) -> tauri::Result<()> {
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
-        // Shown unfocusable, as the thumbnails are, `show` cannot activate it (`focused(false)` lasts only
-        // while the window is built); focusable again once shown, so a click gives it the keyboard.
-        .focusable(focus)
         .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
@@ -968,10 +980,7 @@ pub fn history_band(app: &AppHandle, focus: bool) -> tauri::Result<()> {
         HISTORY.1 + 2.0 * MARGIN,
     ))?;
     window.show()?;
-    match focus {
-        true => window.set_focus(),
-        false => window.set_focusable(true),
-    }
+    shown(&window)
 }
 
 /// Opens the library window, or brings it forward. Destroyed when closed.
@@ -1036,13 +1045,19 @@ pub fn open_menu(
 /// Closes `window` as soon as it loses the focus: a pick, a click elsewhere, another surface.
 fn close_on_blur(window: &WebviewWindow) {
     let blurred = window.clone();
+    // A window a link opened shows without the keyboard (`shown`), yet its web view still reports a focus that
+    // comes and goes: it closes only once it has really been the active window.
+    let had = Arc::new(AtomicBool::new(false));
     window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            // The focus bounces while the web view takes it at opening: close only if it stays lost.
+        if let WindowEvent::Focused(_) = event {
+            // The focus bounces while the web view takes it at opening: judge it once it settles.
             let window = blurred.clone();
+            let had = had.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(100));
-                if !window.is_focused().unwrap_or(false) {
+                if window.is_focused().unwrap_or(false) {
+                    had.store(true, Ordering::Relaxed);
+                } else if had.load(Ordering::Relaxed) {
                     let _ = window.close();
                 }
             });
@@ -1104,7 +1119,7 @@ fn floating(
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
-        .focusable(focus)
+        .focusable(focus && !crate::links::running())
         .build()?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
@@ -1114,15 +1129,15 @@ fn floating(
         close_on_blur(&window);
     }
     window.show()?;
-    if focus {
-        window.set_focus()?;
+    match focus {
+        true => shown(&window),
+        false => Ok(()),
     }
-    Ok(())
 }
 
-/// The window picker (`Windows.tsx`), whose capture does `then`: it takes the keyboard for Escape and closes when
-/// it loses it. Asked again while it is open, it only comes forward and keeps its action. Never over an open selection,
-/// whose pending action it would replace.
+/// The window picker (`Windows.tsx`), whose capture does `then`: it takes the keyboard for Escape (unless a link
+/// opened it, `shown`) and closes when it loses it. Asked again while it is open, it only comes forward and keeps
+/// its action. Never over an open selection, whose pending action it would replace.
 pub fn open_windows(app: &AppHandle, then: modes::Then) -> tauri::Result<()> {
     if selecting() {
         crate::commands::trace(format_args!("window picker refused: a selection is open"));
@@ -1133,7 +1148,7 @@ pub fn open_windows(app: &AppHandle, then: modes::Then) -> tauri::Result<()> {
         .into_iter()
         .find(|(label, _)| label.starts_with("windows-"))
     {
-        return open.set_focus();
+        return shown(&open);
     }
     // Only the bar of an agent's capture opens a grid for it: any other ends its wait.
     if then != modes::Then::Agent {
@@ -1195,7 +1210,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     }
     drop(error_at);
     let width = match key {
-        "recovery" => 460.0,
+        "recovery" | "networkFile" | "channelFailed" => 460.0,
         "saved" | "noOcrLanguage" | "linkFound" | "agentReplied" => 400.0,
         _ => 360.0,
     };

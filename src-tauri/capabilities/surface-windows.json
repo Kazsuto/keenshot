@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-windows",
+  "description": "The commands the Windows page sends (`src/surfaces/Windows.tsx` and what it imports).",
+  "windows": [
+    "windows-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-settings-set",
+    "allow-window-capture",
+    "allow-window-image",
+    "allow-windows-list"
+  ]
+}

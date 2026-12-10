@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -183,13 +183,35 @@ fn reply(line: &[u8], answer: &dyn Fn(Request) -> Response) -> Response {
     }
 }
 
-/// Opens the user's channel for agents and `keenshot-cli`. Not fatal: KeenShot works without it.
+/// Why the channel could not be opened at launch, if it could not.
+static FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Opens the user's channel for agents and `keenshot-cli`. Not fatal: KeenShot works without it, but says so
+/// (`failure`): another program may hold the name, and `keenshot-cli` then refuses to talk to it.
 pub fn start(app: &AppHandle) {
-    let app = app.clone();
-    let served = bridge::pipe_name()
-        .and_then(|name| serve(&name, move |request, gone| answer(&app, request, gone)));
+    let served = {
+        let app = app.clone();
+        bridge::pipe_name()
+            .and_then(|name| serve(&name, move |request, gone| answer(&app, request, gone)))
+    };
     if let Err(error) = served {
         eprintln!("agents channel: {error}");
+        *FAILED.lock().unwrap() = Some(error.to_string());
+        tell(app);
+    }
+}
+
+/// Why the channel is not open, if it is not.
+pub fn failure() -> Option<String> {
+    FAILED.lock().unwrap().clone()
+}
+
+/// Says the channel is not open, while agents are allowed: off, nothing needs it.
+pub fn tell(app: &AppHandle) {
+    if failure().is_some() && settings::get(app).agents {
+        let app = app.clone();
+        // A window is never built from an event handler or the setup: Windows may deadlock.
+        thread::spawn(move || crate::surfaces::toast(&app, "channelFailed"));
     }
 }
 
@@ -319,6 +341,12 @@ mod tests {
         assert_eq!((answered.id, answered.result), (1, Some(json!("status"))));
         assert_eq!(second.call(2, "other", json!({})).unwrap().id, 2);
         assert_eq!(first.call(3, "again", json!({})).unwrap().id, 3);
+        // The program serving it, for `keenshot-cli` to check: this test's own.
+        let canonical = |path: std::path::PathBuf| std::fs::canonicalize(path).unwrap();
+        assert_eq!(
+            canonical(first.server().unwrap()),
+            canonical(std::env::current_exe().unwrap())
+        );
 
         // Only the user, who owns it.
         let sid = bridge::user_sid().unwrap();

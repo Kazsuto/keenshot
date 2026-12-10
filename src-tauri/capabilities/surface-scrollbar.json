@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-scrollbar",
+  "description": "The commands the ScrollBar page sends (`src/surfaces/ScrollBar.tsx` and what it imports).",
+  "windows": [
+    "scrollbar-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-scroll-do",
+    "allow-scroll-state"
+  ]
+}

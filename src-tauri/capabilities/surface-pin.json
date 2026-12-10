@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-pin",
+  "description": "The commands the Pin page sends (`src/surfaces/Pin.tsx` and what it imports).",
+  "windows": [
+    "pin-*"
+  ],
+  "permissions": [
+    "allow-pin-do",
+    "allow-pin-image",
+    "allow-pin-move",
+    "allow-pin-ready",
+    "allow-pin-resize",
+    "allow-pin-zoom"
+  ]
+}

@@ -220,6 +220,8 @@ pub fn ready(
         .map_err(text)?;
     if !with(|board| board.hidden) {
         window.show().map_err(text)?;
+        // A pin a link opened is built unfocusable (`surfaces::surface`): a click gives it the keyboard now.
+        window.set_focusable(true).map_err(text)?;
     }
     Ok(())
 }

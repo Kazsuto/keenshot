@@ -43,6 +43,12 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 ## Install
 
 1. Download `KeenShot_<version>_x64-setup.exe` from the [latest release](https://github.com/Kazsuto/keenshot/releases/latest).
+   To check it is the file published, compare its SHA-256 with the one at the end of the release notes. In PowerShell, in the folder of the download:
+
+   ```powershell
+   (Get-FileHash .\KeenShot_<version>_x64-setup.exe -Algorithm SHA256).Hash
+   ```
+
 2. Run it. It installs for your account only, without administrator rights.
    The installer is not code-signed: if SmartScreen stops it, choose **More info**, then **Run anyway**.
 3. KeenShot starts in the notification area, next to the clock, and opens its first-launch window.

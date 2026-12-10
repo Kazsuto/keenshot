@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-library",
+  "description": "The commands the Library page sends (`src/surfaces/Library.tsx` and what it imports).",
+  "windows": [
+    "library"
+  ],
+  "permissions": [
+    "allow-folder-pick",
+    "allow-glass-backdrop",
+    "allow-history-open",
+    "allow-library-do",
+    "allow-library-image",
+    "allow-library-list",
+    "allow-preferences-open"
+  ]
+}

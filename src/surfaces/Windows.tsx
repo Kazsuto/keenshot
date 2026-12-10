@@ -6,6 +6,9 @@ import { t } from "../i18n";
 import { appSettings } from "../settings";
 import { Seg } from "./Preferences";
 
+/** Opened by a `keenshot://` link, which any web page can open: no tile waits for Enter. */
+const linked = new URLSearchParams(location.search).has("link");
+
 /** The window picker: every open window in a grid, covered ones included. A click captures one; Escape cancels. */
 export function Windows() {
   const [windows, setWindows] = useState<Listed[]>();
@@ -28,7 +31,7 @@ export function Windows() {
           <h1 className="px-1 text-[14px] font-semibold">{t("windows.title")}</h1>
           <div className="-mx-1 grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-2.5 overflow-y-auto px-1">
             {windows?.length === 0 && <p className="col-span-3 py-8 text-center text-gc-muted">{t("windows.empty")}</p>}
-            {windows?.map((listed, index) => <Tile key={listed.id} listed={listed} first={index === 0} />)}
+            {windows?.map((listed, index) => <Tile key={listed.id} listed={listed} first={index === 0 && !linked} />)}
           </div>
           <div className="flex flex-wrap items-center gap-3.5 text-[13px] font-semibold">
             <Seg

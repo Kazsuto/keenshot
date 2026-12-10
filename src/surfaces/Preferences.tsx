@@ -861,13 +861,25 @@ function CopyButton({ text, label }: { text: string; label: Key }) {
 /** Claude Code, Codex and OpenCode, each connected through its own command after a confirmation; any other MCP
  * client gets a configuration block to copy. */
 function Clients() {
-  const [known, setKnown] = useState<{ cli: string; clients: AgentClient[] }>();
+  const [known, setKnown] = useState<{ cli: string; clients: AgentClient[]; channel: string | null }>();
+  /** Whether the agents were asked if they are connected: their programs run on a click only, never as the page opens. */
+  const [checked, setChecked] = useState(false);
   /** The agent whose command runs. */
   const [running, setRunning] = useState<AgentClient["id"]>();
   /** What the last command printed when it failed, under its agent's row; a success shows in the agent's state. */
   const [ran, setRan] = useState<{ id: AgentClient["id"]; result: Ran }>();
-  const load = () => call("agent_clients").then(setKnown).catch(console.error);
-  useEffect(() => void load(), []);
+  const load = (check: boolean) =>
+    call("agent_clients", { check })
+      .then((now) => {
+        setKnown(now);
+        setChecked(check);
+      })
+      .catch(console.error);
+  useEffect(() => void load(false), []);
+  const check = (id: AgentClient["id"]) => {
+    setRunning(id);
+    load(true).finally(() => setRunning(undefined));
+  };
 
   const connect = (client: AgentClient, on: boolean) => {
     const name = t(CLIENT_NAMES[client.id]);
@@ -877,20 +889,28 @@ function Clients() {
     call("agent_connect", { id: client.id, on })
       .catch((error) => ({ ok: false, output: String(error) }))
       .then((result) => setRan({ id: client.id, result }))
-      .then(load)
+      .then(() => load(true))
       .finally(() => setRunning(undefined));
   };
 
   const config = known && JSON.stringify({ mcpServers: { keenshot: { command: known.cli, args: ["mcp"] } } }, null, 2);
   return (
     <Group title={t("prefs.agentsConnect")}>
+      {known?.channel && (
+        <p role="alert" className="py-2.5 text-[13px] text-gc-record">
+          {t("prefs.channelFailed")}
+        </p>
+      )}
       {CLIENT_IDS.map((id) => {
         const client = known?.clients.find((one) => one.id === id);
+        const unchecked = client?.found && client.checkable && !checked;
         const state: Key = !client
           ? "prefs.clientChecking"
           : !client.found
             ? "prefs.clientMissing"
-            : client.connected === null
+            : unchecked
+              ? "prefs.clientUnchecked"
+              : client.connected === null
               ? "prefs.clientNoState"
               : client.connected
                 ? "prefs.clientConnected"
@@ -913,7 +933,12 @@ function Clients() {
             }
           >
             {client && !client.found && <CopyButton text={client.add} label="prefs.copyCommand" />}
-            {client?.found && (
+            {unchecked && (
+              <button onClick={() => check(id)} disabled={running !== undefined} className={`${SECONDARY} disabled:opacity-50`}>
+                {t(running === id ? "prefs.clientRunning" : "prefs.clientCheck")}
+              </button>
+            )}
+            {client?.found && !unchecked && (
               <button onClick={() => connect(client, !client.connected)} disabled={running !== undefined} className={`${SECONDARY} disabled:opacity-50`}>
                 {t(running === id ? "prefs.clientRunning" : client.connected ? "prefs.disconnect" : "prefs.connect")}
               </button>

@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-update",
+  "description": "The commands the Update page sends (`src/surfaces/Update.tsx` and what it imports).",
+  "windows": [
+    "update-*"
+  ],
+  "permissions": [
+    "allow-glass-backdrop",
+    "allow-updates-get",
+    "allow-updates-state"
+  ]
+}

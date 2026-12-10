@@ -32,7 +32,9 @@ fn shown(program: &str, args: &[&str], server: &[OsString]) -> String {
 pub struct Client {
     id: &'static str,
     found: bool,
-    /// Whether KeenShot is among its servers; `None` when the agent cannot say.
+    /// Whether its command can say if KeenShot is among its servers.
+    checkable: bool,
+    /// Whether KeenShot is among its servers; `None` when the agent cannot say, or was not asked.
     connected: Option<bool>,
     /// The commands that connect and disconnect it, to show or to copy.
     add: String,
@@ -44,23 +46,29 @@ pub struct Clients {
     /// `keenshot-cli.exe`, for any other MCP client's configuration.
     cli: PathBuf,
     clients: Vec<Client>,
+    /// Why the agents' channel is not open, if it is not (`pipe::failure`).
+    channel: Option<String>,
 }
 
-/// Each agent KeenShot knows: found on this PC or not, connected or not.
+/// Each agent KeenShot knows: found on this PC or not, and with `check`, connected or not. Checking runs each
+/// agent's own program: only on the user's request, never because the page opened.
 #[tauri::command(async)]
-pub fn agent_clients() -> Result<Clients, String> {
+pub fn agent_clients(check: bool) -> Result<Clients, String> {
     let server = server()?;
     let clients = AGENTS
         .iter()
         .map(|agent| {
             let program = agent_program(agent.id);
             let connected = match (&program, agent.get) {
-                (Some(program), Some(get)) => agent_run(program, get, &[]).ok().map(|ran| ran.ok),
+                (Some(program), Some(get)) if check => {
+                    agent_run(program, get, &[]).ok().map(|ran| ran.ok)
+                }
                 _ => None,
             };
             Client {
                 id: agent.id,
                 found: program.is_some(),
+                checkable: agent.get.is_some(),
                 connected,
                 add: shown(agent.id, agent.add, &server),
                 remove: agent.remove.map(|remove| shown(agent.id, remove, &[])),
@@ -70,6 +78,7 @@ pub fn agent_clients() -> Result<Clients, String> {
     Ok(Clients {
         cli: PathBuf::from(&server[0]),
         clients,
+        channel: crate::pipe::failure(),
     })
 }
 

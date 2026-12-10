@@ -582,17 +582,27 @@ pub fn settings_get(app: AppHandle) -> Settings {
 }
 
 /// Replaces the settings the preferences change. The folder, the counter and the shortcuts stay as they
-/// are: only `folder_pick`, the captures and `shortcut_set` change them.
+/// are: only `folder_pick`, the captures and `shortcut_set` change them. The switches that let a web page
+/// (`links`) or an agent (`agents`) in change from the preferences alone; other pages send them back unchanged.
 #[tauri::command]
-pub fn settings_set(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+pub fn settings_set(
+    app: AppHandle,
+    window: WebviewWindow,
+    settings: Settings,
+) -> Result<Settings, String> {
     let saved = settings::update(&app, |current| {
-        *current = Settings {
+        let mut next = Settings {
             folder: current.folder.clone(),
             counter: current.counter,
             shortcuts: current.shortcuts.clone(),
             autostart: current.autostart,
             ..settings
+        };
+        if window.label() != "preferences" {
+            next.links = current.links;
+            next.agents = current.agents;
         }
+        *current = next;
     })?;
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
@@ -652,9 +662,15 @@ pub fn autostart_set(app: AppHandle, on: bool) -> Result<bool, String> {
 }
 
 /// Allows AI agents or not: the switch of the tray menu, which has no settings of its own to send whole.
+/// Refused from any other page than the menu and the preferences.
 #[tauri::command(async)]
-pub fn agents_set(app: AppHandle, on: bool) -> Result<(), String> {
-    settings::update(&app, |settings| settings.agents = on).map(|_| ())
+pub fn agents_set(app: AppHandle, window: WebviewWindow, on: bool) -> Result<(), String> {
+    if !matches!(window.label(), "menu" | "preferences") {
+        return Err(format!("agents_set refused from {}", window.label()));
+    }
+    settings::update(&app, |settings| settings.agents = on)?;
+    crate::pipe::tell(&app);
+    Ok(())
 }
 
 /// Whether `keenshot-cli` is in the user's `Path`.

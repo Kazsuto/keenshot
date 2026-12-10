@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What every surface may ask the core for.",
+  "description": "What every surface may ask the core for: the window basics, and the settings every page renders with (`followSettings` in `main.tsx`). Each page's own commands are in its `surface-<page>.json`.",
   "windows": ["*"],
-  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-destroy"]
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-destroy", "allow-settings-get"]
 }

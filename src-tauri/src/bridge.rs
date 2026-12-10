@@ -25,12 +25,15 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
-use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_EXPAND_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
 };
@@ -256,6 +259,30 @@ pub fn connect(name: &str) -> io::Result<Channel> {
 }
 
 impl Channel {
+    /// The program that serves the channel, by the path Windows started it from.
+    pub fn server(&self) -> io::Result<PathBuf> {
+        let mut id = 0;
+        // SAFETY: the pipe stays open while `self` lives; `id` receives the server's process id.
+        unsafe { GetNamedPipeServerProcessId(HANDLE(self.0.get_ref().as_raw_handle()), &mut id)? };
+        // SAFETY: opens a handle that `Owned` alone closes.
+        let process =
+            unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?) };
+        let mut path = vec![0u16; 32768];
+        let mut length = path.len() as u32;
+        // SAFETY: `path` holds `length` units, writable; the call writes back how many it filled.
+        unsafe {
+            QueryFullProcessImageNameW(
+                *process,
+                PROCESS_NAME_WIN32,
+                PWSTR(path.as_mut_ptr()),
+                &mut length,
+            )?
+        };
+        Ok(PathBuf::from(String::from_utf16_lossy(
+            &path[..(length as usize).min(path.len())],
+        )))
+    }
+
     /// Sends a request and reads its response.
     pub fn call(&mut self, id: u64, op: &str, args: Value) -> io::Result<Response> {
         let request = Request {
