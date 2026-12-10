@@ -813,25 +813,32 @@ function Agents({ settings, change }: PageProps) {
         {choose("agentImageMax", "prefs.agentImage", sizes, "prefs.agentImageHint")}
       </Group>
       <Clients />
-      <Group title={t("prefs.cli")}>
-        <Row
-          label={t("prefs.cliPath")}
-          hint={
-            <>
-              {t("prefs.cliPathHint")}
-              {failed && (
-                <span role="alert" className="block text-gc-record">
-                  {t("prefs.pathFailed")}
-                </span>
-              )}
-            </>
-          }
-        >
-          <button onClick={switchPath} disabled={listed === undefined} className={`${SECONDARY} disabled:opacity-50`}>
-            {t(listed ? "prefs.pathRemove" : "prefs.pathAdd")}
-          </button>
-        </Row>
-      </Group>
+      {/* Only for typing keenshot-cli in a terminal: folded away from the agents, which need none of it. */}
+      <details className="group mt-5">
+        <summary className="mb-1.5 ml-0.5 flex w-fit cursor-default list-none items-center gap-1 font-semibold tracking-[0.01em] text-gc-muted select-none hover:text-gc-ink [&::-webkit-details-marker]:hidden">
+          <span className="-rotate-90 transition-transform group-open:rotate-0">{icons.chevron}</span>
+          {t("prefs.advanced")}
+        </summary>
+        <div className="rounded-xl bg-gc-fill px-3.5">
+          <Row
+            label={t("prefs.cliPath")}
+            hint={
+              <>
+                {t("prefs.cliPathHint")}
+                {failed && (
+                  <span role="alert" className="block text-gc-record">
+                    {t("prefs.pathFailed")}
+                  </span>
+                )}
+              </>
+            }
+          >
+            <button onClick={switchPath} disabled={listed === undefined} className={`${SECONDARY} disabled:opacity-50`}>
+              {t(listed ? "prefs.pathRemove" : "prefs.pathAdd")}
+            </button>
+          </Row>
+        </div>
+      </details>
     </>
   );
 }
@@ -857,7 +864,7 @@ function Clients() {
   const [known, setKnown] = useState<{ cli: string; clients: AgentClient[] }>();
   /** The agent whose command runs. */
   const [running, setRunning] = useState<AgentClient["id"]>();
-  /** What the last command printed, under its agent's row. */
+  /** What the last command printed when it failed, under its agent's row; a success shows in the agent's state. */
   const [ran, setRan] = useState<{ id: AgentClient["id"]; result: Ran }>();
   const load = () => call("agent_clients").then(setKnown).catch(console.error);
   useEffect(() => void load(), []);
@@ -896,9 +903,9 @@ function Clients() {
             hint={
               <>
                 {t(state)}
-                {output && (
-                  <span role="status" className={`mt-1 block font-mono text-[12px] break-all whitespace-pre-wrap ${output.ok ? "" : "text-gc-record"}`}>
-                    {output.ok ? "" : `${t("prefs.connectFailed")} `}
+                {output && !output.ok && (
+                  <span role="alert" className="mt-1 block font-mono text-[12px] break-all whitespace-pre-wrap text-gc-record">
+                    {`${t("prefs.connectFailed")} `}
                     {output.output}
                   </span>
                 )}

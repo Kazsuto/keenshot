@@ -6,17 +6,29 @@
 !define KEENSHOT_EXTENSION "Software\Classes\.keenshot"
 
 ; Tauri's template closes a running keenshot.exe only, while an agent keeps `keenshot-cli.exe mcp` open for its
-; whole session: the same question for it, so its file can be replaced or deleted. The agent starts it again.
+; whole session: the same question for it, so its file can be replaced or deleted. The agent starts it again. The
+; question names it by what the user knows, an AI agent using KeenShot, not by the file's name.
+!macro KEENSHOT_CLOSE_CLI
+  StrCpy $R9 "KeenShot (in use by an AI agent)"
+  StrCmp $LANGUAGE 1036 0 +2
+    StrCpy $R9 "KeenShot (utilisé par un agent IA)"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\keenshot-cli.exe" "$R9"
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\keenshot-cli.exe" "keenshot-cli"
+  !insertmacro KEENSHOT_CLOSE_CLI
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\keenshot-cli.exe" "keenshot-cli"
-  ; Takes its folder out of the user's PATH, if "Add to PATH" put it there; an update keeps it.
+  !insertmacro KEENSHOT_CLOSE_CLI
+  ; Takes its folder out of the user's PATH, if "Add to PATH" put it there, and KeenShot out of the agents connected
+  ; to it, whose entry would point to a file gone; an update keeps both. An update made by hand uninstalls first,
+  ; without saying it is one: the agents taken out are noted for the installation that follows (POSTINSTALL).
   ${If} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\keenshot-cli.exe"
     nsExec::Exec '"$INSTDIR\keenshot-cli.exe" path --remove'
+    Pop $0
+    nsExec::Exec '"$INSTDIR\keenshot-cli.exe" agents --disconnect'
     Pop $0
   ${EndIf}
 !macroend
@@ -36,6 +48,9 @@
   WriteRegStr SHCTX "${KEENSHOT_EXTENSION}" "" "KeenShot.Project"
   ; SHCNE_ASSOCCHANGED: File Explorer shows the new icon and handler without a restart.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ; The agents the uninstaller of a version just replaced took KeenShot out of, connected again (PREUNINSTALL).
+  nsExec::Exec '"$INSTDIR\keenshot-cli.exe" agents --reconnect'
+  Pop $0
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

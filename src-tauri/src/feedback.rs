@@ -65,6 +65,15 @@ pub enum State {
     Done,
 }
 
+/// Where a fix shows in an agent's capture after it, in pixels of that capture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Area {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
 /// A note as the editor sends it, in pixels of the image: an area, or a point when `width` and `height` are 0.
 #[derive(Deserialize)]
 pub struct Note {
@@ -77,6 +86,8 @@ pub struct Note {
     state: State,
     reply: String,
     after: u64,
+    #[serde(default)]
+    after_area: Option<Area>,
 }
 
 /// A note as `feedback.json` keeps it: numbered, with the text read under it.
@@ -93,6 +104,9 @@ struct Sent {
     state: State,
     reply: String,
     after: Option<u64>,
+    /// Where the fix shows in the capture `after`; `None` when the agent did not say.
+    #[serde(default)]
+    after_area: Option<Area>,
 }
 
 /// `feedback.json`, the source of truth for an agent; `rev` counts the sendings of this feedback.
@@ -126,6 +140,7 @@ pub struct Change {
     state: State,
     reply: String,
     after: u64,
+    after_area: Option<Area>,
 }
 
 fn data(app: &AppHandle) -> Result<PathBuf, String> {
@@ -216,6 +231,7 @@ pub fn send(
                 state: note.state,
                 reply: note.reply,
                 after: (note.after != 0).then_some(note.after),
+                after_area: note.after_area.filter(|_| note.after != 0),
             })
             .collect(),
     };
@@ -356,6 +372,8 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         reply: String,
         /// An agent's capture of the place after the fix: the user sees it beside the place before.
         after_capture: Option<u64>,
+        /// Where the fix shows in that capture: the editor shows this part of it.
+        after_area: Option<Area>,
     }
     let asked: Reply = serde_json::from_value(args).map_err(|error| invalid(error.to_string()))?;
     let reply = asked.reply.trim();
@@ -387,19 +405,28 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             Code::NotFound,
             format!("no note {} in feedback {}", asked.note, asked.feedback),
         ))?;
-    if let Some(after) = asked.after_capture {
-        // Copied: the agent's files go sooner than the feedback.
-        let capture = agent::folder(app)
-            .map_err(failed)?
-            .join(format!("{after}.png"));
-        if !capture.is_file() {
-            return Err((
-                Code::NotFound,
-                format!("no agent capture {after}: take one with capture_window, capture_area or capture_screen"),
-            ));
+    match (asked.after_capture, asked.after_area) {
+        (None, Some(_)) => return Err(invalid("after_area needs after_capture")),
+        (None, None) => {}
+        (Some(after), area) => {
+            // Copied: the agent's files go sooner than the feedback.
+            let capture = agent::folder(app)
+                .map_err(failed)?
+                .join(format!("{after}.png"));
+            if !capture.is_file() {
+                return Err((
+                    Code::NotFound,
+                    format!("no agent capture {after}: take one with capture_window, capture_area or capture_screen"),
+                ));
+            }
+            if let Some(area) = area {
+                let size = image::image_dimensions(&capture).map_err(failed)?;
+                inside(area, size).map_err(invalid)?;
+            }
+            fs::copy(&capture, folder.join(after_file(after))).map_err(failed)?;
+            note.after = Some(after);
+            note.after_area = area;
         }
-        fs::copy(&capture, folder.join(after_file(after))).map_err(failed)?;
-        note.after = Some(after);
     }
     note.state = asked.status;
     note.reply = reply.to_string();
@@ -413,6 +440,19 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     Ok(
         json!({ "feedback": asked.feedback, "rev": asked.rev, "note": asked.note, "status": asked.status }),
     )
+}
+
+/// Whether `area` is a part of a capture of `size`, in its pixels.
+fn inside(area: Area, (width, height): (u32, u32)) -> Result<(), String> {
+    let fits = |at: u32, length: u32, most: u32| {
+        length > 0 && at.checked_add(length).is_some_and(|end| end <= most)
+    };
+    match fits(area.x, area.width, width) && fits(area.y, area.height, height) {
+        true => Ok(()),
+        false => Err(format!(
+            "after_area is not inside the capture, {width} x {height} px: give it in pixels of the full-size capture"
+        )),
+    }
 }
 
 /// The copy of agent capture `after` in a feedback folder. Named by the capture, not by the note's number: a note
@@ -435,6 +475,7 @@ fn changes(feedback: &Feedback) -> Vec<Change> {
             state: note.state,
             reply: note.reply.clone(),
             after: note.after.unwrap_or(0),
+            after_area: note.after_area,
         })
         .collect()
 }
@@ -628,9 +669,7 @@ fn under(image: &RgbaImage, notes: &[Note], language: Option<&str>) -> Vec<Strin
             if note.width == 0 && note.height == 0 {
                 let lines =
                     whole.get_or_insert_with(|| ocr::read(image, language).unwrap_or_else(failed));
-                return line_at(lines, note.x as f32, note.y as f32)
-                    .unwrap_or_default()
-                    .to_string();
+                return line_at(lines, note.x as f32, note.y as f32).unwrap_or_default();
             }
             let clip = |at: i64, length: u32, most: u32| {
                 (
@@ -651,21 +690,49 @@ fn under(image: &RgbaImage, notes: &[Note], language: Option<&str>) -> Vec<Strin
         .collect()
 }
 
-/// The line one of whose words holds the point, or else the nearest one within `NEAR` pixels.
-fn line_at(lines: &[ocr::Line], x: f32, y: f32) -> Option<&str> {
+/// The line one of whose words holds the point, or else the nearest one within `NEAR` pixels, cut to the words
+/// beside that word. Windows may join into one line text that only lies at the same height, such as a large digit
+/// of another window left of a list: a word off the height of the one at the point, or further from its neighbour
+/// than twice the line's usual word height, ends the run.
+fn line_at(lines: &[ocr::Line], x: f32, y: f32) -> Option<String> {
     let distance = |&[left, top, width, height]: &[f32; 4]| {
         let dx = (left - x).max(x - left - width).max(0.0);
         let dy = (top - y).max(y - top - height).max(0.0);
         dx.hypot(dy)
     };
-    lines
+    let (_, line, at) = lines
         .iter()
         .filter_map(|line| {
-            let nearest = line.words.iter().map(distance).min_by(f32::total_cmp)?;
-            (nearest <= NEAR).then_some((nearest, line.text.as_str()))
+            let (at, nearest) = line
+                .words
+                .iter()
+                .map(distance)
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            (nearest <= NEAR).then_some((nearest, line, at))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, text)| text)
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let mut heights: Vec<f32> = line.words.iter().map(|word| word[3]).collect();
+    heights.sort_by(f32::total_cmp);
+    let height = heights[heights.len() / 2];
+    let middle = |word: &[f32; 4]| word[1] + word[3] / 2.0;
+    let level = middle(&line.words[at]);
+    let beside = |a: usize, b: usize| {
+        let ([ax, _, aw, _], [bx, _, bw, _]) = (line.words[a], line.words[b]);
+        let gap = (bx - ax - aw).max(ax - bx - bw);
+        (middle(&line.words[b]) - level).abs() <= height && gap <= 2.0 * height
+    };
+    let (mut first, mut last) = (at, at);
+    while first > 0 && beside(first, first - 1) {
+        first -= 1;
+    }
+    while last + 1 < line.words.len() && beside(last, last + 1) {
+        last += 1;
+    }
+    Some(match first == 0 && last + 1 == line.words.len() {
+        true => line.text.clone(),
+        false => line.texts[first..=last].join(" "),
+    })
 }
 
 /// The time now in UTC, as `2026-12-09T10:12:00Z`.
@@ -734,6 +801,20 @@ fn markdown(sent: &Feedback, folder: &Path, french: bool) -> String {
         if let Some(after) = note.after {
             let file = folder.join(after_file(after));
             out += &format!("   {} {}\n", say("after"), file.display());
+            if let Some(Area {
+                x,
+                y,
+                width,
+                height,
+            }) = note.after_area
+            {
+                let area = [("x", x), ("y", y), ("width", width), ("height", height)];
+                let area: Vec<(&str, &dyn std::fmt::Display)> = area
+                    .iter()
+                    .map(|(name, value)| (*name, value as &dyn std::fmt::Display))
+                    .collect();
+                out += &format!("   {}\n", fill("afterArea", &area));
+            }
         }
     }
     out + &format!("\n{}\n", fill("ask", &[("id", id), ("rev", rev)]))
@@ -797,6 +878,7 @@ mod tests {
         ocr::Line {
             text: text.into(),
             words: words.to_vec(),
+            texts: text.split_whitespace().map(String::from).collect(),
         }
     }
 
@@ -805,19 +887,44 @@ mod tests {
         let lines = [
             line(
                 "Save the order",
-                &[[10.0, 10.0, 40.0, 12.0], [60.0, 10.0, 30.0, 12.0]],
+                &[
+                    [10.0, 10.0, 40.0, 12.0],
+                    [56.0, 10.0, 20.0, 12.0],
+                    [80.0, 10.0, 30.0, 12.0],
+                ],
             ),
             line("Cancel", &[[10.0, 60.0, 50.0, 12.0]]),
         ];
-        assert_eq!(line_at(&lines, 70.0, 15.0), Some("Save the order"));
-        assert_eq!(line_at(&lines, 30.0, 45.0), Some("Cancel"), "nearer below");
+        let at = |x, y| line_at(&lines, x, y);
+        assert_eq!(at(90.0, 15.0).as_deref(), Some("Save the order"));
+        assert_eq!(at(30.0, 45.0).as_deref(), Some("Cancel"), "nearer below");
         assert_eq!(
-            line_at(&lines, 30.0, 35.0),
+            at(30.0, 35.0).as_deref(),
             Some("Save the order"),
             "nearer above"
         );
-        assert_eq!(line_at(&lines, 300.0, 15.0), None, "too far");
+        assert_eq!(at(300.0, 15.0), None, "too far");
         assert_eq!(line_at(&[], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_point_leaves_out_what_windows_joined_to_its_line() {
+        // A tall digit of another window, far left and higher, read on the line of a list item.
+        let joined = line(
+            "0 - Bread",
+            &[
+                [0.0, 120.0, 20.0, 110.0],
+                [60.0, 255.0, 10.0, 3.0],
+                [84.0, 248.0, 48.0, 18.0],
+            ],
+        );
+        assert_eq!(line_at(&[joined], 100.0, 257.0).as_deref(), Some("- Bread"));
+        // A wide gap ends the run too.
+        let apart = line(
+            "Bread Total",
+            &[[10.0, 10.0, 50.0, 12.0], [400.0, 10.0, 50.0, 12.0]],
+        );
+        assert_eq!(line_at(&[apart], 20.0, 15.0).as_deref(), Some("Bread"));
     }
 
     fn sent() -> Feedback {
@@ -833,6 +940,7 @@ mod tests {
             state: State::Open,
             reply: String::new(),
             after: None,
+            after_area: None,
         };
         Feedback {
             feedback: 1765290000456,
@@ -850,6 +958,12 @@ mod tests {
                     state: State::Done,
                     reply: "Fixed the colour".into(),
                     after: Some(1765290000999),
+                    after_area: Some(Area {
+                        x: 640,
+                        y: 120,
+                        width: 300,
+                        height: 90,
+                    }),
                     ..note(2, 0, 0, "Wrong colour", "")
                 },
             ],
@@ -876,6 +990,7 @@ mod tests {
             "Wrong colour",
             "Fixed the colour",
             &folder.join("after-1765290000999.png").display().to_string(),
+            "(640, 120), 300 × 90",
             "reply_feedback",
         ] {
             assert!(
@@ -889,6 +1004,21 @@ mod tests {
             assert!(!text.contains("feedback."), "a text is missing:\n{text}");
             assert!(!text.contains('{'), "a value is not filled in:\n{text}");
         }
+    }
+
+    #[test]
+    fn an_area_after_the_fix_must_lie_inside_its_capture() {
+        let area = |x, y, width, height| Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert!(inside(area(0, 0, 800, 600), (800, 600)).is_ok());
+        assert!(inside(area(700, 10, 100, 50), (800, 600)).is_ok());
+        assert!(inside(area(701, 10, 100, 50), (800, 600)).is_err());
+        assert!(inside(area(10, 10, 0, 50), (800, 600)).is_err());
+        assert!(inside(area(u32::MAX, 0, 2, 2), (800, 600)).is_err());
     }
 
     #[test]
@@ -915,6 +1045,7 @@ mod tests {
             state: State::Open,
             reply: String::new(),
             after: 0,
+            after_area: None,
         };
         let notes = [
             note(0, 0, width, height),

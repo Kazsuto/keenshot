@@ -48,6 +48,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `state` | string | A note is `open` (the default) or `done`. |
 | `reply` | string | The reply an agent gave to a note, `""` (the default) for none. |
 | `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |
+| `afterArea` | object | Where the fix shows in that capture, `{ "x", "y", "width", "height" }` in its pixels; `null` (the default) when the agent did not say. |
 
 Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
 

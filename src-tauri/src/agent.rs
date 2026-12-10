@@ -16,7 +16,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::capture::{self, Notice, Target, WHOLE};
 use crate::links::{self, Problem};
@@ -203,7 +206,15 @@ fn shoot(
     rect: capture::Rect,
     number: u32,
 ) -> Result<Value, Failure> {
-    let source = shell::foreground();
+    // The window in front names the shot only when it is on that screen: in front on another one, it is not in it.
+    // SAFETY: no argument; returns a handle by value.
+    let front = unsafe { GetForegroundWindow() };
+    // SAFETY: takes a window handle by value; with MONITOR_DEFAULTTONULL it returns null for no window or a stale one.
+    let source =
+        match unsafe { MonitorFromWindow(front, MONITOR_DEFAULTTONULL) }.0 as isize == on.monitor {
+            true => shell::window_source(front.0 as isize),
+            false => Default::default(),
+        };
     let method = settings::get(app).method;
     let (image, notice) = surfaces::with_surfaces_shown(app, &[on.monitor], || {
         capture::shot(Target::Monitor(on.monitor, rect), false, method)

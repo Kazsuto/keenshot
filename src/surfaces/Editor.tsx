@@ -221,7 +221,7 @@ const withChanges = (items: Item[], changes: NoteChange[]) => {
   const by = new Map(changes.map((change) => [change.id, change]));
   return items.map((item) => {
     const change = item.kind === "note" ? by.get(item.id) : undefined;
-    return change ? { ...item, state: change.state, reply: change.reply, after: change.after } : item;
+    return change ? { ...item, state: change.state, reply: change.reply, after: change.after, afterArea: change.after_area } : item;
   });
 };
 const toggled = (list: number[], id: number) => (list.includes(id) ? list.filter((other) => other !== id) : [...list, id]);
@@ -1196,6 +1196,7 @@ export function Editor() {
         state: note.state,
         reply: note.reply,
         after: note.after,
+        after_area: note.afterArea,
       };
     });
     try {

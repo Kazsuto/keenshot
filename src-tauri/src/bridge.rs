@@ -1,14 +1,17 @@
 //! What `keenshot.exe` and `keenshot-cli.exe` share, without Tauri: the agents' channel (its name, its protocol,
-//! its client) and the user's PATH. A `[lib]` target of the package, so both binaries compile it once.
+//! its client), the user's PATH, and the AI agents KeenShot connects itself to. A `[lib]` target of the package, so both binaries compile it once.
 //!
 //! The channel is a named pipe of the user's own (`\\.\pipe\keenshot-agents-<SID>`): one JSON request per line,
 //! one JSON response per line.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -388,6 +391,83 @@ pub fn path_set(folder: &Path, on: bool) -> io::Result<bool> {
         )
     };
     Ok(on)
+}
+
+/// An AI agent KeenShot connects itself to, by its program's name, through its own official commands (`mcp add`,
+/// `mcp get`, `mcp remove`): KeenShot never writes an agent's configuration file. The server's command,
+/// `keenshot-cli.exe mcp` from KeenShot's folder, follows `add`.
+pub struct Agent {
+    pub id: &'static str,
+    pub add: &'static [&'static str],
+    /// Absent for an agent whose command cannot remove a server or say whether one is there.
+    pub remove: Option<&'static [&'static str]>,
+    pub get: Option<&'static [&'static str]>,
+}
+
+pub const AGENTS: [Agent; 3] = [
+    Agent {
+        id: "claude",
+        add: &["mcp", "add", "--scope", "user", "keenshot", "--"],
+        remove: Some(&["mcp", "remove", "--scope", "user", "keenshot"]),
+        get: Some(&["mcp", "get", "keenshot"]),
+    },
+    Agent {
+        id: "codex",
+        add: &["mcp", "add", "keenshot", "--"],
+        remove: Some(&["mcp", "remove", "keenshot"]),
+        get: Some(&["mcp", "get", "keenshot"]),
+    },
+    Agent {
+        id: "opencode",
+        add: &["mcp", "add", "--global", "keenshot", "--"],
+        remove: None,
+        get: None,
+    },
+];
+
+/// Agent `id`'s program in the `Path`: an `.exe`, or the `.cmd` a package manager installs (never its `.ps1` or the
+/// shell script beside it).
+// ponytail: the `Path` this process was started with: KeenShot finds an agent installed since once restarted.
+pub fn agent_program(id: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|folder| {
+        ["exe", "cmd"]
+            .iter()
+            .map(|extension| folder.join(format!("{id}.{extension}")))
+            .find(|file| file.is_file())
+    })
+}
+
+/// What an agent's command did: whether it succeeded, and what it printed.
+#[derive(Serialize)]
+pub struct Ran {
+    pub ok: bool,
+    pub output: String,
+}
+
+/// Runs an agent's program without a console window, `server` after `args`, and gives its output.
+pub fn agent_run(program: &Path, args: &[&str], server: &[OsString]) -> io::Result<Ran> {
+    // A console program started by a windowed one would open a console of its own.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new(program)
+        .args(args)
+        .args(server)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    let text = [output.stdout, output.stderr]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    Ok(Ran {
+        ok: output.status.success(),
+        output: text,
+    })
 }
 
 #[cfg(test)]

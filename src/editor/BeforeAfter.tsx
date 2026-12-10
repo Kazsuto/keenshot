@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { call } from "../commands";
+import { type AfterArea, call } from "../commands";
 import { CloseButton } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { type Item, type Scene, isPoint } from "./annotations";
@@ -8,16 +8,31 @@ import { type Item, type Scene, isPoint } from "./annotations";
 const AROUND = { w: 400, h: 250 };
 const MARGIN = 24;
 
-/** The part of `base` note `note` points at, as a PNG. */
-function placeOf(base: Scene["base"], note: Item) {
+/** Left, top, right and bottom, in pixels of an image. */
+type Box = [number, number, number, number];
+
+/** Where note `note` points, with what is around it. */
+function placeOf(note: Pick<Item, "x1" | "y1" | "x2" | "y2">): Box {
   const [cx, cy] = [note.x1, note.y1];
-  const [left, top, right, bottom] = isPoint(note)
+  return isPoint(note)
     ? [cx - AROUND.w / 2, cy - AROUND.h / 2, cx + AROUND.w / 2, cy + AROUND.h / 2]
     : [Math.min(note.x1, note.x2) - MARGIN, Math.min(note.y1, note.y2) - MARGIN, Math.max(note.x1, note.x2) + MARGIN, Math.max(note.y1, note.y2) + MARGIN];
-  const [x, y] = [Math.max(0, Math.floor(left)), Math.max(0, Math.floor(top))];
-  const [w, h] = [Math.max(1, Math.min(base.width, Math.ceil(right)) - x), Math.max(1, Math.min(base.height, Math.ceil(bottom)) - y)];
+}
+
+/** Where the fix shows after it: the area the agent gave, with the same margin as an area before; else the place
+ * before at the same position relative to the image, the capture after being often larger or smaller. */
+function afterOf(area: AfterArea | null, before: Box, base: { width: number; height: number }, after: { width: number; height: number }): Box {
+  if (area) return [area.x - MARGIN, area.y - MARGIN, area.x + area.width + MARGIN, area.y + area.height + MARGIN];
+  const [fx, fy] = [after.width / base.width, after.height / base.height];
+  return [before[0] * fx, before[1] * fy, before[2] * fx, before[3] * fy];
+}
+
+/** The part `box` of `image`, kept inside it, as a PNG. */
+function cut(image: CanvasImageSource & { width: number; height: number }, [left, top, right, bottom]: Box) {
+  const [x, y] = [Math.min(image.width - 1, Math.max(0, Math.floor(left))), Math.min(image.height - 1, Math.max(0, Math.floor(top)))];
+  const [w, h] = [Math.max(1, Math.min(image.width, Math.ceil(right)) - x), Math.max(1, Math.min(image.height, Math.ceil(bottom)) - y)];
   const canvas = new OffscreenCanvas(w, h);
-  canvas.getContext("2d")!.drawImage(base, x, y, w, h, 0, 0, w, h);
+  canvas.getContext("2d")!.drawImage(image, x, y, w, h, 0, 0, w, h);
   return canvas.convertToBlob();
 }
 
@@ -40,11 +55,21 @@ type Props = {
 export function BeforeAfter({ base, note, n, feedback, onMark }: Props) {
   const [urls, setUrls] = useState<[string, string] | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const { x1, y1, x2, y2, after } = note;
+  const { x1, y1, x2, y2, after, afterArea } = note;
+  // The area by its values: a reply merged again gives an equal object, not the same one.
+  const area = afterArea && `${afterArea.x},${afterArea.y},${afterArea.width},${afterArea.height}`;
   useEffect(() => {
     let made: string[] = [];
     let live = true;
-    Promise.all([placeOf(base, { ...note, x1, y1, x2, y2 }), call("editor_feedback_image", { feedback, after }).then((png) => new Blob([png], { type: "image/png" }))])
+    const before = placeOf({ x1, y1, x2, y2 });
+    const shown = call("editor_feedback_image", { feedback, after })
+      .then((png) => createImageBitmap(new Blob([png], { type: "image/png" })))
+      .then((image) => {
+        const blob = cut(image, afterOf(afterArea, before, base, image));
+        image.close();
+        return blob;
+      });
+    Promise.all([cut(base, before), shown])
       .then((blobs) => {
         made = blobs.map((blob) => URL.createObjectURL(blob));
         if (live) setUrls([made[0], made[1]]);
@@ -58,8 +83,8 @@ export function BeforeAfter({ base, note, n, feedback, onMark }: Props) {
       live = false;
       made.forEach((url) => URL.revokeObjectURL(url));
     };
-    // The place moves with the note's corners, not with its text or its state.
-  }, [base, x1, y1, x2, y2, after, feedback]);
+    // The place moves with the note's corners and the area after, not with its text or its state.
+  }, [base, x1, y1, x2, y2, after, area, feedback]);
   if (!urls) return null;
   const pair = (large: boolean) =>
     (["editor.noteBefore", "editor.noteAfter"] as Key[]).map((key, index) => (

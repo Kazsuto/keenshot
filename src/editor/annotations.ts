@@ -1,6 +1,8 @@
 // The annotations of the editor: their model, their geometry and how they are drawn.
 // The canvas on screen and every output draw through `render`, so what leaves is what was shown.
 
+import type { AfterArea } from "../commands";
+
 export type Point = { x: number; y: number };
 export type Kind =
   | "rect"
@@ -64,10 +66,12 @@ export type Item = {
   underline: boolean;
   strike: boolean;
   align: Align;
-  /** A note: open, or done once its problem is fixed; the agent's reply; the id of the capture taken after the fix, 0 for none. */
+  /** A note: open, or done once its problem is fixed; the agent's reply; the id of the capture taken after the fix, 0 for none,
+   * and where the fix shows in it, `null` when the agent did not say. */
   state: "open" | "done";
   reply: string;
   after: number;
+  afterArea: AfterArea | null;
 };
 
 export const ALIGNS = ["left", "center", "right"] as const;
@@ -164,6 +168,7 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
     state: "open",
     reply: "",
     after: 0,
+    afterArea: null,
     ...DEFAULTS[kind],
     ...settings,
   };
@@ -237,7 +242,7 @@ export function curveMiddle(item: Item): Point {
 }
 
 /** A note marks a point when its two corners meet, an area otherwise. */
-export const isPoint = (item: Item) => item.x1 === item.x2 && item.y1 === item.y2;
+export const isPoint = (item: Pick<Item, "x1" | "y1" | "x2" | "y2">) => item.x1 === item.x2 && item.y1 === item.y2;
 
 /** A note's numbered disc: on its point, or on the top-left corner of its area. */
 export function badge(item: Item, scale: number) {

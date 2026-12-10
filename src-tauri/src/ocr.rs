@@ -24,10 +24,11 @@ fn engine(language: Option<&str>) -> Result<OcrEngine, String> {
     .map_err(|_| NO_LANGUAGE.to_string())
 }
 
-/// A line of text read: its words and the box of each, `[x, y, width, height]` in pixels of the image read.
+/// A line of text read: the box of each word, `[x, y, width, height]` in pixels of the image read, and its text.
 pub(crate) struct Line {
     pub(crate) text: String,
     pub(crate) words: Vec<[f32; 4]>,
+    pub(crate) texts: Vec<String>,
 }
 
 /// The lines of text of `image`, top to bottom.
@@ -178,18 +179,16 @@ fn recognize(engine: &OcrEngine, image: &RgbaImage) -> Result<Vec<Line>, String>
         .map_err(text)?
         .into_iter()
         .map(|line| {
-            let words = line
-                .Words()
-                .map_err(text)?
-                .into_iter()
-                .map(|word| {
-                    let r = word.BoundingRect().map_err(text)?;
-                    Ok([r.X, r.Y, r.Width, r.Height])
-                })
-                .collect::<Result<_, String>>()?;
+            let (mut words, mut texts) = (Vec::new(), Vec::new());
+            for word in line.Words().map_err(text)? {
+                let r = word.BoundingRect().map_err(text)?;
+                words.push([r.X, r.Y, r.Width, r.Height]);
+                texts.push(word.Text().map_err(text)?.to_string());
+            }
             Ok(Line {
                 text: line.Text().map_err(text)?.to_string(),
                 words,
+                texts,
             })
         })
         .collect()

@@ -437,9 +437,11 @@ export const editorProject = (bytes: Uint8Array) => invoke<string | null>("edito
 
 /** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */
 export type NoteState = "open" | "done";
-export type FeedbackNote = { id: number; x: number; y: number; width: number; height: number; text: string; state: NoteState; reply: string; after: number };
+/** Where a fix shows in the capture an agent took after it, in that capture's pixels. */
+export type AfterArea = { x: number; y: number; width: number; height: number };
+export type FeedbackNote = { id: number; x: number; y: number; width: number; height: number; text: string; state: NoteState; reply: string; after: number; after_area: AfterArea | null };
 /** What an agent's reply, or the user's mark, changed in a note, by its id. */
-export type NoteChange = { id: number; state: NoteState; reply: string; after: number };
+export type NoteChange = { id: number; state: NoteState; reply: string; after: number; after_area: AfterArea | null };
 
 /** Sends the calling editor's notes to an agent: the annotated image and the masked original (same size), the notes and
  * the project; `feedback` is the folder of an earlier sending, 0 for a new one. The core writes the feedback folder and

@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
 
-const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE] | record start --max SECONDS [--screen N] [--x X --y Y --width W --height H | --id HWND | --title TEXT] [--gif] [--system-sound] | record (pause | resume | stop | abandon | status) | status | path [--add | --remove] | mcp";
+const USAGE: &str = "usage: keenshot-cli capture screen [--screen N] | capture window (--id HWND | --title TEXT) | capture area --x X --y Y --width W --height H [--screen N] | capture interactive | latest | screens | windows | text (--file PATH | --capture ID) [--x X --y Y --width W --height H] | feedback list [--state open|done|all] [--feedback ID] | feedback wait [--timeout SECONDS] | feedback reply --feedback ID --rev R --note N (--done TEXT | --open TEXT) [--after CAPTURE [--after-area X,Y,W,H]] | record start --max SECONDS [--screen N] [--x X --y Y --width W --height H | --id HWND | --title TEXT] [--gif] [--system-sound] | record (pause | resume | stop | abandon | status) | status | path [--add | --remove] | agents (--disconnect | --reconnect) | mcp";
 
 /// The options of each command and their kind; the instance checks their values.
 const SCREEN: &[(&str, Kind)] = &[("screen", Kind::Number)];
@@ -45,6 +45,7 @@ const REPLY: &[(&str, Kind)] = &[
     ("done", Kind::Text),
     ("open", Kind::Text),
     ("after", Kind::Number),
+    ("after-area", Kind::Text),
 ];
 
 const RECORD: &[(&str, Kind)] = &[
@@ -127,6 +128,8 @@ fn main() -> ExitCode {
         (None, ["path"]) => path(None),
         (None, ["path", "--add"]) => path(Some(true)),
         (None, ["path", "--remove"]) => path(Some(false)),
+        (None, ["agents", "--disconnect"]) => agents_disconnect(),
+        (None, ["agents", "--reconnect"]) => agents_reconnect(),
         _ => Response::err(0, Code::Invalid, USAGE),
     };
     let code = response.error.as_ref().map_or(0, |error| error.code.exit());
@@ -151,7 +154,7 @@ struct Output {
 }
 
 /// `feedback reply`'s options as the instance takes them: `--done TEXT` or `--open TEXT` give the status and the reply,
-/// `--after` the capture taken after the fix.
+/// `--after` the capture taken after the fix, `--after-area` where the fix shows in it.
 fn reply(mut args: Map<String, Value>) -> Result<(&'static str, Value), String> {
     let (status, reply) = match (args.remove("done"), args.remove("open")) {
         (Some(reply), None) => ("done", reply),
@@ -162,6 +165,22 @@ fn reply(mut args: Map<String, Value>) -> Result<(&'static str, Value), String> 
     args.insert("reply".into(), reply);
     if let Some(capture) = args.remove("after") {
         args.insert("after_capture".into(), capture);
+    }
+    if let Some(area) = args.remove("after-area") {
+        let parts: Vec<u32> = area
+            .as_str()
+            .unwrap_or_default()
+            .split(',')
+            .map(|part| part.trim().parse())
+            .collect::<Result<_, _>>()
+            .map_err(|_| "--after-area takes X,Y,W,H, four whole numbers")?;
+        let [x, y, width, height] = parts[..] else {
+            return Err("--after-area takes X,Y,W,H, four whole numbers".into());
+        };
+        args.insert(
+            "after_area".into(),
+            json!({ "x": x, "y": y, "width": width, "height": height }),
+        );
     }
     Ok(("feedback_reply", Value::Object(args)))
 }
@@ -264,6 +283,66 @@ fn wait(name: &str) -> Result<bridge::Channel, String> {
             Err(_) => thread::sleep(Duration::from_millis(200)),
         }
     }
+}
+
+/// The agents the uninstaller took KeenShot out of, for the installer that may follow: a hand update uninstalls the
+/// older version first, without saying it is an update.
+fn reconnect_note() -> PathBuf {
+    std::env::temp_dir().join("keenshot-agents-reconnect.json")
+}
+
+/// A note older than this is from an uninstall, not from an update: its agents are not connected again.
+const NOTE_KEPT: Duration = Duration::from_secs(600);
+
+/// For the uninstaller: takes KeenShot out of every agent whose own command can remove it, and notes which ones.
+/// OpenCode has no such command; its entry stays (`USAGE.md`). Local: it needs no KeenShot running.
+fn agents_disconnect() -> Response {
+    let removed: Vec<&str> = bridge::AGENTS
+        .iter()
+        .filter_map(|agent| {
+            let (program, remove) = (bridge::agent_program(agent.id)?, agent.remove?);
+            let ran = bridge::agent_run(&program, remove, &[]).ok()?;
+            ran.ok.then_some(agent.id)
+        })
+        .collect();
+    if !removed.is_empty() {
+        if let Err(error) = std::fs::write(reconnect_note(), json!(removed).to_string()) {
+            return Response::err(0, Code::Failed, error.to_string());
+        }
+    }
+    Response::ok(0, json!({ "disconnected": removed }))
+}
+
+/// For the installer: connects again, to this folder's `keenshot-cli.exe`, the agents the uninstaller just took
+/// KeenShot out of, then drops the note.
+fn agents_reconnect() -> Response {
+    let note = reconnect_note();
+    let fresh = std::fs::metadata(&note)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|written| written.elapsed().is_ok_and(|age| age < NOTE_KEPT));
+    let ids: Vec<String> = std::fs::read(&note)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|_| fresh)
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&note);
+    let server = match folder() {
+        Ok(folder) => [
+            folder.join("keenshot-cli.exe").into_os_string(),
+            "mcp".into(),
+        ],
+        Err(message) => return Response::err(0, Code::Failed, message),
+    };
+    let added: Vec<&str> = bridge::AGENTS
+        .iter()
+        .filter(|agent| ids.iter().any(|id| id == agent.id))
+        .filter_map(|agent| {
+            let program = bridge::agent_program(agent.id)?;
+            let ran = bridge::agent_run(&program, agent.add, &server).ok()?;
+            ran.ok.then_some(agent.id)
+        })
+        .collect();
+    Response::ok(0, json!({ "reconnected": added }))
 }
 
 /// Whether this folder is in the user's `Path`, after adding it (`Some(true)`) or taking it out (`Some(false)`).
