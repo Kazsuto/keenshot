@@ -260,6 +260,10 @@ mod tests {
 
     #[test]
     fn the_pc_sound_and_the_microphones_can_be_read() {
+        // GitHub's machines have no sound device: this runs on a PC only (`pnpm check`).
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return;
+        }
         let Microphones {
             list: microphones,
             default,

@@ -146,6 +146,11 @@ mod tests {
     /// On a window of its own, so that no window of another application can make it fail.
     #[test]
     fn a_window_is_captured_by_both_methods() {
+        // GitHub's machines have no desktop Windows lets the fast method capture a window of: this runs on a PC
+        // only (`pnpm check`).
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return;
+        }
         // SAFETY: a built-in window class and static null-terminated names; the window is destroyed at the end of the test.
         let window = unsafe {
             CreateWindowExW(

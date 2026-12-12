@@ -350,7 +350,13 @@ mod tests {
 
         // Only the user, who owns it.
         let sid = bridge::user_sid().unwrap();
-        assert_eq!(sddl(&raw(&name)), format!("O:{sid}D:P(A;;FA;;;{sid})"));
+        let rule = sddl(&raw(&name));
+        let only = |who: &str| format!("O:{who}D:P(A;;FA;;;{who})");
+        // Windows writes the built-in Administrator account (its SID ends in 500), which CI machines run as, `LA`.
+        assert!(
+            rule == only(&sid) || sid.ends_with("-500") && rule == only("LA"),
+            "{rule} for {sid}"
+        );
 
         let caller = raw(&name);
         (&caller).write_all(b"not json\n").unwrap();
