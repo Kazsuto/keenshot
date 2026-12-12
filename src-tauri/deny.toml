@@ -1,0 +1,34 @@
+# cargo deny: what the CI refuses among the crates (`audit` job of .github/workflows/ci.yml).
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Any known vulnerability fails; an unmaintained crate is only reported.
+unmaintained = "workspace"
+
+[licenses]
+# Permissive licences only, the list of AGENTS.md. MPL-2.0 is allowed while the code is used unmodified.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "BSL-1.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+# The app's own crate (`publish = false`) is not a dependency: its licence is the repository's.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
