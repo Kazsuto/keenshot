@@ -1,0 +1,159 @@
+//! The security of `tauri.conf.json` and `capabilities/`, checked on every `cargo test`: a change that widens what a
+//! page may do fails here, and must be argued for by changing this file too (`.agents/rules/tauri.md`).
+
+use std::path::Path;
+
+use serde_json::Value;
+
+/// All a capability for every window (`"windows": ["*"]`) may grant: the window basics, and the settings every page
+/// renders with (`followSettings` in `main.tsx`).
+const FOR_EVERY_WINDOW: &[&str] = &[
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "allow-settings-get",
+];
+
+/// Never granted to a page: the whole file system, starting programs, raw SQL.
+fn forbidden(permission: &str) -> bool {
+    permission == "fs:default"
+        || permission.starts_with("fs:allow-") && permission.contains("recursive")
+        || permission.starts_with("shell:")
+        || permission.starts_with("sql:")
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The problems of the capabilities in `folder`.
+fn capability_problems(folder: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let capability = read(&path);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let every = capability["windows"]
+            .as_array()
+            .is_some_and(|windows| windows.iter().any(|window| window == "*"));
+        for permission in capability["permissions"].as_array().into_iter().flatten() {
+            // A permission may be an object with a scope: its identifier is what matters here.
+            let id = permission
+                .as_str()
+                .or_else(|| permission["identifier"].as_str())
+                .unwrap_or_default();
+            if forbidden(id) {
+                problems.push(format!("{name}: {id} is never granted"));
+            }
+            if every && !FOR_EVERY_WINDOW.contains(&id) {
+                problems.push(format!("{name}: {id} granted to every window"));
+            }
+        }
+        if capability.get("remote").is_some() {
+            problems.push(format!("{name}: a remote page may never call the core"));
+        }
+    }
+    problems
+}
+
+/// The problems of a content security policy.
+fn csp_problems(csp: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let directives: Vec<(&str, Vec<&str>)> = csp
+        .split(';')
+        .filter_map(|directive| {
+            let mut words = directive.split_whitespace();
+            Some((words.next()?, words.collect()))
+        })
+        .collect();
+    let script = directives
+        .iter()
+        .find(|(name, _)| *name == "script-src")
+        .or_else(|| directives.iter().find(|(name, _)| *name == "default-src"));
+    match script {
+        Some((_, sources)) if sources.contains(&"'unsafe-inline'") => {
+            problems.push("script-src allows 'unsafe-inline'".into())
+        }
+        None => problems.push("no script-src nor default-src".into()),
+        _ => {}
+    }
+    for (name, sources) in &directives {
+        for source in sources {
+            let host = source
+                .split("://")
+                .nth(1)
+                .map(|rest| rest.split([':', '/']).next().unwrap_or(rest));
+            let remote = match host {
+                Some(host) => host != "localhost" && !host.ends_with(".localhost"),
+                None => matches!(*source, "http:" | "https:" | "ws:" | "wss:"),
+            };
+            if *source == "'unsafe-eval'" || *source == "*" || source.starts_with("*.") || remote {
+                problems.push(format!("{name} allows {source}"));
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn capabilities_grant_no_more_than_needed() {
+    assert_eq!(
+        capability_problems(&root().join("capabilities")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_csp_allows_no_remote_or_inline_script() {
+    let config = read(&root().join("tauri.conf.json"));
+    let security = &config["app"]["security"];
+    assert_eq!(
+        csp_problems(security["csp"].as_str().unwrap()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        config["app"]["windows"],
+        serde_json::json!([]),
+        "windows are made by the core"
+    );
+    assert!(
+        security["assetProtocol"]["scope"]
+            .as_array()
+            .is_none_or(|scope| scope.is_empty()),
+        "no static scope: grant a file at runtime"
+    );
+}
+
+#[test]
+fn the_checks_catch_what_they_promise() {
+    let bad = std::env::temp_dir().join(format!("keenshot-capabilities-{}", std::process::id()));
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(
+        bad.join("default.json"),
+        r#"{"identifier": "default", "windows": ["*"], "permissions": ["core:default", "allow-folder-pick"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        bad.join("one.json"),
+        r#"{"identifier": "one", "windows": ["main"], "permissions": ["fs:default", "shell:allow-execute", "sql:allow-execute"]}"#,
+    )
+    .unwrap();
+    assert_eq!(capability_problems(&bad).len(), 4);
+    std::fs::remove_dir_all(bad).unwrap();
+
+    for csp in [
+        "default-src 'self'; script-src 'self' 'unsafe-eval'",
+        "default-src 'self' 'unsafe-inline'",
+        "script-src 'self' 'unsafe-inline'",
+        "default-src 'self'; connect-src https://api.example.com",
+        "default-src 'self'; img-src *",
+        "default-src 'self'; img-src https:",
+    ] {
+        assert!(!csp_problems(csp).is_empty(), "{csp}");
+    }
+    assert!(csp_problems("default-src 'self'; connect-src ipc: http://ipc.localhost").is_empty());
+}

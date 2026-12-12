@@ -569,4 +569,26 @@ mod tests {
             "a good file is not set aside"
         );
     }
+
+    /// `fixtures/settings.json` holds every setting as the published versions write it (they only ever added
+    /// fields), each at a value that is not the factory one. Add a line there for a new setting; a line that has to
+    /// change or go is a setting users lose at the update.
+    #[test]
+    fn a_file_of_a_published_version_reads_whole() {
+        let text = include_str!("../fixtures/settings.json");
+        let file: serde_json::Value = serde_json::from_str(text).unwrap();
+        let (mut settings, error) = parse(text);
+        assert!(error.is_none(), "the file is set aside: {error:?}");
+        bound(&mut settings);
+        let read = serde_json::to_value(&settings).unwrap();
+        let factory = serde_json::to_value(Settings::default()).unwrap();
+        for (key, value) in read.as_object().unwrap() {
+            assert_eq!(file.get(key), Some(value), "{key} is not read as written");
+            assert_ne!(
+                value, &factory[key],
+                "{key} holds its factory value: losing it would not show"
+            );
+        }
+        assert_eq!(read, file, "a setting of the file is no longer read");
+    }
 }

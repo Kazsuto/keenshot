@@ -2,11 +2,15 @@
 // the UI renders and sends the typed commands of `commands.rs`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod acl_test;
 mod agent;
 mod audio;
 mod capture;
 mod clients;
 mod commands;
+#[cfg(test)]
+mod config_test;
 mod editor;
 mod feedback;
 mod glass;
@@ -464,5 +468,41 @@ mod tests {
         handled.sort();
         declared.sort();
         assert_eq!(handled, declared);
+    }
+
+    /// A command the page names (`src/commands.ts`) and the core does not have fails only once a user reaches it:
+    /// the entries of `Commands`, and the commands sent with raw bytes.
+    #[test]
+    fn the_page_and_the_core_name_the_same_commands() {
+        let page = include_str!("../../src/commands.ts");
+        let typed = page.split_once("\ntype Commands = {").expect("Commands").1;
+        let typed = typed.split_once("\n};").expect("};").0;
+        let name = |text: &str| {
+            let name = text.split(['"', ':']).next()?;
+            let plain =
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+            plain.then(|| name.to_string())
+        };
+        let named: Vec<String> = typed
+            .lines()
+            .filter(|line| line.contains(": ("))
+            .filter_map(|line| name(line.strip_prefix("  ")?))
+            .chain(
+                page.lines()
+                    .filter_map(|line| name(line.split_once("invoke<")?.1.split_once(">(\"")?.1)),
+            )
+            .collect();
+        let handled = names(include_str!("main.rs"), "generate_handler![", false);
+        let missing = |from: &[String], of: &[String]| -> Vec<String> {
+            of.iter()
+                .filter(|name| !from.contains(name))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            (missing(&handled, &named), missing(&named, &handled)),
+            (Vec::new(), Vec::new()),
+            "named by the page only, then by the core only"
+        );
     }
 }
