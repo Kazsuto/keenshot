@@ -12,6 +12,7 @@ Screen capture, annotation and recording app for Windows 11. Source available un
 
 Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `cargo test` in `src-tauri/`). What differs:
 
+- `pnpm check` runs the three Rust checks below, then `tsc --noEmit`: run it before calling any change done.
 - A Rust change is done only when `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass in `src-tauri/`; a `Cargo.lock` change also needs `cargo audit` with no vulnerability.
 - From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
 - Built UI under the production CSP, debug traces kept: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.

@@ -4,10 +4,12 @@
   "version": "0.3.0",
   "license": "FSL-1.1-MIT",
   "type": "module",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --locked && tsc --noEmit"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

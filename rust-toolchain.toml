@@ -1,0 +1,6 @@
+# The Rust version every machine builds with. `registry.global-min-publish-age` (src-tauri/.cargo/config.toml) needs 1.100 or later.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]
+profile = "minimal"
