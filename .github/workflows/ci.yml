@@ -1,6 +1,7 @@
-# Quality on every push: the same `pnpm check` as on the PC, on Windows, plus what only the CI does (dependency
-# audits and licences, secrets, workflow analysis). Audits run on Linux, a newer push cancels the run it replaces
-# and the Rust build is cached. A branch named `ci/...` runs it too: try a change to this file there before `main`.
+# Quality on every push: the same checks as `pnpm check` on the PC, on Windows, plus what only the CI does
+# (dependency audits and licences, secrets, workflow analysis). The run lasts as long as its slowest job, so the
+# two Rust builds (clippy's and the tests') run side by side, each with its own cache; audits run on Linux; a newer
+# push cancels the run it replaces. A branch named `ci/...` runs it too: try a change to this file there before `main`.
 name: CI
 
 on:
@@ -16,8 +17,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Debug information is what makes a build from nothing slow and its cache heavy, and no check reads it: a failed
+# test still names its file and line.
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
-  check:
+  lint:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -35,7 +41,23 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The page as it ships (Vite's production build), which `pnpm check` does not make.
       - run: pnpm build
-      - run: pnpm check
+      - run: pnpm check:lint
+
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node alone runs the script: the tests need no npm package.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - run: node --run check:test
 
   audit:
     runs-on: ubuntu-latest

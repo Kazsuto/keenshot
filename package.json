@@ -9,7 +9,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
-    "check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --locked && tsc --noEmit",
+    "check": "pnpm check:lint && pnpm check:test",
+    "check:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && tsc --noEmit",
+    "check:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked",
     "licenses:check": "node scripts/licenses.mjs"
   },
   "dependencies": {
