@@ -1,5 +1,6 @@
 //! The only request KeenShot sends over the network: while the setting allows it, ten seconds after launch and
-//! then every day, it asks GitHub for the latest published release. When it is newer than the version running, a
+//! then every day, it asks keenshot.app for the latest published release, and GitHub directly when the site does not
+//! give one. The site counts the check by the version the request names. When it is newer than the version running, a
 //! card by the clock says so once per launch (`Update.tsx`); until KeenShot is updated, the tray icon wears a dot,
 //! the tray menu starts with the download and the preferences show it. The download itself is the browser's.
 //! It goes through the `curl.exe` that ships with Windows, so no HTTP stack is built in.
@@ -17,6 +18,8 @@ use tauri::{AppHandle, Emitter};
 use crate::{settings, surfaces};
 
 const LATEST: &str = "https://api.github.com/repos/Kazsuto/keenshot/releases/latest";
+/// The same release, trimmed to what `release` reads, from the website, which counts each check by version.
+const SITE: &str = "https://keenshot.app/api/latest";
 /// Where the download leads when the release has no installer.
 const PAGE: &str = "https://github.com/Kazsuto/keenshot/releases/latest";
 /// Where the installers of the releases are.
@@ -61,7 +64,7 @@ pub fn start(app: &AppHandle) {
 /// Asks for the latest release and keeps it when it is newer. The first time a version is found, the tray icon
 /// and the preferences show it, and the card announces it unless the preferences `asked`.
 pub fn check(app: &AppHandle, asked: bool) -> Result<State, String> {
-    if let Some(update) = latest()?.filter(|update| newer(&update.version, &current(app))) {
+    if let Some(update) = latest(app)?.filter(|update| newer(&update.version, &current(app))) {
         let mut available = AVAILABLE.lock().unwrap();
         let first = available
             .as_ref()
@@ -146,8 +149,46 @@ fn badge(app: &AppHandle) {
 /// The most a release's answer may weigh: its notes and a few assets take tens of kilobytes.
 const MOST: usize = 1 << 20;
 
-/// The latest release, `None` while none is published.
-fn latest() -> Result<Option<Update>, String> {
+/// The latest release, `None` while none is published. The site first, named with the version running so that it
+/// counts the check; a debug build says `dev`, which the site never counts. GitHub when the site gives no release.
+fn latest(app: &AppHandle) -> Result<Option<Update>, String> {
+    let agent = if cfg!(debug_assertions) {
+        "KeenShot/dev".to_owned()
+    } else {
+        format!("KeenShot/{}", app.package_info().version)
+    };
+    // Ten seconds at most, so that the fallback comes soon.
+    let answer = ask(SITE, &agent, 10);
+    match readable(&answer) {
+        Some(json) => return Ok(release(&json)),
+        None => eprintln!(
+            "update check: keenshot.app {}, asking GitHub",
+            answer.map_or_else(|error| error, |(status, _)| format!("answered {status}"))
+        ),
+    }
+    let (status, body) = ask(LATEST, "KeenShot", 20)?;
+    match status.as_str() {
+        "200" => Ok(release(&serde_json::from_str(&body).map_err(crate::text)?)),
+        "404" => Ok(None),
+        other => Err(format!("HTTP {other}")),
+    }
+}
+
+/// The site's answer when it is a 200 holding a release. Anything else sends the check to GitHub: an error, a
+/// timeout, a 502, a page instead of JSON, and a 404 too, which the site's static pages give when the route is
+/// missing (only GitHub can say that no release is published).
+fn readable(answer: &Result<(String, String), String>) -> Option<serde_json::Value> {
+    let Ok((status, body)) = answer else {
+        return None;
+    };
+    let json: serde_json::Value = serde_json::from_str(body)
+        .ok()
+        .filter(|_| status == "200")?;
+    json["tag_name"].is_string().then_some(json)
+}
+
+/// Asks `url` for at most `seconds`, as `agent`: the HTTP status (`000` when nothing answered) and the body.
+fn ask(url: &str, agent: &str, seconds: u32) -> Result<(String, String), String> {
     let root = std::env::var_os("SystemRoot").ok_or("no SystemRoot")?;
     // CREATE_NO_WINDOW: no console flashes on the screen.
     let output = Command::new(PathBuf::from(root).join(r"System32\curl.exe"))
@@ -162,13 +203,13 @@ fn latest() -> Result<Option<Update>, String> {
             "--max-filesize",
             &MOST.to_string(),
             "--max-time",
-            "20",
+            &seconds.to_string(),
             "--write-out",
             "\n%{http_code}",
             "--user-agent",
-            "KeenShot",
+            agent,
         ])
-        .args(["--header", "Accept: application/vnd.github+json", LATEST])
+        .args(["--header", "Accept: application/vnd.github+json", url])
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|error| format!("curl: {error}"))?;
@@ -177,11 +218,7 @@ fn latest() -> Result<Option<Update>, String> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let (body, status) = text.rsplit_once('\n').ok_or("no answer")?;
-    match status {
-        "200" => Ok(release(&serde_json::from_str(body).map_err(crate::text)?)),
-        "404" => Ok(None),
-        other => Err(format!("HTTP {other}")),
-    }
+    Ok((status.to_owned(), body.to_owned()))
 }
 
 /// The update a GitHub release describes: its tag without the `v`, the first three items of its notes, and its
@@ -243,7 +280,39 @@ fn newer(tag: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer, release};
+    use super::{newer, readable, release};
+
+    #[test]
+    fn asks_github_unless_the_site_gives_a_release() {
+        let answer = |status: &str, body: &str| -> Result<(String, String), String> {
+            Ok((status.to_owned(), body.to_owned()))
+        };
+        let site = r#"{"tag_name":"v0.4.0","body":"- One.","assets":[]}"#;
+        assert_eq!(
+            readable(&answer("200", site)).unwrap()["tag_name"],
+            "v0.4.0"
+        );
+        for (status, body) in [
+            // The static 404 page when the route is missing, and a 404 even in JSON: only GitHub says "no release".
+            (
+                "404",
+                "<!doctype html><html><title>Not found</title></html>",
+            ),
+            ("404", site),
+            ("502", ""),
+            ("500", site),
+            ("200", "<!doctype html><html></html>"),
+            ("200", ""),
+            ("200", "{}"),
+            ("200", r#"{"message":"Not Found"}"#),
+            ("200", "[]"),
+            // Nothing answered: unreachable host, timeout.
+            ("000", ""),
+        ] {
+            assert!(readable(&answer(status, body)).is_none(), "{status} {body}");
+        }
+        assert!(readable(&Err("curl: not found".into())).is_none());
+    }
 
     #[test]
     fn compares_versions_by_number() {

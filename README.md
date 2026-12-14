@@ -1,6 +1,6 @@
 # KeenShot
 
-Screen capture, annotation and recording for Windows 11. Source available, offline, no account, no telemetry.
+Screen capture, annotation and recording for Windows 11. Source available, offline, no account; only the update check is counted, anonymously.
 
 <img src=".github/readme/area-capture.gif" alt="Animation of an area capture: the screen dims, an area is traced over a budget chart, its thumbnail lands in the bottom-right corner and a message says the capture is copied." width="880">
 
@@ -79,8 +79,8 @@ The [user guide](USAGE.md) covers every shortcut, the editor, pins, recording, h
 
 ## Privacy
 
-- No account, no telemetry, no automatic error report.
-- The only network request is the update check: once a day, KeenShot asks GitHub for the latest release. Turn it off in **Preferences › General › Updates**.
+- No account, no automatic error report. The only thing counted is the daily update check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version.
+- The only network request is that update check: ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer. Turn it off in **Preferences › General › Updates**: KeenShot then sends nothing.
 - KeenShot turns off the WebView2 runtime's component updates. The runtime itself may still contact Microsoft at launch on a PC signed in to a Microsoft account; KeenShot sends nothing through it.
 - Settings and the capture history stay in `%APPDATA%\app.keenshot`.
 

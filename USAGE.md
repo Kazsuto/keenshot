@@ -200,7 +200,7 @@ Ten pages: General, Shortcuts, After capture, Thumbnail, Captures, Recording, Ed
 
 ## Updates
 
-Ten seconds after launch, then once a day, KeenShot asks GitHub for the latest release (**Preferences › General › Updates** turns this off). When a newer version is out, a card by the clock names it with the first items of its release notes, once per launch: **Download** opens its installer in the browser, **Later** closes the card. Until you install it, the tray icon wears a dot, the tray menu starts with its download, and **Preferences › About** shows it. **Check now**, on that page, answers in its row.
+Ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer (**Preferences › General › Updates** turns this off: KeenShot then sends nothing). The only thing counted is this check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version. When a newer version is out, a card by the clock names it with the first items of its release notes, once per launch: **Download** opens its installer in the browser, **Later** closes the card. Until you install it, the tray icon wears a dot, the tray menu starts with its download, and **Preferences › About** shows it. **Check now**, on that page, answers in its row.
 
 ## Link commands
 

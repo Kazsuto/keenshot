@@ -78,7 +78,8 @@ pub struct Settings {
     pub agents: bool,
     /// The longest side of a capture shown to an agent's model over MCP, 512 to 2 576 px; its file keeps every pixel.
     pub agent_image_max: u16,
-    /// Once a day, ask GitHub whether a newer version is published (`updates.rs`): KeenShot's only request.
+    /// Once a day, ask keenshot.app (GitHub when it does not answer) whether a newer version is published, a check the
+    /// site counts anonymously by version (`updates.rs`): KeenShot's only request.
     pub updates: bool,
     /// The global shortcut of each action. Changed only through `shortcut_set`, which checks for conflicts.
     #[serde(deserialize_with = "shortcuts::known")]
