@@ -2,7 +2,9 @@
 //! of days the settings say, apart from the captures folder. Restoring a copy brings the capture back as a
 //! thumbnail even when its saved file is gone. The band that shows it is `History.tsx`.
 
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,6 +46,10 @@ pub struct Entry {
     /// Taken by an AI agent, not by the user.
     #[serde(default)]
     pub agent: bool,
+    /// Read back from its copy after the index was lost, with no agent's file to say an agent took it: it may be
+    /// an agent's all the same, so it is never given as the user's last capture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovered: bool,
 }
 
 impl Entry {
@@ -56,6 +62,7 @@ impl Entry {
             bytes: 0,
             duration_ms,
             agent: false,
+            recovered: false,
         }
     }
 
@@ -72,7 +79,6 @@ impl Entry {
 /// What the band shows, newest first.
 #[derive(Serialize)]
 pub struct View {
-    folder: PathBuf,
     /// False when the settings keep no history.
     enabled: bool,
     entries: Vec<Entry>,
@@ -95,6 +101,8 @@ pub enum Action {
 static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 /// The last id given, so two captures of the same millisecond get two entries.
 static LAST: AtomicU64 = AtomicU64::new(0);
+/// How many times the history was cleared: a copy still being written when it is cleared is not added after.
+static CLEARS: AtomicU64 = AtomicU64::new(0);
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
@@ -136,19 +144,19 @@ pub fn init(app: &AppHandle) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
             // Read back from the copies rather than lose them all to an index that will not read.
             eprintln!("history index: {error}");
-            rebuilt(&folder)
+            rebuilt(app, &folder)
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         // Locked or unreadable, the index still names copies: read them back rather than clean them all away.
         Err(error) => {
             eprintln!("history index: {error}");
-            rebuilt(&folder)
+            rebuilt(app, &folder)
         }
     };
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     prune(app);
-    let kept: Vec<String> = with(|entries| {
+    let kept: HashSet<String> = with(|entries| {
         entries
             .iter()
             .map(Entry::file)
@@ -156,15 +164,20 @@ pub fn init(app: &AppHandle) {
             .collect()
     });
     for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
-        if !kept.iter().any(|name| file.file_name() == name.as_str()) {
+        if !file
+            .file_name()
+            .to_str()
+            .is_some_and(|name| kept.contains(name))
+        {
             let _ = fs::remove_file(file.path());
         }
     }
-    let _ = app.asset_protocol_scope().allow_directory(&folder, false);
 }
 
 /// The entries the copies in `folder` stand for, oldest first, named after their copy: what is left when the index is lost.
-fn rebuilt(folder: &Path) -> Vec<Entry> {
+/// An image whose agent's file is still there was an agent's; any other may have been.
+fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
+    let agents = crate::agent::folder(app).ok();
     let mut entries: Vec<Entry> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -179,13 +192,18 @@ fn rebuilt(folder: &Path) -> Vec<Entry> {
                 _ => return None,
             };
             let bytes = file.metadata().map_or(0, |meta| meta.len());
+            let name = file.file_name().to_string_lossy().into_owned();
+            let agent = agents
+                .as_ref()
+                .is_some_and(|agents| agents.join(&name).is_file());
             Some(Entry {
                 id,
-                name: file.file_name().to_string_lossy().into_owned(),
+                name,
                 kind,
                 bytes,
                 duration_ms: None,
-                agent: false,
+                agent,
+                recovered: !agent,
             })
         })
         .collect();
@@ -207,7 +225,9 @@ fn expired(entries: &[Entry], days: u16, now: u64) -> Vec<u64> {
 pub fn prune(app: &AppHandle) {
     let gone = with(|entries| expired(entries, settings::get(app).history_days, now()));
     if !gone.is_empty() {
-        remove(app, &gone);
+        if let Err(error) = remove(app, &gone) {
+            eprintln!("history prune: {error}");
+        }
     }
 }
 
@@ -272,17 +292,34 @@ fn keep(
     if settings::get(app).history_days == 0 {
         return;
     }
+    let clears = CLEARS.load(Ordering::SeqCst);
     let app = app.clone();
     thread::spawn(move || {
         let written = folder(&app).and_then(|folder| {
             let path = folder.join(entry.file());
             fs::create_dir_all(&folder).map_err(crate::text)?;
             write(&app, &path)?;
-            Ok(fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0))
+            Ok((
+                fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+                path,
+            ))
         });
         match written {
-            Ok(bytes) => {
-                with(|entries| entries.push(Entry { bytes, ..entry }));
+            Ok((bytes, path)) => {
+                // Checked under the index's lock, which `clear` takes after counting itself.
+                let added = with(|entries| {
+                    let added = CLEARS.load(Ordering::SeqCst) == clears;
+                    if added {
+                        entries.push(Entry { bytes, ..entry });
+                    }
+                    added
+                });
+                if !added {
+                    if let Err(error) = fs::remove_file(&path) {
+                        eprintln!("history copy after clearing: {error}");
+                    }
+                    return;
+                }
                 prune(&app);
                 if let Err(error) = save(&app) {
                     eprintln!("history index: {error}");
@@ -294,30 +331,57 @@ fn keep(
     });
 }
 
-/// Removes entries and their copies; the files saved in the captures folder stay.
-fn remove(app: &AppHandle, ids: &[u64]) {
+/// Removes entries and their copies; the files saved in the captures folder stay. An entry whose copy will not go
+/// stays listed, to be removed again, and the error comes back.
+fn remove(app: &AppHandle, ids: &[u64]) -> Result<(), String> {
+    let folder = folder(app)?;
+    let ids: HashSet<u64> = ids.iter().copied().collect();
     let gone: Vec<Entry> = with(|entries| {
         let (gone, kept) = entries.drain(..).partition(|entry| ids.contains(&entry.id));
         *entries = kept;
         gone
     });
-    if let Ok(folder) = folder(app) {
-        for entry in gone {
-            let _ = fs::remove_file(folder.join(entry.file()));
+    let mut stuck = Vec::new();
+    let mut failed = None;
+    for entry in gone {
+        match fs::remove_file(folder.join(entry.file())) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                failed = Some(format!("{}: {error}", entry.file()));
+                stuck.push(entry);
+            }
+            _ => {}
         }
+    }
+    if !stuck.is_empty() {
+        with(|entries| {
+            entries.extend(stuck);
+            entries.sort_by_key(|entry| entry.id);
+        });
     }
     if let Err(error) = save(app) {
         eprintln!("history index: {error}");
     }
     changed(app);
+    failed.map_or(Ok(()), Err)
 }
 
-/// Empties the history, and the agents' captures and the feedback sent to agents with it.
-pub fn clear(app: &AppHandle) {
+/// Empties the history, and the agents' captures and the feedback sent to agents with it. What will not go stays,
+/// for another try, and the errors come back.
+pub fn clear(app: &AppHandle) -> Result<(), String> {
+    CLEARS.fetch_add(1, Ordering::SeqCst);
     let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
-    remove(app, &all);
-    crate::feedback::clear(app);
-    crate::agent::clear(app);
+    let failed: Vec<String> = [
+        remove(app, &all),
+        crate::feedback::clear(app),
+        crate::agent::clear(app),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .collect();
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(failed.join("; ")),
+    }
 }
 
 /// The user's last capture the history keeps, an image not taken by an agent: its id, copy and name.
@@ -327,7 +391,7 @@ pub fn latest(app: &AppHandle) -> Option<(u64, PathBuf, String)> {
         entries
             .iter()
             .rev()
-            .find(|entry| entry.kind == Kind::Image && !entry.agent)
+            .find(|entry| entry.kind == Kind::Image && !entry.agent && !entry.recovered)
             .cloned()
     })?;
     Some((entry.id, folder(app).ok()?.join(entry.file()), entry.name))
@@ -336,7 +400,6 @@ pub fn latest(app: &AppHandle) -> Option<(u64, PathBuf, String)> {
 pub fn view(app: &AppHandle) -> Result<View, String> {
     prune(app);
     Ok(View {
-        folder: folder(app)?,
         enabled: settings::get(app).history_days > 0,
         entries: with(|entries| entries.iter().rev().cloned().collect()),
     })
@@ -387,7 +450,10 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
             surfaces::toast(app, "pathCopied");
         }
         Action::Preview => shell::open(&path)?,
-        Action::Delete => remove(app, &[id]),
+        // The copy stays listed when it will not go: the band says so rather than seeming to ignore the key.
+        Action::Delete => {
+            remove(app, &[id]).inspect_err(|_| surfaces::toast(app, "historyDeleteFailed"))?
+        }
         Action::Menu => {
             let cursor = app.cursor_position().map_err(crate::text)?;
             let (route, height) = match recording {
@@ -415,6 +481,7 @@ mod tests {
             bytes: 0,
             duration_ms: None,
             agent: false,
+            recovered: false,
         }
     }
 

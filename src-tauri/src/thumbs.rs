@@ -80,14 +80,14 @@ pub struct Recording {
 
 impl Recording {
     /// The video the retouch opens: the file, or the MP4 a GIF was made from.
-    fn video(&self) -> Option<PathBuf> {
+    fn video(&self) -> Option<&PathBuf> {
         match self
             .file
             .extension()
             .is_some_and(|extension| extension == "gif")
         {
-            true => self.raw.clone(),
-            false => Some(self.file.clone()),
+            true => self.raw.as_ref(),
+            false => Some(&self.file),
         }
     }
 }
@@ -890,6 +890,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                     .recording
                     .as_ref()
                     .and_then(Recording::video)
+                    .cloned()
                     .ok_or("a GIF without its MP4")?;
                 thumb.editing = true;
                 Ok::<_, String>(video)

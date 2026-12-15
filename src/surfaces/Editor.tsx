@@ -186,8 +186,8 @@ export type Prefs = {
   panelOpen: boolean;
 };
 export const PREFS = "keenshot.editor";
-/** Annotations copied with Ctrl+C or Ctrl+X, shared by every editor, with the clipboard's number at that copy. */
-const COPIED = "keenshot.annotations";
+// Copied annotations, notes' text included, were kept here before they moved to the core's memory: none left behind.
+localStorage.removeItem("keenshot.annotations");
 export function loadPrefs(): Prefs {
   return {
     color: "#ff4f8b",
@@ -308,6 +308,12 @@ export function Editor() {
   const gesture = useRef<Gesture>(undefined);
   const nextId = useRef(1);
   const pictures = useRef(new Map<number, ImageBitmap>());
+  /** The last picture key given: a key let go is never given again, so a copied annotation never finds another picture. */
+  const lastSrc = useRef(0);
+  /** The pictures of the annotations this editor copied last: a paste may still need them. */
+  const copiedSrcs = useRef(new Set<number>());
+  /** Saves in progress that read the pictures. */
+  const saving = useRef(0);
   /** The feedback folder the project's notes went to, kept from the project it opened. */
   const feedback = useRef(0);
   /** How many agents wait for feedback: the main button of the notes then sends to them. */
@@ -583,6 +589,19 @@ export function Editor() {
     restore(future[0]);
     setFuture(future.slice(1));
   };
+
+  // A picture no state can show again (undone then drawn over, or dropped from a bounded history) is let go, unless a
+  // paste or a save in progress may still read it.
+  useEffect(() => {
+    if (!scene || saving.current) return;
+    const used = new Set(copiedSrcs.current);
+    for (const item of [items, ...past.map((step) => step.items), ...future.map((step) => step.items)].flat()) if (item.kind === "image") used.add(item.src);
+    for (const [src, picture] of pictures.current)
+      if (!used.has(src)) {
+        picture.close();
+        pictures.current.delete(src);
+      }
+  }, [scene, items, past, future]);
 
   // Each image, and each entry into a mode, starts from a fresh frame: the whole image, or a strip across its middle.
   useEffect(() => {
@@ -1036,16 +1055,18 @@ export function Editor() {
     commit([...items, ...copies]);
     setSelection(copies.map((item) => item.id));
   };
-  /** Copies the selected annotations for Ctrl+V in any editor; `cut` removes them too. */
+  /** Copies the selected annotations for Ctrl+V in any editor, in the core's memory only; `cut` removes them too. */
   const copyItems = async (cut: boolean) => {
-    localStorage.setItem(COPIED, JSON.stringify({ sequence: await call("clipboard_sequence"), items: chosen }));
+    copiedSrcs.current = new Set(chosen.flatMap((item) => (item.kind === "image" ? [item.src] : [])));
+    await call("annotations_copy", { items: JSON.stringify(chosen) });
     if (cut) remove();
   };
   /** Pastes the copied annotations, offset like a duplicate and kept on the image, unless something was copied since. */
   const paste = async () => {
-    const copied: { sequence: number; items: Item[] } | null = JSON.parse(localStorage.getItem(COPIED) ?? "null");
-    if (!copied?.items.length || !base || copied.sequence !== (await call("clipboard_sequence"))) return;
-    const shifted = copied.items.map((item) => moved(item, 12 * scale, 12 * scale));
+    const json = await call("annotations_paste");
+    const copied: Item[] = json ? JSON.parse(json) : [];
+    if (!copied.length || !base) return;
+    const shifted = copied.map((item) => moved(item, 12 * scale, 12 * scale));
     const boxes = shifted.map((item) => bounds(item, scale));
     // The shift that brings the group back on the image, its start first when it is larger than the image.
     const back = (start: number, end: number, room: number) => Math.max(-start, Math.min(0, room - end));
@@ -1093,7 +1114,7 @@ export function Editor() {
     setTool("select");
     updatePrefs((now) => ({ ...now, emojis: [emoji, ...now.emojis.filter((other) => other !== emoji)].slice(0, 16) }));
   };
-  const nextSrc = () => Math.max(0, ...pictures.current.keys()) + 1;
+  const nextSrc = () => (lastSrc.current = Math.max(lastSrc.current, ...pictures.current.keys()) + 1);
   /** Joins a picture to the image on `side`, where the canvas grows, as an image item that moves and lines up: one undo step. */
   const join = (picture: ImageBitmap, side: Side) => {
     if (!scene) return;
@@ -1161,6 +1182,7 @@ export function Editor() {
   const saveProject = async () => {
     if (!scene) return;
     endTyping();
+    saving.current++;
     try {
       const file = await editorProject(await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current));
       if (!file) return; // the dialog was cancelled
@@ -1168,6 +1190,8 @@ export function Editor() {
       setStatus({ text: t("editor.projectSaved") });
     } catch (error) {
       fail("project")(error);
+    } finally {
+      saving.current--;
     }
   };
 
@@ -1199,8 +1223,9 @@ export function Editor() {
         after_area: note.afterArea,
       };
     });
+    saving.current++;
     try {
-      const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current);
+      const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current).finally(() => saving.current--);
       const sending = await editorFeedback(annotated, original, listed, project, feedback.current);
       feedback.current = sending.feedback;
       setStatus({ text: t(sending.sent ? "editor.sentToAgent" : "editor.copiedForAgent") });

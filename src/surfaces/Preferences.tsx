@@ -715,6 +715,7 @@ function EditorPage({ settings, change }: PageProps) {
 function Files({ settings, change }: PageProps) {
   const [template, setTemplate] = useState(settings.template);
   const [preview, setPreview] = useState("");
+  const [clearFailed, setClearFailed] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const { toggle, choose } = rows(settings, change);
 
@@ -771,8 +772,32 @@ function Files({ settings, change }: PageProps) {
       </Group>
       <Group title={t("history.title")}>
         {choose("historyDays", "prefs.keep", KEEP.map(([days, key]) => [days, t(key)]))}
-        <Row label={t("prefs.clearHistory")} hint={t("prefs.clearHistoryHint")}>
-          <button onClick={() => confirm(t("prefs.clearHistoryConfirm")) && call("history_clear").catch(console.error)} className={`${SECONDARY} text-gc-record`}>
+        <Row
+          label={t("prefs.clearHistory")}
+          hint={
+            <>
+              {t("prefs.clearHistoryHint")}
+              {clearFailed && (
+                <span role="alert" className="block text-gc-record">
+                  {t("prefs.clearHistoryFailed")}
+                </span>
+              )}
+            </>
+          }
+        >
+          <button
+            onClick={() =>
+              confirm(t("prefs.clearHistoryConfirm")) &&
+              call("history_clear").then(
+                () => setClearFailed(false),
+                (error) => {
+                  console.error(error);
+                  setClearFailed(true);
+                },
+              )
+            }
+            className={`${SECONDARY} text-gc-record`}
+          >
             {t("prefs.clearHistoryButton")}
           </button>
         </Row>

@@ -316,6 +316,8 @@ pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         images: bool,
     }
     let asked: Listing = serde_json::from_value(args).map_err(invalid_args)?;
+    // What the retention no longer keeps is not listed.
+    prune(app);
     let root = data(app).map_err(failed)?.join(FOLDER);
     let mut ids: Vec<u64> = match asked.feedback {
         Some(id) => vec![id],
@@ -793,7 +795,8 @@ fn markdown(sent: &Feedback, folder: &Path, french: bool) -> String {
     out + &format!("\n{}\n", fill("ask", &[("id", id), ("rev", rev)]))
 }
 
-/// Drops the feedback older than the history keeps, and than `KEPT_DAYS`: at launch.
+/// Drops the feedback older than the history keeps, and than `KEPT_DAYS`: at launch, when the retention gets shorter
+/// and before a listing.
 pub fn prune(app: &AppHandle) {
     let Ok(data) = data(app) else {
         return;
@@ -815,31 +818,31 @@ pub fn prune(app: &AppHandle) {
                 .or_else(|_| entry.metadata())
                 .and_then(|meta| meta.modified());
             if changed.is_ok_and(|time| time < oldest) {
-                remove(&path);
+                if let Err(error) = remove(&path) {
+                    eprintln!("{error}");
+                }
             }
         }
     }
 }
 
 /// Removes every feedback, with the history.
-pub fn clear(app: &AppHandle) {
-    if let Ok(data) = data(app) {
-        for folder in [FOLDER, PROJECTS] {
-            remove(&data.join(folder));
-        }
-    }
+pub fn clear(app: &AppHandle) -> Result<(), String> {
+    let data = data(app)?;
+    let (feedback, projects) = (remove(&data.join(FOLDER)), remove(&data.join(PROJECTS)));
+    feedback.and(projects)
 }
 
-fn remove(path: &Path) {
+fn remove(path: &Path) -> Result<(), String> {
     let removed = match path.is_dir() {
         true => fs::remove_dir_all(path),
         false => fs::remove_file(path),
     };
-    if let Err(error) = removed.or_else(|error| match error.kind() {
-        ErrorKind::NotFound => Ok(()),
-        _ => Err(error),
-    }) {
-        eprintln!("feedback {}: {error}", path.display());
+    match removed {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("feedback {}: {error}", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 

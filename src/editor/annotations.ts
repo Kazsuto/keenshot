@@ -908,18 +908,25 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
   ctx.restore();
 }
 
-/** The last image drawn with its added pictures, and what it was drawn from. */
-let composed: { key: string; from: Scene["base"]; pictures: Scene["pictures"]; scene: Scene } | undefined;
+/** The last image drawn with its added pictures, what it was drawn from, and whether its pixels were read. */
+let composed: { key: string; from: Scene["base"]; pictures: Scene["pictures"]; ctx: OffscreenCanvasRenderingContext2D; read: boolean; scene: Scene } | undefined;
 
-/** The scene masks and loupes read: the image with its added pictures, so a mask hides a picture it covers. */
-function withPictures(scene: Scene, images: Item[]): Scene {
+/** The scene masks and loupes read: the image with its added pictures, so a mask hides a picture it covers. Its pixels
+ * are read only when `read` (a mask needs them; a loupe reads the canvas): otherwise they are the image's. */
+function withPictures(scene: Scene, images: Item[], read: boolean): Scene {
   const key = JSON.stringify(images.map(({ id, x1, y1, x2, y2, rot, src }) => [id, x1, y1, x2, y2, rot, src, scene.pictures.has(src)]));
-  if (composed && composed.key === key && composed.from === scene.base && composed.pictures === scene.pictures) return composed.scene;
-  const base = new OffscreenCanvas(scene.base.width, scene.base.height);
-  const ctx = base.getContext("2d", { willReadFrequently: true })!;
-  ctx.drawImage(scene.base, 0, 0);
-  for (const item of images) paint(ctx, item, scene, true);
-  composed = { key, from: scene.base, pictures: scene.pictures, scene: { ...scene, base, pixels: ctx.getImageData(0, 0, base.width, base.height) } };
+  if (!composed || composed.key !== key || composed.from !== scene.base || composed.pictures !== scene.pictures) {
+    const base = new OffscreenCanvas(scene.base.width, scene.base.height);
+    const ctx = base.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(scene.base, 0, 0);
+    for (const item of images) paint(ctx, item, scene, true);
+    composed = { key, from: scene.base, pictures: scene.pictures, ctx, read: false, scene: { ...scene, base } };
+  }
+  if (read && !composed.read) {
+    const { width, height } = composed.ctx.canvas;
+    composed.scene = { ...composed.scene, pixels: composed.ctx.getImageData(0, 0, width, height) };
+    composed.read = true;
+  }
   return composed.scene;
 }
 
@@ -937,7 +944,7 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   for (const item of images) paint(ctx, item, scene, true);
   // ponytail: every picture redraws the masks' source when one moves; only the pictures under a mask if dragging lags.
   const reads = images.length && items.some((item) => item.kind === "mask" || item.kind === "zoom");
-  const under = reads ? withPictures(scene, images) : scene;
+  const under = reads ? withPictures(scene, images, items.some((item) => item.kind === "mask")) : scene;
   for (const item of items) if (item.kind === "mask") paint(ctx, item, under, true);
   // A mask gone (deleted, or a copy dragged off with an id of its own) leaves the cache with it.
   for (const id of masks.keys()) if (!items.some((item) => item.id === id && item.kind === "mask")) masks.delete(id);

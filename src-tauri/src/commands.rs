@@ -1,6 +1,7 @@
 //! Commands the UI may call. Keep in sync with `src/commands.ts`, the typed side of this contract.
 
 use std::path::PathBuf;
+use std::sync::PoisonError;
 
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -139,10 +140,28 @@ pub fn overlay_text(on: bool) {
     });
 }
 
-/// A number that changes whenever anything is copied, in KeenShot or elsewhere.
-#[tauri::command]
-pub fn clipboard_sequence() -> u32 {
-    crate::shell::clipboard_sequence()
+/// The annotations an editor copied last (their JSON) and the clipboard's number then: in memory only, for Ctrl+V in
+/// any editor, until something else is copied or KeenShot quits.
+static COPIED: std::sync::Mutex<Option<(u32, String)>> = std::sync::Mutex::new(None);
+
+/// Keeps the annotations an editor copies, `items` as JSON, for Ctrl+V in any editor.
+#[tauri::command(async)]
+pub fn annotations_copy(items: String) {
+    let sequence = crate::shell::clipboard_sequence();
+    *COPIED.lock().unwrap_or_else(PoisonError::into_inner) = Some((sequence, items));
+}
+
+/// The annotations copied last, unless something was copied since, in KeenShot or elsewhere: then they are forgotten.
+#[tauri::command(async)]
+pub fn annotations_paste() -> Option<String> {
+    let mut copied = COPIED.lock().unwrap_or_else(PoisonError::into_inner);
+    match copied.take() {
+        Some((sequence, items)) if sequence == crate::shell::clipboard_sequence() => {
+            *copied = Some((sequence, items.clone()));
+            Some(items)
+        }
+        _ => None,
+    }
 }
 
 /// The OCR languages installed in Windows, as tags (`fr-FR`).
@@ -582,37 +601,62 @@ pub fn settings_get(app: AppHandle) -> Settings {
 }
 
 /// Replaces the settings the preferences change. The folder, the counter and the shortcuts stay as they
-/// are: only `folder_pick`, the captures and `shortcut_set` change them. The switches that let a web page
-/// (`links`) or an agent (`agents`) in change from the preferences alone; other pages send them back unchanged.
+/// are: only `folder_pick`, the captures and `shortcut_set` change them. Every other page changes only the
+/// fields it shows; whatever else it sends is ignored.
 #[tauri::command]
 pub fn settings_set(
     app: AppHandle,
     window: WebviewWindow,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let saved = settings::update(&app, |current| {
-        let mut next = Settings {
-            folder: current.folder.clone(),
-            counter: current.counter,
-            shortcuts: current.shortcuts.clone(),
-            autostart: current.autostart,
-            ..settings
-        };
-        if window.label() != "preferences" {
-            next.links = current.links;
-            next.agents = current.agents;
-        }
-        *current = next;
-    })?;
+    let saved = settings::update(&app, |current| accept(window.label(), current, settings))?;
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
-    // A shorter history, or none, lets its old copies go now rather than when the band next opens.
+    // A shorter history, or none, lets its old copies go now rather than when the band next opens: the history's,
+    // the feedback's and the agents' files, each with its own rule.
     let pruned = app.clone();
-    std::thread::spawn(move || crate::history::prune(&pruned));
+    std::thread::spawn(move || {
+        crate::history::prune(&pruned);
+        crate::feedback::prune(&pruned);
+        crate::agent::prune(&pruned);
+    });
     if let Some(tray) = app.tray_by_id(crate::TRAY) {
         tray.set_visible(saved.tray_icon).map_err(crate::text)?;
     }
     Ok(saved)
+}
+
+/// Takes from `sent` what page `label` may change: the preferences everything but the folder, the counter, the
+/// shortcuts and the start at sign-in; any other page only the fields it shows.
+fn accept(label: &str, current: &mut Settings, sent: Settings) {
+    match label {
+        "preferences" => {
+            *current = Settings {
+                folder: current.folder.clone(),
+                counter: current.counter,
+                shortcuts: current.shortcuts.clone(),
+                autostart: current.autostart,
+                ..sent
+            }
+        }
+        // The window grid's background and shadow.
+        _ if label.starts_with("windows-") => {
+            current.window_wallpaper = sent.window_wallpaper;
+            current.window_shadow = sent.window_shadow;
+        }
+        // The style panel forgets a preset it deleted.
+        _ if label.starts_with("editor-") => current.style_preset = sent.style_preset,
+        // The capture bar's Video mode switches.
+        _ if label.starts_with("overlay-") => {
+            current.rec_mic = sent.rec_mic;
+            current.rec_mic_device = sent.rec_mic_device;
+            current.rec_system = sent.rec_system;
+            current.rec_gif = sent.rec_gif;
+            current.rec_clicks = sent.rec_clicks;
+            current.rec_keys = sent.rec_keys;
+        }
+        _ => {}
+    }
 }
 
 /// Each action's shortcut, and whether Windows keeps Print Screen for its own tool.
@@ -833,10 +877,11 @@ pub fn history_do(app: AppHandle, action: history::Action, id: u64) -> Result<()
     history::act(&app, action, id)
 }
 
-/// Empties the history; the saved files stay.
+/// Empties the history; the saved files stay. A copy that will not go stays listed and the error comes back:
+/// clearing again tries it again.
 #[tauri::command(async)]
-pub fn history_clear(app: AppHandle) {
-    history::clear(&app);
+pub fn history_clear(app: AppHandle) -> Result<(), String> {
+    history::clear(&app)
 }
 
 #[tauri::command(async)]
@@ -970,6 +1015,51 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_changes_only_the_settings_it_shows() {
+        let before = Settings::default();
+        // Every field the test reads differs from what is there.
+        let sent = Settings {
+            history_days: before.history_days + 1,
+            links: !before.links,
+            agents: !before.agents,
+            window_shadow: !before.window_shadow,
+            style_preset: Some("mine".into()),
+            rec_gif: !before.rec_gif,
+            counter: before.counter + 1,
+            ..Settings::default()
+        };
+        for label in ["windows-2", "editor-0", "overlay-1", "menu", "thumbs"] {
+            let mut current = before.clone();
+            accept(label, &mut current, sent.clone());
+            assert_eq!(current.history_days, before.history_days, "{label}");
+            assert_eq!(current.links, before.links, "{label}");
+            assert_eq!(current.agents, before.agents, "{label}");
+            assert_eq!(current.counter, before.counter, "{label}");
+            let shows = |page: &str| label == page;
+            assert_eq!(
+                current.window_shadow != before.window_shadow,
+                shows("windows-2"),
+                "{label}"
+            );
+            assert_eq!(current.style_preset.is_some(), shows("editor-0"), "{label}");
+            assert_eq!(
+                current.rec_gif != before.rec_gif,
+                shows("overlay-1"),
+                "{label}"
+            );
+        }
+        let mut current = before.clone();
+        accept("preferences", &mut current, sent.clone());
+        assert_eq!(
+            (current.history_days, current.links, current.agents),
+            (sent.history_days, sent.links, sent.agents)
+        );
+        assert_eq!(current.counter, before.counter);
+    }
+
     #[test]
     fn a_uri_encoded_name_decodes_and_a_broken_one_is_refused() {
         assert_eq!(

@@ -710,7 +710,12 @@ fn take(
     let mut told = Instant::now();
     set_state(app, |state| (state.paused, state.elapsed_ms) = (false, 0));
     let order = loop {
-        let wait = (next * interval - clock.active()).clamp(0, SECOND / 20);
+        // Paused, the clock stands still: a frame already due would keep the wait at zero and spin the loop, so it
+        // wakes every 50 ms, enough to drop what the sources hear meanwhile.
+        let wait = match clock.paused_at {
+            Some(_) => SECOND / 20,
+            None => (next * interval - clock.active()).clamp(0, SECOND / 20),
+        };
         match orders.recv_timeout(Duration::from_nanos(wait as u64 * 100)) {
             Ok(Action::Pause) => {
                 clock.toggle();

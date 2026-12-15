@@ -2,6 +2,7 @@
 //! file stays readable when KeenShot stops in the middle (fragmented MP4, which players, File Explorer and the
 //! web read as any MP4), a reader of decoded frames, and the GIF made from those frames.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -524,57 +525,122 @@ pub fn has_sound(path: &Path) -> bool {
     }
 }
 
-/// The sound of every audio track of the video at `path` from `start` to `end` (100 ns units), mixed into
-/// interleaved stereo at `RATE`, silent where no track plays. `None` when the video has no sound.
-// ponytail: the whole cut is held in memory (11 MB a minute); stream it if hour-long videos come to be retouched.
-pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, String> {
-    init_thread();
-    // SAFETY: `init_thread` started COM and Media Foundation on this thread. Each buffer is read while
-    // locked, as `size / 2` i16 samples (16-bit PCM, set above; Media Foundation buffers are aligned),
-    // and copied out before `Unlock`.
-    unsafe {
-        let reader =
-            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
-        let streams = audio_streams(&reader);
-        if streams.is_empty() {
-            return Ok(None);
-        }
-        reader
-            .SetStreamSelection(ALL_STREAMS, false)
-            .map_err(text)?;
-        // 16-bit samples at the track's own rate and channels, read back from what the decoder gives.
-        let mut formats = Vec::new();
-        for &stream in &streams {
-            reader.SetStreamSelection(stream, true).map_err(text)?;
-            let kind = MFCreateMediaType().map_err(text)?;
-            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+/// The sound of every audio track of a video from `start` to `end` (100 ns units), mixed into interleaved stereo
+/// at `RATE`, silent where no track plays, handed out a part at a time (`take`): only what one track decoded ahead
+/// of the others is held.
+pub struct Mix {
+    reader: IMFSourceReader,
+    streams: Vec<u32>,
+    /// Each track's rate and channels.
+    formats: Vec<(u32, usize)>,
+    ended: Vec<bool>,
+    /// Where each track's last packet ended, in samples of the cut.
+    next: Vec<Option<f64>>,
+    start: i64,
+    end: i64,
+    /// Samples (stereo frames) in the cut.
+    length: usize,
+    /// The samples given out so far.
+    taken: usize,
+    /// What is mixed from `taken` on, interleaved.
+    mixed: VecDeque<i32>,
+}
+
+impl Mix {
+    /// The sound of the video at `path` from `start` to `end`; `None` when the video has no sound.
+    pub fn open(path: &Path, start: i64, end: i64) -> Result<Option<Self>, String> {
+        init_thread();
+        // SAFETY: `init_thread` started COM and Media Foundation on this thread; the position is a VT_I8 PROPVARIANT
+        // with GUID_NULL, the format every source takes.
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
                 .map_err(text)?;
-            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
-                .map_err(text)?;
-            kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-                .map_err(text)?;
+            let streams = audio_streams(&reader);
+            if streams.is_empty() {
+                return Ok(None);
+            }
             reader
-                .SetCurrentMediaType(stream, None, &kind)
+                .SetStreamSelection(ALL_STREAMS, false)
                 .map_err(text)?;
-            let current = reader.GetCurrentMediaType(stream).map_err(text)?;
-            let rate = current
-                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                .map_err(text)?
-                .max(1);
-            let channels = current
-                .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-                .map_err(text)?
-                .max(1) as usize;
-            formats.push((rate, channels));
+            // 16-bit samples at the track's own rate and channels, read back from what the decoder gives.
+            let mut formats = Vec::new();
+            for &stream in &streams {
+                reader.SetStreamSelection(stream, true).map_err(text)?;
+                let kind = MFCreateMediaType().map_err(text)?;
+                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+                    .map_err(text)?;
+                kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
+                    .map_err(text)?;
+                kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+                    .map_err(text)?;
+                reader
+                    .SetCurrentMediaType(stream, None, &kind)
+                    .map_err(text)?;
+                let current = reader.GetCurrentMediaType(stream).map_err(text)?;
+                let rate = current
+                    .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+                    .map_err(text)?
+                    .max(1);
+                let channels = current
+                    .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
+                    .map_err(text)?
+                    .max(1) as usize;
+                formats.push((rate, channels));
+            }
+            // Straight to the cut rather than decoding all that comes before; a packet that starts before it is cut
+            // where the cut starts. A source that cannot seek is read from its start.
+            if start > 0 {
+                if let Err(error) =
+                    reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(start))
+                {
+                    eprintln!("sound seek: {error}");
+                }
+            }
+            let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
+            Ok(Some(Mix {
+                reader,
+                formats,
+                ended: vec![false; streams.len()],
+                next: vec![None; streams.len()],
+                streams,
+                start,
+                end,
+                length,
+                taken: 0,
+                mixed: VecDeque::new(),
+            }))
         }
-        let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
-        let mut mixed = vec![0i32; length * 2];
-        let mut ended = vec![false; streams.len()];
-        // Where each track's last packet ended, in samples of the cut.
-        let mut next: Vec<Option<f64>> = vec![None; streams.len()];
-        while ended.contains(&false) {
-            let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
-            reader
+    }
+
+    /// The samples from the last one given up to sample `until` of the cut (never past its end), interleaved stereo.
+    pub fn take(&mut self, until: usize) -> Result<Vec<i16>, String> {
+        let until = until.min(self.length).max(self.taken);
+        // Every track decoded up to `until`, or done.
+        while !(0..self.streams.len()).all(|at| {
+            self.ended[at] || self.next[at].is_some_and(|next| next.ceil() >= until as f64)
+        }) {
+            self.read()?;
+        }
+        let count = (until - self.taken) * 2;
+        if self.mixed.len() < count {
+            self.mixed.resize(count, 0);
+        }
+        self.taken = until;
+        Ok(self
+            .mixed
+            .drain(..count)
+            .map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+            .collect())
+    }
+
+    /// Reads one packet of any track and mixes it in.
+    fn read(&mut self) -> Result<(), String> {
+        let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
+        // SAFETY: Media Foundation was started on the thread that opened this reader (`open`, and the reader is not
+        // `Send`). The buffer is read while locked, as `size / 2` i16 samples (16-bit PCM, set in `open`; Media
+        // Foundation buffers are aligned), and nothing between `Lock` and `Unlock` can return early.
+        unsafe {
+            self.reader
                 .ReadSample(
                     ANY_STREAM,
                     0,
@@ -587,63 +653,71 @@ pub fn sound(path: &Path, start: i64, end: i64) -> Result<Option<Vec<i16>>, Stri
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err("the sound cannot be read".into());
             }
-            let Some(at) = streams.iter().position(|&stream| stream == index) else {
-                continue;
+            let Some(at) = self.streams.iter().position(|&stream| stream == index) else {
+                return Ok(());
             };
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= end {
-                // A track past the end is read no further.
-                if ended[at] {
-                    break;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= self.end {
+                // A track past the end is read no further; one that still answers ends the reading.
+                if self.ended[at] {
+                    self.ended.fill(true);
+                    return Ok(());
                 }
-                ended[at] = true;
-                let _ = reader.SetStreamSelection(index, false);
-                continue;
+                self.ended[at] = true;
+                let _ = self.reader.SetStreamSelection(index, false);
+                return Ok(());
             }
-            let Some(read) = read else { continue };
-            let (rate, channels) = formats[at];
+            let Some(read) = read else { return Ok(()) };
             let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
             let (mut data, mut size) = (std::ptr::null_mut(), 0);
             buffer
                 .Lock(&mut data, None, Some(&mut size))
                 .map_err(text)?;
-            let pcm = std::slice::from_raw_parts(data as *const i16, size as usize / 2).to_vec();
-            buffer.Unlock().map_err(text)?;
-            let frames = pcm.len() / channels;
-            if frames == 0 {
-                continue;
-            }
-            // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
-            let channel =
-                |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
-            let step = RATE as f64 / rate as f64;
-            let mut first = (time - start) as f64 * RATE as f64 / SECOND as f64;
-            // The decoder's times drift by a sample or so: a packet starting within 1 ms of where the
-            // track's last one ended follows it, or the sample at the seam would count twice or not at all.
-            if let Some(expected) =
-                next[at].filter(|expected| (first - expected).abs() < RATE as f64 / 1000.0)
-            {
-                first = expected;
-            }
-            next[at] = Some(first + frames as f64 * step);
-            let begin = first.ceil().max(0.0) as usize;
-            let stop = ((first + frames as f64 * step).ceil().max(0.0) as usize).min(length);
-            for target in begin..stop {
-                let source = (target as f64 - first) / step;
-                let (before, weight) = ((source as usize).min(frames - 1), source.fract());
-                let after = (before + 1).min(frames - 1);
-                for side in 0..2 {
-                    let value = channel(before, side)
-                        + (channel(after, side) - channel(before, side)) * weight;
-                    mixed[target * 2 + side] += value as i32;
-                }
+            let pcm = std::slice::from_raw_parts(data as *const i16, size as usize / 2);
+            self.add(at, time, pcm);
+            buffer.Unlock().map_err(text)
+        }
+    }
+
+    /// Mixes in a packet `pcm` of track `at` that starts at `time`.
+    fn add(&mut self, at: usize, time: i64, pcm: &[i16]) {
+        let (rate, channels) = self.formats[at];
+        let frames = pcm.len() / channels;
+        if frames == 0 {
+            return;
+        }
+        // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
+        let channel =
+            |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
+        let step = RATE as f64 / rate as f64;
+        let mut first = (time - self.start) as f64 * RATE as f64 / SECOND as f64;
+        // The decoder's times drift by a sample or so: a packet starting within 1 ms of where the
+        // track's last one ended follows it, or the sample at the seam would count twice or not at all.
+        if let Some(expected) =
+            self.next[at].filter(|expected| (first - expected).abs() < RATE as f64 / 1000.0)
+        {
+            first = expected;
+        }
+        self.next[at] = Some(first + frames as f64 * step);
+        // What is before the cut, or already given out, is left.
+        let begin = (first.ceil().max(0.0) as usize).max(self.taken);
+        let stop = ((first + frames as f64 * step).ceil().max(0.0) as usize).min(self.length);
+        if begin >= stop {
+            return;
+        }
+        let held = (stop - self.taken) * 2;
+        if self.mixed.len() < held {
+            self.mixed.resize(held, 0);
+        }
+        for target in begin..stop {
+            let source = (target as f64 - first) / step;
+            let (before, weight) = ((source as usize).min(frames - 1), source.fract());
+            let after = (before + 1).min(frames - 1);
+            for side in 0..2 {
+                let value =
+                    channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
+                self.mixed[(target - self.taken) * 2 + side] += value as i32;
             }
         }
-        Ok(Some(
-            mixed
-                .into_iter()
-                .map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
-                .collect(),
-        ))
     }
 }
 
@@ -677,11 +751,11 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
     let fps = (frames.fps.round() as u32).clamp(1, 120);
     let channels = if cut.sound == Sound::Mono { 1 } else { 2 };
-    let pcm = match cut.sound {
+    let mut mix = match cut.sound {
         Sound::Off => None,
-        _ => sound(from, cut.start, cut.end)?.map(|stereo| shape(stereo, channels, cut.volume)),
+        _ => Mix::open(from, cut.start, cut.end)?,
     };
-    let tracks: &[u32] = if pcm.is_some() { &[channels] } else { &[] };
+    let tracks: &[u32] = if mix.is_some() { &[channels] } else { &[] };
     let mut writer = Writer::create(to, source, size, fps, tracks, cut.bpp)?;
     let (mut first, mut written) = (true, 0);
     // A frame due less than half a frame before the end belongs to what follows.
@@ -694,11 +768,11 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
         let at = if first { 0 } else { time - cut.start };
         first = false;
         writer.video(&bgra, at)?;
-        if let Some(pcm) = &pcm {
+        if let Some(mix) = &mut mix {
             written = feed(
                 &mut writer,
-                pcm,
-                channels,
+                mix,
+                (channels, cut.volume),
                 written,
                 at + SECOND / fps as i64,
             )?;
@@ -707,30 +781,32 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     if first {
         return Err("no frame between these two moments".into());
     }
-    if let Some(pcm) = &pcm {
-        feed(&mut writer, pcm, channels, written, cut.end - cut.start)?;
+    if let Some(mix) = &mut mix {
+        feed(
+            &mut writer,
+            mix,
+            (channels, cut.volume),
+            written,
+            cut.end - cut.start,
+        )?;
     }
     writer.finish()
 }
 
-/// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms; returns the frames written.
+/// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms made `channels` at
+/// `volume`; returns the frames written.
 fn feed(
     writer: &mut Writer,
-    pcm: &[i16],
-    channels: u32,
+    mix: &mut Mix,
+    (channels, volume): (u32, f32),
     mut written: usize,
     until: i64,
 ) -> Result<usize, String> {
-    let channels = channels as usize;
-    let until =
-        ((until.max(0) as i128 * RATE as i128 / SECOND as i128) as usize).min(pcm.len() / channels);
+    let until = ((until.max(0) as i128 * RATE as i128 / SECOND as i128) as usize).min(mix.length);
     while written < until {
         let next = (written + RATE as usize / 10).min(until);
-        writer.audio(
-            0,
-            &pcm[written * channels..next * channels],
-            written as i64 * SECOND / RATE as i64,
-        )?;
+        let pcm = shape(mix.take(next)?, channels, volume);
+        writer.audio(0, &pcm, written as i64 * SECOND / RATE as i64)?;
         written = next;
     }
     Ok(written)
@@ -967,9 +1043,19 @@ mod tests {
         // The square had moved 15 frames of 8 pixels at the start, and the picture is half as wide.
         let (first, _) = probe(&short).unwrap();
         assert!(first.get_pixel(85, 75)[0] > 200 && first.get_pixel(40, 75)[0] < 80);
-        let sound = sound(&short, 0, SECOND)
-            .unwrap()
-            .expect("the sound is kept");
+        let open = || {
+            Mix::open(&short, 0, SECOND)
+                .unwrap()
+                .expect("the sound is kept")
+        };
+        let sound = open().take(usize::MAX).unwrap();
+        // Taken in parts of 100 ms, as a cut writes it, the sound is the same.
+        let mut parts = open();
+        let mut pieces = Vec::new();
+        while pieces.len() < sound.len() {
+            pieces.extend(parts.take(pieces.len() / 2 + RATE as usize / 10).unwrap());
+        }
+        assert_eq!(pieces, sound);
         let loudest = sound
             .iter()
             .map(|value| value.unsigned_abs())

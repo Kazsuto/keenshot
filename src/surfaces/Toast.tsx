@@ -25,6 +25,7 @@ const MESSAGES = {
   networkFile: ["toast.networkFile", "toast.networkFileDetail", "error"],
   textCopied: ["toast.textCopied", "toast.textCopiedDetail", "ok"],
   pathCopied: ["toast.pathCopied", "toast.pathCopiedDetail", "ok"],
+  historyDeleteFailed: ["toast.historyDeleteFailed", "toast.historyDeleteFailedDetail", "error"],
   linkFound: ["toast.linkFound", "toast.linkFoundDetail", "ok", "toast.linkFoundOpen"],
   noText: ["toast.noText", "toast.noTextDetail", "error"],
   noOcrLanguage: ["toast.noOcrLanguage", "toast.noOcrLanguageDetail", "error", "toast.noOcrLanguageOpen"],

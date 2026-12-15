@@ -201,8 +201,8 @@ export type ShortcutsView = {
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
 export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean };
-/** The history, newest first, and the folder of its copies. `enabled` is false when the settings keep none. */
-export type HistoryView = { folder: string; enabled: boolean; entries: HistoryEntry[] };
+/** The history, newest first. `enabled` is false when the settings keep none. */
+export type HistoryView = { enabled: boolean; entries: HistoryEntry[] };
 export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "copy_path" | "preview" | "delete" | "menu";
 /** A file at the top of the captures folder; `created` in ms since 1970. */
 export type LibraryFile = { name: string; kind: Kind; bytes: number; created: number };
@@ -210,7 +210,7 @@ export type Listing = { folder: string; files: LibraryFile[] };
 /** Actions on a file of the captures folder; `drag` resolves once the mouse button is released. */
 export type LibraryAction = "annotate" | "pin" | "reveal" | "trash" | "drag";
 
-/** What a page loads file `name` of `folder` from: the core lets the pages read the captures and history folders. */
+/** What a page loads file `name` of `folder` from: the core lets the pages read the captures folder. */
 export const fileUrl = (folder: string, name: string) => convertFileSrc(`${folder}\\${name}`);
 
 /** A tile's small picture, made by the core: file `key` of the captures folder, or the history entry of id `key`. */
@@ -266,8 +266,10 @@ type Commands = {
   selection_start: (request: { start: Start; then?: Then }) => void;
   /** The bar's Text switch: its capture copies the text it reads. */
   overlay_text: (request: { on: boolean }) => void;
-  /** A number that changes whenever anything is copied, in KeenShot or elsewhere. */
-  clipboard_sequence: () => number;
+  /** Keeps the annotations an editor copies (JSON), in memory, for Ctrl+V in any editor. */
+  annotations_copy: (request: { items: string }) => void;
+  /** The annotations copied last, or null once something else was copied or KeenShot quit. */
+  annotations_paste: () => string | null;
   /** The OCR languages installed in Windows, as tags (`fr-FR`). */
   ocr_languages: () => string[];
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
@@ -361,7 +363,8 @@ type Commands = {
   history_open: () => void;
   history_list: () => HistoryView;
   history_do: (request: { action: HistoryAction; id: number }) => void;
-  /** Empties the history; the files saved in the captures folder stay. */
+  /** Empties the history; the files saved in the captures folder stay. Rejects when a copy would not go: it stays
+   * listed, and clearing again tries it again. */
   history_clear: () => void;
   library_open: () => void;
   library_list: () => Listing;

@@ -515,8 +515,10 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     Ok(json!({ "text": lines.join("\n"), "lines": lines, "qr": qr }))
 }
 
-/// The file of capture `id`: an agent's, or a copy the history keeps.
+/// The file of capture `id`: an agent's, or a copy the history keeps. The retention is applied first: a file it no
+/// longer keeps is not read.
 fn capture_file(app: &AppHandle, id: u64) -> Result<PathBuf, Failure> {
+    prune(app);
     let own = folder(app).map_err(failed)?.join(format!("{id}.png"));
     if own.is_file() {
         return Ok(own);
@@ -548,20 +550,22 @@ pub fn prune(app: &AppHandle) {
 /// At launch and at exit: the retention, and with the history off, no file left.
 pub fn clean(app: &AppHandle) {
     match settings::get(app).history_days {
-        0 => clear(app),
+        0 => {
+            if let Err(error) = clear(app) {
+                eprintln!("{error}");
+            }
+        }
         _ => prune(app),
     }
 }
 
 /// Removes every agent's file, with the history.
-pub fn clear(app: &AppHandle) {
-    let Ok(folder) = folder(app) else {
-        return;
-    };
-    if let Err(error) = fs::remove_dir_all(folder) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("agent files: {error}");
+pub fn clear(app: &AppHandle) -> Result<(), String> {
+    match fs::remove_dir_all(folder(app)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("agent files: {error}"))
         }
+        _ => Ok(()),
     }
 }
 

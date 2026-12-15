@@ -7,7 +7,8 @@
   ],
   "permissions": [
     "allow-agents-waiting",
-    "allow-clipboard-sequence",
+    "allow-annotations-copy",
+    "allow-annotations-paste",
     "allow-editor-added",
     "allow-editor-capture",
     "allow-editor-feedback",

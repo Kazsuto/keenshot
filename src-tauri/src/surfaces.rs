@@ -1222,7 +1222,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     drop(error_at);
     let width = match key {
         "recovery" | "networkFile" | "channelFailed" => 460.0,
-        "saved" | "noOcrLanguage" | "linkFound" | "agentReplied" => 400.0,
+        "saved" | "noOcrLanguage" | "linkFound" | "agentReplied" | "historyDeleteFailed" => 400.0,
         _ => 360.0,
     };
     if let Err(error) = floating(
