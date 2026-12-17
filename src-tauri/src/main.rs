@@ -114,6 +114,12 @@ fn open_args(
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // A debug build keeps its own data folder, `%APPDATA%\app.keenshot.dev`: it never reads, cleans or writes the
+    // installed KeenShot's, even through a file virtualization that shows both folders as one.
+    if cfg!(debug_assertions) {
+        context.config_mut().identifier.push_str(".dev");
+    }
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
         // A second launch only hands over its arguments: a `keenshot://` link runs its command, a file (alone or
@@ -430,7 +436,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start KeenShot")
         .run(|app, event| match event {
             // KeenShot lives in the tray: closing the last visible window must not end it.
