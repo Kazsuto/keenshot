@@ -44,8 +44,8 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 
 KeenShot comes in two versions, the same app: install one of them, not both.
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/9MXDQK16N8X6)** (recommended; its page opens once Microsoft has certified this first version): signed by Microsoft, so it installs without a warning, and the Store keeps it up to date. It has no "Annotate with KeenShot" menu in File Explorer; the [user guide](USAGE.md#microsoft-store-version) lists its few differences.
-- **Installer** (`.exe`, below): for a PC where the Store is not available. It is not code-signed, so SmartScreen warns before running it, and KeenShot checks for updates itself.
+- **[Microsoft Store](https://apps.microsoft.com/detail/9MXDQK16N8X6)** (recommended once it is there: Microsoft is still certifying it, and its page opens when that is done): signed by Microsoft, so it installs without a warning, and the Store keeps it up to date. It has no "Annotate with KeenShot" menu in File Explorer; the [user guide](USAGE.md#microsoft-store-version) lists its few differences.
+- **Installer** (`.exe`, below): available now, and for a PC without the Store. It is not code-signed, so SmartScreen warns before running it, and KeenShot checks for updates itself.
 
 Moving from the installer to the Store version keeps your settings and history: the [user guide](USAGE.md#microsoft-store-version) gives the steps.
 
@@ -88,8 +88,8 @@ The [user guide](USAGE.md) covers every shortcut, the editor, pins, recording, h
 
 ## Privacy
 
-- No account, no automatic error report. The only thing counted is the daily update check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version.
-- The only network request is that update check: ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer. Turn it off in **Preferences › General › Updates**: KeenShot then sends nothing.
+- No account, no automatic error report. The only thing counted is the update check: the request carries nothing but KeenShot's version, and keenshot.app counts it anonymously, with the country its host adds and never your IP address.
+- The only network request is that update check: ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer. Turn it off in **Preferences › General › Updates**: KeenShot then asks only when you click **Check now** in **Preferences › About**.
 - The Microsoft Store version makes no network request at all: the Store updates it, so it has no update check.
 - KeenShot turns off the WebView2 runtime's component updates. The runtime itself may still contact Microsoft at launch on a PC signed in to a Microsoft account; KeenShot sends nothing through it.
 - Settings and the capture history stay in `%APPDATA%\app.keenshot` (for the Store version, see [where its data lives](USAGE.md#microsoft-store-version)).
@@ -100,7 +100,7 @@ Report a bug or ask a question in [GitHub issues](https://github.com/Kazsuto/kee
 
 ## Build from source
 
-Requirements: Windows 11, [Node.js](https://nodejs.org) 22+, [pnpm](https://pnpm.io), and [Rust](https://rustup.rs) 1.94+ with the MSVC toolchain.
+Requirements: Windows 11, [Node.js](https://nodejs.org) 22 or later (`.nvmrc` names the version the project uses), [pnpm](https://pnpm.io), and [Rust](https://rustup.rs) with the MSVC toolchain: rustup installs the version pinned in `rust-toolchain.toml`.
 
 ```sh
 pnpm install
