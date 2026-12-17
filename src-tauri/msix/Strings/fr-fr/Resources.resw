@@ -4,9 +4,6 @@
   <data name="AppDescription" xml:space="preserve">
     <value>Capture d'écran, annotation et enregistrement</value>
   </data>
-  <data name="CliDescription" xml:space="preserve">
-    <value>Ligne de commande KeenShot</value>
-  </data>
   <data name="ProjectType" xml:space="preserve">
     <value>Projet KeenShot</value>
   </data>

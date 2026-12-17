@@ -6,12 +6,11 @@
 -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
-  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 uap5 desktop desktop4 rescap">
+  IgnorableNamespaces="uap uap5 desktop desktop4 rescap">
   <!--
     Identity: the three values Partner Center gives once the name is reserved, in Apps and games > KeenShot >
     Product management > Product identity:
@@ -36,17 +35,23 @@
     <Resource Language="fr-fr" />
   </Resources>
   <Applications>
-    <Application Id="App" Executable="keenshot.exe" EntryPoint="Windows.FullTrustApplication">
+    <!-- One application: Partner Center refuses a second one hidden from the Start menu, so
+         keenshot-cli is an alias of this one with its own executable. A console alias asks for
+         SupportsMultipleInstances; KeenShot hands a second launch over to the first by itself. -->
+    <Application Id="App" Executable="keenshot.exe" EntryPoint="Windows.FullTrustApplication"
+      desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements DisplayName="KeenShot" Description="ms-resource:AppDescription"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
-        <uap3:Extension Category="windows.appExecutionAlias" Executable="keenshot.exe"
+        <!-- keenshot-cli for terminals and agents: a console alias in the PATH, stable across Store updates. An
+             application takes one alias extension, with one executable: `keenshot.exe` has none. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="keenshot-cli.exe"
           EntryPoint="Windows.FullTrustApplication">
-          <uap3:AppExecutionAlias>
-            <desktop:ExecutionAlias Alias="keenshot.exe" />
-          </uap3:AppExecutionAlias>
-        </uap3:Extension>
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="keenshot-cli.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
         <!-- Windows passes the link, or the project's path, as the only argument: no `Parameters` (refused by the
              schema of the SDK that packs it). -->
         <uap:Extension Category="windows.protocol">
@@ -68,21 +73,6 @@
           EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="KeenShot" Enabled="false" DisplayName="KeenShot" />
         </desktop:Extension>
-      </Extensions>
-    </Application>
-    <!-- keenshot-cli for terminals and agents: a console alias in the PATH, stable across Store updates. -->
-    <Application Id="Cli" Executable="keenshot-cli.exe" EntryPoint="Windows.FullTrustApplication"
-      desktop4:SupportsMultipleInstances="true">
-      <uap:VisualElements DisplayName="KeenShot CLI" Description="ms-resource:CliDescription" AppListEntry="none"
-        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png" />
-      <Extensions>
-        <uap5:Extension Category="windows.appExecutionAlias" Executable="keenshot-cli.exe"
-          EntryPoint="Windows.FullTrustApplication">
-          <uap5:AppExecutionAlias desktop4:Subsystem="console">
-            <uap5:ExecutionAlias Alias="keenshot-cli.exe" />
-          </uap5:AppExecutionAlias>
-        </uap5:Extension>
       </Extensions>
     </Application>
   </Applications>
