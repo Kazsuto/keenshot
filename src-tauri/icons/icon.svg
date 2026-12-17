@@ -1,10 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="116" fill="#0d44e8"/>
-  <g fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M136 216v-80h80"/>
-    <path d="M296 136h80v80"/>
-    <path d="M376 296v80h-80"/>
-    <path d="M216 376h-80v-80"/>
+<!-- A capture bracket and a chevron form the K of KeenShot. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <title>KeenShot</title>
+  <rect width="1000" height="1000" rx="213" fill="#040710"/><g transform="translate(130 130) scale(0.74)">
+    <path fill="#0063FD" d="M736 0H337C185 0 66 119 66 263V737C66 881 185 1000 337 1000H736L597 854H346C277 854 220 799 220 727V273C220 201 277 146 346 146H597Z"/>
+    <path fill="#FFFFFF" d="M744 100H934L540 500L934 900H744L350 500Z"/>
   </g>
-  <circle cx="256" cy="256" r="34" fill="#fff"/>
 </svg>
