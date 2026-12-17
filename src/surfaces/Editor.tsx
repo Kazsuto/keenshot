@@ -2365,7 +2365,7 @@ export function Editor() {
                 ...ZOOM.levels.map((level) => ({ label: `${level * 100} %`, keys: level === 1 ? "Ctrl 0" : undefined, run: () => zoomTo(level) })),
                 ] as { label: string; keys?: string; run: () => void }[]
               ).map((entry) => (
-                <button key={entry.label} role="menuitem" popoverTarget="zoom" popoverTargetAction="hide" onClick={entry.run} className={row}>
+                <button key={entry.label} role="menuitem" popoverTarget="zoom" popoverTargetAction="hide" onClick={() => entry.run()} className={row}>
                   {entry.label}
                   {entry.keys && <span className="ml-auto text-[12px] text-gc-muted">{entry.keys}</span>}
                 </button>
