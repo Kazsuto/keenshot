@@ -450,15 +450,21 @@ export type FeedbackNote = { id: number; x: number; y: number; width: number; he
 export type NoteChange = { id: number; state: NoteState; reply: string; after: number; after_area: AfterArea | null };
 
 /** Sends the calling editor's notes to an agent: the annotated image and the masked original (same size), the notes and
- * the project; `feedback` is the folder of an earlier sending, 0 for a new one. The core writes the feedback folder and
- * hands it to the agents waiting, or copies the text to paste; resolves to the feedback, its sending number, and
- * whether an agent got it (`sent`). */
-export const editorFeedback = (annotated: ImageData, original: ImageData, notes: FeedbackNote[], project: Uint8Array, feedback: number) => {
+ * the project; `feedback` is the folder of an earlier sending, 0 for a new one; `clicked` is when Send to the agent was
+ * clicked (`Date.now()`), 0 when the button said Copy. The core writes the feedback folder and hands it to the agents
+ * that were waiting at that moment, or copies the text to paste; resolves to the feedback, its sending number, whether an agent got it (`sent`) and how many (`agents`). */
+export const editorFeedback = (annotated: ImageData, original: ImageData, notes: FeedbackNote[], project: Uint8Array, feedback: number, clicked: number) => {
   const listed = new TextEncoder().encode(JSON.stringify(notes));
   const body = new Uint8Array(2 * annotated.data.length + listed.length + project.length);
   [annotated.data, original.data, listed, project].reduce((at, part) => (body.set(part, at), at + part.length), 0);
-  return invoke<{ feedback: number; rev: number; sent: boolean }>("editor_feedback", body, {
-    headers: { width: String(annotated.width), height: String(annotated.height), notes: String(listed.length), feedback: String(feedback) },
+  return invoke<{ feedback: number; rev: number; sent: boolean; agents: number }>("editor_feedback", body, {
+    headers: {
+      width: String(annotated.width),
+      height: String(annotated.height),
+      notes: String(listed.length),
+      feedback: String(feedback),
+      clicked: String(clicked),
+    },
   });
 };
 

@@ -227,7 +227,7 @@ fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
             "busy": agent::busy(app),
         })),
         "capture" => agent::capture(app, request.args, gone),
-        "cancel" => Ok(agent::cancel(app)),
+        "cancel" => Ok(agent::cancel(app, &request.args)),
         "image" => agent::image(app, request.args),
         "latest" => agent::latest(app),
         "screens" => agent::screens(app),
@@ -239,7 +239,7 @@ fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
         "feedback_cancel" => feedback::cancel(app, request.args),
         "record_start" => agent::record_start(app, request.args),
         "record_control" => agent::record_control(app, request.args, gone),
-        "record_get" => Ok(agent::record_get()),
+        "record_get" => Ok(agent::record_get(&request.args)),
         op => Err((Code::Invalid, format!("unknown operation: {op}"))),
     };
     match done {

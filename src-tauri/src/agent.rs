@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -37,12 +37,14 @@ const BUSY: &str = "a selection, a recording, a scrolling capture or a countdown
 
 type Delivery = Result<(RgbaImage, Option<Notice>), Failure>;
 
-/// Where the image of the interactive capture in progress goes; one at a time.
-static WAITING: Mutex<Option<mpsc::Sender<Delivery>>> = Mutex::new(None);
+/// Where the image of the interactive capture in progress goes, and the token that names it for its MCP server; one
+/// at a time.
+static WAITING: Mutex<Option<(Option<String>, mpsc::Sender<Delivery>)>> = Mutex::new(None);
 
-/// What an agent asks to capture.
+/// What an agent asks to capture. An argument of another capture is refused, never ignored: a window's `id` read as
+/// nothing would leave a screen to capture.
 #[derive(Deserialize)]
-#[serde(tag = "target", rename_all = "snake_case")]
+#[serde(tag = "target", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     /// Screen `screen` (1, the main one, by default).
     Screen { screen: Option<u32> },
@@ -59,8 +61,8 @@ enum Request {
         height: u32,
         screen: Option<u32>,
     },
-    /// The user takes it with the bar, or cancels.
-    Interactive,
+    /// The user takes it with the bar, or cancels. `token` names it, so that a cancel ends this one alone.
+    Interactive { token: Option<String> },
 }
 
 /// Which image to read the text of, and optionally which part of it.
@@ -116,19 +118,28 @@ pub fn busy(app: &AppHandle) -> Option<&'static str> {
     doing.into_iter().find(|(on, _)| *on).map(|(_, what)| what)
 }
 
-/// `capture`: takes what `args` asks and answers with the file and what it shows. An interactive capture whose caller
+/// `capture`: takes what `args` asks and answers with the file and what it shows, and with `preview`, the image as a
+/// model sees it, made from the pixels taken rather than from the file read back. An interactive capture whose caller
 /// hangs up (`gone`) closes its bar.
-pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<Value, Failure> {
+pub fn capture(
+    app: &AppHandle,
+    mut args: Value,
+    gone: crate::pipe::Gone,
+) -> Result<Value, Failure> {
+    let preview = args
+        .as_object_mut()
+        .and_then(|args| args.remove("preview"))
+        .is_some_and(|preview| preview == true);
     let request: Request = serde_json::from_value(args).map_err(invalid_args)?;
     if busy(app).is_some() {
         return Err((Code::Busy, BUSY.into()));
     }
     let method = settings::get(app).method;
     match request {
-        Request::Interactive => interactive(app, gone),
+        Request::Interactive { token } => interactive(app, token, gone, preview),
         Request::Screen { screen } => {
             let (on, number) = screen_of(app, screen)?;
-            shoot(app, &on, WHOLE, number)
+            shoot(app, &on, WHOLE, number, preview)
         }
         Request::Area {
             x,
@@ -142,7 +153,7 @@ pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<
             }
             let (on, number) = screen_of(app, screen)?;
             let rect = links::rect(&on, Some((x, y, width, height))).map_err(problem)?;
-            shoot(app, &on, rect, number)
+            shoot(app, &on, rect, number, preview)
         }
         Request::Window { id, title } => {
             let window = find_window(id, title)?;
@@ -153,7 +164,7 @@ pub fn capture(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<
             let monitor =
                 unsafe { MonitorFromWindow(HWND(window.id as *mut _), MONITOR_DEFAULTTONEAREST) }.0
                     as isize;
-            let kept = keep(app, image, notice, source, number_of(app, monitor));
+            let kept = keep(app, image, notice, source, number_of(app, monitor), preview);
             surfaces::toast(app, "agentCapture");
             kept
         }
@@ -205,6 +216,7 @@ fn shoot(
     on: &links::Screen,
     rect: capture::Rect,
     number: u32,
+    preview: bool,
 ) -> Result<Value, Failure> {
     // The window in front names the shot only when it is on that screen: in front on another one, it is not in it.
     // SAFETY: no argument; returns a handle by value.
@@ -220,18 +232,20 @@ fn shoot(
         capture::shot(Target::Monitor(on.monitor, rect), false, method)
     })
     .map_err(failed)?;
-    let kept = keep(app, image, notice, source, Some(number));
+    let kept = keep(app, image, notice, source, Some(number), preview);
     surfaces::toast(app, "agentCapture");
     kept
 }
 
-/// Writes the agent's file, lets the history keep a copy marked as an agent's, and says what it holds.
+/// Writes the agent's file, lets the history keep a copy marked as an agent's, and says what it holds, with the image
+/// as a model sees it when `preview`.
 fn keep(
     app: &AppHandle,
     image: RgbaImage,
     notice: Option<Notice>,
     (program, title): (String, String),
     screen: Option<u32>,
+    preview: bool,
 ) -> Result<Value, Failure> {
     let id = history::now_id();
     let path = folder(app).map_err(failed)?.join(format!("{id}.png"));
@@ -255,18 +269,28 @@ fn keep(
     if notice == Some(Notice::Black) {
         result["notice"] = json!("black");
     }
+    if preview {
+        let (data, shown) = for_model(app, &image)?;
+        result["image"] = json!(data);
+        result["shown"] = shown;
+    }
     Ok(result)
 }
 
 /// Opens the bar for the user and waits for its capture, whatever its mode, or for its end without one.
-fn interactive(app: &AppHandle, gone: crate::pipe::Gone) -> Result<Value, Failure> {
+fn interactive(
+    app: &AppHandle,
+    token: Option<String>,
+    gone: crate::pipe::Gone,
+    preview: bool,
+) -> Result<Value, Failure> {
     let (sender, inbox) = mpsc::channel();
     {
         let mut waiting = WAITING.lock().unwrap();
         if waiting.is_some() {
             return Err((Code::Busy, BUSY.into()));
         }
-        *waiting = Some(sender);
+        *waiting = Some((token.clone(), sender));
     }
     match surfaces::show_overlays_on(app, Start::Bar, None, None, Then::Agent) {
         Ok(true) => {}
@@ -276,8 +300,8 @@ fn interactive(app: &AppHandle, gone: crate::pipe::Gone) -> Result<Value, Failur
         }
         Err(error) => abandoned(Code::Failed, &error.to_string()),
     }
-    let (image, notice) = wait(app, &inbox, gone)?;
-    keep(app, image, notice, surfaces::source(), None)
+    let (image, notice) = wait(app, &inbox, token.as_deref(), gone)?;
+    keep(app, image, notice, surfaces::source(), None, preview)
 }
 
 /// The interactive capture's image, or why there is none. Escape, the selection shortcut, a selection that becomes
@@ -285,7 +309,12 @@ fn interactive(app: &AppHandle, gone: crate::pipe::Gone) -> Result<Value, Failur
 /// which this notices within about 2 s: the bar's Window mode ends the selection a moment before it captures, and
 /// its grid of windows takes a moment to open. A caller that hangs up meanwhile closes the bar: nobody would get the
 /// capture.
-fn wait(app: &AppHandle, inbox: &mpsc::Receiver<Delivery>, gone: crate::pipe::Gone) -> Delivery {
+fn wait(
+    app: &AppHandle,
+    inbox: &mpsc::Receiver<Delivery>,
+    token: Option<&str>,
+    gone: crate::pipe::Gone,
+) -> Delivery {
     let mut idle = 0;
     loop {
         match inbox.recv_timeout(Duration::from_millis(250)) {
@@ -294,7 +323,12 @@ fn wait(app: &AppHandle, inbox: &mpsc::Receiver<Delivery>, gone: crate::pipe::Go
             Err(RecvTimeoutError::Timeout) => {}
         }
         if gone() {
-            cancel(app);
+            end_interactive(
+                app,
+                token,
+                Code::Cancelled,
+                "the agent cancelled the capture",
+            );
             continue;
         }
         // Once taken from `modes`, the capture is under way: it delivers, or its error ends the wait.
@@ -311,7 +345,7 @@ fn wait(app: &AppHandle, inbox: &mpsc::Receiver<Delivery>, gone: crate::pipe::Go
 pub fn delivered(image: RgbaImage, notice: Option<Notice>) {
     let waiting = WAITING.lock().unwrap().take();
     match waiting {
-        Some(sender) => {
+        Some((_, sender)) => {
             let _ = sender.send(Ok((image, notice)));
         }
         None => eprintln!("agent capture: no agent waits for it"),
@@ -322,7 +356,7 @@ pub fn delivered(image: RgbaImage, notice: Option<Notice>) {
 pub fn abandoned(code: Code, message: &str) {
     // Taken before `modes` is touched: `modes::expect` reads `waiting` while it holds its own lock.
     let waiting = WAITING.lock().unwrap().take();
-    if let Some(sender) = waiting {
+    if let Some((_, sender)) = waiting {
         modes::forget_agent();
         let _ = sender.send(Err((code, message.to_string())));
     }
@@ -472,13 +506,34 @@ pub fn windows() -> Value {
     json!({ "windows": windows })
 }
 
-/// `cancel`: the agent gave up on its interactive capture; the bar closes. Nothing to do when none is waiting.
-pub fn cancel(app: &AppHandle) -> Value {
-    if waiting() {
-        let _ = surfaces::dismiss_overlays(app);
-        abandoned(Code::Cancelled, "the agent cancelled the capture");
-    }
+/// `cancel`: the agent gave up on its interactive capture, the one its `token` names; the bar closes. Nothing to do
+/// when none is waiting, or when the one waiting is another agent's.
+pub fn cancel(app: &AppHandle, args: &Value) -> Value {
+    let token = args.get("token").and_then(Value::as_str);
+    end_interactive(
+        app,
+        token,
+        Code::Cancelled,
+        "the agent cancelled the capture",
+    );
     json!({})
+}
+
+/// Ends the interactive capture named `token`, if it is the one in progress, and closes its bar.
+fn end_interactive(app: &AppHandle, token: Option<&str>, code: Code, message: &str) {
+    let ended = {
+        let mut waiting = WAITING.lock().unwrap();
+        match waiting.as_ref() {
+            Some((owner, _)) if owner.as_deref() == token => waiting.take(),
+            _ => None,
+        }
+    };
+    if let Some((_, sender)) = ended {
+        // Forgotten first: the bar closing below no longer delivers anything.
+        modes::forget_agent();
+        let _ = sender.send(Err((code, message.to_string())));
+        let _ = surfaces::dismiss_overlays(app);
+    }
 }
 
 /// Agents were just turned off: nothing they had under way goes on, neither an interactive capture, a recording,
@@ -515,15 +570,20 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     Ok(json!({ "text": lines.join("\n"), "lines": lines, "qr": qr }))
 }
 
-/// The file of capture `id`: an agent's, or a copy the history keeps. The retention is applied first: a file it no
-/// longer keeps is not read.
+/// The file of capture `id`: an agent's, or a copy the history keeps. One the retention no longer keeps is not read,
+/// even when its file would not go; with the history off, an agent's file stays readable until KeenShot quits.
 fn capture_file(app: &AppHandle, id: u64) -> Result<PathBuf, Failure> {
     prune(app);
+    let gone = || (Code::NotFound, format!("no capture {id}"));
     let own = folder(app).map_err(failed)?.join(format!("{id}.png"));
     if own.is_file() {
-        return Ok(own);
+        let off = settings::get(app).history_days == 0;
+        return match off || !history::outlived(app, id) {
+            true => Ok(own),
+            false => Err(gone()),
+        };
     }
-    history::copy_of(app, id).map_err(|_| (Code::NotFound, format!("no capture {id}")))
+    history::copy_of(app, id).map_err(|_| gone())
 }
 
 /// Drops the agents' files older than the history keeps captures. With the history off they stay until KeenShot
@@ -571,12 +631,25 @@ pub fn clear(app: &AppHandle) -> Result<(), String> {
 
 const NO_RECORDING: &str = "no recording of an agent is in progress";
 
+/// The session (an MCP server) that started the last agent's recording, `None` for a command: only it controls the
+/// recording and reads how it ended. The user's bar controls it all the same.
+static OWNER: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether `session` started the last agent's recording.
+fn owns(session: &Option<String>) -> bool {
+    *OWNER.lock().unwrap_or_else(PoisonError::into_inner) == *session
+}
+
 /// What an agent asks to record: a screen (the main one by default), an area of it, or the rectangle of a window.
+/// An unknown argument is refused: a window's `id` taken for nothing would film the whole screen.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Recording {
     screen: Option<u32>,
-    #[serde(flatten)]
-    area: Area,
+    x: Option<u32>,
+    y: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
     window: Option<isize>,
     title: Option<String>,
     max_seconds: u32,
@@ -584,6 +657,7 @@ struct Recording {
     gif: bool,
     #[serde(default)]
     system_sound: bool,
+    session: Option<String>,
 }
 
 /// `record_start`: records a screen, an area of one or the rectangle a window has now, for `max_seconds` at most,
@@ -594,7 +668,14 @@ pub fn record_start(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     if !(1..=3600).contains(&asked.max_seconds) {
         return Err(invalid("max_seconds goes from 1 to 3600"));
     }
-    let area = asked.area.given()?;
+    let (x, y, width, height) = (asked.x, asked.y, asked.width, asked.height);
+    let area = Area {
+        x,
+        y,
+        width,
+        height,
+    }
+    .given()?;
     if busy(app).is_some() {
         return Err((Code::Busy, BUSY.into()));
     }
@@ -627,8 +708,16 @@ pub fn record_start(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         delay: 0,
         agent: Some(asked.max_seconds),
     };
-    // The overlay of the screen is found by its monitor, and the window in front names the file.
-    record::start(app, request, None).map_err(|error| (Code::Busy, error))?;
+    // The overlay of the screen is found by its monitor, and the window in front names the file. The owner changes
+    // only once the recording has started: a start refused leaves the one in progress to its own session.
+    // Not poisoned for good by a panic while starting: agents could record no more until a restart.
+    let mut owner = OWNER.lock().unwrap_or_else(PoisonError::into_inner);
+    record::start(app, request, None).map_err(|error| match error.as_str() {
+        record::NO_BAR => failed(error),
+        _ => (Code::Busy, error),
+    })?;
+    *owner = asked.session;
+    drop(owner);
     Ok(json!({
         "state": "recording",
         "screen": number,
@@ -680,6 +769,7 @@ enum Control {
 #[derive(Deserialize)]
 struct Order {
     action: Control,
+    session: Option<String>,
 }
 
 /// `record_control`: pauses or resumes the agent's recording, or stops it and answers with the file once it is made,
@@ -689,7 +779,16 @@ pub fn record_control(
     args: Value,
     gone: crate::pipe::Gone,
 ) -> Result<Value, Failure> {
-    let Order { action } = serde_json::from_value(args).map_err(invalid_args)?;
+    let Order { action, session } = serde_json::from_value(args).map_err(invalid_args)?;
+    // Another session's recording is none of this one's.
+    if !owns(&session) {
+        return Err((Code::NotFound, NO_RECORDING.into()));
+    }
+    // A discard is taken while the recording starts or its file is being made too: it is kept until the end.
+    if action == Control::Abandon && record::agents().is_some() {
+        record::act(app, Action::Abandon);
+        return ended(gone);
+    }
     // Stopped already, its file being made: a stop waits for it.
     let converting = record::agents().is_some_and(|(state, ..)| state.converting);
     if converting && action == Control::Stop {
@@ -709,7 +808,7 @@ pub fn record_control(
                     thread::sleep(Duration::from_millis(10));
                 }
             }
-            Ok(record_get())
+            Ok(record_get(&json!({ "session": session })))
         }
         Control::Stop | Control::Abandon => {
             let order = match action {
@@ -753,8 +852,15 @@ fn taking_orders() -> Result<(record::State, u32, bool), Failure> {
 
 /// `record_get`: the agent's recording in progress (`starting`, `recording`, `paused`, `converting`), or how the last
 /// one ended (`stopped`, `max_reached`, `abandoned`, `failed`), the user's stop or discard from the bar included;
-/// `none` before any.
-pub fn record_get() -> Value {
+/// `none` before any, and for another session than the one that started it.
+pub fn record_get(args: &Value) -> Value {
+    let session = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(String::from);
+    if !owns(&session) {
+        return json!({ "state": "none" });
+    }
     if let Some((state, max_seconds, _)) = record::agents() {
         let now = match state {
             _ if state.converting => "converting",
@@ -772,5 +878,24 @@ pub fn record_get() -> Value {
     match record::outcome() {
         Some(outcome) => serde_json::to_value(outcome).unwrap_or_default(),
         None => json!({ "state": "none" }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_argument_of_another_target_is_refused_not_ignored() {
+        // A window's `id` given to a recording would otherwise leave no window, and the whole screen filmed.
+        let recording = |args| serde_json::from_value::<Recording>(args).is_ok();
+        assert!(!recording(json!({ "id": 42, "max_seconds": 5 })));
+        assert!(recording(
+            json!({ "window": 42, "max_seconds": 5, "session": "1" })
+        ));
+        let request = |args| serde_json::from_value::<Request>(args).is_ok();
+        assert!(!request(json!({ "target": "screen", "window": 42 })));
+        assert!(request(json!({ "target": "window", "id": 42 })));
+        assert!(request(json!({ "target": "interactive", "token": "1-2" })));
     }
 }

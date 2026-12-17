@@ -125,11 +125,16 @@ export function Preferences() {
   useOn("updates:changed", loadUpdate);
 
   // Applied at once, without a button: the core writes the settings at each change and every surface follows.
-  // `save` false only shows it, for a slider being dragged: it is saved once let go.
+  // `save` false only shows it, for a slider being dragged: it is saved once let go. A change the core refuses shows
+  // what is in force again, never what was asked: the core says it failed.
   const change = (patch: Partial<Settings>, save = true) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    return save ? call("settings_set", { settings: next }).catch(console.error) : undefined;
+    if (!save) return undefined;
+    return call("settings_set", { settings: next }).catch((error) => {
+      console.error(error);
+      return call("settings_get").then(setSettings, console.error);
+    });
   };
   const lead = PAGES.find(([name]) => name === page)!;
 
@@ -721,8 +726,9 @@ function Files({ settings, change }: PageProps) {
 
   useEffect(() => void call("name_preview", { template }).then(setPreview), [template, settings.format]);
 
-  // An empty template comes back as the factory one.
-  const commit = (value: string) => (change({ template: value }) as Promise<Settings | void>).then((saved) => saved && setTemplate(saved.template));
+  // An empty template comes back as the factory one; one that could not be saved gives way to the one in force.
+  const commit = (value: string) =>
+    (change({ template: value }) as Promise<Settings | void>).then((saved) => setTemplate(saved ? saved.template : settings.template));
   const insert = (token: string) => {
     const input = field.current!;
     const [start, end] = [input.selectionStart ?? template.length, input.selectionEnd ?? template.length];

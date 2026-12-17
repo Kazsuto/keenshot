@@ -629,14 +629,14 @@ pub fn show_overlays_on(
 
 /// The selection becomes the recording: the overlays let the pointer through and dim the screens around
 /// the area of `monitor` (or only frame it), and the control bar opens under the area. `overlay` is the one
-/// the area was chosen on, if any.
+/// the area was chosen on, if any. Fails when the settings want the bar and it could not open.
 pub fn start_recording(
     app: &AppHandle,
     monitor: isize,
     rect: capture::Rect,
     overlay: Option<String>,
     settings: &settings::Settings,
-) {
+) -> Result<(), String> {
     let host = let_through(app, monitor, overlay);
     let (x, y, right, bottom) = rect;
     let showing = Recording {
@@ -648,10 +648,10 @@ pub fn start_recording(
     let _ = app.emit("overlay:record", showing);
     *RECORDED.lock().unwrap() = Some((monitor, rect));
     if settings.rec_bar {
-        if let Err(error) = open_bar_under(app, monitor, rect, "recbar", RECORD_BAR) {
-            eprintln!("record bar: {error}");
-        }
+        open_bar_under(app, monitor, rect, "recbar", RECORD_BAR)
+            .map_err(|error| format!("record bar: {error}"))?;
     }
+    Ok(())
 }
 
 /// The selection ends and every overlay lets the pointer and the wheel through to the applications under it.
@@ -762,7 +762,7 @@ fn open_bar_under(
     );
     let center = ((left + right) / 2.0, (top + bottom) / 2.0);
     let Some(found) = app.monitor_from_point(center.0, center.1)? else {
-        return Ok(());
+        return Err(tauri::Error::WindowNotFound);
     };
     let (scale, area) = (found.scale_factor(), found.work_area());
     let (area_top, area_left) = (area.position.y as f64, area.position.x as f64);
@@ -1222,7 +1222,12 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     drop(error_at);
     let width = match key {
         "recovery" | "networkFile" | "channelFailed" => 460.0,
-        "saved" | "noOcrLanguage" | "linkFound" | "agentReplied" | "historyDeleteFailed" => 400.0,
+        "saved"
+        | "noOcrLanguage"
+        | "linkFound"
+        | "agentReplied"
+        | "historyDeleteFailed"
+        | "settingsFailed" => 400.0,
         _ => 360.0,
     };
     if let Err(error) = floating(

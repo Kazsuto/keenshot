@@ -326,6 +326,10 @@ export function Editor() {
   const dirty = useRef<() => boolean>(() => false);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
+  /** What the files last said of each sent note (the agent's reply, the user's mark), by note id: a state put back by
+   * an undo, a redo, or the end of a gesture started before a reply keeps it. */
+  const answered = useRef(new Map<number, NoteChange>());
+  const current = (list: Item[]) => (answered.current.size ? withChanges(list, [...answered.current.values()]) : list);
   /** The path being drawn point by point; its last point follows the pointer. */
   const draft = useRef<{ id: number; before: Item[] } | null>(null);
   /** Items before a slider of the settings started moving. */
@@ -386,7 +390,10 @@ export function Editor() {
         feedback.current = project.feedback;
         // What the agent answered since, read from the feedback while it is kept.
         const changes = project.feedback ? await call("editor_feedback_state", { feedback: project.feedback }).catch(() => null) : null;
-        if (changes) project.items = withChanges(project.items, changes);
+        if (changes) {
+          project.items = withChanges(project.items, changes);
+          for (const change of changes) answered.current.set(change.id, change);
+        }
         nextId.current = Math.max(0, ...project.items.map((item) => item.id)) + 1;
         setItems(project.items);
       } else if (info.file) bitmap = await createImageBitmap(new Blob([bytes]));
@@ -557,6 +564,8 @@ export function Editor() {
 
   /** Records a change for undo: `before` is what the items were. */
   const commit = (next: Item[], before: Item[] = items) => {
+    next = current(next);
+    before = current(before);
     setItems(next);
     if (JSON.stringify(next) === JSON.stringify(before)) return;
     setPast([...past, { items: before, scene: scene! }]);
@@ -573,7 +582,7 @@ export function Editor() {
   };
   /** Puts back an earlier or a later state; the selection keeps the annotations it still finds. */
   const restore = (step: Step) => {
-    setItems(step.items);
+    setItems(current(step.items));
     setScene(step.scene);
     setSelection(selection.filter((id) => step.items.some((item) => item.id === id)));
   };
@@ -703,7 +712,7 @@ export function Editor() {
     const item = items.find((other) => other.id === drafted.id);
     // The last point follows the pointer: it goes, and so do points clicked twice (a double-click).
     const points = (item?.points.slice(0, -1) ?? []).filter((p, i, all) => !i || Math.hypot(p.x - all[i - 1].x, p.y - all[i - 1].y) > 0.5);
-    if (!item || points.length < 2) return setItems(drafted.before);
+    if (!item || points.length < 2) return setItems(current(drafted.before));
     commit(items.map((other) => (other.id === item.id ? { ...item, points, closed: close || item.closed } : other)), drafted.before);
     setSelection([item.id]);
   };
@@ -911,7 +920,7 @@ export function Editor() {
     }
     if (now.kind === "highlight") {
       setActive(true);
-      setItems([...now.before, ...highlighted(now, p)]);
+      setItems([...current(now.before), ...highlighted(now, p)]);
       return;
     }
     let next = items;
@@ -978,7 +987,7 @@ export function Editor() {
     if (now.kind === "highlight") {
       // A click on a word highlights it; a passage goes into the history as one step, its bands selected together.
       const made = highlighted(now, point(event));
-      if (!made.length) return setItems(now.before);
+      if (!made.length) return setItems(current(now.before));
       commit([...now.before, ...made], now.before);
       setSelection(made.map((item) => item.id));
       return;
@@ -1009,7 +1018,7 @@ export function Editor() {
       }
       // A click without a drag draws nothing.
       if (!item || tiny(item)) {
-        setItems(now.before);
+        setItems(current(now.before));
         setSelection([]);
         return;
       }
@@ -1146,7 +1155,8 @@ export function Editor() {
     const stops = [
       onEvent("feedback:changed", ({ feedback: id, notes }) => {
         if (id !== feedback.current) return;
-        // Not a change of the user's: closing does not ask about it.
+        // Not a change of the user's: closing does not ask about it, and an undo or a redo keeps it.
+        for (const change of notes) answered.current.set(change.id, change);
         setItems((now) => withChanges(now, notes));
         clean.current = { ...clean.current, items: withChanges(clean.current.items, notes) };
       }),
@@ -1203,6 +1213,9 @@ export function Editor() {
    */
   const copyForAgent = async () => {
     if (!scene) return;
+    // What the button said as it was clicked, and when: a copy stays a copy, and an agent that starts waiting while the
+    // project is encoded gets nothing.
+    const clicked = agents > 0 ? Date.now() : 0;
     endTyping();
     const { width, height } = scene.base;
     const annotated = flatten(scene, items, true).getImageData(0, 0, width, height);
@@ -1226,9 +1239,10 @@ export function Editor() {
     saving.current++;
     try {
       const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current).finally(() => saving.current--);
-      const sending = await editorFeedback(annotated, original, listed, project, feedback.current);
+      const sending = await editorFeedback(annotated, original, listed, project, feedback.current, clicked);
       feedback.current = sending.feedback;
-      setStatus({ text: t(sending.sent ? "editor.sentToAgent" : "editor.copiedForAgent") });
+      const said = sending.agents > 1 ? "editor.sentToAgents" : sending.sent ? "editor.sentToAgent" : "editor.copiedForAgent";
+      setStatus({ text: t(said).replace("{n}", String(sending.agents)) });
     } catch (error) {
       fail("feedback")(error);
     }
@@ -1237,6 +1251,9 @@ export function Editor() {
   /** The user marks a note done, or opens it again; a feedback already sent says so too. */
   const markNote = (note: Item) => {
     const state = note.state === "done" ? "open" : "done";
+    // The files take the mark too: what is put back later keeps it, as it keeps a reply.
+    const sent = answered.current.get(note.id);
+    if (sent) answered.current.set(note.id, { ...sent, state });
     commit(items.map((item) => (item.id === note.id ? { ...item, state } : item)));
     if (feedback.current) call("editor_feedback_mark", { feedback: feedback.current, note: note.id, state }).catch(fail("feedback"));
   };
@@ -1389,7 +1406,7 @@ export function Editor() {
       if (key === "escape") {
         if (pipette) return setPipette(false);
         if (draft.current) {
-          setItems(draft.current.before);
+          setItems(current(draft.current.before));
           draft.current = null;
           return setSnap(false);
         }

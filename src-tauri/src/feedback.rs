@@ -51,6 +51,8 @@ static REPLIED: Mutex<Option<u64>> = Mutex::new(None);
 
 struct Waiter {
     id: u64,
+    /// When it started waiting, in ms since 1970: a sending clicked before then is not for it.
+    since: u64,
     /// Names the wait for its MCP server, which cancels it when the agent gives up the call.
     token: Option<String>,
     /// The annotated image goes too, for a model.
@@ -124,13 +126,14 @@ struct Feedback {
     notes: Vec<Sent>,
 }
 
-/// What the editor keeps of a sending: the feedback its next sending goes to again, and whether a waiting agent got
-/// it (else it was copied).
+/// What the editor keeps of a sending: the feedback its next sending goes to again, and how many waiting agents got
+/// it (none: it was copied).
 #[derive(Serialize)]
 pub struct Sending {
     feedback: u64,
     rev: u32,
     sent: bool,
+    agents: usize,
 }
 
 /// What a reply changes in a note, as the editor merges it.
@@ -169,7 +172,9 @@ fn save(app: &AppHandle, folder: &Path, feedback: &Feedback) -> Result<String, S
 }
 
 /// Sends editor `label`'s notes: writes the feedback folder `feedback` (a new one when 0), keeps the project apart,
-/// and copies the Markdown for the agent. `original` is the image with its pictures and masks only.
+/// and gives it to the agents that were waiting when the user clicked Send (`clicked`, in ms since 1970), or else
+/// copies the Markdown for the agent. `original` is the image with its pictures and masks only.
+#[allow(clippy::too_many_arguments)]
 pub fn send(
     app: &AppHandle,
     label: &str,
@@ -178,6 +183,7 @@ pub fn send(
     notes: Vec<Note>,
     project: &[u8],
     feedback: u64,
+    clicked: Option<u64>,
 ) -> Result<Sending, String> {
     if notes.is_empty() {
         return Err("there is no note to send".into());
@@ -231,18 +237,10 @@ pub fn send(
     keep_project(app, id, project)?;
     drop(files);
     editor::link(label, id);
-    // Agents that wait get the open notes; with none, the text to paste is copied.
-    let waiters = std::mem::take(&mut *WAITERS.lock().unwrap());
-    let given = waiters
-        .iter()
-        .filter(|waiter| {
-            let entry = entry(app, &folder, &sent, Filter::Open, waiter.images);
-            waiter.sender.send(entry).is_ok()
-        })
-        .count();
-    if !waiters.is_empty() {
-        waiting_changed(app);
-    }
+    // The agents sent to get the open notes; with none, the text to paste is copied.
+    let given = clicked.map_or(0, |clicked| {
+        deliver(app, &folder, &sent, &annotated, clicked)
+    });
     if given == 0 {
         shell::copy_text(&markdown)?;
     }
@@ -254,7 +252,75 @@ pub fn send(
         feedback: id,
         rev,
         sent: given > 0,
+        agents: given,
     })
+}
+
+/// Gives feedback `sent` to the agents that were waiting when the user clicked (`clicked`) and still wait, if agents
+/// are still allowed; returns how many got it. One that started waiting after the click, while the project was
+/// encoded or the text read, gets nothing. The image a model sees is made once, from `annotated`: what cannot be made
+/// reaches no agent, and the sending is copied instead.
+fn deliver(
+    app: &AppHandle,
+    folder: &Path,
+    sent: &Feedback,
+    annotated: &RgbaImage,
+    clicked: u64,
+) -> usize {
+    let sent_to = |waiter: &Waiter| waiter.since <= clicked;
+    let (any, images) = {
+        let waiters = WAITERS.lock().unwrap();
+        let mut to = waiters.iter().filter(|waiter| sent_to(waiter)).peekable();
+        (to.peek().is_some(), to.any(|waiter| waiter.images))
+    };
+    if !any {
+        return 0;
+    }
+    let made = entry(folder, sent, Filter::Open, None).and_then(|plain| {
+        let shown = match images {
+            true => Some(entry(
+                folder,
+                sent,
+                Filter::Open,
+                Some(agent::for_model(app, annotated)?),
+            )?),
+            false => None,
+        };
+        Ok((plain, shown))
+    });
+    let (plain, shown) = match made {
+        Ok(made) => made,
+        Err((_, error)) => {
+            eprintln!("feedback for agents: {error}");
+            return 0;
+        }
+    };
+    let taken: Vec<Waiter> = {
+        let mut waiters = WAITERS.lock().unwrap();
+        // Agents turned off since the click get nothing: `revoke` ended their waits, or ends them next.
+        if !settings::get(app).agents {
+            return 0;
+        }
+        let (taken, kept) = std::mem::take(&mut *waiters)
+            .into_iter()
+            .partition(|waiter| sent_to(waiter));
+        *waiters = kept;
+        taken
+    };
+    let given = taken
+        .iter()
+        .filter(|waiter| {
+            let entry = match (&shown, waiter.images) {
+                (Some(shown), true) => shown.clone(),
+                _ => plain.clone(),
+            };
+            waiter.sender.send(Ok(entry)).is_ok()
+        })
+        .count();
+    if !taken.is_empty() {
+        waiting_changed(app);
+    }
+    given
 }
 
 /// Which notes an agent asks for.
@@ -277,14 +343,13 @@ impl Filter {
     }
 }
 
-/// A feedback as an agent reads it: `feedback.json` with whole paths, the notes `filter` keeps, and the annotated
-/// image for a model when `images`.
+/// A feedback as an agent reads it: `feedback.json` with whole paths, the notes `filter` keeps, and `preview`, the
+/// annotated image as a model sees it, when given.
 fn entry(
-    app: &AppHandle,
     folder: &Path,
     feedback: &Feedback,
     filter: Filter,
-    images: bool,
+    preview: Option<(String, Value)>,
 ) -> Result<Value, Failure> {
     let mut value = serde_json::to_value(feedback).map_err(failed)?;
     value["folder"] = json!(folder);
@@ -296,16 +361,15 @@ fn entry(
         .filter(|note| filter.keeps(note.state))
         .collect();
     value["notes"] = json!(notes);
-    if images {
-        let annotated = history::decode(&folder.join(ANNOTATED)).map_err(failed)?;
-        let (image, shown) = agent::for_model(app, &annotated)?;
+    if let Some((image, shown)) = preview {
         value["image"] = json!(image);
         value["shown"] = shown;
     }
     Ok(value)
 }
 
-/// `feedback_list`: the feedbacks with notes in the state asked (open by default), latest first, or one by its id.
+/// `feedback_list`: the feedbacks with notes in the state asked (open by default), the one sent last first, or one by
+/// its id.
 pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     #[derive(Deserialize)]
     struct Listing {
@@ -319,7 +383,7 @@ pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     // What the retention no longer keeps is not listed.
     prune(app);
     let root = data(app).map_err(failed)?.join(FOLDER);
-    let mut ids: Vec<u64> = match asked.feedback {
+    let ids: Vec<u64> = match asked.feedback {
         Some(id) => vec![id],
         None => fs::read_dir(&root)
             .into_iter()
@@ -328,24 +392,33 @@ pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
             .collect(),
     };
-    ids.sort_unstable_by(|a, b| b.cmp(a));
     let _files = FILES.lock().unwrap();
+    let mut found: Vec<(PathBuf, Feedback)> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let folder = root.join(id.to_string());
+            let feedback = load(&folder)?;
+            let kept = asked.feedback.is_some()
+                || feedback
+                    .notes
+                    .iter()
+                    .any(|note| asked.state.keeps(note.state));
+            kept.then_some((folder, feedback))
+        })
+        .collect();
+    // A feedback sent again keeps its id: its last sending (`created`, rewritten each time) puts it first.
+    found
+        .sort_unstable_by(|(_, a), (_, b)| (&b.created, b.feedback).cmp(&(&a.created, a.feedback)));
     let mut feedbacks = Vec::new();
-    for id in ids {
-        let folder = root.join(id.to_string());
-        let Some(feedback) = load(&folder) else {
-            continue;
+    for (folder, feedback) in found {
+        let preview = match asked.images && feedbacks.len() < IMAGES {
+            true => {
+                let annotated = history::decode(&folder.join(ANNOTATED)).map_err(failed)?;
+                Some(agent::for_model(app, &annotated)?)
+            }
+            false => None,
         };
-        if asked.feedback.is_none()
-            && !feedback
-                .notes
-                .iter()
-                .any(|note| asked.state.keeps(note.state))
-        {
-            continue;
-        }
-        let images = asked.images && feedbacks.len() < IMAGES;
-        feedbacks.push(entry(app, &folder, &feedback, asked.state, images)?);
+        feedbacks.push(entry(&folder, &feedback, asked.state, preview)?);
     }
     if let (Some(id), true) = (asked.feedback, feedbacks.is_empty()) {
         return Err((Code::NotFound, format!("no feedback {id}")));
@@ -567,6 +640,9 @@ pub fn wait(app: &AppHandle, args: Value, gone: crate::pipe::Gone) -> Result<Val
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     WAITERS.lock().unwrap().push(Waiter {
         id,
+        since: SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64),
         token: asked.token,
         images: asked.images,
         sender,

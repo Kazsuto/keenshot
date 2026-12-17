@@ -381,7 +381,8 @@ pub fn editor_project(
 
 /// Sends the calling editor's notes to an agent (`feedback.rs`) and copies what to paste. The body holds, one after
 /// the other: the annotated image and the original one, masked (raw RGBA, `width` by `height` each), the notes as
-/// JSON (`notes` bytes), then the project. The `feedback` header names an earlier sending's folder, `0` for none.
+/// JSON (`notes` bytes), then the project. The `feedback` header names an earlier sending's folder, `0` for none;
+/// `clicked` is when the user clicked Send to the agent, in ms since 1970, `0` when the button said Copy.
 #[tauri::command(async)]
 pub fn editor_feedback(
     app: AppHandle,
@@ -418,6 +419,10 @@ pub fn editor_feedback(
         serde_json::from_slice(notes).map_err(crate::text)?,
         project,
         header(&request, "feedback").parse().unwrap_or(0),
+        header(&request, "clicked")
+            .parse()
+            .ok()
+            .filter(|&clicked| clicked > 0),
     )
 }
 
@@ -609,21 +614,33 @@ pub fn settings_set(
     window: WebviewWindow,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let saved = settings::update(&app, |current| accept(window.label(), current, settings))?;
+    let kept = settings::get(&app).history_days;
+    let saved = settings::update(&app, |current| accept(window.label(), current, settings))
+        .inspect_err(|_| not_saved(&app))?;
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
     // A shorter history, or none, lets its old copies go now rather than when the band next opens: the history's,
-    // the feedback's and the agents' files, each with its own rule.
-    let pruned = app.clone();
-    std::thread::spawn(move || {
-        crate::history::prune(&pruned);
-        crate::feedback::prune(&pruned);
-        crate::agent::prune(&pruned);
-    });
+    // the feedback's and the agents' files, each with its own rule. Any other change leaves them: reads check the
+    // retention themselves.
+    if saved.history_days != kept {
+        let pruned = app.clone();
+        std::thread::spawn(move || {
+            crate::history::prune(&pruned);
+            crate::feedback::prune(&pruned);
+            crate::agent::prune(&pruned);
+        });
+    }
     if let Some(tray) = app.tray_by_id(crate::TRAY) {
         tray.set_visible(saved.tray_icon).map_err(crate::text)?;
     }
     Ok(saved)
+}
+
+/// Says that a change of the user's could not be written: the switch they turned shows what is in force again, not
+/// what they asked.
+fn not_saved(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || crate::surfaces::toast(&app, "settingsFailed"));
 }
 
 /// Takes from `sent` what page `label` may change: the preferences everything but the folder, the counter, the
@@ -712,7 +729,7 @@ pub fn agents_set(app: AppHandle, window: WebviewWindow, on: bool) -> Result<(),
     if !matches!(window.label(), "menu" | "preferences") {
         return Err(format!("agents_set refused from {}", window.label()));
     }
-    settings::update(&app, |settings| settings.agents = on)?;
+    settings::update(&app, |settings| settings.agents = on).inspect_err(|_| not_saved(&app))?;
     crate::pipe::tell(&app);
     Ok(())
 }

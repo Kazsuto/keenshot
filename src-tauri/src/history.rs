@@ -146,13 +146,18 @@ pub fn init(app: &AppHandle) {
             eprintln!("history index: {error}");
             rebuilt(app, &folder)
         }),
-        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-        // Locked or unreadable, the index still names copies: read them back rather than clean them all away.
+        // Missing, locked or unreadable, the index may still have had copies: read them back rather than clean them
+        // all away. A folder without copies gives none.
         Err(error) => {
-            eprintln!("history index: {error}");
+            if error.kind() != ErrorKind::NotFound {
+                eprintln!("history index: {error}");
+            }
             rebuilt(app, &folder)
         }
     };
+    // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
+    let mut read = read;
+    read.sort_by_key(|entry| entry.id);
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     prune(app);
@@ -213,12 +218,20 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
 
 /// The entries older than the retention, all of them when the history is off.
 fn expired(entries: &[Entry], days: u16, now: u64) -> Vec<u64> {
-    let oldest = now.saturating_sub(days as u64 * DAY_MS);
     entries
         .iter()
-        .filter(|entry| days == 0 || entry.id < oldest)
+        .filter(|entry| too_old(entry.id, days, now))
         .map(|entry| entry.id)
         .collect()
+}
+
+/// Whether the retention no longer keeps capture `id`, its copy removed or not: all of them when the history is off.
+pub fn outlived(app: &AppHandle, id: u64) -> bool {
+    too_old(id, settings::get(app).history_days, now())
+}
+
+fn too_old(id: u64, days: u16, now: u64) -> bool {
+    days == 0 || id < now.saturating_sub(days as u64 * DAY_MS)
 }
 
 /// Drops the copies the retention no longer keeps: all of them when the history is off.
@@ -310,7 +323,7 @@ fn keep(
                 let added = with(|entries| {
                     let added = CLEARS.load(Ordering::SeqCst) == clears;
                     if added {
-                        entries.push(Entry { bytes, ..entry });
+                        insert(entries, Entry { bytes, ..entry });
                     }
                     added
                 });
@@ -329,6 +342,13 @@ fn keep(
             Err(error) => eprintln!("history copy: {error}"),
         }
     });
+}
+
+/// Adds `entry` in the order of the ids, oldest first: a large capture written after a smaller one taken later still
+/// comes before it.
+fn insert(entries: &mut Vec<Entry>, entry: Entry) {
+    let at = entries.partition_point(|other| other.id < entry.id);
+    entries.insert(at, entry);
 }
 
 /// Removes entries and their copies; the files saved in the captures folder stay. An entry whose copy will not go
@@ -393,7 +413,9 @@ pub fn latest(app: &AppHandle) -> Option<(u64, PathBuf, String)> {
             .rev()
             .find(|entry| entry.kind == Kind::Image && !entry.agent && !entry.recovered)
             .cloned()
-    })?;
+    })
+    // A copy the retention no longer keeps, though it could not be removed, is no last capture to give.
+    .filter(|entry| !outlived(app, entry.id))?;
     Some((entry.id, folder(app).ok()?.join(entry.file()), entry.name))
 }
 
@@ -412,15 +434,19 @@ fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
     Ok((folder(app)?.join(entry.file()), entry))
 }
 
-/// The copy of entry `id`.
+/// The copy of entry `id`, for an agent or the library; none once the retention no longer keeps it, even if its copy
+/// would not go. The band still lists such a copy, to delete it again.
 pub fn copy_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
+    if outlived(app, id) {
+        return Err("this capture left the history".into());
+    }
     find(app, id).map(|(path, _)| path)
 }
 
 pub(crate) fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
     Ok(image::open(path)
         .map_err(|error| format!("{}: {error}", path.display()))?
-        .to_rgba8())
+        .into_rgba8())
 }
 
 pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
@@ -500,5 +526,15 @@ mod tests {
         );
         assert_eq!(expired(&entries, 30, now), Vec::<u64>::new());
         assert_eq!(expired(&entries, 0, now).len(), 3);
+    }
+
+    #[test]
+    fn entries_stay_in_the_order_of_their_ids_whatever_order_they_are_written_in() {
+        let mut entries = vec![entry(1)];
+        // The later capture, smaller, is written first.
+        insert(&mut entries, entry(3));
+        insert(&mut entries, entry(2));
+        let ids: Vec<u64> = entries.iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, [1, 2, 3]);
     }
 }

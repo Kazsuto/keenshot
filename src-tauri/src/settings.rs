@@ -469,18 +469,35 @@ impl Settings {
 }
 
 /// Changes the settings, keeps them within bounds and writes them. Returns what is now in force; a change that could
-/// not be written is not in force.
+/// not be written is not in force, but for agents turned off: they are off until KeenShot quits all the same, and the
+/// error still comes back.
 pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
     let store = app.state::<Store>();
     let mut settings = store.0.lock().unwrap();
     let mut next = settings.clone();
     change(&mut next);
     bound(&mut next);
-    crate::write_whole(
-        &file(app)?,
-        &serde_json::to_vec_pretty(&next).map_err(crate::text)?,
-    )?;
     let revoked = settings.agents && !next.agents;
+    let written = file(app).and_then(|file| {
+        crate::write_whole(
+            &file,
+            &serde_json::to_vec_pretty(&next).map_err(crate::text)?,
+        )
+    });
+    if let Err(error) = written {
+        if !revoked {
+            return Err(error);
+        }
+        next = Settings {
+            agents: false,
+            ..settings.clone()
+        };
+        *settings = next;
+        let _ = app.emit("settings:changed", &*settings);
+        drop(settings);
+        crate::agent::revoke(app);
+        return Err(error);
+    }
     *settings = next;
     // Every page follows at once: language, theme, sizes.
     let _ = app.emit("settings:changed", &*settings);

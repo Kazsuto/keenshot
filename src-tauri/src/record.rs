@@ -122,6 +122,20 @@ struct Live {
     state: State,
     /// An agent's recording: its longest time, in seconds.
     agent: Option<u32>,
+    /// Abandon was asked: kept until the file is delivered, for an order that comes before the recording takes orders
+    /// or while its file is being made.
+    abandon: bool,
+}
+
+/// Why an agent's recording does not start: its control bar, which lets the user stop it, could not open.
+pub const NO_BAR: &str = "the recording's control bar could not open";
+
+/// Whether the recording in progress was abandoned.
+fn abandoned() -> bool {
+    LIVE.lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|live| live.abandon)
 }
 
 /// True from the start of a recording (its countdown included) until its file is delivered.
@@ -182,11 +196,10 @@ fn work_folder(app: &AppHandle) -> Result<PathBuf, String> {
 /// Runs an action of the bar, the tray menu or a shortcut on the recording in progress.
 pub fn act(app: &AppHandle, action: Action) {
     crate::commands::trace(format_args!("record {action:?}"));
-    let controls = LIVE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|live| live.controls.clone());
+    let controls = LIVE.lock().unwrap().as_mut().map(|live| {
+        live.abandon |= action == Action::Abandon;
+        live.controls.clone()
+    });
     match controls {
         Some(Some(controls)) => {
             let _ = controls.send(action);
@@ -264,6 +277,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
                 ..Default::default()
             },
             agent: request.agent,
+            abandon: false,
         });
     }
     if request.agent.is_some() {
@@ -275,10 +289,12 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     }
     crate::commands::trace(format_args!("record start {request:?}"));
     let settings = match request.agent {
-        // An agent changes none of the user's settings, and its bar, shown at once, tells the user it records.
+        // An agent changes none of the user's settings, and its bar, shown at once, tells the user it records. The
+        // keys typed are never drawn: they would show what is typed anywhere, outside the area filmed too.
         Some(_) => Settings {
             rec_bar: true,
             rec_countdown: false,
+            rec_keys: false,
             ..settings::get(app)
         },
         // A settings file that cannot be written does not stop the recording, which is live already: the switches
@@ -305,7 +321,16 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
             Err(error) => eprintln!("microphones: {error}"),
         }
     }
-    surfaces::start_recording(app, request.monitor, request.rect, overlay, &settings);
+    if let Err(error) =
+        surfaces::start_recording(app, request.monitor, request.rect, overlay, &settings)
+    {
+        eprintln!("{error}");
+        // An agent's recording is never made without the bar that lets the user stop it.
+        if request.agent.is_some() {
+            end(app);
+            return Err(NO_BAR.into());
+        }
+    }
     let app = app.clone();
     thread::spawn(move || {
         let seconds = match request.delay {
@@ -574,12 +599,30 @@ fn record(
     let folder = work_folder(app)?;
     fs::create_dir_all(&folder).map_err(crate::text)?;
     let (left, top, _, _) = request.rect;
-    let name = thumbs::next_name(app, surfaces::source());
+    // An agent's file is named by its id: its name uses up none of the user's counter.
+    let name = match request.agent {
+        Some(_) => crate::output::name_for(settings, surfaces::source()),
+        None => thumbs::next_name(app, surfaces::source()),
+    };
     let meta = Meta {
         name,
         gif: request.gif,
         agent: request.agent.is_some(),
     };
+    // Orders are taken from here: one given while the recording started was kept, and an abandon ends it now.
+    let (controls, orders) = mpsc::channel();
+    let abandon = match LIVE.lock().unwrap().as_mut() {
+        Some(live) => {
+            live.controls = Some(controls);
+            live.state.recording = true;
+            live.abandon
+        }
+        None => false,
+    };
+    // Agents turned off while this one was starting, before `revoke` could see it: it never records.
+    if abandon || request.agent.is_some() && !settings::get(app).agents {
+        return Ok(Outcome::ended("abandoned"));
+    }
     // Clicks and keys are noted from here to the end, takes and pauses included.
     let screen = crate::capture::monitor_rect(request.monitor)?;
     let mut marks = Marks::start(
@@ -591,11 +634,6 @@ fn record(
     // The screen stays awake while recording.
     // SAFETY: flags only, for this thread; reset to ES_CONTINUOUS when the recording ends below.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-    let (controls, orders) = mpsc::channel();
-    if let Some(live) = LIVE.lock().unwrap().as_mut() {
-        live.controls = Some(controls);
-        live.state.recording = true;
-    }
     let outcome = loop {
         let id = crate::history::now_id();
         let work = folder.join(format!("{id}.mp4"));
@@ -634,7 +672,9 @@ fn record(
         (state.recording, state.converting) = (false, true)
     });
     surfaces::undim(app);
-    let (path, duration) = finish(app, &work, &meta, settings)?;
+    let Some((path, duration)) = finish(app, &work, &meta, settings)? else {
+        return Ok(Outcome::ended("abandoned"));
+    };
     Ok(Outcome {
         path: Some(path),
         duration_ms: Some(duration),
@@ -661,12 +701,16 @@ fn take(
     let rect = (left, top, left + source.0, top + source.1);
     let size = output_size(source, request.scale, settings);
     let fps = settings.video_fps as u32;
-    let (grabbing, latest) = Grab::open(
-        request.monitor,
-        rect,
-        settings.rec_cursor,
-        Some(Duration::from_millis(1000 / fps as u64)),
-    )?;
+    let open = || {
+        Grab::open(
+            request.monitor,
+            rect,
+            settings.rec_cursor,
+            Some(Duration::from_millis(1000 / fps as u64)),
+        )
+    };
+    let (grabbing, mut latest) = open()?;
+    let mut grabbing = Some(grabbing);
 
     let channels = if settings.audio_mono { 1 } else { 2 };
     let mut sources = Vec::new();
@@ -720,7 +764,20 @@ fn take(
             Ok(Action::Pause) => {
                 clock.toggle();
                 let paused = clock.paused_at.is_some();
-                if !paused {
+                // Paused, the screen is not grabbed at all: its frames would only be copied for nothing. Resumed, a
+                // new grab gives a fresh frame, and the one from before the pause is never written again.
+                if paused {
+                    grabbing = None;
+                } else {
+                    // A screen that cannot be grabbed again (unplugged during the pause) keeps its last frame, as a
+                    // grab that stops sending did before: the recording goes on rather than fail.
+                    match open() {
+                        Ok((again, fresh)) => {
+                            (grabbing, latest, seen) = (Some(again), fresh, 0);
+                            frame.clear();
+                        }
+                        Err(error) => eprintln!("record resume: {error}"),
+                    }
                     if let Some(marks) = marks.as_ref() {
                         marks.clear();
                     }
@@ -830,13 +887,14 @@ fn write_sound(
 
 /// Makes the file of a recording written at `work`: a plain MP4, or a GIF (with the MP4 kept beside it if
 /// the settings say so), then hands it to the stack of thumbnails and to the history. An agent's goes to its folder
-/// and to the history, marked, nowhere else. Returns the file and its duration in ms.
+/// and to the history, marked, nowhere else, unless it was abandoned while it was being made: then `None`, and its
+/// file is gone. Returns the file and its duration in ms.
 fn finish(
     app: &AppHandle,
     work: &Path,
     meta: &Meta,
     settings: &Settings,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<Option<(PathBuf, u64)>, String> {
     let agent = meta.agent;
     let started = Instant::now();
     let id = crate::history::now_id();
@@ -879,6 +937,11 @@ fn finish(
         if file != mp4 {
             let _ = fs::remove_file(&mp4);
         }
+        if abandoned() {
+            let _ = fs::remove_file(&file);
+            let _ = fs::remove_file(work.with_extension("json"));
+            return Ok(None);
+        }
         let extension = if meta.gif { "gif" } else { "mp4" };
         let name = format!("{stem}.{extension}");
         crate::history::record_file(app, file.clone(), name, duration, true);
@@ -887,7 +950,7 @@ fn finish(
         thumbs::add_recording(app, file.clone(), raw, poster, duration, true);
     }
     let _ = fs::remove_file(work.with_extension("json"));
-    Ok((file, duration))
+    Ok(Some((file, duration)))
 }
 
 /// The note written next to a recording, if it can be read.
