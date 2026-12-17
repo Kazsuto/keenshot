@@ -62,17 +62,70 @@ pub fn text(error: impl std::fmt::Display) -> String {
 /// Writes a file whole or not at all: to a hidden `.<name>.part` file next to it, renamed once written, so no other
 /// file of the folder is touched. Its folder is made if needed.
 pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    whole(path, |file| std::io::Write::write_all(file, bytes))
+}
+
+/// `write_whole` for any content: `write` fills the `.part` file, which is removed when anything fails.
+fn whole(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(text)?;
     let part = path.with_file_name(format!(
         ".{}.part",
         path.file_name().ok_or("no file name")?.to_string_lossy()
     ));
-    // On the disk before the rename: NTFS keeps a rename across a power cut, not data still in the cache.
-    let mut file = std::fs::File::create(&part).map_err(text)?;
-    std::io::Write::write_all(&mut file, bytes).map_err(text)?;
-    file.sync_all().map_err(text)?;
-    drop(file);
-    std::fs::rename(part, path).map_err(text)
+    let written = std::fs::File::create(&part)
+        .and_then(|mut file| {
+            write(&mut file)?;
+            // On the disk before the rename: NTFS keeps a rename across a power cut, not data still in the cache.
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written.map_err(text)
+}
+
+/// KeenShot's data folder: settings, history, feedback, agents' captures and recordings in progress. For the `.exe`,
+/// `%APPDATA%\<identifier>`. In the Store package, Windows sends a folder the package creates under `%APPDATA%` to
+/// a copy private to the package, where `write_whole`'s rename fails and an agent outside the package cannot read:
+/// the folder is then always named by its real path (`packaged_data`). Found once per launch: the choice between
+/// the two folders must not change while KeenShot runs.
+pub fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(found) = FOUND.get() {
+        return Ok(found.clone());
+    }
+    let roaming = app.path().app_data_dir().map_err(text)?;
+    if !bridge::packaged() {
+        return Ok(FOUND.get_or_init(|| roaming).clone());
+    }
+    let cache = windows::Storage::ApplicationData::Current()
+        .and_then(|data| data.LocalCacheFolder())
+        .and_then(|folder| folder.Path())
+        .map_err(text)?;
+    let private = std::path::PathBuf::from(cache.to_os_string())
+        .join("Roaming")
+        .join(&app.config().identifier);
+    Ok(FOUND
+        .get_or_init(|| packaged_data(private, roaming, |path| path.exists()))
+        .clone())
+}
+
+/// The package's private copy (`<LocalCache>\Roaming\<identifier>`) once it exists; else `%APPDATA%\<identifier>`
+/// when it exists, which is then the real folder a `.exe` KeenShot left, shared with it; else the private copy,
+/// created by its real path.
+fn packaged_data(
+    private: std::path::PathBuf,
+    roaming: std::path::PathBuf,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
+    match exists(&private) || !exists(&roaming) {
+        true => private,
+        false => roaming,
+    }
 }
 
 /// `to` as a second name of the file `from` (a hard link), or a copy where the volume refuses one (another
@@ -80,9 +133,30 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 /// room on the disk once. Safe because KeenShot never writes a kept file in place: `write_whole` and the
 /// retouch replace a file by renaming another over it, which leaves the other names on the old content.
 pub fn link_or_copy(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    std::fs::hard_link(from, to)
-        .or_else(|_| std::fs::copy(from, to).map(|_| ()))
-        .map_err(text)
+    std::fs::hard_link(from, to).or_else(|_| copy_whole(from, to))
+}
+
+/// Copies `from` to `to`. In the Store package, read and written again where Windows' copy refuses: Windows encrypts
+/// the package's data folder (EFS), and on Windows Home its copy, a hard link or a rename out of it to a folder that
+/// is not encrypted fails, while a file read and written again comes out plain. The `.exe` keeps Windows' answer.
+pub fn copy_whole(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    match std::fs::copy(from, to) {
+        Ok(_) => Ok(()),
+        Err(_) if bridge::packaged() => copy_again(from, to),
+        Err(error) => Err(text(error)),
+    }
+}
+
+/// Reads `from` and writes it again as `to`, whole or not at all (`whole`): `from` is read to its end before
+/// anything takes the name `to`, so the two may be one file, or two names of one (a kept recording).
+fn copy_again(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    whole(to, |file| {
+        let mut source = std::fs::File::open(from)?;
+        // A megabyte at a time: a recording weighs hundreds.
+        let mut target = std::io::BufWriter::with_capacity(1 << 20, file);
+        std::io::copy(&mut source, &mut target)?;
+        std::io::Write::flush(&mut target)
+    })
 }
 
 /// Runs the arguments of a launch, this one's or a second one's (`cwd`: its folder): a `keenshot://` link, or else
@@ -325,26 +399,42 @@ fn main() {
             pipe::start(app.handle());
             record::init(app.handle());
             let args: Vec<String> = std::env::args().collect();
-            if let Err(error) = shell::register_links() {
-                eprintln!("register links: {error}");
-            }
-            // The installer of an update uninstalls the previous version first, which removes the start at sign-in:
-            // write it again, for this executable. A value left by a version without the setting counts as on.
-            // Not from a debug build, which would point Windows at itself.
-            #[cfg(not(debug_assertions))]
-            {
-                if !settings::get(app.handle()).autostart && shell::autostart_listed() {
-                    if let Err(error) =
-                        settings::update(app.handle(), |settings| settings.autostart = true)
-                    {
-                        eprintln!("autostart: {error}");
-                    }
-                }
+            if bridge::packaged() {
+                // The Store package declares its links and its start at sign-in in its manifest, the Store updates
+                // it, and it makes no network request. Its startup task is off until asked for: a user who comes
+                // from the `.exe` with the start at sign-in on, which its uninstaller removed, gets it back. Windows
+                // keeps it off once turned off in Task Manager. On a thread: the call waits for Windows.
                 if settings::get(app.handle()).autostart {
-                    if let Err(error) = shell::set_autostart(true) {
-                        eprintln!("autostart: {error}");
+                    thread::spawn(|| {
+                        if let Err(error) = shell::set_autostart(true) {
+                            eprintln!("autostart: {error}");
+                        }
+                    });
+                }
+            } else {
+                if let Err(error) = shell::register_links() {
+                    eprintln!("register links: {error}");
+                }
+                // The installer of an update uninstalls the previous version first, which removes the start at
+                // sign-in: write it again, for this executable. A value left by a version without the setting
+                // counts as on. Not from a debug build, which would point Windows at itself.
+                #[cfg(not(debug_assertions))]
+                {
+                    if !settings::get(app.handle()).autostart && shell::autostart_listed() {
+                        if let Err(error) =
+                            settings::update(app.handle(), |settings| settings.autostart = true)
+                        {
+                            eprintln!("autostart: {error}");
+                        }
+                    }
+                    if settings::get(app.handle()).autostart {
+                        if let Err(error) = shell::set_autostart(true) {
+                            eprintln!("autostart: {error}");
+                        }
                     }
                 }
+                // Only a thread that sleeps ten seconds before its first check.
+                updates::start(app.handle());
             }
             let cwd = std::env::current_dir().unwrap_or_default();
             open_args(app.handle(), &args, &cwd, true);
@@ -352,7 +442,6 @@ fn main() {
             if shortcuts::refused_any() {
                 surfaces::toast(app.handle(), "shortcutTaken");
             }
-            updates::start(app.handle());
             if !settings::get(app.handle()).onboarded {
                 report("open welcome", surfaces::open_welcome(app.handle()));
             }
@@ -453,6 +542,47 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_store_package_names_its_data_folder_by_its_real_path() {
+        use std::path::{Path, PathBuf};
+        let private = PathBuf::from(r"C:\L\Packages\K_x\LocalCache\Roaming\app.keenshot");
+        let roaming = PathBuf::from(r"C:\R\app.keenshot");
+        let choose = |there: &[&Path]| {
+            super::packaged_data(private.clone(), roaming.clone(), |path| {
+                there.contains(&path)
+            })
+        };
+        // A new Store user: the private copy, created by its real path.
+        assert_eq!(choose(&[]), private);
+        // A user coming from the `.exe`: its real folder, shared with it.
+        assert_eq!(choose(&[&roaming]), roaming);
+        // The private copy, once there, wins: the choice does not change from one launch to the next.
+        assert_eq!(choose(&[&private]), private);
+        assert_eq!(choose(&[&private, &roaming]), private);
+    }
+
+    /// "Save as" over the recording itself, or over another name of it, once emptied it and every copy kept.
+    #[test]
+    fn a_file_copied_again_onto_itself_keeps_its_content() {
+        let folder = std::env::temp_dir().join(format!("keenshot-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (file, link) = (folder.join("a.mp4"), folder.join("b.mp4"));
+        std::fs::write(&file, "recording").unwrap();
+        std::fs::hard_link(&file, &link).unwrap();
+        super::copy_again(&file, &file).unwrap();
+        super::copy_again(&file, &link).unwrap();
+        // Whatever Windows' own copy answers, outside the Store package.
+        let _ = super::copy_whole(&file, &file);
+        let _ = super::copy_whole(&file, &link);
+        assert_eq!(std::fs::read(&file).unwrap(), b"recording");
+        assert_eq!(std::fs::read(&link).unwrap(), b"recording");
+        // A copy that fails leaves the target as it was, and no `.part` file.
+        assert!(super::copy_again(&folder.join("none.mp4"), &link).is_err());
+        assert_eq!(std::fs::read(&link).unwrap(), b"recording");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// The quoted names of `text` between `start` and the next `]`.
     fn names(text: &str, start: &str, quoted: bool) -> Vec<String> {
         let list = text.split_once(start).expect(start).1;

@@ -12,7 +12,8 @@
     "check": "pnpm check:lint && pnpm check:test",
     "check:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && tsc --noEmit",
     "check:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked",
-    "licenses:check": "node scripts/licenses.mjs"
+    "licenses:check": "node scripts/licenses.mjs",
+    "pack:msix": "node scripts/pack-msix.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

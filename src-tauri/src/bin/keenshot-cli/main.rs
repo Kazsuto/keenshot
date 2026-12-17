@@ -379,6 +379,9 @@ fn path_restore() -> Response {
 /// Whether this folder is in the user's `Path`, after adding it (`Some(true)`) or taking it out (`Some(false)`).
 /// Local: it needs no KeenShot running, and the uninstaller calls it.
 fn path(on: Option<bool>) -> Response {
+    if bridge::packaged() {
+        return Response::err(0, Code::Failed, bridge::PATH_PACKAGED);
+    }
     let result = folder().and_then(|folder| {
         let listed = match on {
             // Taken out, it is noted for the installation that may follow (`path --restore`).

@@ -249,8 +249,9 @@ export type StackAction = "hide" | "close_all";
 export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "unlock" | "close" | "close_all" | "menu";
 
 /** The version running and the newer one found since launch, if any, with the first items of its notes in English
- * and in French (empty when the release has none). */
-export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null };
+ * and in French (empty when the release has none). `store`: the Microsoft Store updates this copy, which offers no
+ * update check and no PATH option. */
+export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null; store: boolean };
 
 type Commands = {
   quit: () => void;

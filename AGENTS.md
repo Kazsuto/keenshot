@@ -16,6 +16,7 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - A Rust change is done only when `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass in `src-tauri/`; a `Cargo.lock` change also needs `cargo audit` with no vulnerability.
 - From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
 - Built UI under the production CSP, debug traces kept: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
+- `pnpm pack:msix` builds the release exes, without the installer, and packs the Microsoft Store package into `src-tauri/target/msix/`. Steps in `.agents/rules/release.md`.
 - Debug-only launch variables (`KEENSHOT_DEV_*`) are in `.agents/rules/verify.md`.
 
 ## Universal Rules
@@ -30,7 +31,7 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - At runtime, the app makes no network request except the daily update check (`updates.rs`), which the `updates` setting turns off. Never add another.
 - Every user-facing string exists in `src/i18n/en.json` and `fr.json`. Never hardcode one.
 - A change to a `keenshot://` command, a user-facing feature or a shortcut updates `USAGE.md` in the same commit; a change to the `.keenshot` format updates `FORMAT.md`.
-- A change to a user-facing feature, a shortcut or a release also needs the private site (`../../keenshot-site`) updated: end the task by asking the owner, with what to change page by page (`.agents/rules/release.md`, "Website"), and edit the site only after that yes.
+- A change to a user-facing feature, a shortcut or a release also needs the private site (`../../keenshot-site`) updated: end the task by asking the owner, with what to change page by page (`.agents/rules/release.md`, "Website"), and edit the site only after that yes. Read `../../keenshot-site/AGENTS.md` before editing it.
 
 ## Rules
 

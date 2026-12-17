@@ -90,7 +90,7 @@ fn problem(problem: Problem) -> Failure {
 }
 
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(crate::text)?.join(FOLDER))
+    Ok(crate::data_dir(app)?.join(FOLDER))
 }
 
 /// True while an interactive capture of an agent is in progress.

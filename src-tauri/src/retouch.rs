@@ -342,7 +342,7 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    fs::copy(from, to).map_err(text)?;
+    crate::copy_whole(from, to)?;
     let _ = fs::remove_file(from);
     Ok(())
 }

@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use windows::core::{Owned, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HLOCAL, LPARAM, WPARAM,
+};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
 };
@@ -25,6 +27,7 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_EXPAND_SZ,
@@ -460,9 +463,37 @@ pub fn install_folder() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("no folder"))
 }
 
-/// The server's command an agent registers: `keenshot-cli.exe mcp`, from KeenShot's folder.
+/// What `path_get`, `path_set` and `keenshot-cli path` answer in the Store package, where Windows puts the alias in
+/// the `Path` itself and the package's folder changes with each update.
+pub const PATH_PACKAGED: &str =
+    "not in the Store version: its keenshot-cli alias is already in the PATH";
+
+/// KeenShot runs from its Microsoft Store package (MSIX), not from the `.exe` installer: it has a package identity.
+pub fn packaged() -> bool {
+    let mut length = 0u32;
+    // SAFETY: `length` is a valid u32 and no buffer is passed: the call only says whether there is a name, and how long.
+    let result = unsafe { GetCurrentPackageFullName(&mut length, None) };
+    matches!(result, ERROR_SUCCESS | ERROR_INSUFFICIENT_BUFFER)
+}
+
+/// The server's command an agent registers: `keenshot-cli.exe mcp`, from KeenShot's folder, or the `keenshot-cli`
+/// alias Windows makes for the Store package under `%LOCALAPPDATA%`. Unlike the package's own folder, which holds
+/// the version and changes with each Store update, the alias stays where it is.
 pub fn mcp_server() -> io::Result<[OsString; 2]> {
-    let cli = install_folder()?.join("keenshot-cli.exe");
+    let cli = match packaged() {
+        true => {
+            let local = std::env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| io::Error::other("no LOCALAPPDATA"))?;
+            let alias = Path::new(&local).join(r"Microsoft\WindowsApps\keenshot-cli.exe");
+            // Windows' settings can turn an alias off: an agent would then be given a file that is not there. A
+            // code the preferences show as a sentence (`ALIAS_OFF` in `Preferences.tsx`).
+            if !alias.is_file() {
+                return Err(io::Error::other("alias off"));
+            }
+            alias
+        }
+        false => install_folder()?.join("keenshot-cli.exe"),
+    };
     Ok([cli.into_os_string(), "mcp".into()])
 }
 

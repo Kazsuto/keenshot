@@ -167,8 +167,11 @@ export function Preferences() {
             </nav>
             <main key={page} className="min-h-0 overflow-y-auto bg-gc-pane px-[26px] pt-[22px] pb-[30px]">
               <h2 className="text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">{t(lead[1])}</h2>
-              <p className="mt-0.5 text-[14px] text-gc-muted">{t(lead[2])}</p>
-              {page === "general" && <General settings={settings} change={change} />}
+              {/* The About page waits for `update`, lead included: the Store's lead never replaces the `.exe`'s under the user's eyes. */}
+              {(page !== "about" || update) && (
+                <p className="mt-0.5 text-[14px] text-gc-muted">{t(page === "about" && update?.store ? "prefs.pageAboutStore" : lead[2])}</p>
+              )}
+              {page === "general" && <General settings={settings} change={change} exe={update?.store === false} />}
               {page === "shortcuts" && <Shortcuts />}
               {page === "after" && <After settings={settings} change={change} />}
               {page === "thumb" && <Thumb settings={settings} change={change} goTo={setPage} />}
@@ -176,7 +179,7 @@ export function Preferences() {
               {page === "recording" && <Recording settings={settings} change={change} />}
               {page === "editor" && <EditorPage settings={settings} change={change} />}
               {page === "files" && <Files settings={settings} change={change} />}
-              {page === "agents" && <Agents settings={settings} change={change} />}
+              {page === "agents" && <Agents settings={settings} change={change} exe={update?.store === false} />}
               {page === "about" && update && <About update={update} setUpdate={setUpdate} />}
             </main>
           </div>
@@ -212,19 +215,45 @@ const rows = (settings: Settings, change: PageProps["change"]) => ({
   ),
 });
 
-function General({ settings, change }: PageProps) {
+/** `exe`: KeenShot runs from its `.exe` installer, not from the Microsoft Store, which updates its copy itself and
+ * puts `keenshot-cli` in the PATH. False until known, so that a Store user never sees these rows flash. */
+type ExeProps = PageProps & { exe: boolean };
+
+/** What `autostart_set` answers when Windows keeps the Store version's start at sign-in off (`shell.rs`). */
+const AUTOSTART_REFUSED: Record<string, Key> = { "disabled by user": "prefs.autostartUser", "disabled by policy": "prefs.autostartPolicy" };
+
+/** The start at sign-in as Windows has it, and a hint saying why Windows refused to turn it on, if it did. */
+export function useAutostart() {
+  const [on, setOn] = useState<boolean>();
+  const [refused, setRefused] = useState<Key>();
+  useEffect(() => void call("autostart_get").then(setOn), []);
+  const set = (next: boolean) =>
+    call("autostart_set", { on: next })
+      .then((now) => {
+        setOn(now);
+        setRefused(undefined);
+      })
+      .catch((error) => {
+        console.error(error);
+        setRefused(AUTOSTART_REFUSED[error]);
+        return call("autostart_get").then(setOn);
+      });
+  const hint = refused && (
+    <span role="alert" className="block text-gc-record">
+      {t(refused)}
+    </span>
+  );
+  return { on: !!on, set, hint };
+}
+
+function General({ settings, change, exe }: ExeProps) {
   const { toggle, choose } = rows(settings, change);
-  const [autostart, setAutostart] = useState<boolean>();
-  useEffect(() => void call("autostart_get").then(setAutostart), []);
+  const autostart = useAutostart();
   return (
     <>
       <Group title={t("prefs.startup")}>
-        <Row label={t("prefs.autostart")}>
-          <Switch
-            label={t("prefs.autostart")}
-            checked={!!autostart}
-            onChange={(on) => call("autostart_set", { on }).then(setAutostart).catch(console.error)}
-          />
+        <Row label={t("prefs.autostart")} hint={autostart.hint}>
+          <Switch label={t("prefs.autostart")} checked={autostart.on} onChange={autostart.set} />
         </Row>
         {toggle("trayIcon", "prefs.trayIcon", "prefs.trayIconHint")}
         {choose("trayClick", "prefs.trayClick", CLICKS.map(([value, key]) => [value, t(key)]))}
@@ -248,9 +277,11 @@ function General({ settings, change }: PageProps) {
       <Group title={t("prefs.desktop")}>
         {toggle("hideIcons", "prefs.hideIcons")}
       </Group>
-      <Group title={t("prefs.updates")}>
-        {toggle("updates", "prefs.updatesAuto", "prefs.updatesHint")}
-      </Group>
+      {exe && (
+        <Group title={t("prefs.updates")}>
+          {toggle("updates", "prefs.updatesAuto", "prefs.updatesHint")}
+        </Group>
+      )}
     </>
   );
 }
@@ -821,11 +852,11 @@ const CLIENT_NAMES = { claude: "prefs.clientClaude", codex: "prefs.clientCodex",
 const CLIENT_IDS = Object.keys(CLIENT_NAMES) as AgentClient["id"][];
 
 /** Consent for AI agents and `keenshot-cli`, the agents to connect, and the command line in the PATH. */
-function Agents({ settings, change }: PageProps) {
+function Agents({ settings, change, exe }: ExeProps) {
   const { toggle, choose } = rows(settings, change);
   const [listed, setListed] = useState<boolean>();
   const [failed, setFailed] = useState(false);
-  useEffect(() => void call("path_get").then(setListed).catch(console.error), []);
+  useEffect(() => void (exe && call("path_get").then(setListed).catch(console.error)), [exe]);
   const switchPath = () =>
     call("path_set", { on: !listed })
       .then((now) => {
@@ -845,31 +876,33 @@ function Agents({ settings, change }: PageProps) {
       </Group>
       <Clients />
       {/* Only for typing keenshot-cli in a terminal: folded away from the agents, which need none of it. */}
-      <details className="group mt-5">
-        <summary className="mb-1.5 ml-0.5 flex w-fit cursor-default list-none items-center gap-1 font-semibold tracking-[0.01em] text-gc-muted select-none hover:text-gc-ink [&::-webkit-details-marker]:hidden">
-          <span className="-rotate-90 transition-transform group-open:rotate-0">{icons.chevron}</span>
-          {t("prefs.advanced")}
-        </summary>
-        <div className="rounded-xl bg-gc-fill px-3.5">
-          <Row
-            label={t("prefs.cliPath")}
-            hint={
-              <>
-                {t("prefs.cliPathHint")}
-                {failed && (
-                  <span role="alert" className="block text-gc-record">
-                    {t("prefs.pathFailed")}
-                  </span>
-                )}
-              </>
-            }
-          >
-            <button onClick={switchPath} disabled={listed === undefined} className={`${SECONDARY} disabled:opacity-50`}>
-              {t(listed ? "prefs.pathRemove" : "prefs.pathAdd")}
-            </button>
-          </Row>
-        </div>
-      </details>
+      {exe && (
+        <details className="group mt-5">
+          <summary className="mb-1.5 ml-0.5 flex w-fit cursor-default list-none items-center gap-1 font-semibold tracking-[0.01em] text-gc-muted select-none hover:text-gc-ink [&::-webkit-details-marker]:hidden">
+            <span className="-rotate-90 transition-transform group-open:rotate-0">{icons.chevron}</span>
+            {t("prefs.advanced")}
+          </summary>
+          <div className="rounded-xl bg-gc-fill px-3.5">
+            <Row
+              label={t("prefs.cliPath")}
+              hint={
+                <>
+                  {t("prefs.cliPathHint")}
+                  {failed && (
+                    <span role="alert" className="block text-gc-record">
+                      {t("prefs.pathFailed")}
+                    </span>
+                  )}
+                </>
+              }
+            >
+              <button onClick={switchPath} disabled={listed === undefined} className={`${SECONDARY} disabled:opacity-50`}>
+                {t(listed ? "prefs.pathRemove" : "prefs.pathAdd")}
+              </button>
+            </Row>
+          </div>
+        </details>
+      )}
     </>
   );
 }
@@ -889,6 +922,9 @@ function CopyButton({ text, label }: { text: string; label: Key }) {
   );
 }
 
+/** What `agent_clients` and `agent_connect` answer when the Store version's alias is not there (`bridge.rs`). */
+const ALIAS_OFF = "alias off";
+
 /** Claude Code, Codex and OpenCode, each connected through its own command after a confirmation; any other MCP
  * client gets a configuration block to copy. */
 function Clients() {
@@ -899,13 +935,19 @@ function Clients() {
   const [running, setRunning] = useState<AgentClient["id"]>();
   /** What the last command printed when it failed, under its agent's row; a success shows in the agent's state. */
   const [ran, setRan] = useState<{ id: AgentClient["id"]; result: Ran }>();
+  /** The Store version's `keenshot-cli` alias is turned off in Windows' settings: no command to give an agent. */
+  const [aliasOff, setAliasOff] = useState(false);
   const load = (check: boolean) =>
     call("agent_clients", { check })
       .then((now) => {
         setKnown(now);
         setChecked(check);
+        setAliasOff(false);
       })
-      .catch(console.error);
+      .catch((error) => {
+        console.error(error);
+        setAliasOff(error === ALIAS_OFF);
+      });
   useEffect(() => void load(false), []);
   const check = (id: AgentClient["id"]) => {
     setRunning(id);
@@ -925,6 +967,14 @@ function Clients() {
   };
 
   const config = known && JSON.stringify({ mcpServers: { keenshot: { command: known.cli, args: ["mcp"] } } }, null, 2);
+  if (aliasOff)
+    return (
+      <Group title={t("prefs.agentsConnect")}>
+        <p role="alert" className="py-2.5 text-[13px] text-gc-record">
+          {t("prefs.aliasOff")}
+        </p>
+      </Group>
+    );
   return (
     <Group title={t("prefs.agentsConnect")}>
       {known?.channel && (
@@ -1060,22 +1110,24 @@ function About({ update, setUpdate }: { update: UpdateState; setUpdate: (update:
         <Row label={t("preferences.version")}>
           <span className="font-mono text-[12px] text-gc-muted tabular-nums">KeenShot {update.current}</span>
         </Row>
-        <Row label={t("prefs.updates")}>
-          <span role="status" className="text-right text-[12.5px] leading-[17px]">
-            {checked?.state === "busy" && <span className="text-gc-muted">{t("prefs.updatesChecking")}</span>}
-            {checked?.state === "latest" && (
-              <span className={available ? "text-gc-primary-text" : "text-gc-success"}>
-                {available
-                  ? t("prefs.updateFound").replace("{version}", available.version).replace("{time}", checked.at)
-                  : t("prefs.upToDate").replace("{time}", checked.at)}
-              </span>
-            )}
-            {checked?.state === "failed" && <span className="text-gc-warn">{t("prefs.updatesFailed")}</span>}
-          </span>
-          <button onClick={check} disabled={checked?.state === "busy"} className={`${SECONDARY} disabled:opacity-50`}>
-            {t("prefs.checkNow")}
-          </button>
-        </Row>
+        {!update.store && (
+          <Row label={t("prefs.updates")}>
+            <span role="status" className="text-right text-[12.5px] leading-[17px]">
+              {checked?.state === "busy" && <span className="text-gc-muted">{t("prefs.updatesChecking")}</span>}
+              {checked?.state === "latest" && (
+                <span className={available ? "text-gc-primary-text" : "text-gc-success"}>
+                  {available
+                    ? t("prefs.updateFound").replace("{version}", available.version).replace("{time}", checked.at)
+                    : t("prefs.upToDate").replace("{time}", checked.at)}
+                </span>
+              )}
+              {checked?.state === "failed" && <span className="text-gc-warn">{t("prefs.updatesFailed")}</span>}
+            </span>
+            <button onClick={check} disabled={checked?.state === "busy"} className={`${SECONDARY} disabled:opacity-50`}>
+              {t("prefs.checkNow")}
+            </button>
+          </Row>
+        )}
       </Group>
       <button
         onClick={() => call("quit")}

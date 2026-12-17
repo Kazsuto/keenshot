@@ -23,9 +23,11 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 windows-capture = "2.0.1"
 windows = { version = "0.62", features = [
+    "ApplicationModel",
     "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Storage_Search",
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -38,6 +40,7 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",

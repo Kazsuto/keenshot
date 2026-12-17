@@ -69,7 +69,8 @@ pub struct Settings {
     /// The first-launch steps were gone through.
     pub onboarded: bool,
     /// KeenShot starts at sign-in. Kept here as well as in Windows' `Run` value, which the installer of an update
-    /// removes along with the previous version: each launch writes the value again. Changed only through `autostart_set`.
+    /// removes along with the previous version: each launch writes the value again, or asks for the Store package's
+    /// startup task again. Changed only through `autostart_set`.
     pub autostart: bool,
     /// `keenshot://` links may start captures and open surfaces (`links.rs`).
     pub links: bool,
@@ -341,11 +342,7 @@ impl Default for After {
 pub struct Store(Mutex<Settings>);
 
 fn file(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_config_dir()
-        .map_err(crate::text)?
-        .join("settings.json"))
+    Ok(crate::data_dir(app)?.join("settings.json"))
 }
 
 /// The settings of a file. A field that does not read (a value of another version, a number out of its range) takes

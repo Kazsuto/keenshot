@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use windows::core::{implement, w, Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR};
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
     ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HGLOBAL, HWND, POINT, SIZE, S_OK,
@@ -882,13 +883,32 @@ const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const APPROVED: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 
-/// KeenShot starts when the user signs in to Windows: its `Run` value is there and Task Manager has not turned it off.
+/// The Store package's start at sign-in, in place of the `Run` value: the `StartupTask` its manifest declares.
+fn startup_task() -> windows::core::Result<StartupTask> {
+    StartupTask::GetAsync(&HSTRING::from("KeenShot"))?.join()
+}
+
+/// Whether a start at sign-in of the Store package runs: turned off by the user (Task Manager) or a policy, it does not.
+fn startup_on(state: StartupTaskState) -> bool {
+    state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
+}
+
+/// KeenShot starts when the user signs in to Windows: its `Run` value is there and Task Manager has not turned it off,
+/// or, in the Store package, its startup task is on.
 pub fn autostart() -> bool {
+    if bridge::packaged() {
+        return startup_task()
+            .and_then(|task| task.State())
+            .is_ok_and(startup_on);
+    }
     autostart_listed() && !autostart_turned_off()
 }
 
-/// The `Run` value is there, whatever Task Manager says of it.
+/// The `Run` value is there, whatever Task Manager says of it; in the Store package, the startup task is on.
 pub fn autostart_listed() -> bool {
+    if bridge::packaged() {
+        return autostart();
+    }
     // SAFETY: static null-terminated names; no value is read back.
     unsafe {
         RegGetValueW(
@@ -927,12 +947,31 @@ fn autostart_turned_off() -> bool {
 
 /// Forgets what Task Manager said of the start at sign-in, so turning it on in KeenShot turns it on in Windows too.
 pub fn approve_autostart() {
+    // The Store package's startup task: turned off in Task Manager, only Task Manager turns it on again.
+    if bridge::packaged() {
+        return;
+    }
     // SAFETY: static null-terminated names. Without the value there is nothing to forget.
     let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, w!("KeenShot")) };
 }
 
-/// Makes KeenShot start at sign-in, this executable, or stop doing so.
+/// Makes KeenShot start at sign-in, this executable, or stop doing so. When the Store package's startup task stays
+/// off, the error is a code the preferences show as a sentence (`AUTOSTART_REFUSED` in `Preferences.tsx`): the user
+/// turned it off in Task Manager's startup apps (only there can it be turned on again), or a policy did.
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    if bridge::packaged() {
+        let task = startup_task().map_err(text)?;
+        if !on {
+            return task.Disable().map_err(text);
+        }
+        return match task.RequestEnableAsync().and_then(|asked| asked.join()) {
+            Ok(StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy) => Ok(()),
+            Ok(StartupTaskState::DisabledByUser) => Err("disabled by user".into()),
+            Ok(StartupTaskState::DisabledByPolicy) => Err("disabled by policy".into()),
+            Ok(state) => Err(format!("startup task left {}", state.0)),
+            Err(error) => Err(text(error)),
+        };
+    }
     let result = if on {
         let exe = std::env::current_exe().map_err(crate::text)?;
         let line: Vec<u16> = format!("\"{}\"", exe.display())
@@ -1022,6 +1061,15 @@ pub fn print_screen_reserved() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_task_turned_off_by_the_user_or_a_policy_reads_as_off() {
+        assert!(startup_on(StartupTaskState::Enabled));
+        assert!(startup_on(StartupTaskState::EnabledByPolicy));
+        assert!(!startup_on(StartupTaskState::Disabled));
+        assert!(!startup_on(StartupTaskState::DisabledByUser));
+        assert!(!startup_on(StartupTaskState::DisabledByPolicy));
+    }
 
     #[test]
     fn bgra_swaps_channels_and_flips_rows() {

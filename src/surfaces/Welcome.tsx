@@ -5,7 +5,7 @@ import { Glass } from "../components/Glass";
 import { CloseButton } from "../components/icon";
 import { t } from "../i18n";
 import { keyNames, reloadShortcuts } from "../shortcuts";
-import { FolderRow, PrintScreenHelp, Row, Switch } from "./Preferences";
+import { FolderRow, PrintScreenHelp, Row, Switch, useAutostart } from "./Preferences";
 
 /** The two shortcuts offered for the area capture: Print Screen takes the key from Windows' tool, Ctrl+Shift+1 leaves it. */
 const CHOICES = [
@@ -21,9 +21,7 @@ export function Welcome() {
   const [blocked, setBlocked] = useState(false);
   const [reserved, setReserved] = useState(false);
   const [captured, setCaptured] = useState(false);
-  const [autostart, setAutostart] = useState(false);
-
-  useEffect(() => void call("autostart_get").then(setAutostart), []);
+  const autostart = useAutostart();
 
   // The trial succeeds when a capture reaches the stack, whatever the user did with it.
   useEffect(() => {
@@ -122,8 +120,8 @@ export function Welcome() {
             )}
             {step === 3 && (
               <div className="w-full rounded-xl bg-gc-fill px-3.5">
-                <Row label={t("prefs.autostart")}>
-                  <Switch label={t("prefs.autostart")} checked={autostart} onChange={(on) => call("autostart_set", { on }).then(setAutostart).catch(console.error)} />
+                <Row label={t("prefs.autostart")} hint={autostart.hint}>
+                  <Switch label={t("prefs.autostart")} checked={autostart.on} onChange={autostart.set} />
                 </Row>
               </div>
             )}

@@ -42,6 +42,15 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 
 ## Install
 
+KeenShot comes in two versions, the same app: install one of them, not both.
+
+- **[Microsoft Store](https://apps.microsoft.com/detail/9MXDQK16N8X6)** (recommended; its page opens once Microsoft has certified this first version): signed by Microsoft, so it installs without a warning, and the Store keeps it up to date. It has no "Annotate with KeenShot" menu in File Explorer; the [user guide](USAGE.md#microsoft-store-version) lists its few differences.
+- **Installer** (`.exe`, below): for a PC where the Store is not available. It is not code-signed, so SmartScreen warns before running it, and KeenShot checks for updates itself.
+
+Moving from the installer to the Store version keeps your settings and history: the [user guide](USAGE.md#microsoft-store-version) gives the steps.
+
+To install the `.exe`:
+
 1. Download `KeenShot_<version>_x64-setup.exe` from the [latest release](https://github.com/Kazsuto/keenshot/releases/latest).
    To check it is the file published, compare its SHA-256 with the one at the end of the release notes. In PowerShell, in the folder of the download:
 
@@ -81,8 +90,9 @@ The [user guide](USAGE.md) covers every shortcut, the editor, pins, recording, h
 
 - No account, no automatic error report. The only thing counted is the daily update check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version.
 - The only network request is that update check: ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer. Turn it off in **Preferences › General › Updates**: KeenShot then sends nothing.
+- The Microsoft Store version makes no network request at all: the Store updates it, so it has no update check.
 - KeenShot turns off the WebView2 runtime's component updates. The runtime itself may still contact Microsoft at launch on a PC signed in to a Microsoft account; KeenShot sends nothing through it.
-- Settings and the capture history stay in `%APPDATA%\app.keenshot`.
+- Settings and the capture history stay in `%APPDATA%\app.keenshot` (for the Store version, see [where its data lives](USAGE.md#microsoft-store-version)).
 
 ## Help
 
@@ -96,7 +106,10 @@ Requirements: Windows 11, [Node.js](https://nodejs.org) 22+, [pnpm](https://pnpm
 pnpm install
 pnpm tauri dev      # run with hot reload
 pnpm tauri build    # installer in src-tauri/target/release/bundle/nsis/
+pnpm pack:msix      # Microsoft Store package in src-tauri/target/msix/
 ```
+
+`pnpm pack:msix` builds the release executables itself, without the installer, and needs the Windows SDK (`makeappx`, `makepri`). The package is unsigned: the Store signs it.
 
 Run the core's tests with `cargo test` in `src-tauri/`.
 

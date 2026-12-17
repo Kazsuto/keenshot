@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
@@ -186,11 +186,7 @@ fn end(app: &AppHandle) {
 
 /// Where recordings in progress are written, outside the temporary folder that each launch empties.
 fn work_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(crate::text)?
-        .join("recording"))
+    Ok(crate::data_dir(app)?.join("recording"))
 }
 
 /// Runs an action of the bar, the tray menu or a shortcut on the recording in progress.

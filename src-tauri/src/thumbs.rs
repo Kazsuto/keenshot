@@ -732,7 +732,7 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     // file in place, which would change the history's copy too.
     match is_recording(app, id) {
         true => crate::link_or_copy(&file, &path)?,
-        false => fs::copy(&file, &path).map(|_| ()).map_err(crate::text)?,
+        false => crate::copy_whole(&file, &path)?,
     }
     // The MP4 a GIF was made from goes next to it, under the same name.
     if let Some(raw) = with(app, |stack| {
@@ -836,9 +836,7 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
                 return Ok(());
             };
             match recording {
-                true => fs::copy(current_file(app, one()?)?.1, &path)
-                    .map(|_| ())
-                    .map_err(crate::text)?,
+                true => crate::copy_whole(&current_file(app, one()?)?.1, &path)?,
                 false => write(app, &image, &path)?,
             }
             set_saved(app, one()?, &path);

@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::{editor, settings, shell, surfaces, thumbs};
 
@@ -105,11 +105,7 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 static CLEARS: AtomicU64 = AtomicU64::new(0);
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(crate::text)?
-        .join("history"))
+    Ok(crate::data_dir(app)?.join("history"))
 }
 
 fn now() -> u64 {

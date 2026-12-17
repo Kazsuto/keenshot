@@ -19,7 +19,7 @@ use bridge::Code;
 use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::agent::{self, failed, fits, invalid, invalid_args, Failure};
 use crate::{editor, history, marks, ocr, settings, shell, surfaces, text, thumbs};
@@ -147,7 +147,7 @@ pub struct Change {
 }
 
 fn data(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map_err(text)
+    crate::data_dir(app)
 }
 
 fn folder_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
@@ -489,7 +489,7 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
                 let size = image::image_dimensions(&capture).map_err(failed)?;
                 inside(area, size).map_err(invalid)?;
             }
-            fs::copy(&capture, folder.join(after_file(after))).map_err(failed)?;
+            crate::copy_whole(&capture, &folder.join(after_file(after))).map_err(failed)?;
             note.after = Some(after);
             note.after_area = area;
         }

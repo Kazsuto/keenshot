@@ -37,11 +37,14 @@ pub struct Update {
     installer: Option<String>,
 }
 
-/// What the preferences show: the version running and the newer one, if any.
+/// What the preferences show: the version running and the newer one, if any; `store` when the Microsoft Store
+/// updates this copy, which then offers no update and no PATH option. The preferences ask for this state anyway:
+/// `store` rides with it rather than in a command of its own.
 #[derive(Serialize)]
 pub struct State {
     current: String,
     available: Option<Update>,
+    store: bool,
 }
 
 /// The newer version found since launch.
@@ -97,6 +100,7 @@ pub fn state(app: &AppHandle) -> State {
     State {
         current: current(app),
         available: available(),
+        store: bridge::packaged(),
     }
 }
 
@@ -152,6 +156,10 @@ const MOST: usize = 1 << 20;
 /// The latest release, `None` while none is published. The site first, named with the version running so that it
 /// counts the check; a debug build says `dev`, which the site never counts. GitHub when the site gives no release.
 fn latest(app: &AppHandle) -> Result<Option<Update>, String> {
+    // The Microsoft Store updates its package, and the package makes no network request.
+    if bridge::packaged() {
+        return Err("the Microsoft Store updates this version".into());
+    }
     let agent = if cfg!(debug_assertions) {
         "KeenShot/dev".to_owned()
     } else {

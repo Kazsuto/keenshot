@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store package of KeenShot: the same keenshot.exe and keenshot-cli.exe as the installer, packed by
+  `pnpm pack:msix` (scripts/pack-msix.mjs), which also writes Version (x.y.z.0, from src-tauri/Cargo.toml) and the
+  images (from src-tauri/icons/icon.svg). Microsoft signs the package after certification.
+-->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap5 desktop desktop4 rescap">
+  <!--
+    Identity: the three values Partner Center gives once the name is reserved, in Apps and games > KeenShot >
+    Product management > Product identity:
+    - Name: "Package/Identity/Name";
+    - Publisher: "Package/Identity/Publisher" (CN=...);
+    - PublisherDisplayName (in Properties below): "Package/Properties/PublisherDisplayName".
+  -->
+  <Identity Name="Kazsuto.KeenShot" Publisher="CN=D510A935-005A-494C-9DA1-E32D57E354E7" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>KeenShot</DisplayName>
+    <PublisherDisplayName>Kazsuto</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <!-- The languages of the app, and so of its Store listing: Partner Center suggests a listing in each language the
+       package declares (the listings may differ). The texts that differ by language are `ms-resource:` names of
+       Strings/<language>/Resources.resw. -->
+  <Resources>
+    <Resource Language="en-us" />
+    <Resource Language="fr-fr" />
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="keenshot.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="KeenShot" Description="ms-resource:AppDescription"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="keenshot.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="keenshot.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+        <!-- Windows passes the link, or the project's path, as the only argument: no `Parameters` (refused by the
+             schema of the SDK that packs it). -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="keenshot">
+            <uap:DisplayName>KeenShot</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="keenshot">
+            <uap:DisplayName>ms-resource:ProjectType</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.keenshot</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <!-- Off until the user turns it on: `shell.rs` asks Windows for this TaskId. -->
+        <desktop:Extension Category="windows.startupTask" Executable="keenshot.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="KeenShot" Enabled="false" DisplayName="KeenShot" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+    <!-- keenshot-cli for terminals and agents: a console alias in the PATH, stable across Store updates. -->
+    <Application Id="Cli" Executable="keenshot-cli.exe" EntryPoint="Windows.FullTrustApplication"
+      desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements DisplayName="KeenShot CLI" Description="ms-resource:CliDescription" AppListEntry="none"
+        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="keenshot-cli.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="keenshot-cli.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

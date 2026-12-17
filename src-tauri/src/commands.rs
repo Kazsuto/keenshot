@@ -737,12 +737,18 @@ pub fn agents_set(app: AppHandle, window: WebviewWindow, on: bool) -> Result<(),
 /// Whether `keenshot-cli` is in the user's `Path`.
 #[tauri::command(async)]
 pub fn path_get() -> Result<bool, String> {
+    if bridge::packaged() {
+        return Err(bridge::PATH_PACKAGED.into());
+    }
     bridge::path_has(&bridge::install_folder().map_err(crate::text)?).map_err(crate::text)
 }
 
 /// Adds `keenshot-cli`'s folder to the user's `Path`, or takes it out; returns whether it is listed.
 #[tauri::command(async)]
 pub fn path_set(on: bool) -> Result<bool, String> {
+    if bridge::packaged() {
+        return Err(bridge::PATH_PACKAGED.into());
+    }
     bridge::path_set(&bridge::install_folder().map_err(crate::text)?, on).map_err(crate::text)
 }
 

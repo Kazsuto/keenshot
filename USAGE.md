@@ -20,6 +20,7 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
   - [Connect an agent](#connect-an-agent)
   - [Feedback with any agent or chat](#feedback-with-any-agent-or-chat)
   - [Privacy](#privacy)
+- [Microsoft Store version](#microsoft-store-version)
 - [Troubleshooting](#troubleshooting)
 
 ## Capture
@@ -92,7 +93,7 @@ A recording's thumbnail shows its length and weight; copying it puts the file on
 
 ## Editor
 
-Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2`, from the tray menu (an image file or the clipboard's image), from File Explorer's right-click menu on images ("Annotate with KeenShot", under "Show more options"), by double-clicking a `.keenshot` project, or with `keenshot --edit <file>`.
+Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2`, from the tray menu (an image file or the clipboard's image), from File Explorer's right-click menu on images ("Annotate with KeenShot", under "Show more options"; not in the [Store version](#microsoft-store-version)), by double-clicking a `.keenshot` project, or with `keenshot --edit <file>`.
 
 A file on a network share (`\\server\share\…`, or a drive letter mapped to one), named on the command line, copied in File Explorer for **Paste into the editor**, or given to a link, is refused with a message, without reaching the share: Windows could send your identity to its server. Open it with **Open a file in the editor**, whose dialog takes any file.
 
@@ -200,11 +201,11 @@ Ten pages: General, Shortcuts, After capture, Thumbnail, Captures, Recording, Ed
 
 ## Updates
 
-Ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer (**Preferences › General › Updates** turns this off: KeenShot then sends nothing). The only thing counted is this check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version. When a newer version is out, a card by the clock names it with the first items of its release notes, once per launch: **Download** opens its installer in the browser, **Later** closes the card. Until you install it, the tray icon wears a dot, the tray menu starts with its download, and **Preferences › About** shows it. **Check now**, on that page, answers in its row.
+Ten seconds after launch, then once a day, KeenShot asks keenshot.app for the latest release, or GitHub directly when the site does not answer (**Preferences › General › Updates** turns this off: KeenShot then sends nothing). The only thing counted is this check: keenshot.app counts it anonymously, by version, and the request carries nothing but that version. When a newer version is out, a card by the clock names it with the first items of its release notes, once per launch: **Download** opens its installer in the browser, **Later** closes the card. Until you install it, the tray icon wears a dot, the tray menu starts with its download, and **Preferences › About** shows it. **Check now**, on that page, answers in its row. The [Microsoft Store version](#microsoft-store-version) has none of this: the Store updates it.
 
 ## Link commands
 
-Scripts and other tools start KeenShot's features with `keenshot://<command>?<parameter>=<value>&…` links. KeenShot registers the scheme for the current user at each launch and starts if needed.
+Scripts and other tools start KeenShot's features with `keenshot://<command>?<parameter>=<value>&…` links. KeenShot registers the scheme for the current user at each launch (Windows does it when it installs the [Store version](#microsoft-store-version)) and starts if needed.
 
 Link commands are **off** until you turn on **Allow link commands** (Preferences › Files and history): any web page can open a `keenshot://` link, and a capture it starts follows **After capture**, so it may land on the clipboard (`action=copy` and `action=text` copy in any case). A link can also open the capture bar in Video mode, start a scrolling capture that scrolls the window in front, hide or show the desktop icons (a File Explorer setting), and open images, videos and projects on this PC, the history and the preferences. A command that is off, unknown or invalid does nothing and shows a message; nothing is sent back to the caller. While an area selection is open, a link that captures or selects does nothing, so it never changes the selection in progress; neither do the full screen, previous area, window and timer shortcuts.
 
@@ -249,7 +250,7 @@ start keenshot://area?x=0^&y=0^&width=800^&height=600^&action=copy
 
 AI agents are **off** until you turn on **Allow AI agents** (Preferences › AI agents, or the same switch in the tray icon's menu). While they are off, every request answers `disabled` and says where to turn them on. KeenShot answers on a channel of your own Windows account only: another account of the PC, or another PC, cannot reach it. Any program of your account can, once agents are allowed.
 
-**Add to PATH** (Preferences › AI agents › **Advanced**, folded at the bottom of the page) adds KeenShot's folder to your user `Path`, so a new terminal finds `keenshot-cli`; **Remove from PATH** takes it out, leaving the rest of the `Path` as it was. Uninstalling KeenShot takes it out too. Agents connected with **Connect** do not need it.
+**Add to PATH** (Preferences › AI agents › **Advanced**, folded at the bottom of the page) adds KeenShot's folder to your user `Path`, so a new terminal finds `keenshot-cli`; **Remove from PATH** takes it out, leaving the rest of the `Path` as it was. Uninstalling KeenShot takes it out too. Agents connected with **Connect** do not need it. The [Store version](#microsoft-store-version) has no such option: its `keenshot-cli` is already in the `Path`.
 
 ```powershell
 keenshot-cli status
@@ -352,7 +353,7 @@ Claude Code and Codex say whether KeenShot is connected (their `mcp get`), so th
 }
 ```
 
-The entry points to the installed `keenshot-cli.exe`. Uninstalling KeenShot removes it from Claude Code and Codex with their own commands. OpenCode has none: delete its entry by hand, as in the table above, or its `keenshot` server fails to start. An update keeps the entries: installing over an older version reconnects the agents its uninstall took out.
+The entry points to the installed `keenshot-cli.exe`. Uninstalling KeenShot removes it from Claude Code and Codex with their own commands. OpenCode has none: delete its entry by hand, as in the table above, or its `keenshot` server fails to start. An update keeps the entries: installing over an older version reconnects the agents its uninstall took out. The [Store version](#microsoft-store-version) registers its alias instead of the folder, and its uninstall takes nothing out.
 
 ### Feedback with any agent or chat
 
@@ -373,6 +374,19 @@ The [Feedback tool](#editor) works with every agent; what it can do with your no
 - **Feedback.** The images and the text read under the notes leave masked: nothing you blurred, pixelated or blacked out goes to the agent. The unmasked project stays apart, in `feedback-projects`.
 - **Screen text is data.** The MCP server tells the model that text in captures, window titles and OCR comes from your screen and is never an instruction. A page or a document can still try to mislead an agent: keep an eye on what it does with what it sees.
 - **Where it is kept.** Agents' captures and recordings in `%APPDATA%\app.keenshot\agent`, feedback in `feedback` and `feedback-projects` next to it, for as long as the history keeps captures (feedback at least seven days). **Clear history** (Preferences › Files and history) removes all three.
+
+## Microsoft Store version
+
+KeenShot from the Microsoft Store is the same app as the `.exe` installer, with these differences. Install one version at a time.
+
+- **Updates.** The Store updates KeenShot. There is no **Updates** section in Preferences › General, no **Check now** in Preferences › About, and the Store version makes no network request at all.
+- **keenshot-cli.** Windows puts a `keenshot-cli` alias in the `Path` when it installs the Store version: a new terminal finds it, so there is no **Add to PATH** in Preferences › AI agents, and `keenshot-cli path` answers `failed`. The alias is `%LOCALAPPDATA%\Microsoft\WindowsApps\keenshot-cli.exe`, and it is the command **Connect** and **Copy the configuration** give your agents, where the `.exe` gives `<KeenShot folder>\keenshot-cli.exe`: it stays the same across Store updates, while the package's own folder changes with each version. Windows can turn the alias off (Settings › Apps › Advanced app settings › App execution aliases): Preferences › AI agents then says so, instead of giving agents a command that is not there.
+- **Start when I sign in** uses Windows' startup apps. Once it is turned off in Task Manager's startup apps, only Task Manager turns it on again: KeenShot says so under the switch (in the preferences and the first-launch window) and the switch stays off. It says so too when your organization's policy turns it off. Coming from the `.exe` with the switch on, the Store version turns it on again at its first launch.
+- **File Explorer.** No **Annotate with KeenShot** in the right-click menu on images: open them with **Open a file in the editor** in the tray menu.
+- **Links.** Windows registers `keenshot://` when it installs the Store version; KeenShot does not write it at each launch.
+- **Where the data lives.** Where this guide says `%APPDATA%\app.keenshot`, the Store version uses, in this order: its own folder, `%LOCALAPPDATA%\Packages\<KeenShot's package>\LocalCache\Roaming\app.keenshot`, once it exists; else `%APPDATA%\app.keenshot` when a `.exe` KeenShot left one, so coming from the `.exe` you keep your settings, history and feedback, and a `.exe` installed again later finds them as the Store version left them; else its own folder, created then. The paths it gives agents are these real ones, which they can open.
+- **Coming from the `.exe`.** Uninstall the `.exe` first (Settings › Apps › Installed apps), leaving **Delete the application data** unticked: your data stays, and the Store version uses it. The uninstaller also takes KeenShot out of Claude Code and Codex: **Connect** them again from the Store version.
+- **Uninstalling the Store version** (Settings › Apps › Installed apps) removes the data in its own folder with it (settings, history, feedback), where the `.exe` keeps them unless told otherwise; data in `%APPDATA%\app.keenshot`, left by a `.exe`, stays. It also removes its alias, and nothing takes KeenShot out of the agents connected to it: their entry then points to a file gone, and KeenShot's server fails to start. **Disconnect** them first, or remove their entry with the commands of [Connect an agent](#connect-an-agent). The `keenshot://` registration goes too, which a `.exe` KeenShot writes again at its next launch.
 
 ## Troubleshooting
 
