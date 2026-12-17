@@ -44,8 +44,8 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 
 KeenShot comes in two versions, the same app: install one of them, not both.
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/9MXDQK16N8X6)** (recommended once it is there: Microsoft is still certifying it, and its page opens when that is done): signed by Microsoft, so it installs without a warning, and the Store keeps it up to date. It has no "Annotate with KeenShot" menu in File Explorer; the [user guide](USAGE.md#microsoft-store-version) lists its few differences.
-- **Installer** (`.exe`, below): available now, and for a PC without the Store. It is not code-signed, so SmartScreen warns before running it, and KeenShot checks for updates itself.
+- **[Microsoft Store](https://apps.microsoft.com/detail/9MXDQK16N8X6)** (recommended): signed by Microsoft, so it installs without a warning, and the Store keeps it up to date. It has no "Annotate with KeenShot" menu in File Explorer; the [user guide](USAGE.md#microsoft-store-version) lists its few differences.
+- **Installer** (`.exe`, below): for a PC without the Store. It is not code-signed, so SmartScreen warns before running it, and KeenShot checks for updates itself.
 
 Moving from the installer to the Store version keeps your settings and history: the [user guide](USAGE.md#microsoft-store-version) gives the steps.
 
