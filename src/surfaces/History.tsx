@@ -61,6 +61,10 @@ export function History() {
   }, [query, program, view]);
 
   const apps = [...new Set(view?.entries.map((entry) => entry.app ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  // An app whose captures all left the history is no longer in the menu: its filter goes with it.
+  useEffect(() => {
+    if (program && view && !apps.includes(program)) setProgram("");
+  }, [view]);
   const shown = view?.entries.filter((entry) => (filter === "all" || entry.kind === filter) && (!hits || hits.has(entry.id))) ?? [];
   const current = shown.find((entry) => entry.id === selected) ?? shown[0];
   useEffect(() => {

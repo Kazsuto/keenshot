@@ -50,7 +50,7 @@ pub struct Entry {
     /// an agent's all the same, so it is never given as the user's last capture.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovered: bool,
-    /// The program the capture was taken from (`chrome.exe`), empty when unknown: one kept before it was noted.
+    /// The program the capture was taken from (`chrome`), empty when unknown: one kept before it was noted.
     #[serde(default)]
     pub app: String,
 }
@@ -111,6 +111,11 @@ static CLEARS: AtomicU64 = AtomicU64::new(0);
 /// `INDEX` when both are.
 static TEXT: Mutex<BTreeMap<u64, Text>> = Mutex::new(BTreeMap::new());
 const TEXT_FILE: &str = "text.json";
+/// Held while `text.json` is written, taken before `TEXT`: two writes at once would share its `.part` file, and a
+/// text serialized earlier would be written over a later one.
+static WRITING: Mutex<()> = Mutex::new(());
+/// Held during an OCR read of the history: a burst of captures and the catch-up read their images in turn.
+static READING: Mutex<()> = Mutex::new(());
 
 /// The lines the OCR read in an image, top to bottom, as read and with every kind of sensitive value masked: what
 /// the search looks in, for the user and for an agent. An image without text has none.
@@ -217,9 +222,13 @@ fn forget_orphans() {
     });
 }
 
+/// Writes `text.json`, serialized under `TEXT` and written once it is let go: a search does not wait for the disk.
+/// ponytail: the whole file is rewritten for each image read (a few MB with 30 days of many captures); one file per
+/// capture if the rewrite shows.
 fn save_text(folder: &Path) {
-    let text = TEXT.lock().unwrap();
-    let written = serde_json::to_vec(&*text)
+    let _writing = WRITING.lock().unwrap();
+    let bytes = serde_json::to_vec(&*TEXT.lock().unwrap());
+    let written = bytes
         .map_err(crate::text)
         .and_then(|bytes| crate::write_whole(&folder.join(TEXT_FILE), &bytes));
     if let Err(error) = written {
@@ -240,8 +249,15 @@ fn text_of(lines: &[ocr::Line]) -> Text {
 
 /// Reads the text of the copy at `path`, in the OCR language of the settings.
 fn read_text(app: &AppHandle, path: &PathBuf) -> Result<Text, String> {
-    let language = settings::get(app).text_language;
-    Ok(text_of(&ocr::read(&decode(path)?, language.as_deref())?))
+    read_file(path, settings::get(app).text_language.as_deref())
+}
+
+/// Reads the text of the image at `path`, one image at a time: a read of a 4K screen enlarges it to about 133 MB
+/// and takes about 2 s.
+/// ponytail: one global lock, a capture waits for the reads before it; a queue thread if `keep` should not wait.
+fn read_file(path: &PathBuf, language: Option<&str>) -> Result<Text, String> {
+    let _reading = READING.lock().unwrap();
+    Ok(text_of(&ocr::read(&decode(path)?, language)?))
 }
 
 /// Keeps the text of image `id`, unless it left the history meanwhile.
@@ -272,10 +288,12 @@ fn catch_up(app: &AppHandle, folder: &Path) {
         }
         if done % 10 == 9 {
             save_text(folder);
+            changed(app);
         }
     }
     if !unread.is_empty() {
         save_text(folder);
+        changed(app);
     }
 }
 
@@ -575,21 +593,35 @@ pub struct Hit {
     pub bold: Option<[usize; 2]>,
 }
 
-/// The captures, newest first, of `program` (`chrome.exe`, any case) when one is given, whose text holds every word of
+/// The captures, newest first, of `program` (`chrome`, any case) when one is given, whose text holds every word of
 /// `query`, case, accents and spaces ignored: `0x80070005` finds a line read `0x8007 0005`. For an agent, while the
 /// settings mask what agents see, the search looks in the masked text: a masked value is never found, never shown.
+/// A capture the retention no longer keeps, though its copy could not be removed, is never found.
 pub fn search(app: &AppHandle, query: &str, program: Option<&str>, agent_view: bool) -> Vec<Hit> {
     prune(app);
-    let masked = agent_view && settings::get(app).redact_agents;
-    with(|entries| search_in(entries, &TEXT.lock().unwrap(), query, program, masked))
+    let settings = settings::get(app);
+    let masked = agent_view && settings.redact_agents;
+    let days = settings.history_days;
+    with(|entries| {
+        search_in(
+            entries,
+            &TEXT.lock().unwrap(),
+            query,
+            program,
+            masked,
+            (days, now()),
+        )
+    })
 }
 
+/// `search` in `entries`, among those kept `days` days before `now`.
 fn search_in(
     entries: &[Entry],
     text: &BTreeMap<u64, Text>,
     query: &str,
     program: Option<&str>,
     masked: bool,
+    (days, now): (u16, u64),
 ) -> Vec<Hit> {
     let words: Vec<String> = query
         .split_whitespace()
@@ -598,6 +630,7 @@ fn search_in(
     entries
         .iter()
         .rev()
+        .filter(|entry| !too_old(entry.id, days, now))
         .filter(|entry| program.is_none_or(|program| entry.app.eq_ignore_ascii_case(program)))
         .filter_map(|entry| {
             let Some(first) = words.first() else {
@@ -808,7 +841,7 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
     }
 
-    /// Entries 1 to 3, the newest last, with their text: 1 from `chrome.exe`, 2 from `code.exe`, 3 a video.
+    /// Entries 1 to 3, the newest last, with their text: 1 from `chrome`, 2 from `Code`, 3 a video.
     fn searched() -> (Vec<Entry>, BTreeMap<u64, Text>) {
         let read = |lines: &[&str]| Text {
             lines: lines.iter().map(|line| line.to_string()).collect(),
@@ -819,16 +852,16 @@ mod tests {
         };
         let entries = vec![
             Entry {
-                app: "chrome.exe".into(),
+                app: "chrome".into(),
                 ..entry(1)
             },
             Entry {
-                app: "Code.exe".into(),
+                app: "Code".into(),
                 ..entry(2)
             },
             Entry {
                 kind: Kind::Video,
-                app: "chrome.exe".into(),
+                app: "chrome".into(),
                 ..entry(3)
             },
         ];
@@ -847,7 +880,7 @@ mod tests {
 
     fn found(query: &str, program: Option<&str>, masked: bool) -> Vec<Hit> {
         let (entries, text) = searched();
-        search_in(&entries, &text, query, program, masked)
+        search_in(&entries, &text, query, program, masked, (7, 3))
     }
 
     fn ids(hits: &[Hit]) -> Vec<u64> {
@@ -904,18 +937,56 @@ mod tests {
     #[test]
     fn a_program_alone_gives_all_its_captures_without_an_excerpt() {
         assert_eq!(
-            found("", Some("chrome.exe"), false),
+            found("", Some("chrome"), false),
             [3, 1].map(|id| Hit {
                 id,
                 line: String::new(),
                 bold: None,
             })
         );
-        assert_eq!(ids(&found("erreur", Some("code.exe"), false)), [2]);
+        assert_eq!(ids(&found("erreur", Some("code"), false)), [2]);
         assert_eq!(
-            ids(&found("erreur", Some("notepad.exe"), false)),
+            ids(&found("erreur", Some("notepad"), false)),
             Vec::<u64>::new()
         );
+    }
+
+    #[test]
+    fn a_capture_the_retention_no_longer_keeps_is_never_found() {
+        let (entries, text) = searched();
+        let search = |days, now| {
+            ids(&search_in(
+                &entries,
+                &text,
+                "erreur",
+                None,
+                false,
+                (days, now),
+            ))
+        };
+        assert_eq!(search(7, 7 * DAY_MS + 1), [2, 1], "both kept");
+        assert_eq!(search(7, 7 * DAY_MS + 2), [2], "1 is past 7 days");
+        assert_eq!(search(0, 3), Vec::<u64>::new(), "the history is off");
+    }
+
+    #[test]
+    fn two_ocr_reads_never_run_at_once() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/ocr.png");
+        let (done, read) = std::sync::mpsc::channel();
+        let reading = READING.lock().unwrap();
+        let other = thread::spawn(move || done.send(read_file(&path, None)).unwrap());
+        assert!(
+            read.recv_timeout(std::time::Duration::from_secs(3))
+                .is_err(),
+            "a read waits for the one in progress"
+        );
+        drop(reading);
+        let text = read
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.lines, ["Capture the text", "of any screen 2026"]);
+        other.join().unwrap();
     }
 
     #[test]
