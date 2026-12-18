@@ -81,6 +81,8 @@
   "editor.ell": "Ellipse",
   "editor.ellf": "Ellipse pleine",
   "editor.emoji": "Emoji",
+  "editor.emojiNone": "Aucun emoji trouvé",
+  "editor.emojiSearch": "Rechercher un emoji",
   "editor.eraser": "Gomme",
   "editor.failed": "Échec",
   "editor.fill": "Remplissage hors de l'image",

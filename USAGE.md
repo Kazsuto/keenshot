@@ -135,6 +135,8 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 
 **Text and callouts** are written in bold, italic, underlined or struck through, aligned left, centred or right, the whole block at once: from their settings, or with `Ctrl+B`, `Ctrl+I` and `Ctrl+U` while typing. The **Font** menu picks a typeface that comes with Windows 11: Segoe UI, Arial, Georgia, Times New Roman, Consolas, Segoe Print, Ink Free, Comic Sans MS or Impact (the Mono styles keep their own). The handles on the left and right sides give the block a width: its lines then wrap at the spaces, or inside a word too long for it. A callout's tail leaves the side that faces the point it aims at, on any of the four sides.
 
+**Emoji (`J`)** opens a picker: the emojis used last, a search field, then four categories. Type a word in the app's language (`rocket`, `fusée`) to see the emojis it describes, accents and case aside; `Enter` places the first one found. A picked emoji lands in the middle of the image, selected.
+
 **Shadow.** The settings of a coloured annotation, an emoji or an added picture have a **Shadow** switch: a soft drop shadow under it, one for the whole annotation. Each tool remembers it for its next annotation. The magnifier and the Mono box text style keep their own shadow.
 
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
