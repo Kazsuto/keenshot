@@ -9,6 +9,7 @@ import {
   type Align,
   type Box,
   COLORED,
+  FONTS,
   type HandleKey,
   type Item,
   type Kind,
@@ -30,6 +31,7 @@ import {
   drawn,
   flatten,
   font,
+  fontOf,
   frame,
   handlesOf,
   hits,
@@ -962,7 +964,7 @@ export function Editor() {
           return Math.hypot(p.x - last.x, p.y - last.y) < 1 ? item : { ...item, points: [...item.points, p] };
         }
         // A bubble is placed where the pointer goes, its tail on the point pressed.
-        if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y };
+        if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
         return drawn(now.start, now.from, p, event.shiftKey);
       });
     }
@@ -1621,6 +1623,8 @@ export function Editor() {
         ))}
       </span>,
       select("editor.align", ALIGNS.map((align, i) => ({ value: align, label: t(`style.align${3 + i}` as Key) })), item.align, (align) => restyle({ align: align as Align })),
+      // The mono styles keep their own typeface.
+      ...(item.kind === "text" && item.style.startsWith("mono") ? [] : [select("editor.font", FONTS.map((name) => ({ value: name, label: name })), fontOf(item), (name) => restyle({ font: name }))]),
     ];
     const sizes = (label: Key) =>
       select(label, TEXT_SIZES.map((size) => ({ value: size, label: String(size) })), item.size, (size) => restyle({ size: Number(size) }));
@@ -1743,9 +1747,11 @@ export function Editor() {
       left,
       top,
       minWidth: item.size * scale * k * 0.34,
+      // Given a width, the field wraps its lines as the canvas does: at the spaces, or inside a word too long.
+      ...(layout.wrap ? { width: layout.wrap * k, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
       color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
       caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      font: font(layout.size * k, layout.mono, item.bold, item.italic),
+      font: font(layout.size * k, layout.mono, item.bold, item.italic, layout.family),
       textAlign: item.align,
       textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
       lineHeight: LINE,

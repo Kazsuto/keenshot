@@ -66,6 +66,8 @@ export type Item = {
   underline: boolean;
   strike: boolean;
   align: Align;
+  /** The typeface of a text or a bubble, one of `FONTS`; the mono styles keep their own. */
+  font: string;
   /** A note: open, or done once its problem is fixed; the agent's reply; the id of the capture taken after the fix, 0 for none,
    * and where the fix shows in it, `null` when the agent did not say. */
   state: "open" | "done";
@@ -76,9 +78,13 @@ export type Item = {
 
 export const ALIGNS = ["left", "center", "right"] as const;
 export type Align = (typeof ALIGNS)[number];
+/** The typefaces a text or a bubble can take: fonts every Windows 11 has, so a project looks the same on another PC. */
+export const FONTS = ["Segoe UI", "Arial", "Georgia", "Times New Roman", "Consolas", "Segoe Print", "Ink Free", "Comic Sans MS", "Impact"];
+/** The item's typeface, the default one for a name that is not in `FONTS` (a project written by hand). */
+export const fontOf = (item: Pick<Item, "font">) => (FONTS.includes(item.font) ? item.font : FONTS[0]);
 
 /** The settings each tool remembers for its next annotation. */
-export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters", "bold", "italic", "underline", "strike", "align"] as const;
+export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters", "bold", "italic", "underline", "strike", "align", "font"] as const;
 export type Settings = Partial<Pick<Item, (typeof SETTINGS)[number] | "color">>;
 
 export const DEFAULTS: Record<Kind, Settings> = {
@@ -165,6 +171,7 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
     underline: false,
     strike: false,
     align: "left",
+    font: FONTS[0],
     state: "open",
     reply: "",
     after: 0,
@@ -195,30 +202,67 @@ const BOXES = ["box", "pill", "monobox", "fill"];
 
 export const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 /** Bold is the look texts always had: 700, or 500 in mono. */
-export const font = (size: number, mono = false, bold = true, italic = false) =>
-  `${italic ? "italic " : ""}${bold ? (mono ? 500 : 700) : 400} ${size}px ${mono ? MONO : FONT}`;
+export const font = (size: number, mono = false, bold = true, italic = false, family = FONTS[0]) =>
+  `${italic ? "italic " : ""}${bold ? (mono ? 500 : 700) : 400} ${size}px ${mono ? MONO : `"${family}", ${FONT}`}`;
 const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
 const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
 
-/** Where each line of a text or a bubble starts and how tall it is: its box hugs the lines written. */
+/**
+ * The width a text or a bubble wraps at, the width of its frame; 0 when its frame hugs the lines typed.
+ * A bubble's `x2, y2` held the point it was first drawn from before widths existed: its width counts only with `y2` on `y1`.
+ */
+export const wrapWidth = (item: Item) =>
+  item.x2 > item.x1 && (item.kind === "text" || (item.kind === "bubble" && item.y2 === item.y1)) ? item.x2 - item.x1 : 0;
+
+/** A line cut to fit `max`: at the spaces, or between letters for a word wider than `max`. */
+function wrapped(line: string, max: number) {
+  const fits = (part: string) => measurer.measureText(part).width <= max;
+  const out: string[] = [];
+  let current = "";
+  for (const word of line.split(" ")) {
+    const tried = current ? `${current} ${word}` : word;
+    if (fits(tried)) {
+      current = tried;
+      continue;
+    }
+    if (current) out.push(current);
+    // Whole characters, so an emoji is never cut in two.
+    let chars = Array.from(word);
+    while (chars.length > 1 && !fits(chars.join(""))) {
+      let n = 1;
+      while (n < chars.length - 1 && fits(chars.slice(0, n + 1).join(""))) n++;
+      out.push(chars.slice(0, n).join(""));
+      chars = chars.slice(n);
+    }
+    current = chars.join("");
+  }
+  out.push(current);
+  return out;
+}
+
+/** Where each line of a text or a bubble starts and how tall it is: its box hugs the lines written, or keeps the width
+ * it was given, its lines cut to fit. */
 export function textLayout(item: Item, scale: number) {
   const size = item.size * scale;
   const mono = isMono(item);
-  measurer.font = font(size, mono, item.bold, item.italic);
+  const family = fontOf(item);
+  measurer.font = font(size, mono, item.bold, item.italic, family);
   const metrics = measurer.measureText("Hg");
-  const lines = item.text.split("\n");
-  const widths = lines.map((line) => measurer.measureText(line).width);
-  const width = Math.max(size / 3, ...widths);
-  // The baseline sits where a text field puts it: the font's height centred in the line.
-  const baseline = (size * LINE - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 + metrics.fontBoundingBoxAscent;
   const pad =
     item.kind === "bubble" ? { x: size * 0.6, y: size * 0.4 }
     : item.style === "pill" ? { x: size * 0.55, y: size * 0.15 }
     : BOXES.includes(item.style) ? { x: size * 0.35, y: size * 0.15 }
     : { x: 0, y: 0 };
+  // A frame never narrower than one letter of the size.
+  const wrap = wrapWidth(item) && Math.max(size, wrapWidth(item) - 2 * pad.x);
+  const lines = item.text.split("\n").flatMap((line) => (wrap ? wrapped(line, wrap) : [line]));
+  const widths = lines.map((line) => measurer.measureText(line).width);
+  const width = wrap || Math.max(size / 3, ...widths);
+  // The baseline sits where a text field puts it: the font's height centred in the line.
+  const baseline = (size * LINE - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 + metrics.fontBoundingBoxAscent;
   const [w, h] = [width + 2 * pad.x, lines.length * size * LINE + 2 * pad.y];
   const [x, y] = item.kind === "bubble" ? [item.x1 - w / 2, item.y1 - h / 2] : [item.x1, item.y1];
-  return { lines, widths, width, size, baseline, mono, pad, box: { x, y, w, h } };
+  return { lines, widths, width, size, baseline, mono, family, wrap, pad, box: { x, y, w, h } };
 }
 
 const extent = (points: Point[]): Box => {
@@ -392,6 +436,8 @@ export function handlesOf(item: Item, scale: number, lift: number): { key: Handl
     const keys = SQUARE.includes(item.kind) ? SIDES.filter((key) => key.length === 2) : SIDES;
     out.push(...keys.map((key) => ({ key, p: at(key) })));
   }
+  // A text or a bubble is given a width by its sides: its lines then wrap.
+  if (item.kind === "text" || item.kind === "bubble") out.push({ key: "w", p: at("w") }, { key: "e", p: at("e") });
   if (item.kind === "line" || item.kind === "arrow") {
     out.push({ key: "a", p: { x: item.x1, y: item.y1 } }, { key: "b", p: { x: item.x2, y: item.y2 } });
   }
@@ -469,8 +515,16 @@ export function dragged(start: Item, key: HandleKey, from: Point, p: Point, shif
     if (shift) angle = Math.round(angle / STEP15) * STEP15;
     return { ...start, rot: angle };
   }
-  // A side or a corner: the opposite one stays where it is on the image, whatever the turn.
   const q = turn(p, c, -start.rot);
+  if (start.kind === "text" || start.kind === "bubble") {
+    // A side sets the width the lines wrap at, one letter of the size at least; the other side stays where it is.
+    const least = start.size * scale + 2 * textLayout(start, scale).pad.x;
+    const [l, r] = key === "w" ? [Math.min(q.x, box.x + box.w - least), box.x + box.w] : [box.x, Math.max(q.x, box.x + least)];
+    const at = turn({ x: (l + r) / 2, y: c.y }, c, start.rot);
+    const [x, y] = start.kind === "bubble" ? [at.x, at.y] : [at.x - (r - l) / 2, at.y - box.h / 2];
+    return { ...start, x1: x, y1: y, x2: x + r - l, y2: y };
+  }
+  // A side or a corner: the opposite one stays where it is on the image, whatever the turn.
   const [left, right, top, bottom] = [box.x - c.x, box.x + box.w - c.x, box.y - c.y, box.y + box.h - c.y];
   let [fx, mx] = key.includes("w") ? [right, q.x - c.x] : key.includes("e") ? [left, q.x - c.x] : [left, right];
   let [fy, my] = key.includes("n") ? [bottom, q.y - c.y] : key.includes("s") ? [top, q.y - c.y] : [top, bottom];
@@ -713,25 +767,35 @@ function smooth(ctx: Context, points: Point[], straight = false) {
 }
 
 function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
-  const { lines, widths, width, size, baseline, mono, pad, box } = textLayout(item, scale);
+  const { lines, widths, width, size, baseline, mono, family, pad, box } = textLayout(item, scale);
   let ink = item.color;
   if (item.kind === "bubble") {
     const tail = { x: item.tx, y: item.ty };
     const c = centre(box);
     const outside = tail.x < box.x || tail.x > box.x + box.w || tail.y < box.y || tail.y > box.y + box.h;
-    const length = Math.hypot(tail.x - c.x, tail.y - c.y) || 1;
+    const round = Math.min(corners(item.corner, box.w, box.h, scale) * 1.5, box.w / 2, box.h / 2);
+    // The tail leaves the side that faces the point it aims at, level with that point as far as the straight part of
+    // the side goes, else from its middle. Its base sits inside the body, past the outline, so the fill covers the join.
+    const across = Math.abs(tail.x - c.x) / box.w > Math.abs(tail.y - c.y) / box.h;
+    const [start, length] = across ? [box.y, box.h] : [box.x, box.w];
     const spread = Math.min(box.w, box.h) * 0.22;
-    const [nx, ny] = [(-(tail.y - c.y) / length) * spread, ((tail.x - c.x) / length) * spread];
+    const end = Math.min(round + spread, length / 2);
+    const along = clamp(across ? tail.y : tail.x, start + end, start + length - end);
+    const inset = (item.value + 3) * scale;
+    const base =
+      across ? (tail.x > c.x ? box.x + box.w - inset : box.x + inset)
+      : tail.y > c.y ? box.y + box.h - inset : box.y + inset;
+    const [a, b] = across ? [{ x: base, y: along - spread }, { x: base, y: along + spread }] : [{ x: along - spread, y: base }, { x: along + spread, y: base }];
     // Body and tail each on their own: filled together, their overlap would cancel out.
     const shapes = (draw: () => void) => {
       ctx.beginPath();
-      ctx.roundRect(box.x, box.y, box.w, box.h, corners(item.corner, box.w, box.h, scale) * 1.5);
+      ctx.roundRect(box.x, box.y, box.w, box.h, round);
       draw();
       if (!outside) return;
       ctx.beginPath();
-      ctx.moveTo(c.x + nx, c.y + ny);
+      ctx.moveTo(a.x, a.y);
       ctx.lineTo(tail.x, tail.y);
-      ctx.lineTo(c.x - nx, c.y - ny);
+      ctx.lineTo(b.x, b.y);
       ctx.closePath();
       draw();
     };
@@ -755,7 +819,7 @@ function paintText(ctx: Context, item: Item, scale: number, glyphs: boolean) {
     if (item.style === "fill") ink = "#ffffff";
   }
   if (!glyphs) return;
-  ctx.font = font(size, mono, item.bold, item.italic);
+  ctx.font = font(size, mono, item.bold, item.italic, family);
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = ink;
   const shift = { left: 0, center: 0.5, right: 1 }[item.align] ?? 0;

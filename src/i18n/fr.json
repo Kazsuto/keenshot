@@ -89,6 +89,7 @@
   "editor.flatten": "Aplatir les annotations",
   "editor.flattenHint": "Les annotations se fondent dans l'image et ne se modifient plus.",
   "editor.flip": "Retourner",
+  "editor.font": "Police",
   "editor.free": "Libre",
   "editor.height": "Hauteur",
   "editor.hex": "Code de la couleur",

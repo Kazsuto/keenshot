@@ -29,7 +29,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image` or `note` (a numbered feedback note). |
 | `id` | number | Unique in the project. |
 | `color` | string | CSS colour, `#rrggbb` or `#rrggbbaa`. |
-| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. |
+| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. A text whose `x2` is greater than `x1` has a block `x2 - x1` pixels wide, its lines wrapping at the spaces, or inside a word too long for it; with `x2` equal to `x1` (the default) the block hugs the lines typed. A callout has a width the same way when, in addition, `y2` equals `y1`: before widths existed a callout kept the point it was drawn from in `x2`, `y2`. |
 | `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
 | `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier; the diameter of a note's numbered disc. |
 | `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
@@ -45,6 +45,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `src` | number | The picture of an `image` annotation: a key of `pictures`. |
 | `bold`, `italic`, `underline`, `strike` | boolean | How a text or a callout is written, the whole block. `bold` defaults to `true`, the others to `false`. |
 | `align` | string | Where the lines of a text or a callout sit in its block: `left` (the default), `center` or `right`. |
+| `font` | string | The typeface of a text or a callout: `Segoe UI` (the default), `Arial`, `Georgia`, `Times New Roman`, `Consolas`, `Segoe Print`, `Ink Free`, `Comic Sans MS` or `Impact`; any other name reads as `Segoe UI`. The `mono` and `monobox` text styles keep their own monospaced typeface. |
 | `state` | string | A note is `open` (the default) or `done`. |
 | `reply` | string | The reply an agent gave to a note, `""` (the default) for none. |
 | `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |

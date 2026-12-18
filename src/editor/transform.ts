@@ -196,6 +196,11 @@ function reoriented(item: Item, map: (p: Point) => Point, mirror: boolean, scale
     const to = map(c);
     return { ...moved(item, to.x - c.x, to.y - c.y), rot: mirror ? -item.rot : item.rot - Math.PI / 2 };
   }
+  if (item.kind === "bubble") {
+    // A bubble stays level: its centre and its tail are carried, its width kept.
+    const [a, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.tx, y: item.ty })];
+    return { ...item, x1: a.x, y1: a.y, x2: a.x + item.x2 - item.x1, y2: a.y + item.y2 - item.y1, tx: tail.x, ty: tail.y };
+  }
   const [a, b, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.x2, y: item.y2 }), map({ x: item.tx, y: item.ty })];
   // A turned box keeps its turn (its sides swap); a mirrored one turns the other way, and so bends an arrow.
   return {

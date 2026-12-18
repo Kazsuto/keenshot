@@ -89,6 +89,7 @@
   "editor.flatten": "Flatten the annotations",
   "editor.flattenHint": "The annotations merge into the image and can no longer be edited.",
   "editor.flip": "Flip",
+  "editor.font": "Font",
   "editor.free": "Freeform",
   "editor.height": "Height",
   "editor.hex": "Color code",
