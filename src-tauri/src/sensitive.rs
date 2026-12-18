@@ -42,6 +42,13 @@ fn any(_: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(range)
 }
 
+/// A match with both a letter and a digit: a key, not a word.
+fn mixed(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let run = &text[range.clone()];
+    (run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic()))
+        .then_some(range)
+}
+
 /// The shape of each kind, with its check.
 static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
     let shape = |kind, pattern, check: Check| {
@@ -69,12 +76,13 @@ static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
         // International, then French: 10 digits by pairs.
         shape(Kind::Phone, r"\+[0-9](?:[ .-]?[0-9]){8,14}\b", any),
         shape(Kind::Phone, r"\b0[1-9](?:[ .-]?[0-9]{2}){4}\b", any),
-        // Known prefixes (`sk-` covers `sk-ant-`), then JSON Web Tokens, then any long run mixing letters and
-        // digits: a full commit hash is hidden, a short one is not.
+        // Known prefixes (`sk-` covers `sk-ant-`), with a digit, then JSON Web Tokens, then any long run mixing letters
+        // and digits, a full commit hash hidden and a short one not, whole even after a `_`, then a run of base64
+        // that `/` or `+` cut.
         shape(
             Kind::Key,
-            r"\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|glpat-)[A-Za-z0-9_-]{16,}",
-            any,
+            r"\b(?:sk-|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|npm_|hf_|xox[abp]-|glpat-)[A-Za-z0-9_-]{16,}",
+            mixed,
         ),
         shape(
             Kind::Key,
@@ -86,10 +94,19 @@ static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
             r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
             any,
         ),
-        shape(Kind::Key, r"\b[A-Za-z0-9]{32,}\b", |text, range| {
+        // No `\b`: `_` is a letter to it. The leftmost match of a run is the whole run.
+        shape(Kind::Key, r"[A-Za-z0-9]{32,}", mixed),
+        // ponytail: a path of 32 characters or more with capitals, small letters and a digit and no `.`, `-`, `_` or
+        // space is hidden too. Tell base64 from words if such paths show up.
+        shape(Kind::Key, r"[A-Za-z0-9+/]{32,}={0,2}", |text, range| {
             let run = &text[range.clone()];
-            (run.contains(|c: char| c.is_ascii_digit())
-                && run.contains(|c: char| c.is_ascii_alphabetic()))
+            [
+                char::is_ascii_uppercase,
+                char::is_ascii_lowercase,
+                char::is_ascii_digit,
+            ]
+            .iter()
+            .all(|class| run.chars().any(|c| class(&c)))
             .then_some(range)
         }),
     ]
@@ -425,6 +442,35 @@ mod tests {
             let expected = if hidden.is_empty() { text } else { hidden };
             assert_eq!(redact_text(text, &[kind]).0, expected, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn finds_a_key_after_an_underscore_or_cut_by_base64() {
+        // Keys are built from parts: one written whole in a file is refused as a secret.
+        let run = "a1B2c3D4e5F6g7H8i9J0".to_string() + "k1L2m3N4o5P6q7R8";
+        for prefix in [
+            "sk_live_", "rk_test_", "npm_", "hf_", "ghs_", "ghu_", "ghr_",
+        ] {
+            let text = "Key ".to_string() + prefix + &run[..24] + " end";
+            assert_eq!(
+                redact_text(&text, &[Key]).0,
+                "Key [redacted] end",
+                "{prefix}"
+            );
+            let text = "Key ".to_string() + prefix + &run + " end";
+            assert_eq!(
+                redact_text(&text, &[Key]).0,
+                "Key [redacted] end",
+                "{prefix}"
+            );
+        }
+        let aws = "wJalrXUtnFEMI/K7MDENG".to_string() + "/bPxRfiCYEXAMPLEKEY";
+        assert_eq!(
+            redact_text(&("secret ".to_string() + &aws), &[Key]).0,
+            "secret [redacted]"
+        );
+        let plain = "hf_hub_download_function src/components/mock/editor/draw/Canvas";
+        assert_eq!(redact_text(plain, &[Key]).0, plain);
     }
 
     #[test]
