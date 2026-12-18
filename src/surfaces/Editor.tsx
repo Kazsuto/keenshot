@@ -92,8 +92,8 @@ type Gesture =
   | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean }
   | { kind: "crop"; key: string; from: Point; start: Box }
   | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band };
-/** One state of the undo history: the annotations and the image under them. */
-type Step = { items: Item[]; scene: Scene };
+/** One state of the undo history: the annotations and the image under them; the look too, for a revert to the original. */
+type Step = { items: Item[]; scene: Scene; look?: Style | null };
 
 /** The pixels of earlier images the undo history keeps, the image shown left out: each crop, cut, turn or
  * resize keeps a whole copy, and a few turns of a long scrolling capture would fill the page's memory. */
@@ -349,6 +349,8 @@ export function Editor() {
   /** The scale of the capture's screen, which sizes the look as it is on the capture; this screen's when unknown. */
   const [lookScale, setLookScale] = useState(scale);
   const resizeMenu = useRef<HTMLDivElement>(null);
+  /** The image the editor opened, which a revert to the original puts back. */
+  const original = useRef<Scene>(undefined);
 
   const base = scene?.base;
   const trimming = tool === "crop" || tool === "cut";
@@ -424,7 +426,8 @@ export function Editor() {
       clean.current = { items: project?.items ?? [], base: bitmap, look: worn };
       setLook(worn);
       setLookScale(wornScale);
-      setScene({ base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current });
+      original.current = { base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current };
+      setScene(original.current);
     })().catch((error) => {
       console.error("editor image:", error);
       setFailed(true);
@@ -592,21 +595,36 @@ export function Editor() {
     setSelection([]);
     if (next.removed) setStatus({ text: t(next.removed > 1 ? "editor.removedMany" : "editor.removedOne").replace("{n}", String(next.removed)) });
   };
+  /** Whether there is anything to take away to get back to the image the editor opened. */
+  const revertible = !!original.current && (items.length > 0 || !!look || scene !== original.current);
+  /** Takes every annotation and the look away and puts back the image the editor opened: one undo step. */
+  const revert = () => {
+    if (!revertible) return;
+    setPast(bounded([...past, { items, scene: scene!, look }], original.current!));
+    setFuture([]);
+    setScene(original.current);
+    setItems([]);
+    setLook(null);
+    setSelection([]);
+  };
   /** Puts back an earlier or a later state; the selection keeps the annotations it still finds. */
   const restore = (step: Step) => {
     setItems(current(step.items));
     setScene(step.scene);
+    if (step.look !== undefined) setLook(step.look);
     setSelection(selection.filter((id) => step.items.some((item) => item.id === id)));
   };
+  /** The state shown, as the undo history keeps it to come back from `step`: with the look when `step` carries one. */
+  const shownFor = (step: Step): Step => ({ items, scene: scene!, ...(step.look !== undefined ? { look } : {}) });
   const undo = () => {
     if (!past.length) return;
-    setFuture([{ items, scene: scene! }, ...future]);
+    setFuture([shownFor(past[past.length - 1]), ...future]);
     restore(past[past.length - 1]);
     setPast(past.slice(0, -1));
   };
   const redo = () => {
     if (!future.length) return;
-    setPast([...past, { items, scene: scene! }]);
+    setPast([...past, shownFor(future[0])]);
     restore(future[0]);
     setFuture(future.slice(1));
   };
@@ -1816,6 +1834,9 @@ export function Editor() {
       </button>
       <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
         {icons.redo}
+      </button>
+      <button aria-label={t("editor.revert")} title={t("editor.revert")} disabled={!revertible} onClick={revert} className={plain}>
+        {icons.previous}
       </button>
     </div>
   );

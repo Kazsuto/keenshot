@@ -154,6 +154,7 @@
   "editor.removedOne": "1 annotation removed",
   "editor.resize": "Resize",
   "editor.result": "Result",
+  "editor.revert": "Revert to original",
   "editor.ring": "Ring color",
   "editor.rotate": "Rotate",
   "editor.saveProject": "Save the project",

@@ -136,7 +136,7 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
 
-**View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. `Ctrl+C` copies the image (when no annotation is selected), `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.
+**View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. **Revert to original**, next to them, takes every annotation and the background away and puts back the image the editor opened, a project's image or one reopened from the history; `Ctrl+Z` brings them back. `Ctrl+C` copies the image (when no annotation is selected), `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.
 
 **Crop (`K`)** frames the image with eight handles and optional proportions. Edges snap to the image's long straight edges (`Alt` inverts the checkbox) and may reach past the image, filling with the border colour or transparency.
 
