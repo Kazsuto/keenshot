@@ -208,18 +208,42 @@ fn merged(ranges: &mut [Range<usize>]) -> Vec<Range<usize>> {
     merged
 }
 
+// ponytail: a fixed share of the line's height, measured on Segoe UI at 9 and 12 pt, Cascadia Mono and Consolas: the
+// OCR cut a hash with gaps up to 0.25, and left at least 0.28 between two words. Measure again if a font cuts wider.
+const TOUCHING: f32 = 0.27;
+
+/// The text a line is read on: its words joined by a space, or by nothing when their boxes touch, since the OCR cuts
+/// a long value into several words. With where each word starts in it and in the words joined by spaces.
+fn read(line: &Line) -> (String, Vec<[usize; 2]>) {
+    let height = line.words.iter().map(|word| word[3]).fold(0.0, f32::max);
+    let (mut text, mut starts, mut spaced) = (String::new(), Vec::new(), 0);
+    let mut before: Option<[f32; 4]> = None;
+    for (word, &bounds) in line.texts.iter().zip(&line.words) {
+        if let Some([x, _, w, _]) = before {
+            if bounds[0] - x - w >= TOUCHING * height {
+                text.push(' ');
+            }
+            spaced += 1;
+        }
+        starts.push([text.len(), spaced]);
+        text.push_str(word);
+        spaced += word.len();
+        before = Some(bounds);
+    }
+    (text, starts)
+}
+
 /// One box per value of `kinds` in `lines`, `[x, y, width, height]`: the words it spans, joined.
 pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
     let mut boxes = Vec::new();
     for line in lines {
-        // Read on the words joined by a space, as `Line.text`: a value may span several words.
-        let mut words = Vec::new();
-        let mut start = 0;
-        for (text, &bounds) in line.texts.iter().zip(&line.words) {
-            words.push((start..start + text.len(), bounds));
-            start += text.len() + 1;
-        }
-        let mut spans: Vec<Range<usize>> = ranges(&line.texts.join(" "), kinds)
+        let (text, starts) = read(line);
+        let words: Vec<(Range<usize>, [f32; 4])> = starts
+            .iter()
+            .zip(line.texts.iter().zip(&line.words))
+            .map(|(&[start, _], (word, &bounds))| (start..start + word.len(), bounds))
+            .collect();
+        let mut spans: Vec<Range<usize>> = ranges(&text, kinds)
             .into_iter()
             .filter_map(|found| {
                 let first = words.iter().position(|(word, _)| found.start < word.end)?;
@@ -237,6 +261,43 @@ pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
         }));
     }
     boxes
+}
+
+/// The text of `line` as the OCR gave it, with each value of `kinds` replaced by `[redacted]`, and how many were.
+/// Values are looked for as `find` does, over words the OCR cut apart.
+pub fn redact_line(line: &Line, kinds: &[Kind]) -> (String, usize) {
+    let (text, starts) = read(line);
+    let found = ranges(&text, kinds);
+    if found.is_empty() {
+        return (line.text.clone(), 0);
+    }
+    // A place in `text` is as far into its word in the words joined by spaces: a start in the word it begins, an end
+    // in the word it closes.
+    let spaced = |place: usize, word: Option<&[usize; 2]>| {
+        word.map_or(place, |&[read, spaced]| spaced + place - read)
+    };
+    let found: Vec<Range<usize>> = found
+        .iter()
+        .map(|range| {
+            let start = starts.iter().rev().find(|[read, _]| *read <= range.start);
+            let end = starts.iter().rev().find(|[read, _]| *read < range.end);
+            spaced(range.start, start)..spaced(range.end, end)
+        })
+        .collect();
+    (replaced(&line.texts.join(" "), &found), found.len())
+}
+
+/// `text` with each of `ranges`, in order and apart, replaced by `[redacted]`.
+fn replaced(text: &str, ranges: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for range in ranges {
+        out.push_str(&text[at..range.start]);
+        out.push_str("[redacted]");
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `image` with an opaque black rectangle over each box, a little larger: a model reads it as hidden, and nothing
@@ -264,15 +325,7 @@ pub fn padded([x, y, w, h]: [f32; 4]) -> [f32; 4] {
 /// `text` with each value of `kinds` replaced by `[redacted]`, and how many were.
 pub fn redact_text(text: &str, kinds: &[Kind]) -> (String, usize) {
     let found = ranges(text, kinds);
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for range in &found {
-        out.push_str(&text[at..range.start]);
-        out.push_str("[redacted]");
-        at = range.end;
-    }
-    out.push_str(&text[at..]);
-    (out, found.len())
+    (replaced(text, &found), found.len())
 }
 
 #[cfg(test)]
@@ -382,6 +435,39 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_value_the_ocr_cut_into_touching_words() {
+        // A 40-character hash read as three words whose boxes touch, between words a space apart.
+        let texts = [
+            "Commit",
+            "4f9a2b7c1",
+            "d8e4f9a2b7c1d8e4f9a2b7c1",
+            "d8e4f9a",
+            "done",
+        ];
+        let words = [
+            [0.0, 0.0, 30.0, 10.0],
+            [34.0, 0.0, 40.0, 10.0],
+            [75.0, 0.0, 100.0, 10.0],
+            [176.0, 0.0, 30.0, 10.0],
+            [210.0, 0.0, 20.0, 10.0],
+        ];
+        let line = Line {
+            text: texts.join(" "),
+            words: words.to_vec(),
+            texts: texts.map(String::from).to_vec(),
+        };
+        assert_eq!(
+            find(std::slice::from_ref(&line), &Kind::ALL),
+            [[34.0, 0.0, 172.0, 10.0]]
+        );
+        assert_eq!(
+            redact_line(&line, &Kind::ALL),
+            ("Commit [redacted] done".into(), 1)
+        );
+        assert_eq!(redact_line(&line, &[]), (line.text.clone(), 0));
+    }
+
+    #[test]
     fn blacks_out_each_box_with_a_margin() {
         let white = Rgba([255, 255, 255, 255]);
         let mut image = RgbaImage::from_pixel(10, 10, white);
@@ -397,16 +483,19 @@ mod tests {
 
     #[test]
     fn hides_what_the_ocr_reads_on_a_capture() {
-        // Segoe UI at 9 pt, one value of each kind and a version number.
+        // Segoe UI at 9 pt, one value of each kind, a commit hash the OCR cuts in several words, and a version
+        // number.
         let mut image = image::load_from_memory(include_bytes!("../fixtures/sensitive.png"))
             .unwrap()
             .to_rgba8();
         let lines = ocr::read(&image, None).unwrap();
         let read: Vec<&String> = lines.iter().map(|line| &line.text).collect();
-        assert_eq!(find(&lines, &Kind::ALL).len(), 6, "{read:?}");
+        assert_eq!(find(&lines, &Kind::ALL).len(), 7, "{read:?}");
         redact_image(&mut image, &find(&lines, &Kind::ALL));
-        let after = ocr::lines(&image, None).unwrap();
-        assert_eq!(redact_text(&after.join("\n"), &Kind::ALL).1, 0, "{after:?}");
-        assert!(after.iter().any(|line| line.contains("2.4.1")), "{after:?}");
+        let after = ocr::read(&image, None).unwrap();
+        let read: Vec<&String> = after.iter().map(|line| &line.text).collect();
+        let left = after.iter().map(|line| redact_line(line, &Kind::ALL).1);
+        assert_eq!(left.sum::<usize>(), 0, "{read:?}");
+        assert!(read.iter().any(|line| line.contains("2.4.1")), "{read:?}");
     }
 }

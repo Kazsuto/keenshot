@@ -573,16 +573,28 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     };
     let image = history::decode(&path).map_err(failed)?;
     let image = read.area.of(image)?;
-    let (lines, qr) = match crate::ocr::qr(&image) {
-        Some(code) => (code.lines().map(String::from).collect(), true),
+    let kinds = hidden(app);
+    let (lines, qr, redacted) = match crate::ocr::qr(&image) {
+        Some(code) => {
+            let (lines, redacted) = redact_lines(code.lines().map(String::from).collect(), &kinds);
+            (lines, true, redacted)
+        }
         None => {
             let language = settings::get(app).text_language;
-            let lines = crate::ocr::lines(&image, language.as_deref()).map_err(failed)?;
-            (lines, false)
+            let read = crate::ocr::read(&image, language.as_deref()).map_err(failed)?;
+            // From the words read, which finds a value the OCR cut apart.
+            let mut redacted = 0;
+            let lines = read
+                .iter()
+                .map(|line| {
+                    let (line, found) = sensitive::redact_line(line, &kinds);
+                    redacted += found;
+                    line
+                })
+                .collect();
+            (lines, false, redacted)
         }
     };
-    let kinds = hidden(app);
-    let (lines, redacted) = redact_lines(lines, &kinds);
     let mut result = json!({ "text": lines.join("\n"), "lines": lines, "qr": qr });
     if !kinds.is_empty() {
         result["redacted"] = json!(redacted);
@@ -625,8 +637,8 @@ fn blackout(
     Ok(boxes.len())
 }
 
-/// Each line with the values of `kinds` replaced by `[redacted]`, and how many were. Line by line: a value never
-/// spans two, and the lines stay as many.
+/// Each line of a QR code with the values of `kinds` replaced by `[redacted]`, and how many were. Line by line: a
+/// value never spans two, and the lines stay as many.
 fn redact_lines(lines: Vec<String>, kinds: &[Kind]) -> (Vec<String>, usize) {
     let mut count = 0;
     let lines = lines
@@ -989,9 +1001,12 @@ mod tests {
     #[test]
     fn an_image_for_an_agent_has_its_values_blacked_out() {
         let mut image = fixture(include_bytes!("../fixtures/sensitive.png"));
-        assert_eq!(blackout(&mut image, &Kind::ALL, None), Ok(6));
-        let after = crate::ocr::lines(&image, None).unwrap();
-        assert_eq!(redact_lines(after.clone(), &Kind::ALL).1, 0, "{after:?}");
+        assert_eq!(blackout(&mut image, &Kind::ALL, None), Ok(7));
+        let after = crate::ocr::read(&image, None).unwrap();
+        let left = after
+            .iter()
+            .map(|line| sensitive::redact_line(line, &Kind::ALL).1);
+        assert_eq!(left.sum::<usize>(), 0);
 
         let plain = fixture(include_bytes!("../fixtures/ocr.png"));
         let mut read = plain.clone();
