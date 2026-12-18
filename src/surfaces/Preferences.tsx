@@ -8,6 +8,7 @@ import {
   type Method,
   type Mics,
   type Ran,
+  type SensitiveKind,
   type Settings,
   type ShortcutsView,
   type TrayClick,
@@ -846,6 +847,16 @@ function Files({ settings, change }: PageProps) {
   );
 }
 
+/** The kinds of sensitive value, in the order of their switches. */
+const KINDS = [
+  ["email", "prefs.sensitiveEmail"],
+  ["card", "prefs.sensitiveCard"],
+  ["key", "prefs.sensitiveKey"],
+  ["iban", "prefs.sensitiveIban"],
+  ["ip", "prefs.sensitiveIp"],
+  ["phone", "prefs.sensitivePhone"],
+] as const satisfies [SensitiveKind, Key][];
+
 /** The longest side of a capture an agent's model sees, in px. */
 const IMAGE_SIZES = [1024, 1568, 2048, 2576];
 const CLIENT_NAMES = { claude: "prefs.clientClaude", codex: "prefs.clientCodex", opencode: "prefs.clientOpenCode" } as const satisfies Record<AgentClient["id"], Key>;
@@ -873,6 +884,19 @@ function Agents({ settings, change, exe }: ExeProps) {
       <Group title={t("prefs.agentsAccess")}>
         {toggle("agents", "prefs.agents", "prefs.agentsHint")}
         {choose("agentImageMax", "prefs.agentImage", sizes, "prefs.agentImageHint")}
+        {toggle("redactAgents", "prefs.redactAgents", "prefs.redactAgentsHint")}
+      </Group>
+      <Group title={t("prefs.sensitive")}>
+        <p className="py-[9px] text-[12.5px] leading-[17px] font-normal text-gc-muted">{t("prefs.sensitiveHint")}</p>
+        {KINDS.map(([kind, label]) => (
+          <Row key={kind} label={t(label)}>
+            <Switch
+              label={t(label)}
+              checked={settings.redactKinds.includes(kind)}
+              onChange={(on) => change({ redactKinds: on ? [...settings.redactKinds, kind] : settings.redactKinds.filter((k) => k !== kind) })}
+            />
+          </Row>
+        ))}
       </Group>
       <Clients />
       {/* Only for typing keenshot-cli in a terminal: folded away from the agents, which need none of it. */}

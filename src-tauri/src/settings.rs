@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::capture::Method;
 use crate::output::Format;
+use crate::sensitive::Kind;
 use crate::shortcuts::{self, Action, Binding};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -79,6 +80,11 @@ pub struct Settings {
     pub agents: bool,
     /// The longest side of a capture shown to an agent's model over MCP, 512 to 2 576 px; its file keeps every pixel.
     pub agent_image_max: u16,
+    /// What an agent gets over MCP (images, files, text read) has the values of `redact_kinds` hidden; the agent cannot
+    /// ask otherwise.
+    pub redact_agents: bool,
+    /// The kinds of sensitive value found, for the agents and for the editor's button.
+    pub redact_kinds: Vec<Kind>,
     /// Once a day, ask keenshot.app (GitHub when it does not answer) whether a newer version is published, a check the
     /// site counts anonymously by version (`updates.rs`): KeenShot's only request.
     pub updates: bool,
@@ -265,6 +271,8 @@ impl Default for Settings {
             links: false,
             agents: false,
             agent_image_max: 1568,
+            redact_agents: true,
+            redact_kinds: Kind::ALL.to_vec(),
             updates: true,
             shortcuts: shortcuts::defaults(),
             shortcuts_upgraded: true,

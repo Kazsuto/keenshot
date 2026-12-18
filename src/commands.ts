@@ -39,6 +39,8 @@ export type RetouchRequest = { startMs: number; endMs: number; scale: number; qu
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
 export type Method = "auto" | "fast" | "compatible";
+/** A kind of sensitive value (`sensitive.rs`). */
+export type SensitiveKind = "email" | "card" | "key" | "iban" | "ip" | "phone";
 /** Capture modes the tray menu starts; `icons` shows or hides the desktop icons. */
 export type Mode = "fullscreen" | "previous" | "window" | "timer" | "icons";
 
@@ -100,6 +102,10 @@ export type Settings = {
   agents: boolean;
   /** Longest side of a capture shown to an agent's model over MCP, 512 to 2576 px. */
   agentImageMax: number;
+  /** What an agent gets over MCP has the values of `redactKinds` hidden; the agent cannot ask otherwise. */
+  redactAgents: boolean;
+  /** The kinds of sensitive value found, for the agents and for the editor's button. */
+  redactKinds: SensitiveKind[];
   /** Once a day, ask GitHub whether a newer version is published. */
   updates: boolean;
   /** Changed through `shortcut_set` only. */

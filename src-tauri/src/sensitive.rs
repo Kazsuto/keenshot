@@ -7,11 +7,13 @@ use std::sync::LazyLock;
 
 use image::{Rgba, RgbaImage};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::ocr::Line;
 
-/// A kind of sensitive value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A kind of sensitive value, by its name in `settings.json`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Email,
     Card,

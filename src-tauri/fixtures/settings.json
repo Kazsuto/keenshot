@@ -32,6 +32,8 @@
   "links": true,
   "agents": true,
   "agentImageMax": 1024,
+  "redactAgents": false,
+  "redactKinds": ["email", "iban"],
   "updates": false,
   "shortcuts": {
     "area": { "keys": "PrintScreen", "on": true },
