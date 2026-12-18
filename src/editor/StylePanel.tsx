@@ -5,6 +5,7 @@ import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { Seg } from "../surfaces/Preferences";
 import { ColorPicker } from "./ColorPicker";
+import type { Device } from "./devices";
 import { GradientEditor } from "./GradientEditor";
 import {
   COLORS,
@@ -31,6 +32,12 @@ import {
 
 const CHECKER = "repeating-conic-gradient(#c8c8cc 0 25%, #ffffff 0 50%) 0 0 / 10px 10px";
 const FORMAT_LABELS: Partial<Record<Format, Key>> = { auto: "style.formatAuto", "4:5": "style.formatPortrait", "9:16": "style.formatStory", "1.91:1": "style.formatLink" };
+/** The frames, in their groups of the list. */
+const DEVICE_GROUPS: [Key, [Device, Key][]][] = [
+  ["style.deviceGroupWindows", [["windows", "style.deviceWindow"], ["macos", "style.deviceDots"], ["browser", "style.deviceBrowser"]]],
+  ["style.deviceGroupComputers", [["laptop", "style.deviceLaptop"], ["monitor", "style.deviceMonitor"]]],
+  ["style.deviceGroupMobiles", [["phone", "style.devicePhone"], ["tablet", "style.deviceTablet"]]],
+];
 const TABS = ["gradients", "images", "colors"] as const;
 type Tab = (typeof TABS)[number];
 const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
@@ -172,14 +179,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
       {extra}
     </span>
   );
-  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void) => (
-    <Seg small label={t(label)} options={options} value={value} onChange={pick} />
+  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void, disabled = false) => (
+    <Seg small label={t(label)} options={options} value={value} onChange={pick} disabled={disabled} />
   );
   /** A setting with its value in a field, typed or slid. */
   const slider = (label: Key, field: "padding" | "inset" | "radius" | "opacity" | "strength", min: number, max: number, aside?: ReactNode, disabled = false) => (
-    <div className={disabled ? "opacity-40" : ""}>
+    <div>
       <div className="flex h-7 items-center gap-2">
-        <span className="flex-1">{t(label)}</span>
+        <span className={`flex-1 ${disabled ? "opacity-40" : ""}`}>{t(label)}</span>
         {aside}
         <input
           type="number"
@@ -189,7 +196,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
           disabled={disabled}
           value={current[field]}
           onChange={(event) => event.target.value !== "" && set({ [field]: Number(event.target.value) })}
-          className="h-6 w-12 rounded-md bg-gc-fill px-1.5 text-right font-mono text-[12px] text-gc-primary-text tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)]"
+          className="h-6 w-12 rounded-md bg-gc-fill px-1.5 text-right font-mono text-[12px] text-gc-primary-text tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] disabled:opacity-40"
         />
       </div>
       <input
@@ -200,10 +207,12 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
         disabled={disabled}
         value={current[field]}
         onChange={(event) => set({ [field]: Number(event.target.value) })}
-        className="w-full accent-(--gc-primary-h)"
+        className="w-full accent-(--gc-primary-h) disabled:opacity-40"
       />
     </div>
   );
+  /** A frame has its own edges and corners: the inset width, the corners and the balance wait. */
+  const framed = current.device !== "none";
   const nearest = CORNERS.reduce((best, radius) => (Math.abs(radius - current.radius) < Math.abs(best - current.radius) ? radius : best));
 
   return (
@@ -403,6 +412,39 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
         )}
       </div>
 
+      <div className="grid gap-1.5">
+        <div className="flex items-center gap-2">
+          <span className="flex-1">{t("style.device")}</span>
+          <select
+            aria-label={t("style.device")}
+            value={current.device}
+            onChange={(event) => set({ device: event.target.value as Device })}
+            className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
+          >
+            <option value="none" className="bg-gc-bg-2 text-gc-ink">
+              {t("style.deviceNone")}
+            </option>
+            {DEVICE_GROUPS.map(([group, devices]) => (
+              <optgroup key={group} label={t(group)} className="bg-gc-bg-2 text-gc-muted">
+                {devices.map(([device, label]) => (
+                  <option key={device} value={device} className="bg-gc-bg-2 text-gc-ink">
+                    {t(label)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        {framed && (
+          <>
+            <div className="flex justify-end">
+              {seg("style.deviceTheme", [["light", t("style.deviceLight")], ["dark", t("style.deviceDark")]], current.deviceTheme, (deviceTheme) => set({ deviceTheme }))}
+            </div>
+            <p className="text-[12px] font-normal text-gc-muted">{t("style.deviceHint")}</p>
+          </>
+        )}
+      </div>
+
       {slider("style.padding", "padding", 0, 200)}
       {slider(
         "style.inset",
@@ -429,13 +471,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             <ColorPicker value={current.insetColor ?? "#ffffff"} mine={mine} recent={recent} onPick={(insetColor) => set({ insetColor })} onAddMine={onAddMine} />
           </div>
         </>,
+        framed,
       )}
       <div className="grid gap-1.5">
         <div className="flex items-center gap-2">
-          <span className="flex-1">{t("style.corners")}</span>
-          {seg("style.corners", CORNERS.map((radius, index) => [radius, t(`corner.${index}` as Key)]), nearest, (radius) => set({ radius }))}
+          <span className={`flex-1 ${framed ? "opacity-40" : ""}`}>{t("style.corners")}</span>
+          {seg("style.corners", CORNERS.map((radius, index) => [radius, t(`corner.${index}` as Key)]), nearest, (radius) => set({ radius }), framed)}
         </div>
-        {slider("style.radius", "radius", 0, 50)}
+        {slider("style.radius", "radius", 0, 50, undefined, framed)}
       </div>
       <div className="grid gap-1.5">
         <div className="flex items-center gap-2">
@@ -466,8 +509,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             />
           ))}
         </div>
-        <label className="flex items-center gap-1.5" title={t("style.balanceHint")}>
-          <input type="checkbox" checked={current.balance} onChange={(event) => set({ balance: event.target.checked })} className="accent-(--gc-primary-h)" />
+        <label className={`flex items-center gap-1.5 ${framed ? "opacity-40" : ""}`} title={t(framed ? "style.deviceHint" : "style.balanceHint")}>
+          <input type="checkbox" checked={current.balance} disabled={framed} onChange={(event) => set({ balance: event.target.checked })} className="accent-(--gc-primary-h)" />
           {t("style.balance")}
         </label>
       </div>
