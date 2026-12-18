@@ -105,6 +105,21 @@ export const icons = {
   chevron: iconMaker(10, 1.5)(<path d="M3 4l2 2 2-2" />),
   pin: icon(<path d="M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2zM8 9.5v4" />),
   duplicate: icon(<path d="M5.5 5.5h7a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM2.5 10.5v-7a1 1 0 0 1 1-1h7M9 7.5v4M7 9.5h4" />),
+  // Stacking order: an arrow for one step; two stacked squares, the filled one at the top or the bottom, for all the way.
+  forward: icon(<path d="M8 13V3.5M4 7.5l4-4 4 4" />),
+  front: icon(
+    <>
+      <path d="M10.5 5.5v-3h-8v8h3" />
+      <path d="M5.5 5.5h8v8h-8z" fill="currentColor" />
+    </>,
+  ),
+  backward: icon(<path d="M8 3v9.5M4 8.5l4 4 4-4" />),
+  back: icon(
+    <>
+      <path d="M2.5 2.5h8v3h-5v5h-3z" fill="currentColor" />
+      <path d="M5.5 5.5h8v8h-8z" />
+    </>,
+  ),
   keys: icon(<path d="M2.5 4h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5 9.5h6" />),
   check: icon(<path d="M3 8.5l3 3 7-7" />),
   agent: icon(<path d="M8 2l1.4 4.6L14 8l-4.6 1.4L8 14l-1.4-4.6L2 8l4.6-1.4z" />),

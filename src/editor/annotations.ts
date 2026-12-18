@@ -1038,6 +1038,37 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   notesOf(items).forEach((item, index) => paint(ctx, item, scene, true, String(index + 1)));
 }
 
+/** The layer `render` draws an annotation in; the others stay where `render` puts them, whatever their order. */
+const layerOf = (item: Item) => (["image", "mask", "zoom", "spot", "count", "note"].includes(item.kind) ? item.kind : "ink");
+
+export type Stack = "forward" | "backward" | "front" | "back";
+
+/**
+ * The items with the annotations of `ids` one step up or down, or to the top or the bottom, of their own layer:
+ * a counter stays above an arrow, a mask below it. Each layer keeps the places it had in `items`. A counter's or a
+ * note's number is its rank in its layer, so moving one renumbers it.
+ */
+export function restacked(items: Item[], ids: number[], how: Stack): Item[] {
+  const out = [...items];
+  const picked = (item: Item) => ids.includes(item.id);
+  for (const layer of new Set(items.map(layerOf))) {
+    const places = items.flatMap((item, i) => (layerOf(item) === layer ? [i] : []));
+    let row = places.map((i) => items[i]);
+    if (how === "front" || how === "back") {
+      const rest = row.filter((item) => !picked(item));
+      const chosen = row.filter(picked);
+      row = how === "front" ? [...rest, ...chosen] : [...chosen, ...rest];
+    } else {
+      // From the end it moves towards, each picked item swaps with an unpicked neighbour: a group moves as one.
+      if (how === "forward") row.reverse();
+      for (let i = 1; i < row.length; i++) if (picked(row[i]) && !picked(row[i - 1])) [row[i - 1], row[i]] = [row[i], row[i - 1]];
+      if (how === "forward") row.reverse();
+    }
+    places.forEach((place, i) => (out[place] = row[i]));
+  }
+  return out;
+}
+
 /** The notes in their order: a note's number is its rank here, so deleting one keeps the numbering continuous. */
 export const notesOf = (items: Item[]) => items.filter((item) => item.kind === "note");
 

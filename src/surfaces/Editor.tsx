@@ -20,6 +20,7 @@ import {
   STEPS,
   type Scene,
   type Settings,
+  type Stack,
   TEXT_STYLES,
   type Words,
   highlightBand,
@@ -41,6 +42,7 @@ import {
   moved,
   passage,
   render,
+  restacked,
   setSmoothPencil,
   textLayout,
   tiny,
@@ -1068,6 +1070,8 @@ export function Editor() {
     commit([...items, ...copies]);
     setSelection(copies.map((item) => item.id));
   };
+  /** Ctrl+] and Ctrl+[: one step up or down within the annotation's layer; with Shift, to its top or bottom. */
+  const restack = (how: Stack) => selection.length && commit(restacked(items, selection, how));
   /** Copies the selected annotations for Ctrl+V in any editor, in the core's memory only; `cut` removes them too. */
   const copyItems = async (cut: boolean) => {
     copiedSrcs.current = new Set(chosen.flatMap((item) => (item.kind === "image" ? [item.src] : [])));
@@ -1426,6 +1430,10 @@ export function Editor() {
           r: () => event.shiftKey && !event.repeat && maskSensitive(),
           enter: () => out("done"),
         };
+        // By the key's place as well as its character: Shift turns "]" into "}", and AZERTY types it with AltGr.
+        const up = event.code === "BracketRight" || key === "]" || key === "}";
+        const down = event.code === "BracketLeft" || key === "[" || key === "{";
+        if (up || down) action[key] = () => restack(event.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
         const run = zoomKey !== null ? () => zoomTo(zoomKey ? zoom + zoomKey * ZOOM.step : 1) : action[key];
         if (!run) return;
         event.preventDefault();
@@ -2283,6 +2291,24 @@ export function Editor() {
                     <button aria-label={t("editor.duplicate")} title={`${t("editor.duplicate")} · Ctrl D`} onClick={duplicate} className={plain}>
                       {icons.duplicate}
                     </button>
+                    {(
+                      [
+                        ["forward", "Ctrl ]"],
+                        ["backward", "Ctrl ["],
+                        ["front", `Ctrl ${shift} ]`],
+                        ["back", `Ctrl ${shift} [`],
+                      ] as const
+                    ).map(([how, keys]) => (
+                      <button
+                        key={how}
+                        aria-label={t(`editor.${how}`)}
+                        title={`${t(`editor.${how}`)} · ${keys}\n${t("editor.stackHint")}`}
+                        onClick={() => restack(how)}
+                        className={plain}
+                      >
+                        {icons[how]}
+                      </button>
+                    ))}
                     <button aria-label={t("editor.delete")} title={`${t("editor.delete")} · ${t("key.delete")}`} onClick={remove} className={plain}>
                       {icons.trash}
                     </button>
