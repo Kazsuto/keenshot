@@ -414,13 +414,17 @@ const WIDEST = 2560;
 /** A named look. The built-in one is always first and never changes. */
 export type Preset = { id: string; name: string; style: Style };
 export const DEFAULT_ID = "default";
-/** The presets, the last one applied, and the background turn of "a different background at each capture". */
-type Saved = { presets: Preset[]; last: string; turn: number };
+export type CustomFill = Extract<Fill, { kind: "custom" }>;
+/** The presets, the last one applied, the background turn of "a different background at each capture", and the user's gradients. */
+type Saved = { presets: Preset[]; last: string; turn: number; gradients: CustomFill[] };
 const SAVED = "keenshot.styles";
 export const NAME_LENGTH = 20;
+export const KEPT_GRADIENTS = 24;
 
 export function loadSaved(): Saved {
-  return { presets: [], last: DEFAULT_ID, turn: 0, ...JSON.parse(localStorage.getItem(SAVED) ?? "{}") };
+  const saved = { presets: [], last: DEFAULT_ID, turn: 0, ...JSON.parse(localStorage.getItem(SAVED) ?? "{}") };
+  const gradients = (Array.isArray(saved.gradients) ? saved.gradients : []).map(fillOf).filter((fill: Fill): fill is CustomFill => fill.kind === "custom");
+  return { ...saved, gradients: gradients.slice(0, KEPT_GRADIENTS) };
 }
 export const storeSaved = (saved: Saved) => localStorage.setItem(SAVED, JSON.stringify(saved));
 /** The look of a preset, filled with today's fields; `null` when it is gone. */

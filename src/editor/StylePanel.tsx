@@ -5,16 +5,20 @@ import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { Seg } from "../surfaces/Preferences";
 import { ColorPicker } from "./ColorPicker";
+import { GradientEditor } from "./GradientEditor";
 import {
   COLORS,
   CORNERS,
+  type CustomFill,
   DEFAULT_ID,
   DEFAULT_STYLE,
   type Fill,
   FORMATS,
   type Format,
   GRADIENTS,
+  KEPT_GRADIENTS,
   NAME_LENGTH,
+  geometryOf,
   type Preset,
   type Style,
   sanitizeStyle,
@@ -31,6 +35,8 @@ const TABS = ["gradients", "images", "colors"] as const;
 type Tab = (typeof TABS)[number];
 const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
 const same = (a: Fill, b: Fill) => JSON.stringify(a) === JSON.stringify(b);
+/** Where a new gradient starts: drawn as the default background is. */
+const FIRST_CUSTOM: CustomFill = { kind: "custom", shape: "diagonal", stops: ["#8b5cf6", "#ff4f8b"] };
 
 type Props = {
   /** The look in force; `null`: no background, the capture leaves as it is. */
@@ -48,7 +54,10 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
+  /** The gradient being composed, and its place in the user's gradients once kept. */
+  const [draft, setDraft] = useState<{ fill: CustomFill; index: number | null } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const gradientEditor = useRef<HTMLDivElement>(null);
 
   const lastStyle = presetStyle(saved.last) ?? DEFAULT_STYLE;
   const current = look ?? lastStyle;
@@ -122,13 +131,41 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
     if (current.fill.kind === "picture" && current.fill.id === id) set({ fill: DEFAULT_STYLE.fill });
   };
 
-  const tile = (fill: Fill, label: string, background: string, extra?: ReactNode) => (
-    <span key={JSON.stringify(fill)} className="group relative">
+  /** Opens the gradient editor on `fill`; every change shows at once on the capture. */
+  const compose = (fill: CustomFill, index: number | null) => {
+    setDraft({ fill, index });
+    set({ fill });
+    gradientEditor.current?.showPopover();
+  };
+  const edit = (fill: CustomFill) => {
+    setDraft((now) => now && { ...now, fill });
+    set({ fill });
+  };
+  const keepGradient = () => {
+    if (!draft) return;
+    const gradients = draft.index === null ? [...saved.gradients, draft.fill] : saved.gradients.map((other, i) => (i === draft.index ? draft.fill : other));
+    keep({ ...saved, gradients });
+    setDraft({ ...draft, index: draft.index ?? gradients.length - 1 });
+  };
+  /** Only the list changes: a capture or preset wearing it keeps the whole gradient. */
+  const removeGradient = (index: number) => {
+    keep({ ...saved, gradients: saved.gradients.filter((_, i) => i !== index) });
+    setDraft(null);
+  };
+  const keepState = !draft
+    ? "ready"
+    : draft.index !== null
+      ? same(saved.gradients[draft.index], draft.fill) ? "kept" : "ready"
+      : saved.gradients.some((other) => same(other, draft.fill)) ? "kept" : saved.gradients.length >= KEPT_GRADIENTS ? "full" : "ready";
+
+  const tile = (fill: Fill, label: string, background: string, extra?: ReactNode, onOpen?: () => void) => (
+    <span key={label + JSON.stringify(fill)} className="group relative">
       <button
         aria-label={label}
         title={label}
         aria-pressed={!!look && same(look.fill, fill)}
         onClick={() => set({ fill })}
+        onDoubleClick={onOpen}
         className={`block aspect-square w-full rounded-[7px] bg-cover bg-center shadow-[inset_0_0_0_1px_var(--gc-line)] ${look && same(look.fill, fill) ? "outline-2 outline-offset-2 outline-(--gc-primary-h)" : "hover:brightness-110"}`}
         style={{ background }}
       />
@@ -269,7 +306,40 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
 
       {seg("style.background", TABS.map((name) => [name, t(`style.${name}`)]), tab, setTab)}
       <div className="grid grid-cols-5 gap-1.5">
-        {tab === "gradients" && GRADIENTS.map((gradient, index) => tile({ kind: "gradient", index }, `${t("style.gradients")} ${index + 1}`, gradientCss(gradient)))}
+        {tab === "gradients" && (
+          <>
+            {GRADIENTS.map((gradient, index) => tile({ kind: "gradient", index }, `${t("style.gradients")} ${index + 1}`, gradientCss(gradient)))}
+            {saved.gradients.length > 0 && <span className="col-span-5 mt-1 text-[12px] text-gc-muted">{t("style.myGradients")}</span>}
+            {saved.gradients.map((fill, index) =>
+              tile(
+                fill,
+                `${t("style.myGradient")} ${index + 1} · ${t("style.gradientEditHint")}`,
+                gradientCss(geometryOf(fill)),
+                <button
+                  aria-label={t("style.gradientRemove")}
+                  title={t("style.gradientRemove")}
+                  onClick={() => removeGradient(index)}
+                  className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
+                >
+                  {icons.quit}
+                </button>,
+                () => compose(fill, index),
+              ),
+            )}
+            <button
+              aria-label={t("style.gradientNew")}
+              title={t("style.gradientNew")}
+              onClick={() => compose(current.fill.kind === "custom" ? current.fill : FIRST_CUSTOM, null)}
+              style={{ anchorName: "--style-gradient" } as CSSProperties}
+              className="grid aspect-square place-items-center rounded-[7px] text-[18px] text-gc-muted shadow-[inset_0_0_0_1px_var(--gc-line-2)] hover:bg-gc-fill-h"
+            >
+              +
+            </button>
+          </>
+        )}
+        <div ref={gradientEditor} id="style-gradient" popover="auto" style={anchoredBelow("--style-gradient")} className={GLASS}>
+          {draft && <GradientEditor value={draft.fill} onChange={edit} keep={keepState} onKeep={keepGradient} mine={mine} recent={recent} onAddMine={onAddMine} />}
+        </div>
         {tab === "images" && (
           <>
             {tile({ kind: "wallpaper" }, t("style.wallpaper"), "linear-gradient(160deg, #1d2434, #46618a)", (

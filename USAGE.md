@@ -148,7 +148,7 @@ The bottom bar shows the resulting size; `Enter` or **Apply** applies and keeps 
 
 **Projects.** **Save the project** (`Ctrl+Alt+S`) writes a `.keenshot` file that reopens with every annotation, joined image and background still editable. [FORMAT.md](FORMAT.md) describes it.
 
-**Background (`B`).** Sets the capture on a gradient, a solid colour, transparency, the Windows wallpaper or your own pictures (kept as a copy, at most 2560 px wide). Adjust margin, inset band, corners, shadow, blur or grain, position, and a format such as 16:9 or 1:1 reached by adding background, never by cropping. **Balance** trims the capture's plain border evenly. Save a look as a named preset. The preferences can apply a preset to every capture; hold `Shift` while capturing to skip it.
+**Background (`B`).** Sets the capture on a gradient, a solid colour, transparency, the Windows wallpaper or your own pictures (kept as a copy, at most 2560 px wide). Adjust margin, inset band, corners, shadow, blur or grain, position, and a format such as 16:9 or 1:1 reached by adding background, never by cropping. **Balance** trims the capture's plain border evenly. The **+** after the gradients composes your own: pick one of six styles (vertical, diagonal, radial, from a corner, conic, mesh), which places the colours, and 2 to 5 colours; the capture shows each change at once. **Keep in my gradients** adds it under **My gradients** (24 at most): double-click one to edit it, hover it and click its cross to remove it. A capture or preset wearing a gradient keeps it whole, even once removed from the list. Save a look as a named preset. The preferences can apply a preset to every capture; hold `Shift` while capturing to skip it.
 
 ## Pins
 
