@@ -231,6 +231,7 @@ fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
         "image" => agent::image(app, request.args),
         "latest" => agent::latest(app),
         "screens" => agent::screens(app),
+        "search" => agent::search(app, request.args),
         "text" => agent::text(app, request.args),
         "windows" => Ok(agent::windows()),
         "feedback_list" => feedback::list(app, request.args),

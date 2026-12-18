@@ -85,7 +85,7 @@ impl Entry {
 pub struct View {
     /// False when the settings keep no history.
     enabled: bool,
-    entries: Vec<Entry>,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug)]

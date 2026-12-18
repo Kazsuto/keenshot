@@ -449,6 +449,96 @@ pub fn latest(app: &AppHandle) -> Result<Value, Failure> {
     Ok(json!({ "capture": id, "path": path, "width": width, "height": height, "name": name }))
 }
 
+/// How many captures a page of `search` gives.
+const PAGE: usize = 10;
+
+/// `search`: the images the history keeps, newest first, `PAGE` from `offset`, whose text holds every word of
+/// `query`, taken from program `app` (`chrome`, any case) when given: each one's id, for `image` and `text`, and the
+/// line read where the first word is. While values are hidden from agents, the search looks in the masked text and
+/// gives masked lines: a hidden value is never found, never shown. A video is left out: an agent cannot open one.
+pub fn search(app: &AppHandle, args: Value) -> Result<Value, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Search {
+        #[serde(default)]
+        query: String,
+        app: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    }
+    let asked: Search = serde_json::from_value(args).map_err(invalid_args)?;
+    // The history names a program without `.exe`, as `list_windows` and the capture tools do.
+    let program = asked.app.as_deref().map(str::trim).map(|program| {
+        let cut = program.len().saturating_sub(4);
+        match program
+            .get(cut..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".exe"))
+        {
+            true => &program[..cut],
+            false => program,
+        }
+    });
+    let program = program.filter(|program| !program.is_empty());
+    if asked.query.trim().is_empty() && program.is_none() {
+        return Err(invalid("give a query, an app or both"));
+    }
+    if settings::get(app).history_days == 0 {
+        return Err((
+            Code::NotFound,
+            "history is off: KeenShot keeps no capture".into(),
+        ));
+    }
+    let hits = history::search(app, &asked.query, program, true);
+    let entries = history::view(app).map_err(failed)?.entries;
+    let found: Vec<Value> = hits
+        .into_iter()
+        .filter_map(|hit| {
+            let entry = entries.iter().find(|entry| entry.id == hit.id)?;
+            (entry.kind == history::Kind::Image).then(|| {
+                json!({
+                    "capture": entry.id,
+                    "name": entry.name,
+                    "taken": utc(entry.id),
+                    "app": entry.app,
+                    "agent": entry.agent,
+                    "line": hit.line,
+                })
+            })
+        })
+        .collect();
+    let mut result = json!({
+        "captures": found.iter().skip(asked.offset).take(PAGE).collect::<Vec<_>>(),
+    });
+    if asked.offset.saturating_add(PAGE) < found.len() {
+        result["next_offset"] = json!(asked.offset + PAGE);
+    }
+    Ok(result)
+}
+
+/// `ms` milliseconds since 1970 as a time in UTC, `2026-12-09T10:12:00Z`.
+fn utc(ms: u64) -> String {
+    let (days, seconds) = (ms / 1000 / 86_400, ms / 1000 % 86_400);
+    // Days to a date in the proleptic Gregorian calendar, in eras of 400 years from March 1st, year 0.
+    let day = days + 719_468;
+    let (era, of_era) = (day / 146_097, day % 146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let date = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = era * 400 + year_of_era + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 /// An area of an image, in its pixels.
 #[derive(Deserialize, Clone, Copy)]
 struct Area {
@@ -1050,6 +1140,13 @@ pub fn record_get(args: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_id_is_told_as_its_time_in_utc() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400_000), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_797_329_520_999), "2026-12-15T10:12:00Z");
+    }
 
     #[test]
     fn an_argument_of_another_target_is_refused_not_ignored() {
