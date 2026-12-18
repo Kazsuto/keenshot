@@ -25,6 +25,7 @@ use crate::capture::{self, Notice, Target, WHOLE};
 use crate::links::{self, Problem};
 use crate::modes::{self, Then};
 use crate::record::{self, Action};
+use crate::sensitive::{self, Kind};
 use crate::surfaces::{self, Start};
 use crate::{history, output, pick, settings, shell};
 
@@ -34,6 +35,9 @@ pub type Failure = (Code, String);
 const FOLDER: &str = "agent";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY: &str = "a selection, a recording, a scrolling capture or a countdown is in progress";
+const NO_OCR: &str = "KeenShot hides sensitive values from agents but Windows has no OCR language to find them: \
+the user can add one in Windows (Settings > Time & language > Language & region, with Optical character \
+recognition), or turn off hiding them in KeenShot's Preferences";
 
 type Delivery = Result<(RgbaImage, Option<Notice>), Failure>;
 
@@ -241,12 +245,14 @@ fn shoot(
 /// as a model sees it when `preview`.
 fn keep(
     app: &AppHandle,
-    image: RgbaImage,
+    mut image: RgbaImage,
     notice: Option<Notice>,
     (program, title): (String, String),
     screen: Option<u32>,
     preview: bool,
 ) -> Result<Value, Failure> {
+    // Before the file is written: the agent's file, its image and the history's copy all come from it.
+    let redacted = redact(app, &mut image)?;
     let id = history::now_id();
     let path = folder(app).map_err(failed)?.join(format!("{id}.png"));
     let png = output::encode(&image, output::Format::Png, 100).map_err(failed)?;
@@ -264,6 +270,9 @@ fn keep(
     });
     if let Some(screen) = screen {
         result["screen"] = json!(screen);
+    }
+    if let Some(redacted) = redacted {
+        result["redacted"] = json!(redacted);
     }
     // Content protected against capture comes out black whatever the method: trying again changes nothing.
     if notice == Some(Notice::Black) {
@@ -442,8 +451,10 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         Some(id) => (id, capture_file(app, id)?),
         None => latest_file(app).map(|(id, path, _)| (id, path))?,
     };
-    let whole = history::decode(&path).map_err(failed)?;
+    let mut whole = history::decode(&path).map_err(failed)?;
     let (width, height) = whole.dimensions();
+    // The whole image is read, so that a value the area cuts is hidden too. The user's file is left as it is.
+    let redacted = redact(app, &mut whole)?;
     let part = show.area.of(whole)?;
     let (image, shown) = for_model(app, &part)?;
     let mut result = json!({
@@ -454,6 +465,9 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         "image": image,
         "shown": shown,
     });
+    if let Some(redacted) = redacted {
+        result["redacted"] = json!(redacted);
+    }
     if let Area {
         x: Some(x),
         y: Some(y),
@@ -567,7 +581,63 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             (lines, false)
         }
     };
-    Ok(json!({ "text": lines.join("\n"), "lines": lines, "qr": qr }))
+    let kinds = hidden(app);
+    let (lines, redacted) = redact_lines(lines, &kinds);
+    let mut result = json!({ "text": lines.join("\n"), "lines": lines, "qr": qr });
+    if !kinds.is_empty() {
+        result["redacted"] = json!(redacted);
+    }
+    Ok(result)
+}
+
+/// The kinds of sensitive value an agent must not get, none when the user lets agents get them all.
+fn hidden(app: &AppHandle) -> Vec<Kind> {
+    let settings = settings::get(app);
+    match settings.redact_agents {
+        true => settings.redact_kinds,
+        false => Vec::new(),
+    }
+}
+
+/// Blacks out the sensitive values of `image` an agent must not get: how many, `None` when none is to be hidden.
+fn redact(app: &AppHandle, image: &mut RgbaImage) -> Result<Option<usize>, Failure> {
+    let kinds = hidden(app);
+    if kinds.is_empty() {
+        return Ok(None);
+    }
+    let language = settings::get(app).text_language;
+    blackout(image, &kinds, language.as_deref()).map(Some)
+}
+
+/// Blacks out the values of `kinds` the OCR reads in `image`, and says how many. Without OCR, nothing could be found:
+/// the image is refused rather than sent in clear.
+fn blackout(
+    image: &mut RgbaImage,
+    kinds: &[Kind],
+    language: Option<&str>,
+) -> Result<usize, Failure> {
+    let lines = crate::ocr::read(image, language).map_err(|error| match error.as_str() {
+        crate::ocr::NO_LANGUAGE => (Code::Failed, NO_OCR.to_string()),
+        _ => failed(format!("sensitive values could not be looked for: {error}")),
+    })?;
+    let boxes = sensitive::find(&lines, kinds);
+    sensitive::redact_image(image, &boxes);
+    Ok(boxes.len())
+}
+
+/// Each line with the values of `kinds` replaced by `[redacted]`, and how many were. Line by line: a value never
+/// spans two, and the lines stay as many.
+fn redact_lines(lines: Vec<String>, kinds: &[Kind]) -> (Vec<String>, usize) {
+    let mut count = 0;
+    let lines = lines
+        .into_iter()
+        .map(|line| {
+            let (line, found) = sensitive::redact_text(&line, kinds);
+            count += found;
+            line
+        })
+        .collect();
+    (lines, count)
 }
 
 /// The file of capture `id`: an agent's, or a copy the history keeps. One the retention no longer keeps is not read,
@@ -897,5 +967,45 @@ mod tests {
         assert!(!request(json!({ "target": "screen", "window": 42 })));
         assert!(request(json!({ "target": "window", "id": 42 })));
         assert!(request(json!({ "target": "interactive", "token": "1-2" })));
+    }
+
+    #[test]
+    fn text_read_keeps_its_lines_with_the_values_hidden() {
+        let lines = vec!["Mail a@b.co".into(), "06 12 34 56 78 or 4.2.0".into()];
+        assert_eq!(
+            redact_lines(lines.clone(), &Kind::ALL),
+            (
+                vec!["Mail [redacted]".to_string(), "[redacted] or 4.2.0".into()],
+                2
+            )
+        );
+        assert_eq!(redact_lines(lines.clone(), &[]), (lines, 0));
+    }
+
+    fn fixture(png: &[u8]) -> RgbaImage {
+        image::load_from_memory(png).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn an_image_for_an_agent_has_its_values_blacked_out() {
+        let mut image = fixture(include_bytes!("../fixtures/sensitive.png"));
+        assert_eq!(blackout(&mut image, &Kind::ALL, None), Ok(6));
+        let after = crate::ocr::lines(&image, None).unwrap();
+        assert_eq!(redact_lines(after.clone(), &Kind::ALL).1, 0, "{after:?}");
+
+        let plain = fixture(include_bytes!("../fixtures/ocr.png"));
+        let mut read = plain.clone();
+        assert_eq!(blackout(&mut read, &Kind::ALL, None), Ok(0));
+        assert!(read == plain, "nothing to hide, nothing changed");
+    }
+
+    #[test]
+    fn an_image_is_refused_when_nothing_can_be_looked_for() {
+        // Zulu: an OCR language Windows does not ship.
+        let mut image = fixture(include_bytes!("../fixtures/ocr.png"));
+        assert_eq!(
+            blackout(&mut image, &Kind::ALL, Some("zu-ZA")),
+            Err((Code::Failed, NO_OCR.to_string()))
+        );
     }
 }
