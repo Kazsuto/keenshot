@@ -45,7 +45,12 @@ export type Style = {
   /** A frame around the capture: a window, a computer or a mobile; with one, `inset`, `radius` and `balance` are ignored. */
   device: Device;
   deviceTheme: DeviceTheme;
+  /** The frame and the capture turned in 3D: a side going away, the top going back, or laid flat seen from above. */
+  tilt: Tilt;
 };
+
+export const TILTS = ["none", "left", "right", "back", "iso"] as const;
+export type Tilt = (typeof TILTS)[number];
 
 export const FORMATS = ["auto", "16:9", "4:3", "1:1", "4:5", "9:16", "1.91:1"] as const;
 export type Format = (typeof FORMATS)[number];
@@ -95,6 +100,7 @@ export const DEFAULT_STYLE: Style = {
   format: "auto",
   device: "none",
   deviceTheme: "light",
+  tilt: "none",
 };
 
 /** Where the mesh's spots sit, in order: the second colour first. */
@@ -264,10 +270,11 @@ function grain(strength: number) {
 /**
  * The background, the shadow and the inset band or the device, everything under the capture. `picture` is the
  * image of a wallpaper or picture fill. The shadow follows the device's outline when there is one; otherwise
- * `shape`, when given, casts it by its own outline (a window and its corners).
+ * `shape`, when given, casts it by its own outline (a window and its corners). A tilted look gets the background
+ * alone: its shadow and its frame are drawn with the capture, by `paintFront`.
  */
 export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, picture: ImageBitmap | null, shape?: CanvasImageSource) {
-  const { w, h, frame } = at;
+  const { w, h } = at;
   ctx.clearRect(0, 0, w, h);
   const fill = style.fill.kind === "wallpaper" || style.fill.kind === "picture" ? (picture ? style.fill : DEFAULT_STYLE.fill) : style.fill;
   if (fill.kind !== "transparent") {
@@ -297,30 +304,43 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
       ctx.restore();
     }
   }
-  if (style.shadow !== "none") {
-    // Only the shadow lands on the image: the shape that casts it is drawn far outside.
-    const away = 2 * (w + h);
-    const spread = style.shadow === "spread";
-    ctx.save();
-    ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, (style.opacity / 100) * (spread ? 1 : 1.5))})`;
-    ctx.shadowBlur = (spread ? 56 : 14) * scale;
-    ctx.shadowOffsetX = away;
-    ctx.shadowOffsetY = (spread ? 0 : 5) * scale;
-    if (at.device) {
-      ctx.translate(-away, 0);
-      ctx.beginPath();
-      traceDevice(ctx, at.device);
-      ctx.translate(away, 0);
-      ctx.fill();
-    } else if (shape) ctx.drawImage(shape, at.trim.x, at.trim.y, at.trim.w, at.trim.h, at.content.x - away, at.content.y, at.content.w, at.content.h);
-    else {
-      ctx.fillStyle = "#000";
-      ctx.beginPath();
-      ctx.roundRect(frame.x - away, frame.y, frame.w, frame.h, at.radius);
-      ctx.fill();
-    }
-    ctx.restore();
+  if (style.tilt !== "none") return;
+  paintShadow(ctx, at, style, scale, shape);
+  paintFrame(ctx, at, insetColor);
+}
+
+/** The shadow of the frame; `front`, an image as large as the whole, casts it by its own outline (a tilted front). */
+function paintShadow(ctx: Context, at: Layout, style: Style, scale: number, shape?: CanvasImageSource, front?: CanvasImageSource) {
+  if (style.shadow === "none") return;
+  const { w, h, frame } = at;
+  // Only the shadow lands on the image: the shape that casts it is drawn far outside.
+  const away = 2 * (w + h);
+  const spread = style.shadow === "spread";
+  ctx.save();
+  ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, (style.opacity / 100) * (spread ? 1 : 1.5))})`;
+  ctx.shadowBlur = (spread ? 56 : 14) * scale;
+  ctx.shadowOffsetX = away;
+  ctx.shadowOffsetY = (spread ? 0 : 5) * scale;
+  if (front) ctx.drawImage(front, -away, 0);
+  else if (at.device) {
+    ctx.translate(-away, 0);
+    ctx.beginPath();
+    traceDevice(ctx, at.device);
+    ctx.translate(away, 0);
+    ctx.fill();
+  } else if (shape) ctx.drawImage(shape, at.trim.x, at.trim.y, at.trim.w, at.trim.h, at.content.x - away, at.content.y, at.content.w, at.content.h);
+  else {
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.roundRect(frame.x - away, frame.y, frame.w, frame.h, at.radius);
+    ctx.fill();
   }
+  ctx.restore();
+}
+
+/** The inset band or the device, under the capture. */
+function paintFrame(ctx: Context, at: Layout, insetColor: string) {
+  const { frame } = at;
   if (at.device) paintDevice(ctx, at.device, "under", insetColor);
   else if (frame.w > at.content.w) {
     ctx.fillStyle = insetColor;
@@ -328,6 +348,77 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
     ctx.roundRect(frame.x, frame.y, frame.w, frame.h, at.radius);
     ctx.fill();
   }
+}
+
+/**
+ * What lies over `paintUnder`'s background: the capture, and when the look is tilted, the frame and the shadow too.
+ * Tilted, the frame and the capture are painted flat on a transparent layer, laid tilted, and the shadow is cast by
+ * the tilted layer's outline.
+ */
+export function paintFront(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, source: CanvasImageSource) {
+  if (style.tilt === "none") return paintCapture(ctx, at, source);
+  const flat = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+  paintFrame(flat, at, insetColor);
+  paintCapture(flat, at, source);
+  const front = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+  paintTilt(front, flat.canvas, at.frame, style.tilt);
+  paintShadow(ctx, at, style, scale, undefined, front.canvas);
+  ctx.drawImage(front.canvas, 0, 0);
+}
+
+/** How far each tilt turns, in degrees. */
+const TURNS = { left: 18, right: 18, back: 20 };
+/** How far the eye is from the middle of what turns, in lengths of its longer side. */
+const EYE = 1.6;
+
+/**
+ * Lays the `box` of `source` tilted into the same box of `ctx`, as large as it fits whole, centred. `left`, `right`
+ * and `back` turn it about its middle, that side going away from the eye, and are drawn in perspective one pixel strip
+ * at a time: each column (or row, for `back`) of the box goes to its projected place at its projected height, exact
+ * for a turn about one axis. `iso` lays it flat, seen from above at the isometric angles: one affine transform.
+ */
+export function paintTilt(ctx: Context, source: CanvasImageSource, box: Box, tilt: Exclude<Tilt, "none">) {
+  const { x, y, w, h } = box;
+  ctx.save();
+  ctx.imageSmoothingQuality = "high";
+  if (tilt === "iso") {
+    // x' = (u + v)·cos 30°, y' = (v - u)·sin 30°, about the middle of the box: the top edge rises to the right.
+    const [cos, sin] = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)];
+    const fit = Math.min(w / ((w + h) * cos), h / ((w + h) * sin));
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.scale(fit, fit);
+    ctx.transform(cos, -sin, cos, sin, 0, 0);
+    ctx.drawImage(source, x, y, w, h, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    return;
+  }
+  const rows = tilt === "back";
+  // `along`: the length the strips follow one another on; `across`: each strip's length.
+  const [along, across, start] = rows ? [h, w, y] : [w, h, x];
+  const angle = (TURNS[tilt] * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  // The left or the top side goes away for `left` and `back`, the right side for `right`.
+  const side = tilt === "right" ? 1 : -1;
+  const eye = EYE * Math.max(w, h);
+  // A point `c` from the middle lands at `project(c)`, its strip scaled by `eye / depth(c)`; `unproject` undoes it.
+  const depth = (c: number) => eye + side * c * sin;
+  const project = (c: number) => (eye * c * cos) / depth(c);
+  const unproject = (p: number) => (p * eye) / (eye * cos - side * p * sin);
+  const [first, last] = [project(-along / 2), project(along / 2)];
+  // The near edge is the tallest strip: the whole is scaled so that edge keeps the box's size, or less if it is too long.
+  const fit = Math.min(along / (last - first), (eye - (along / 2) * sin) / eye);
+  const middle = start + along / 2 - (fit * (first + last)) / 2;
+  const [lo, hi] = [middle + fit * first, middle + fit * last];
+  for (let t = Math.floor(lo); t < hi; t++) {
+    const [d0, d1] = [Math.max(t, lo), Math.min(t + 1, hi)];
+    const [c0, c1] = [unproject((d0 - middle) / fit), unproject((d1 - middle) / fit)];
+    if (c1 <= c0) continue;
+    const span = (across * fit * eye) / depth((c0 + c1) / 2);
+    const from = (across - span) / 2;
+    if (rows) ctx.drawImage(source, x, y + along / 2 + c0, w, c1 - c0, x + from, d0, span, d1 - d0);
+    else ctx.drawImage(source, x + along / 2 + c0, y, c1 - c0, h, d0, y + from, d1 - d0, span);
+  }
+  ctx.restore();
 }
 
 /** The capture in its place, clipped to the rounded corners when there is no inset band, or to a device's screen, which then covers it with what it has over the screen. */
@@ -368,8 +459,9 @@ export async function dress(source: CanvasImageSource, pixels: ImageData, style:
   const look = window ? { ...style, inset: 0, radius: 0, balance: false } : style;
   const at = layout(pixels.width, pixels.height, look, scale, look.balance ? balanced(pixels) : undefined);
   const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-  paintUnder(ctx, at, look, scale, insetColorOf(look, pixels), await pictureOf(look.fill, true), window ? source : undefined);
-  paintCapture(ctx, at, source);
+  const insetColor = insetColorOf(look, pixels);
+  paintUnder(ctx, at, look, scale, insetColor, await pictureOf(look.fill, true), window ? source : undefined);
+  paintFront(ctx, at, look, scale, insetColor, source);
   return { ctx, look };
 }
 
@@ -517,5 +609,6 @@ export function sanitizeStyle(look: unknown): Style {
     format: oneOf(FORMATS, style.format, base.format),
     device: oneOf(DEVICES, style.device, base.device),
     deviceTheme: oneOf(DEVICE_THEMES, style.deviceTheme, base.deviceTheme),
+    tilt: oneOf(TILTS, style.tilt, base.tilt),
   };
 }

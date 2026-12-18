@@ -22,6 +22,8 @@ import {
   geometryOf,
   type Preset,
   type Style,
+  TILTS,
+  type Tilt,
   sanitizeStyle,
   gradientCss,
   loadSaved,
@@ -38,6 +40,7 @@ const DEVICE_GROUPS: [Key, [Device, Key][]][] = [
   ["style.deviceGroupComputers", [["laptop", "style.deviceLaptop"], ["monitor", "style.deviceMonitor"]]],
   ["style.deviceGroupMobiles", [["phone", "style.devicePhone"], ["tablet", "style.deviceTablet"]]],
 ];
+const TILT_LABELS: Record<Tilt, Key> = { none: "style.tiltNone", left: "style.tiltLeft", right: "style.tiltRight", back: "style.tiltBack", iso: "style.tiltIso" };
 const TABS = ["gradients", "images", "colors"] as const;
 type Tab = (typeof TABS)[number];
 const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
@@ -443,6 +446,23 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             <p className="text-[12px] font-normal text-gc-muted">{t("style.deviceHint")}</p>
           </>
         )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <span className="flex-1">{t("style.tilt")}</span>
+        <select
+          aria-label={t("style.tilt")}
+          title={t("style.tiltHint")}
+          value={current.tilt}
+          onChange={(event) => set({ tilt: event.target.value as Tilt })}
+          className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
+        >
+          {TILTS.map((tilt) => (
+            <option key={tilt} value={tilt} className="bg-gc-bg-2 text-gc-ink">
+              {t(TILT_LABELS[tilt])}
+            </option>
+          ))}
+        </select>
       </div>
 
       {slider("style.padding", "padding", 0, 200)}

@@ -53,7 +53,7 @@ import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
 import { decode, encode } from "../editor/project";
 import { ResizeDialog } from "../editor/ResizeDialog";
-import { type Style, balanced, layout, paintCapture, paintUnder, pictureOf, presetStyle } from "../editor/style";
+import { type Style, balanced, layout, paintFront, paintUnder, pictureOf, presetStyle } from "../editor/style";
 import { StylePanel } from "../editor/StylePanel";
 import {
   type Band,
@@ -368,14 +368,18 @@ export function Editor() {
   // The look: where everything goes, and what lies under the capture, drawn once per change of the look.
   const trimBox = useMemo(() => (look?.balance && scene ? balanced(scene.pixels) : undefined), [look?.balance, scene]);
   const at = useMemo(() => (look && base ? layout(base.width, base.height, look, lookScale, trimBox) : null), [look, base, lookScale, trimBox]);
-  const backdrop = useMemo(() => {
-    if (!at || !look) return null;
-    const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-    paintUnder(ctx, at, look, lookScale, look.insetColor ?? cssColor(found), picture);
-    return ctx.canvas;
-  }, [at, look, lookScale, found, picture]);
   /** The look shows, except while cropping or cutting: those change the capture alone. */
   const dressed = trimming ? null : at;
+  // One annotates flat: the tilt shows while the background panel is open, and every image that leaves has it.
+  const tilted = !!dressed && panel && !!look && look.tilt !== "none";
+  const shownLook = useMemo(() => (look && look.tilt !== "none" && !tilted ? { ...look, tilt: "none" as const } : look), [look, tilted]);
+  const insetColor = look?.insetColor ?? cssColor(found);
+  const underOf = (style: Style, around: NonNullable<typeof at>) => {
+    const ctx = new OffscreenCanvas(around.w, around.h).getContext("2d")!;
+    paintUnder(ctx, around, style, lookScale, insetColor, picture);
+    return ctx.canvas;
+  };
+  const backdrop = useMemo(() => (at && shownLook ? underOf(shownLook, at) : null), [at, shownLook, lookScale, found, picture]); // what `underOf` reads
   const [outerW, outerH] = dressed ? [dressed.w, dressed.h] : base ? [base.width, base.height] : [0, 0];
   const [ox, oy] = dressed ? [dressed.content.x - dressed.trim.x, dressed.content.y - dressed.trim.y] : [0, 0];
   dirty.current = () =>
@@ -427,15 +431,15 @@ export function Editor() {
     });
   }, []);
 
-  /** Draws the canvas: the annotated capture, inside its look when it has one. */
-  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed) => {
-    if (!around || !backdrop) return render(ctx, shown, items, typed);
+  /** Draws the canvas: the annotated capture, inside its look (`worn`, over `under`) when it has one. */
+  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed, worn = shownLook, under = backdrop) => {
+    if (!around || !under || !worn) return render(ctx, shown, items, typed);
     const { width, height } = shown.base;
     if (layer.current?.canvas.width !== width || layer.current.canvas.height !== height) layer.current = new OffscreenCanvas(width, height).getContext("2d")!;
     render(layer.current, shown, items, typed);
     ctx.clearRect(0, 0, around.w, around.h);
-    ctx.drawImage(backdrop, 0, 0);
-    paintCapture(ctx, around, layer.current.canvas);
+    ctx.drawImage(under, 0, 0);
+    paintFront(ctx, around, worn, lookScale, insetColor, layer.current.canvas);
   };
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
@@ -764,6 +768,8 @@ export function Editor() {
       endTyping();
       return;
     }
+    // The tilted canvas is a preview: no pointer is worked out through the perspective.
+    if (tilted) return setStatus({ text: t("editor.tiltFlat") });
     const p = point(event);
     if (trimming) {
       if (!base) return;
@@ -1346,12 +1352,14 @@ export function Editor() {
 
   /**
    * The image that leaves: the canvas itself, drawn again without the text being typed, so the file is the
-   * canvas. While cropping, the look is drawn apart, as it will be once the mode ends.
+   * canvas. While cropping, the look is drawn apart, as it will be once the mode ends; a tilt the canvas does not
+   * show (the panel closed) too.
    */
   const flat = (shown: Scene) => {
-    if (!at) return flatten(shown, items).getImageData(0, 0, shown.base.width, shown.base.height);
-    const ctx = dressed ? canvas.current!.getContext("2d")! : new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-    draw(ctx, shown, undefined, at);
+    if (!at || !look) return flatten(shown, items).getImageData(0, 0, shown.base.width, shown.base.height);
+    const shownAsIs = !!dressed && shownLook === look;
+    const ctx = shownAsIs ? canvas.current!.getContext("2d")! : new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+    draw(ctx, shown, undefined, at, look, shownLook === look ? backdrop : underOf(look, at));
     return ctx.getImageData(0, 0, at.w, at.h);
   };
 
@@ -2103,6 +2111,7 @@ export function Editor() {
           onDragLeave={(event) => !view.current!.contains(event.relatedTarget as Node) && setDropSide(null)}
           onDrop={onDrop}
           onDoubleClick={(event) => {
+            if (tilted) return;
             if (draft.current) return finishPath(false);
             const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble" || item.kind === "note");
             if (target && tool !== "eraser") startTyping(target.id, items);
@@ -2125,7 +2134,7 @@ export function Editor() {
                 )}
                 <canvas ref={canvas} width={outerW} height={outerH} className="relative block size-full" />
                 {/* The capture's place, inside its look: what follows is drawn in the capture's coordinates. */}
-                <div ref={stage} className="absolute" style={{ left: ox * k, top: oy * k, width: base.width * k, height: cssHeight }}>
+                <div ref={stage} className={`absolute ${tilted ? "invisible" : ""}`} style={{ left: ox * k, top: oy * k, width: base.width * k, height: cssHeight }}>
                 {crop && (
                   <>
                     <div
@@ -2494,6 +2503,12 @@ export function Editor() {
           </button>
           )}
           <div className="flex items-center justify-end gap-1.5">
+            {look && look.tilt !== "none" && isKind(tool) && !trimming && (
+              // One draws flat: the tilt is put on the image as it leaves.
+              <span className="mr-1 flex h-6 items-center rounded-full bg-gc-fill px-2.5 text-[12px] font-[550] whitespace-nowrap text-gc-ink-2 shadow-[inset_0_0_0_1px_var(--gc-line)]">
+                {t("editor.tiltBadge")}
+              </span>
+            )}
             {status && (
               <span role="status" className={`mr-1 text-[12.5px] ${status.error ? "text-gc-record" : "text-gc-muted"}`}>
                 {status.text}
