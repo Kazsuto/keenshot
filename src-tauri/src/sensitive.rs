@@ -246,10 +246,10 @@ const TOUCHING: f32 = 0.27;
 fn read(line: &Line) -> (String, Vec<[usize; 2]>) {
     let height = line.words.iter().map(|word| word[3]).fold(0.0, f32::max);
     let (mut text, mut starts, mut spaced) = (String::new(), Vec::new(), 0);
-    let mut before: Option<[f32; 4]> = None;
+    let mut before: Option<(&str, [f32; 4])> = None;
     for (word, &bounds) in line.texts.iter().zip(&line.words) {
-        if let Some([x, _, w, _]) = before {
-            if bounds[0] - x - w >= TOUCHING * height {
+        if let Some((last, [x, _, w, _])) = before {
+            if bounds[0] - x - w >= TOUCHING * height && !cut_key(last, word) {
                 text.push(' ');
             }
             spaced += 1;
@@ -257,9 +257,21 @@ fn read(line: &Line) -> (String, Vec<[usize; 2]>) {
         starts.push([text.len(), spaced]);
         text.push_str(word);
         spaced += word.len();
-        before = Some(bounds);
+        before = Some((word, bounds));
     }
     (text, starts)
+}
+
+// ponytail: the OCR may cut a key as wide as a space between two words (0.27 of the height at 12 pt, a word 0.30
+// away), so words are told apart by what they hold. A word with a letter and a digit right after a key is hidden with
+// it (`v2`, `x86`); a piece of letters only or digits only is left in clear. Weigh the gap too if that shows up.
+/// Whether `next` reads as the end of a key `last` begins: both mix letters and digits, and `next` holds nothing else.
+fn cut_key(last: &str, next: &str) -> bool {
+    let whole = |word: &str| mixed(word, 0..word.len()).is_some();
+    whole(last)
+        && last.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && whole(next)
+        && next.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// The text `read` gives for `line`, where each word starts, and the byte ranges in that text of the values of
@@ -652,6 +664,31 @@ mod tests {
             assert!((w - 50.0 - 2.0 * (100.0 - x)).abs() < 1e-3);
             assert!(100.0 - y >= 100.0 - x, "{h}");
         }
+    }
+
+    #[test]
+    fn hides_the_end_of_a_key_the_ocr_cut_as_far_as_a_word() {
+        // Segoe UI at 12 pt: the OCR cuts the key 0.27 of the height from its end, and a word follows 0.30 away.
+        let texts = ["Token", "sk-KeenShotTest4f9a2b7c1", "d8e", "and"];
+        let words = [
+            [0.0, 0.0, 30.0, 10.0],
+            [34.0, 0.0, 120.0, 10.0],
+            [157.0, 0.0, 15.0, 10.0],
+            [175.0, 0.0, 15.0, 10.0],
+        ];
+        let line = Line {
+            text: texts.join(" "),
+            words: words.to_vec(),
+            texts: texts.map(String::from).to_vec(),
+        };
+        assert_eq!(
+            find(std::slice::from_ref(&line), &[Key]),
+            [[34.0, 0.0, 138.0, 10.0]]
+        );
+        assert_eq!(
+            redact_line(&line, &[Key], &[]),
+            ("Token [redacted] and".into(), 1)
+        );
     }
 
     #[test]
