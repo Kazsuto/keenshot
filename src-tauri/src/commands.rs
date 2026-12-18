@@ -348,10 +348,10 @@ pub fn editor_output(
     editor::output(&app, &window, output, pixels(&request, rgba)?, project)
 }
 
-/// The box of each word of the editor's image, raw RGBA in the body with its `width` header, line by line, in the
-/// OCR language of the settings: what the highlighter snaps to.
+/// The box and the text of each word of the editor's image, raw RGBA in the body with its `width` header, line by
+/// line, in the OCR language of the settings: what the highlighter snaps to and the text selection copies.
 #[tauri::command(async)]
-pub fn editor_words(app: AppHandle, request: Request) -> Result<Vec<Vec<[f32; 4]>>, String> {
+pub fn editor_words(app: AppHandle, request: Request) -> Result<crate::ocr::Words, String> {
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };

@@ -448,11 +448,12 @@ export const editorOutput = (action: EditorOutput, image: ImageData, project = n
   });
 };
 
-/** The box of each word of the editor's image, `[x, y, width, height]`, line by line, as the OCR reads them. */
+/** The words of the editor's image, line by line, as the OCR reads them: the box of each, `[x, y, width, height]`,
+ * and its text. */
 export const editorWords = (image: ImageData) =>
-  invoke<[number, number, number, number][][]>("editor_words", new Uint8Array(image.data.buffer), {
+  invoke<[[number, number, number, number][][], string[][]]>("editor_words", new Uint8Array(image.data.buffer), {
     headers: { width: String(image.width) },
-  });
+  }).then(([words, texts]) => ({ words, texts }));
 
 /** The box to mask over each sensitive value of the editor's image, of the kinds the settings check. */
 export const editorSensitive = (image: ImageData) =>

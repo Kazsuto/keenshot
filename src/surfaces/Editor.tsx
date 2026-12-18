@@ -41,6 +41,11 @@ import {
   make,
   moved,
   passage,
+  type Run,
+  everything,
+  runs,
+  bands,
+  textOf,
   render,
   restacked,
   setSmoothPencil,
@@ -81,7 +86,8 @@ import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
 import { Seg } from "./Preferences";
 
-export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
+/** `textsel` selects the words the OCR reads, to copy them: nothing of it goes out with the image. */
+export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background" | "textsel";
 type Gesture =
   | { kind: "pan"; x: number; y: number; left: number; top: number }
   | { kind: "marquee"; from: Point; add: boolean; base: number[] }
@@ -91,7 +97,8 @@ type Gesture =
   | { kind: "move"; ids: number[]; from: Point; starts: Item[]; before: Item[]; moved: boolean; copy: boolean }
   | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean }
   | { kind: "crop"; key: string; from: Point; start: Box }
-  | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band };
+  | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band }
+  | { kind: "words"; from: Point };
 /** One state of the undo history: the annotations and the image under them; the look too, for a revert to the original. */
 type Step = { items: Item[]; scene: Scene; look?: Style | null };
 
@@ -112,7 +119,7 @@ function bounded(past: Step[], shown: Scene): Step[] {
   return kept;
 }
 
-/** The 24 tools and their keys. */
+/** The 25 tools and their keys. */
 export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
@@ -129,6 +136,7 @@ export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] =
   { tool: "emoji", key: "J", label: "editor.emoji", icon: icons.emoji },
   { tool: "pencil", key: "D", label: "editor.pencil", icon: icons.pencil },
   { tool: "hl", key: "M", label: "editor.hl", icon: icons.hl },
+  { tool: "textsel", key: "Y", label: "editor.textSelect", icon: icons.ocr },
   { tool: "eraser", key: "G", label: "editor.eraser", icon: icons.eraser },
   { tool: "mask", key: "P", label: "editor.mask", icon: icons.mask },
   { tool: "spot", key: "H", label: "editor.spot", icon: icons.spot },
@@ -253,22 +261,27 @@ export function Editor() {
   const [zoom, setZoom] = useState(1);
   const [prefs, setPrefs] = useState(loadPrefs);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
-  /** The words of the image, read once the highlighter is picked: what it snaps to. Empty while they are read. */
-  const words = useRef<{ pixels: ImageData; words: Words } | null>(null);
+  /** The words of the image and their text, read once the highlighter or the text selection is picked: what the
+   * highlighter snaps to and the selection takes. Empty while they are read. */
+  const words = useRef<{ pixels: ImageData; words: Words; texts: string[][] } | null>(null);
+  /** The words the text selection holds, line by line. */
+  const [chosenText, setChosenText] = useState<Run[] | null>(null);
   /** Logs what failed and says so in the status line. */
   const fail = (what: string, key: Key = "editor.failed") => (error: unknown) => {
     console.error(`editor ${what}:`, error);
     setStatus({ text: t(key), error: true });
   };
   useEffect(() => {
-    if (tool !== "hl" || !scene || words.current?.pixels === scene.pixels) return;
+    if ((tool !== "hl" && tool !== "textsel") || !scene || words.current?.pixels === scene.pixels) return;
     // A crop, a cut, a turn or a resize gives other pixels: they are read again.
     const pixels = scene.pixels;
-    words.current = { pixels, words: [] };
+    words.current = { pixels, words: [], texts: [] };
     editorWords(pixels)
-      .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, words: read })))
+      .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, ...read })))
       .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage") }) : console.error("editor words:", error)));
   }, [tool, scene]);
+  // Other pixels hold other words.
+  useEffect(() => setChosenText(null), [scene]);
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
@@ -767,6 +780,10 @@ export function Editor() {
     updatePrefs((now) => ({ ...now, color: hex.toLowerCase() }));
   };
 
+  /** Copies the text of the words taken, a line of text per line read. */
+  const copyText = (taken: Run[]) =>
+    navigator.clipboard.writeText(textOf(words.current?.texts ?? [], taken)).then(() => setStatus({ text: t("thumb.copied") }), fail("text"));
+
   const onDown = (event: PointerEvent) => {
     if (!scene) return;
     const area = view.current!;
@@ -812,6 +829,11 @@ export function Editor() {
       return;
     }
     area.setPointerCapture(event.pointerId);
+    if (tool === "textsel") {
+      // A click on a word takes it, elsewhere nothing; a drag from anywhere takes the words it goes over.
+      gesture.current = { kind: "words", from: p };
+      return setChosenText(runs(words.current?.words ?? [], p, p));
+    }
     const found = under(p);
     if (tool === "eraser") {
       // The eraser takes annotations off, never the image: a click takes one, with those Shift-clicked before.
@@ -954,6 +976,7 @@ export function Editor() {
       setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
       return;
     }
+    if (now.kind === "words") return setChosenText(runs(words.current?.words ?? [], now.from, p, true));
     if (now.kind === "highlight") {
       setActive(true);
       setItems([...current(now.before), ...highlighted(now, p)]);
@@ -1028,7 +1051,7 @@ export function Editor() {
     gesture.current = undefined;
     setActive(false);
     setGuides(null);
-    if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band") return;
+    if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band" || now.kind === "words") return;
     if (now.kind === "marquee") {
       setMarquee(null);
       const p = point(event);
@@ -1430,6 +1453,7 @@ export function Editor() {
     setPipette(false);
     setMarked([]);
     setHover(null);
+    setChosenText(null);
     // The emoji and the image tools ask what to place, then leave the selection tool on.
     if (next === "emoji") return emojiMenu.current?.showPopover();
     if (next === "image") return fileInput.current?.click();
@@ -1476,10 +1500,10 @@ export function Editor() {
         const action: Record<string, () => unknown> = {
           z: event.shiftKey ? redo : undo,
           y: redo,
-          a: () => setSelection(items.map((item) => item.id)),
+          a: () => (tool === "textsel" ? setChosenText(everything(words.current?.words ?? [])) : setSelection(items.map((item) => item.id))),
           d: duplicate,
-          // With a selection, the annotations; without, the image.
-          c: () => (selection.length ? copyItems(false) : out("copy")),
+          // With a selection, the text or the annotations; without, the image.
+          c: () => (chosenText?.length ? copyText(chosenText) : selection.length ? copyItems(false) : out("copy")),
           x: () => selection.length && copyItems(true),
           v: paste,
           s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
@@ -1516,6 +1540,7 @@ export function Editor() {
           return setSnap(false);
         }
         setMarked([]);
+        setChosenText(null);
         return setSelection([]);
       }
       if (key === "enter") return finishPath(false);
@@ -1560,7 +1585,7 @@ export function Editor() {
   const cursor = pipette ? "crosshair"
     : gesture.current?.kind === "pan" ? "grabbing"
     : space ? "grab"
-    : tool === "text" ? "text"
+    : tool === "text" || tool === "textsel" ? "text"
     : tool === "select" || tool === "eraser" ? "default"
     : "crosshair";
   const capsule = "inline-flex items-center gap-0.5 rounded-full bg-gc-fill p-[3px]";
@@ -1972,7 +1997,7 @@ export function Editor() {
               {sep}
               {(["text", "bubble", "count", "emoji"] as Tool[]).map(toolButton)}
               {sep}
-              {(["pencil", "hl", "eraser"] as Tool[]).map(toolButton)}
+              {(["pencil", "hl", "textsel", "eraser"] as Tool[]).map(toolButton)}
               {sep}
               <span className="inline-flex items-center">
                 {toolButton("mask")}
@@ -2255,6 +2280,17 @@ export function Editor() {
                     <span className="rounded-full bg-gc-primary px-2.5 py-1 text-[12.5px] font-[550] whitespace-nowrap text-white">{t(`editor.join.${dropSide}` as Key)}</span>
                   </div>
                 )}
+                {/* The text selection: over the image, never in it. */}
+                {chosenText &&
+                  words.current &&
+                  bands(words.current.words, chosenText, 0.1).map((box, i) => (
+                    <div
+                      key={i}
+                      data-text-selection
+                      className="pointer-events-none absolute rounded-[2px] bg-gc-primary/35"
+                      style={{ left: box.x * k, top: box.y * k, width: box.w * k, height: box.h * k }}
+                    />
+                  ))}
                 {marquee && (
                   <div
                     className="pointer-events-none absolute border border-dashed border-(--gc-primary-h) bg-(--gc-primary-h)/10"

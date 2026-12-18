@@ -565,26 +565,27 @@ export function dragged(start: Item, key: HandleKey, from: Point, p: Point, shif
 
 /** The box of each word of the image, `[x, y, width, height]`, line by line, as the OCR reads them. */
 export type Words = [number, number, number, number][][];
-/** Room a highlighted band leaves around its words, in heights of its line. */
-const HL_PAD = 0.15;
+/** The words taken on one line: its index among the lines read, and its first and last word taken. */
+export type Run = { line: number; first: number; last: number };
 
 /**
- * What a highlighter dragged from `from` to `to` covers, as a text selection does: from the word pressed to the
- * word reached, one band per line. Null when `from` is on no line of text.
+ * The words a drag from `from` to `to` takes, as a text selection does: from the word pressed to the word reached,
+ * in reading order, one run per line. A press counts on a line within a quarter of its height above and below and a
+ * height past its ends; elsewhere it takes nothing (null), or, with `anywhere`, starts on the nearest line.
  */
-export function passage(lines: Words, from: Point, to: Point): Box[] | null {
-  const rows = lines
-    .filter((words) => words.length)
-    .map((words) => {
-      const [top, bottom] = [Math.min(...words.map((w) => w[1])), Math.max(...words.map((w) => w[1] + w[3]))];
-      const [left, right] = [Math.min(...words.map((w) => w[0])), Math.max(...words.map((w) => w[0] + w[2]))];
-      return { words, top, bottom, left, right, h: bottom - top };
-    });
-  // The press counts on a line within a quarter of its height above and below, and a height past its ends.
-  const start = rows.findIndex((r) => from.y >= r.top - r.h / 4 && from.y <= r.bottom + r.h / 4 && from.x >= r.left - r.h && from.x <= r.right + r.h);
+export function runs(lines: Words, from: Point, to: Point, anywhere = false): Run[] | null {
+  const rows = lines.flatMap((words, line) => {
+    if (!words.length) return [];
+    const [top, bottom] = [Math.min(...words.map((w) => w[1])), Math.max(...words.map((w) => w[1] + w[3]))];
+    const [left, right] = [Math.min(...words.map((w) => w[0])), Math.max(...words.map((w) => w[0] + w[2]))];
+    return [{ line, words, top, bottom, left, right, h: bottom - top }];
+  });
+  const off = (r: (typeof rows)[number], q: Point) => (q.y < r.top ? r.top - q.y : Math.max(0, q.y - r.bottom));
+  const nearest = (q: Point, first: number) => rows.reduce((best, r, i) => (off(r, q) < off(rows[best], q) ? i : best), first);
+  let start = rows.findIndex((r) => from.y >= r.top - r.h / 4 && from.y <= r.bottom + r.h / 4 && from.x >= r.left - r.h && from.x <= r.right + r.h);
+  if (start < 0 && anywhere && rows.length) start = nearest(from, 0);
   if (start < 0) return null;
-  const off = (r: (typeof rows)[number]) => (to.y < r.top ? r.top - to.y : Math.max(0, to.y - r.bottom));
-  const end = rows.reduce((best, r, i) => (off(r) < off(rows[best]) ? i : best), start);
+  const end = nearest(to, start);
   const wordAt = (words: Words[number], x: number) => {
     const gap = (w: Words[number][number]) => (x < w[0] ? w[0] - x : Math.max(0, x - w[0] - w[2]));
     return words.reduce((best, w, i) => (gap(w) < gap(words[best]) ? i : best), 0);
@@ -594,12 +595,38 @@ export function passage(lines: Words, from: Point, to: Point): Box[] | null {
     { row: end, word: wordAt(rows[end].words, to.x) },
   ];
   if (b.row < a.row || (b.row === a.row && b.word < a.word)) [a, b] = [b, a];
-  return rows.slice(a.row, b.row + 1).map((r, i) => {
-    const first = r.words[i === 0 ? a.word : 0];
-    const last = r.words[a.row + i === b.row ? b.word : r.words.length - 1];
-    const pad = r.h * HL_PAD;
-    return { x: first[0] - pad, y: r.top - pad, w: last[0] + last[2] - first[0] + 2 * pad, h: r.h + 2 * pad };
+  return rows.slice(a.row, b.row + 1).map((r, i) => ({
+    line: r.line,
+    first: i === 0 ? a.word : 0,
+    last: a.row + i === b.row ? b.word : r.words.length - 1,
+  }));
+}
+
+/** Every word read, line by line. */
+export const everything = (lines: Words): Run[] => lines.flatMap((words, line) => (words.length ? [{ line, first: 0, last: words.length - 1 }] : []));
+
+/** One band per run: the height of its line, from its first word to its last, `pad` heights of the line around. */
+export const bands = (lines: Words, taken: Run[], pad: number): Box[] =>
+  taken.map(({ line, first, last }) => {
+    const words = lines[line];
+    const [top, bottom] = [Math.min(...words.map((w) => w[1])), Math.max(...words.map((w) => w[1] + w[3]))];
+    const [a, b, room] = [words[first], words[last], (bottom - top) * pad];
+    return { x: a[0] - room, y: top - room, w: b[0] + b[2] - a[0] + 2 * room, h: bottom - top + 2 * room };
   });
+
+/** The text of the words taken, `texts` being each word's text line by line: one line of text per run. */
+export const textOf = (texts: string[][], taken: Run[]) => taken.map(({ line, first, last }) => texts[line].slice(first, last + 1).join(" ")).join("\n");
+
+/** Room a highlighted band leaves around its words, in heights of its line. */
+const HL_PAD = 0.15;
+
+/**
+ * What a highlighter dragged from `from` to `to` covers, as a text selection does: from the word pressed to the
+ * word reached, one band per line. Null when `from` is on no line of text.
+ */
+export function passage(lines: Words, from: Point, to: Point): Box[] | null {
+  const taken = runs(lines, from, to);
+  return taken && bands(lines, taken, HL_PAD);
 }
 
 /** A highlighter band as the highlighter draws it: a stroke through its middle, as thick as the band. */

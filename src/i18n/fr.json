@@ -180,6 +180,7 @@
   "editor.strikeMark": "abc",
   "editor.swap": "Inverser largeur et hauteur",
   "editor.text": "Texte",
+  "editor.textSelect": "Sélection de texte",
   "editor.textStyle": "Style du texte",
   "editor.thickness": "Épaisseur",
   "editor.tiltBadge": "Inclinée à l'export",

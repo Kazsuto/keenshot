@@ -180,6 +180,7 @@
   "editor.strikeMark": "abc",
   "editor.swap": "Swap width and height",
   "editor.text": "Text",
+  "editor.textSelect": "Text selection",
   "editor.textStyle": "Text style",
   "editor.thickness": "Thickness",
   "editor.tiltBadge": "Tilted on export",
