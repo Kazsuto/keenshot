@@ -399,12 +399,14 @@ pub enum Output {
     Drag,
 }
 
-/// Sends the flat image of editor `window` where `output` says. Returns the file written, if any.
+/// Sends the flat image of editor `window` where `output` says. `project`, the editor's project (`FORMAT.md`), is kept
+/// in the history with the image that `Done` makes; nothing else takes it. Returns the file written, if any.
 pub fn output(
     app: &AppHandle,
     window: &WebviewWindow,
     output: Output,
     image: RgbaImage,
+    project: Option<Vec<u8>>,
 ) -> Result<Option<PathBuf>, String> {
     let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
     crate::commands::trace(format_args!(
@@ -425,8 +427,15 @@ pub fn output(
             Ok(Some(path))
         }
         Output::Done => {
-            if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone())) {
-                thumbs::add(app, image, crate::modes::Then::Settings, source, None);
+            if !thumb.is_some_and(|id| thumbs::replace(app, id, image.clone(), project.clone())) {
+                thumbs::add(
+                    app,
+                    image,
+                    crate::modes::Then::Settings,
+                    source,
+                    None,
+                    project,
+                );
             }
             window.destroy().map_err(text)?;
             Ok(None)

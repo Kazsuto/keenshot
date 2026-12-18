@@ -387,8 +387,9 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dres
             then,
             surfaces::source(),
             Some((dressed.plain, dressed.look)),
+            None,
         ),
-        Err(image) => add(app, image, then, surfaces::source(), None),
+        Err(image) => add(app, image, then, surfaces::source(), None, None),
     };
     // The pin and the editor of the settings, for a capture only: not for a copy only or a link's file.
     if then != Then::Settings {
@@ -410,13 +411,15 @@ pub fn push(app: &AppHandle, image: RgbaImage, scale: f64, then: Then, how: Dres
 /// Does what the settings want after a capture taken from `source`: a thumbnail on top of the stack, on
 /// the screen under the pointer, then saved, then copied. A capture without a thumbnail becomes the last
 /// one closed, which the reopen shortcut brings back. `then` may ask for a copy only (Ctrl held during the
-/// capture) or a file only (a link's action). Returns the thumbnail's id.
+/// capture) or a file only (a link's action). `project`, an editor's project of the image, goes to the history with
+/// it. Returns the thumbnail's id.
 pub fn add(
     app: &AppHandle,
     image: RgbaImage,
     then: Then,
     source: (String, String),
     plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
+    project: Option<Vec<u8>>,
 ) -> u64 {
     let settings = settings::get(app);
     let program = source.0.clone();
@@ -450,14 +453,22 @@ pub fn add(
     });
     // The history keeps a PNG: the temporary file once written, when it is one, rather than the same encoding twice.
     let png = (Format::of(&file) == Format::Png).then(|| file.clone());
+    let mut project = project;
     if png.is_none() {
-        crate::history::record(app, image.clone(), name.clone(), None, program.clone());
+        crate::history::record(
+            app,
+            image.clone(),
+            name.clone(),
+            None,
+            program.clone(),
+            project.take(),
+        );
     }
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
     if png.is_some() {
-        crate::history::record(app, image.clone(), name, png, program);
+        crate::history::record(app, image.clone(), name, png, program, project);
     }
     deliver(app, id, after, early.flatten());
     id
@@ -973,8 +984,9 @@ pub fn act(app: &AppHandle, action: Action, id: Option<u64>) -> Result<(), Strin
 }
 
 /// Puts the image an editor made into thumbnail `id`, which shows again if it was closed. The file saved
-/// before is left as it was: the thumbnail no longer stands for it. False when the thumbnail is gone.
-pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
+/// before is left as it was: the thumbnail no longer stands for it. `project`, the editor's, goes to the history with
+/// the image. False when the thumbnail is gone.
+pub fn replace(app: &AppHandle, id: u64, image: RgbaImage, project: Option<Vec<u8>>) -> bool {
     let replaced = with(app, |stack| {
         if let Some(thumb) = stack.closed.take_if(|thumb| thumb.id == id) {
             stack.push(thumb);
@@ -1001,7 +1013,7 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         ensure(app, &image, &file).inspect_err(|error| eprintln!("thumbnail file: {error}"));
     // The history keeps the annotated image too: once the thumbnail leaves the stack, nothing else holds it.
     let png = (written.is_ok() && Format::of(&file) == Format::Png).then_some(file);
-    crate::history::record(app, image, name, png, program);
+    crate::history::record(app, image, name, png, program, project);
     true
 }
 

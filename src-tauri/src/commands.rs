@@ -326,18 +326,26 @@ pub fn editor_image(window: WebviewWindow) -> Result<Response, String> {
 }
 
 /// The calling editor's flat image, as raw RGBA in the body, goes where the `action` header says;
-/// the `width` header gives its width. Returns the file written, if any.
+/// the `width` header gives its width. The editor's project may follow the pixels, as many bytes as the `project`
+/// header says, for the history. Returns the file written, if any.
 #[tauri::command(async)]
 pub fn editor_output(
     app: AppHandle,
     window: WebviewWindow,
     request: Request,
 ) -> Result<Option<PathBuf>, String> {
-    let InvokeBody::Raw(rgba) = request.body() else {
+    let InvokeBody::Raw(body) = request.body() else {
         return Err("the image is missing".into());
     };
     let output = serde_json::from_value(header(&request, "action").into()).map_err(crate::text)?;
-    editor::output(&app, &window, output, pixels(&request, rgba)?)
+    let project = header(&request, "project").parse::<usize>().unwrap_or(0);
+    let at = body
+        .len()
+        .checked_sub(project)
+        .ok_or("the project is missing")?;
+    let (rgba, project) = body.split_at(at);
+    let project = (!project.is_empty()).then(|| project.to_vec());
+    editor::output(&app, &window, output, pixels(&request, rgba)?, project)
 }
 
 /// The box of each word of the editor's image, raw RGBA in the body with its `width` header, line by line, in the

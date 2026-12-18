@@ -437,11 +437,16 @@ export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Comm
  * and closes the editor; `drag` drags it out as a file until the mouse button is released. */
 export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
 
-/** Sends the editor's flat image, raw RGBA, where `action` says; resolves to the file written, if any. */
-export const editorOutput = (action: EditorOutput, image: ImageData) =>
-  invoke<string | null>("editor_output", new Uint8Array(image.data.buffer), {
-    headers: { action, width: String(image.width) },
+/** Sends the editor's flat image, raw RGBA, where `action` says, followed by its `project` (FORMAT.md), which the
+ * history keeps with the image `done` makes; resolves to the file written, if any. */
+export const editorOutput = (action: EditorOutput, image: ImageData, project = new Uint8Array()) => {
+  const body = new Uint8Array(image.data.length + project.length);
+  body.set(image.data);
+  body.set(project, image.data.length);
+  return invoke<string | null>("editor_output", body, {
+    headers: { action, width: String(image.width), project: String(project.length) },
   });
+};
 
 /** The box of each word of the editor's image, `[x, y, width, height]`, line by line, as the OCR reads them. */
 export const editorWords = (image: ImageData) =>

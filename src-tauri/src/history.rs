@@ -53,6 +53,10 @@ pub struct Entry {
     /// The program the capture was taken from (`chrome`), empty when unknown: one kept before it was noted.
     #[serde(default)]
     pub app: String,
+    /// An image annotated in the editor, kept with its project, `<id>.keenshot` (`FORMAT.md`): "Annotate" opens it with
+    /// its annotations still editable. It holds the image under the masks: it never leaves for an agent.
+    #[serde(default)]
+    pub project: bool,
 }
 
 impl Entry {
@@ -67,6 +71,7 @@ impl Entry {
             agent: false,
             recovered: false,
             app,
+            project: false,
         }
     }
 
@@ -77,6 +82,18 @@ impl Entry {
             Kind::Gif => "gif",
         };
         format!("{}.{extension}", self.id)
+    }
+
+    /// Its project's file, kept only when `project` says so.
+    fn project_file(&self) -> String {
+        format!("{}.{}", self.id, editor::PROJECT)
+    }
+
+    /// Its copy and, when it has one, its project.
+    fn files(&self) -> impl Iterator<Item = String> {
+        [Some(self.file()), self.project.then(|| self.project_file())]
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -183,7 +200,7 @@ pub fn init(app: &AppHandle) {
     let kept: HashSet<String> = with(|entries| {
         entries
             .iter()
-            .map(Entry::file)
+            .flat_map(Entry::files)
             .chain(["index.json".into(), TEXT_FILE.into()])
             .collect()
     });
@@ -315,6 +332,8 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
             let agent = agents
                 .as_ref()
                 .is_some_and(|agents| agents.join(&name).is_file());
+            let project =
+                kind == Kind::Image && folder.join(format!("{id}.{}", editor::PROJECT)).is_file();
             Some(Entry {
                 id,
                 name,
@@ -324,6 +343,7 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
                 agent,
                 recovered: !agent,
                 app: String::new(),
+                project,
             })
         })
         .collect();
@@ -373,19 +393,32 @@ fn changed(app: &AppHandle) {
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
 /// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
 /// copied instead; the image is encoded if that copy fails. `program` is the one it was taken from, empty when unknown.
+/// `project`, the editor's project of an annotated image (`FORMAT.md`), is kept next to it; the copy is kept without
+/// it if it will not write.
 pub fn record(
     app: &AppHandle,
     image: Arc<RgbaImage>,
     name: String,
     png: Option<PathBuf>,
     program: String,
+    project: Option<Vec<u8>>,
 ) {
-    let entry = Entry::new(Kind::Image, name, None, program);
+    let entry = Entry {
+        project: project.is_some(),
+        ..Entry::new(Kind::Image, name, None, program)
+    };
     keep(app, entry, move |app, path| {
         match png.map(|file| crate::link_or_copy(&file, path)) {
             Some(Ok(_)) => Ok(()),
             _ => thumbs::write(app, &image, path),
+        }?;
+        if let Some(project) = project {
+            let file = path.with_extension(editor::PROJECT);
+            if let Err(error) = crate::write_whole(&file, &project) {
+                eprintln!("history project: {error}");
+            }
         }
+        Ok(())
     });
 }
 
@@ -447,21 +480,33 @@ fn keep(
             Ok((
                 fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
                 path,
+                folder.join(entry.project_file()),
             ))
         });
         match written {
-            Ok((bytes, path)) => {
+            Ok((bytes, path, project)) => {
+                // A project that would not write is not one to open.
+                let entry = Entry {
+                    bytes,
+                    project: entry.project && project.is_file(),
+                    ..entry
+                };
                 // Checked under the index's lock, which `clear` takes after counting itself.
                 let added = with(|entries| {
                     let added = CLEARS.load(Ordering::SeqCst) == clears;
                     if added {
-                        insert(entries, Entry { bytes, ..entry });
+                        insert(entries, entry.clone());
                     }
                     added
                 });
                 if !added {
-                    if let Err(error) = fs::remove_file(&path) {
-                        eprintln!("history copy after clearing: {error}");
+                    for file in [&path, &project] {
+                        match fs::remove_file(file) {
+                            Err(error) if error.kind() != ErrorKind::NotFound => {
+                                eprintln!("history copy after clearing: {error}")
+                            }
+                            _ => {}
+                        }
                     }
                     return;
                 }
@@ -516,12 +561,18 @@ fn remove_from(folder: &Path, ids: &[u64]) -> Result<(), String> {
     let mut stuck = Vec::new();
     let mut failed = None;
     for entry in gone {
-        match fs::remove_file(folder.join(entry.file())) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                failed = Some(format!("{}: {error}", entry.file()));
-                stuck.push(entry);
+        let mut left = None;
+        for file in entry.files() {
+            match fs::remove_file(folder.join(&file)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    left = Some(format!("{file}: {error}"))
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if left.is_some() {
+            failed = left;
+            stuck.push(entry);
         }
     }
     if !stuck.is_empty() {
@@ -718,9 +769,13 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         // A copy of its own: the history may drop its copy while the thumbnail is still there.
         Action::Restore if recording => thumbs::restore_recording(app, &path, &entry.name)?,
         Action::Restore => thumbs::restore(app, decode(&path)?, entry.name, entry.app),
+        // Its project when it has one, its annotations still editable; the flat copy otherwise.
         Action::Annotate => editor::open(
             app,
-            editor::Image::File(path),
+            editor::Image::File(match entry.project {
+                true => path.with_extension(editor::PROJECT),
+                false => path,
+            }),
             None,
             Default::default(),
             Default::default(),
@@ -766,7 +821,15 @@ mod tests {
             agent: false,
             recovered: false,
             app: String::new(),
+            project: false,
         }
+    }
+
+    #[test]
+    fn an_index_written_before_projects_reads_without_one() {
+        let read: Vec<Entry> =
+            serde_json::from_str(r#"[{"id":1,"name":"a.png","kind":"image","bytes":3}]"#).unwrap();
+        assert!(!read[0].project);
     }
 
     #[test]
@@ -798,7 +861,7 @@ mod tests {
 
     // The only test of the shared index and text: no other touches them.
     #[test]
-    fn the_text_of_an_entry_gone_is_dropped_on_load_and_on_remove() {
+    fn the_text_and_the_project_of_an_entry_gone_are_dropped() {
         let folder = std::env::temp_dir().join(format!("keenshot-history-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let text = |line: &str| Text {
@@ -812,15 +875,21 @@ mod tests {
             serde_json::to_vec(&written).unwrap(),
         )
         .unwrap();
-        *INDEX.lock().unwrap() = Some(vec![entry(1), entry(2)]);
+        let annotated = Entry {
+            project: true,
+            ..entry(1)
+        };
+        *INDEX.lock().unwrap() = Some(vec![annotated, entry(2)]);
         load_text(&folder);
         assert_eq!(
             *TEXT.lock().unwrap(),
             BTreeMap::from([(1, text("one")), (2, text("two"))])
         );
         fs::write(folder.join("1.png"), b"").unwrap();
+        fs::write(folder.join("1.keenshot"), b"").unwrap();
         remove_from(&folder, &[1]).unwrap();
         assert!(!folder.join("1.png").exists());
+        assert!(!folder.join("1.keenshot").exists());
         let saved: BTreeMap<u64, Text> =
             serde_json::from_slice(&fs::read(folder.join(TEXT_FILE)).unwrap()).unwrap();
         assert_eq!(saved, BTreeMap::from([(2, text("two"))]));

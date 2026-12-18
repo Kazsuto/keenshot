@@ -1363,13 +1363,20 @@ export function Editor() {
     return ctx.getImageData(0, 0, at.w, at.h);
   };
 
-  /** Sends the flat image out; marks the annotations and the look as kept once it left. */
+  /**
+   * Sends the flat image out; marks the annotations and the look as kept once it left. Done sends the project too, when
+   * there is something to edit again, for the history to open later: the image goes without it if it will not encode.
+   */
   const out = async (action: EditorOutput) => {
     if (!scene) return;
     const image = flat(scene);
     if (action === "done") clean.current = { items, base: scene.base, look };
     try {
-      const file = await editorOutput(action, image);
+      const project =
+        action === "done" && (items.length > 0 || look)
+          ? await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current).catch((error) => void console.error("editor project:", error))
+          : undefined;
+      const file = await editorOutput(action, image, project || undefined);
       if (action === "copy") {
         setStatus({ text: t("thumb.copied") });
         if (appSettings().editorHideAfterCopy) getCurrentWindow().minimize();
