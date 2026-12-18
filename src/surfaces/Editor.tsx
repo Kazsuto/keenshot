@@ -59,7 +59,6 @@ import {
   MIN,
   type Reshaped,
   type Side,
-  aligned,
   borderColor,
   cropped,
   cssColor,
@@ -71,10 +70,10 @@ import {
   reframed,
   resized,
   sideOf,
-  snapTo,
   spanned,
   turnedLeft,
 } from "../editor/transform";
+import { aligned, guideLines, snappedHandle, snapTo } from "../editor/guides";
 import { rawBitmap, rawPixels } from "../files";
 import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
@@ -941,26 +940,36 @@ export function Editor() {
       }
       let [dx, dy] = [p.x - now.from.x, p.y - now.from.y];
       if (event.shiftKey) [dx, dy] = Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]; // one axis
-      // Images line up with the canvas's edges and middle, and with the other images: guides show the lines they meet.
-      if (base && now.starts.some((item) => item.kind === "image")) {
+      // The moved annotations line up with the canvas's edges and middle, and with the other annotations: guides show
+      // the lines they meet. Alt moves them freely.
+      if (base && !event.altKey) {
         const boxes = now.starts.map((item) => bounds(item, scale));
         const [l, t, r, b] = [Math.min(...boxes.map((f) => f.x)), Math.min(...boxes.map((f) => f.y)), Math.max(...boxes.map((f) => f.x + f.w)), Math.max(...boxes.map((f) => f.y + f.h))];
-        const others = items.filter((item) => item.kind === "image" && !now.ids.includes(item.id)).map((item) => bounds(item, scale));
-        const across = (start: number, size: number) => [start, start + size / 2, start + size];
-        const lines = {
-          xs: event.shiftKey && !dx ? [] : [...across(0, base.width), ...others.flatMap((f) => across(f.x, f.w))],
-          ys: event.shiftKey && !dy ? [] : [...across(0, base.height), ...others.flatMap((f) => across(f.y, f.h))],
-        };
+        const all = guideLines(base.width, base.height, items.filter((item) => !now.ids.includes(item.id)).map((item) => bounds(item, scale)));
+        const lines = { xs: event.shiftKey && !dx ? [] : all.xs, ys: event.shiftKey && !dy ? [] : all.ys };
         const fit = aligned({ x: l, y: t, w: r - l, h: b - t }, { x: dx, y: dy }, lines, MAGNET / k);
         [dx, dy] = [fit.d.x, fit.d.y];
         setGuides(fit.xs.length || fit.ys.length ? fit : null);
-      }
+      } else setGuides(null);
       const starts = new Map(now.starts.map((item) => [item.id, item]));
       next = next.map((item) => (starts.has(item.id) ? moved(starts.get(item.id)!, dx, dy) : item));
     } else {
       next = items.map((item) => {
         if (item.id !== now.id) return item;
-        if (now.kind === "handle") return dragged(now.start, now.key, now.from, p, event.shiftKey, scale);
+        if (now.kind === "handle") {
+          // A side, a corner or a line's end lines up as a move does, unless Alt, Shift or a turn says otherwise.
+          let q = p;
+          if (base && !event.altKey && !event.shiftKey && !now.start.rot) {
+            const lines = guideLines(base.width, base.height, items.filter((other) => other.id !== item.id).map((other) => bounds(other, scale)));
+            // The stroke's half, so that the outer edge meets the line, as when moving.
+            const [f, out] = [frame(now.start, scale), bounds(now.start, scale)];
+            const pad = Math.min(f.x - out.x, f.y - out.y, out.x + out.w - f.x - f.w, out.y + out.h - f.y - f.h);
+            const fit = snappedHandle(p, now.key, lines, MAGNET / k, pad);
+            q = fit.p;
+            setGuides(fit.xs.length || fit.ys.length ? fit : null);
+          } else setGuides(null);
+          return dragged(now.start, now.key, now.from, q, event.shiftKey, scale);
+        }
         if (item.kind === "pencil") {
           const last = item.points[item.points.length - 1];
           return Math.hypot(p.x - last.x, p.y - last.y) < 1 ? item : { ...item, points: [...item.points, p] };

@@ -85,15 +85,6 @@ export function edgeLines(pixels: ImageData): { cols: number[]; rows: number[] }
   return { cols: peaks(cols, h), rows: peaks(rows, w) };
 }
 
-/** The nearest line within `reach`, or `v` itself. */
-export function snapTo(v: number, lines: number[], reach: number) {
-  let [best, gap] = [v, reach];
-  for (const line of lines) {
-    if (Math.abs(line - v) <= gap) [best, gap] = [line, Math.abs(line - v)];
-  }
-  return best;
-}
-
 /**
  * The crop box after its handle `key` moved by `d`. Moved edges snap; with a `ratio` (width / height), a corner
  * keeps it by its width, an edge by growing the other side about the middle. Never under `MIN`.
@@ -275,19 +266,4 @@ export function joined(scene: Scene, items: Item[], side: Side, width: number, h
   const [x, y] = [side === "right" ? w : 0, side === "bottom" ? h : 0];
   const added = { ...make("image", id, "#000000", {}, { x, y }), src, x2: x + width, y2: y + height };
   return { ...grown, items: [...grown.items, added], added };
-}
-
-/** How far a box moved by `d` shifts to bring one of its edges or its middle onto a line within `reach`, per axis,
- * and the lines it then lies on. */
-export function aligned(box: Box, d: Point, lines: { xs: number[]; ys: number[] }, reach: number) {
-  const snap = (start: number, size: number, all: number[]) => {
-    let [best, gap] = [0, reach];
-    for (const edge of [start, start + size / 2, start + size]) {
-      for (const line of all) if (Math.abs(line - edge) < gap) [best, gap] = [line - edge, Math.abs(line - edge)];
-    }
-    const at = [start, start + size / 2, start + size].map((edge) => edge + best);
-    return { by: gap < reach ? best : 0, on: gap < reach ? [...new Set(all.filter((line) => at.some((edge) => Math.abs(line - edge) < 0.5)))] : [] };
-  };
-  const [x, y] = [snap(box.x + d.x, box.w, lines.xs), snap(box.y + d.y, box.h, lines.ys)];
-  return { d: { x: d.x + x.by, y: d.y + y.by }, xs: x.on, ys: y.on };
 }
