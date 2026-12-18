@@ -20,6 +20,7 @@ import {
   STEPS,
   type Scene,
   type Settings,
+  SPOT_SHAPES,
   type Stack,
   TEXT_STYLES,
   type Words,
@@ -1816,7 +1817,10 @@ export function Editor() {
         );
         break;
       case "spot":
-        parts.push(slider("editor.darkness", "value", 10, 90, 5));
+        parts.push(
+          <Seg small label={t("editor.spotShape")} options={SPOT_SHAPES.map((shape) => [shape as string, t(shape === "rect" ? "editor.rect" : "editor.ell")])} value={item.style === "ellipse" ? "ellipse" : "rect"} onChange={(style) => restyle({ style })} />,
+          slider("editor.darkness", "value", 10, 90, 5),
+        );
         break;
       case "zoom":
         parts.push(slider("editor.magnify", "value", 1.5, 5, 0.5));

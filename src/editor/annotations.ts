@@ -44,7 +44,7 @@ export type Item = {
   size: number;
   /** Strength of a mask, darkness of a spotlight, magnification of a loupe, border of a bubble, first number of a counter. */
   value: number;
-  /** Arrow style, text style or mask mode. */
+  /** Arrow style, text style, mask mode or spotlight shape. */
   style: string;
   /** Corners of a rectangle or a bubble: 0 sharp, 1 rounded, 2 round. */
   corner: number;
@@ -105,7 +105,7 @@ export const DEFAULTS: Record<Kind, Settings> = {
   count: { size: 28, value: 1 },
   emoji: { size: 64 },
   mask: { style: "pixels", value: 5 },
-  spot: { value: 55 },
+  spot: { value: 55, style: "rect" },
   zoom: { size: 120, value: 2, color: "#ffffff" },
   image: {},
   note: { size: 24 },
@@ -115,6 +115,8 @@ export const DEFAULTS: Record<Kind, Settings> = {
 export const ARROW_STYLES = ["straight", "curved", "double", "thin"] as const;
 export const TEXT_STYLES = ["standard", "mono", "outline", "box", "pill", "monobox", "fill"] as const;
 export const MASK_MODES = ["pixels", "blur", "safe", "black"] as const;
+/** A spotlight clears a rectangle or an ellipse; any other style, a project from before shapes, reads as a rectangle. */
+export const SPOT_SHAPES = ["rect", "ellipse"] as const;
 
 /** Kinds drawn in the current colour; the loupe keeps a ring colour of its own. */
 export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count", "note", "measure"];
@@ -1149,7 +1151,11 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
     ctx.rect(0, 0, base.width, base.height);
     for (const spot of spots) {
       const box = frame(spot, scene.scale);
-      ctx.roundRect(box.x, box.y, box.w, box.h, 4 * scene.scale);
+      if (spot.style === "ellipse") {
+        // A subpath of its own, so no line joins it to the one before.
+        ctx.moveTo(box.x + box.w, box.y + box.h / 2);
+        ctx.ellipse(box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2, 0, 0, 2 * Math.PI);
+      } else ctx.roundRect(box.x, box.y, box.w, box.h, 4 * scene.scale);
     }
     ctx.fillStyle = `rgba(0, 0, 0, ${spots[spots.length - 1].value / 100})`;
     ctx.fill("evenodd");

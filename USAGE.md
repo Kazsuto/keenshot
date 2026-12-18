@@ -117,6 +117,8 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 
 **Measure (`W`)** draws a line with a tick at each end and its length on a pill in the middle, in pixels of the image (`128 px`), whatever the zoom or the screen. It shares the Arrow and Line button. Its ends snap to the edges found in the image, as crop edges do, the crop's **Snap to edges** checkbox applying (`Alt` inverts it). `Shift` holds it level or upright. It is an annotation like the others: it moves, takes a colour and a thickness, and stays in the image.
 
+**Spotlight (`H`)** darkens the image outside the areas you draw, together: one veil, one darkness for all of them. Its settings make each area a rectangle or an ellipse, and the tool keeps the last shape picked for the next one.
+
 **Highlighter (`M`)** follows the text of the image: press on a word and drag to another, and each line between them gets its band, the height of the line; a click highlights one word. Away from text, it draws a straight horizontal band. It reads the text with the OCR languages installed in Windows, as **Copy text** does.
 
 **Text selection (`Y`)** reads the text as the highlighter does. Drag over it to select the words from the first to the last one reached, in reading order, shown in translucent blue; a click takes one word, a click away from the text clears the selection. `Ctrl+A` selects all the text and `Ctrl+C` copies it, a line of text per line of the image; without a selection, `Ctrl+C` copies the image. The selection is never part of the image.

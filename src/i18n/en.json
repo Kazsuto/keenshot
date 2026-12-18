@@ -176,6 +176,7 @@
   "editor.shapes": "Shapes",
   "editor.size": "Size",
   "editor.spot": "Spotlight",
+  "editor.spotShape": "Spotlight shape",
   "editor.stackHint": "Within its layer: masks stay under the other annotations, counters and notes above them.",
   "editor.start": "Start",
   "editor.strength": "Strength",

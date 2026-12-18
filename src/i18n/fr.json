@@ -176,6 +176,7 @@
   "editor.shapes": "Formes",
   "editor.size": "Taille",
   "editor.spot": "Projecteur",
+  "editor.spotShape": "Forme du projecteur",
   "editor.stackHint": "Dans sa couche : les masques restent sous les autres annotations, les compteurs et les notes au-dessus.",
   "editor.start": "Départ",
   "editor.strength": "Intensité",

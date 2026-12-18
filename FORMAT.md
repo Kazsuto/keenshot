@@ -33,7 +33,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
 | `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier; the diameter of a note's numbered disc. |
 | `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
-| `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`) or redaction mode (`pixels`, `blur`, `safe`, `black`). |
+| `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`), redaction mode (`pixels`, `blur`, `safe`, `black`) or spotlight shape (`rect`, the default, or `ellipse`; any other value reads as `rect`). |
 | `corner` | number | Corners of a rectangle or a callout: `0` sharp, `1` rounded, `2` round. |
 | `bend` | number | How far the middle of an arrow is pushed sideways, in pixels. |
 | `tx`, `ty` | number | Where a callout points. |
@@ -52,7 +52,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |
 | `afterArea` | object | Where the fix shows in that capture, `{ "x", "y", "width", "height" }` in its pixels; `null` (the default) when the agent did not say. |
 
-Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
+Spotlights share one darkness, each keeping its own shape, and counters one first number and one numbering: the editor applies the change of one to all of them.
 
 A note's number is not stored: it is the note's rank among the notes of `items`, from 1, so the numbering stays continuous when a note is deleted. KeenShot 0.2.3 and earlier leave notes out, like any unknown `kind`.
 
