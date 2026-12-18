@@ -476,11 +476,11 @@ pub fn packaged() -> bool {
     matches!(result, ERROR_SUCCESS | ERROR_INSUFFICIENT_BUFFER)
 }
 
-/// The server's command an agent registers: `keenshot-cli.exe mcp`, from KeenShot's folder, or the `keenshot-cli`
-/// alias Windows makes for the Store package under `%LOCALAPPDATA%`. Unlike the package's own folder, which holds
-/// the version and changes with each Store update, the alias stays where it is.
+/// The server's command an agent registers: `keenshot-cli.exe mcp`, from KeenShot's folder, or `keenshot-cli mcp`
+/// for the Store package: the alias Windows makes for it under `%LOCALAPPDATA%`, which is in the `Path`. Unlike
+/// the package's own folder, which holds the version and changes with each Store update, the alias stays.
 pub fn mcp_server() -> io::Result<[OsString; 2]> {
-    let cli = match packaged() {
+    let cli: OsString = match packaged() {
         true => {
             let local = std::env::var_os("LOCALAPPDATA")
                 .ok_or_else(|| io::Error::other("no LOCALAPPDATA"))?;
@@ -490,11 +490,13 @@ pub fn mcp_server() -> io::Result<[OsString; 2]> {
             if !alias.is_file() {
                 return Err(io::Error::other("alias off"));
             }
-            alias
+            // By its name, not its path: the alias is a link, not a program file, and Claude Code fails to start
+            // one whose path holds a space, as under a Windows account named with one.
+            "keenshot-cli".into()
         }
-        false => install_folder()?.join("keenshot-cli.exe"),
+        false => install_folder()?.join("keenshot-cli.exe").into(),
     };
-    Ok([cli.into_os_string(), "mcp".into()])
+    Ok([cli, "mcp".into()])
 }
 
 /// Agent `id`'s program in the `Path`: an `.exe`, or the `.cmd` a package manager installs (never its `.ps1` or the
