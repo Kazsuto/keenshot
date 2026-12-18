@@ -48,6 +48,7 @@ import {
   runs,
   bands,
   textOf,
+  unmasked,
   render,
   restacked,
   setSmoothPencil,
@@ -289,6 +290,13 @@ export function Editor() {
   }, [tool, scene]);
   // Other pixels hold other words.
   useEffect(() => setChosenText(null), [scene]);
+  /** The words the text selection may take: none a mask touches, so what the user hid is never copied. A mask that
+   * comes or goes changes the words, so it lets go of what was taken. */
+  const masks = items.filter((item) => item.kind === "mask");
+  const maskKey = JSON.stringify(masks);
+  useEffect(() => setChosenText(null), [maskKey]);
+  const readable = () =>
+    unmasked(words.current?.words ?? [], words.current?.texts ?? [], masks.map((item) => bounds(item, scale)));
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
@@ -791,7 +799,7 @@ export function Editor() {
 
   /** Copies the text of the words taken, a line of text per line read. */
   const copyText = (taken: Run[]) =>
-    navigator.clipboard.writeText(textOf(words.current?.texts ?? [], taken)).then(() => setStatus({ text: t("thumb.copied") }), fail("text"));
+    navigator.clipboard.writeText(textOf(readable().texts, taken)).then(() => setStatus({ text: t("thumb.copied") }), fail("text"));
 
   const onDown = (event: PointerEvent) => {
     if (!scene) return;
@@ -841,7 +849,7 @@ export function Editor() {
     if (tool === "textsel") {
       // A click on a word takes it, elsewhere nothing; a drag from anywhere takes the words it goes over.
       gesture.current = { kind: "words", from: p };
-      return setChosenText(runs(words.current?.words ?? [], p, p));
+      return setChosenText(runs(readable().words, p, p));
     }
     const found = under(p);
     if (tool === "eraser") {
@@ -985,7 +993,7 @@ export function Editor() {
       setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
       return;
     }
-    if (now.kind === "words") return setChosenText(runs(words.current?.words ?? [], now.from, p, true));
+    if (now.kind === "words") return setChosenText(runs(readable().words, now.from, p, true));
     if (now.kind === "highlight") {
       setActive(true);
       setItems([...current(now.before), ...highlighted(now, p)]);
@@ -1522,7 +1530,7 @@ export function Editor() {
         const action: Record<string, () => unknown> = {
           z: event.shiftKey ? redo : undo,
           y: redo,
-          a: () => (tool === "textsel" ? setChosenText(everything(words.current?.words ?? [])) : setSelection(items.map((item) => item.id))),
+          a: () => (tool === "textsel" ? setChosenText(everything(readable().words)) : setSelection(items.map((item) => item.id))),
           d: duplicate,
           // With a selection, the text or the annotations; without, the image.
           c: () => (chosenText?.length ? copyText(chosenText) : selection.length ? copyItems(false) : out("copy")),
@@ -2334,7 +2342,7 @@ export function Editor() {
                 {/* The text selection: over the image, never in it. */}
                 {chosenText &&
                   words.current &&
-                  bands(words.current.words, chosenText, 0.1).map((box, i) => (
+                  bands(readable().words, chosenText, 0.1).map((box, i) => (
                     <div
                       key={i}
                       data-text-selection

@@ -604,6 +604,16 @@ export function runs(lines: Words, from: Point, to: Point, anywhere = false): Ru
   }));
 }
 
+/**
+ * The words and their text without those whose box touches one of `hidden`: what a mask covers is neither taken nor
+ * copied. `texts` holds each word's text, line by line, as `lines` holds its box.
+ */
+export function unmasked(lines: Words, texts: string[][], hidden: Box[]): { words: Words; texts: string[][] } {
+  const touches = (w: Words[number][number]) => hidden.some((b) => w[0] <= b.x + b.w && w[0] + w[2] >= b.x && w[1] <= b.y + b.h && w[1] + w[3] >= b.y);
+  const kept = lines.map((words) => words.flatMap((w, i) => (touches(w) ? [] : [i])));
+  return { words: kept.map((ids, line) => ids.map((i) => lines[line][i])), texts: kept.map((ids, line) => ids.map((i) => texts[line]?.[i] ?? "")) };
+}
+
 /** Every word read, line by line. */
 export const everything = (lines: Words): Run[] => lines.flatMap((words, line) => (words.length ? [{ line, first: 0, last: words.length - 1 }] : []));
 
