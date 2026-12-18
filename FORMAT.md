@@ -64,7 +64,7 @@ A measure's label is not stored: it is the distance between its ends, rounded to
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "color", "color": "#rrggbb" }` (or `#rrggbbaa` with its opacity), `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
+| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "custom", "shape": "…", "stops": ["#rrggbb", …] }` (a gradient of 2 to 5 colours, see below), `{ "kind": "color", "color": "#rrggbb" }` (or `#rrggbbaa` with its opacity), `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
 | `padding` | number | Room between the edge of the image and the capture, 0 to 200. |
 | `inset` | number | A plain band around the capture, 0 to 200. |
 | `insetColor` | string or `null` | Its colour; `null` takes the colour found on the capture's edges. |
@@ -78,6 +78,17 @@ A measure's label is not stored: it is the distance between its ends, rounded to
 | `format` | string | Width to height of the result: `auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` or `1.91:1`. |
 
 Lengths are logical pixels, multiplied by `lookScale`.
+
+A `custom` gradient's `shape` places its colours; it has no other setting. `stops` holds 2 to 5 colours, `#rrggbb` or `#rrggbbaa`. A shape not in this list, or a wrong count or colour, gives the default background, as does an older KeenShot that does not know `custom`.
+
+| `shape` | Drawing |
+| --- | --- |
+| `vertical` | Linear, top to bottom. |
+| `diagonal` | Linear, top left to bottom right (135°). |
+| `radial` | Circle from the centre to the farthest corner. |
+| `corner` | Circle from (20 %, 15 %) of the image to the farthest corner. |
+| `conic` | Around the centre, from 200°, the first colour repeated at the end so there is no seam. |
+| `mesh` | The first colour fills the image; each next one is a spot at (15 %, 20 %), (85 %, 25 %), (70 %, 90 %) and (20 %, 85 %), fading to the same colour at alpha 0 over 55 % of the distance to the farthest corner. |
 
 ## Example
 

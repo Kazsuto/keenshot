@@ -12,7 +12,12 @@ export type Fill =
   | { kind: "color"; color: string }
   | { kind: "transparent" }
   | { kind: "wallpaper" }
-  | { kind: "picture"; id: string };
+  | { kind: "picture"; id: string }
+  /** A gradient the user composed: a shape and 2 to 5 colours; the shape places them. */
+  | { kind: "custom"; shape: Shape; stops: string[] };
+
+export const SHAPES = ["vertical", "diagonal", "radial", "corner", "conic", "mesh"] as const;
+export type Shape = (typeof SHAPES)[number];
 
 /** Lengths are logical pixels, multiplied by the scale of the capture's screen. */
 export type Style = {
@@ -47,6 +52,8 @@ type Gradient =
   | { type: "linear"; angle: number; stops: string[] }
   | { type: "radial"; at: [number, number]; stops: string[] }
   | { type: "conic"; from: number; at: [number, number]; stops: string[] };
+/** How a gradient is drawn: one gradient, or a mesh, a base colour under soft spots that fade out. */
+export type Geometry = Gradient | { type: "mesh"; base: string; spots: { at: [number, number]; color: string }[] };
 
 export const GRADIENTS: Gradient[] = [
   { type: "linear", angle: 135, stops: ["#8b5cf6", "#ff4f8b"] },
@@ -84,32 +91,79 @@ export const DEFAULT_STYLE: Style = {
   format: "auto",
 };
 
-const stopsOf = (g: CanvasGradient, stops: string[]) => stops.forEach((color, i) => g.addColorStop(i / (stops.length - 1), color));
+/** Where the mesh's spots sit, in order: the second colour first. */
+const SPOTS: [number, number][] = [[0.15, 0.2], [0.85, 0.25], [0.7, 0.9], [0.2, 0.85]];
+/** A mesh spot fades out over this share of the farthest-corner radius, in percent. */
+const SPREAD = 55;
 
-/** The gradient as CSS, for its swatch. */
-export function gradientCss(gradient: Gradient) {
-  const stops = gradient.stops.join(", ");
-  if (gradient.type === "linear") return `linear-gradient(${gradient.angle}deg, ${stops})`;
-  const at = `${gradient.at[0] * 100}% ${gradient.at[1] * 100}%`;
-  return gradient.type === "radial" ? `radial-gradient(circle farthest-corner at ${at}, ${stops})` : `conic-gradient(from ${gradient.from}deg at ${at}, ${stops})`;
+/** How a built-in or a custom gradient is drawn. The shape of a custom one fixes where its colours go. */
+export function geometryOf(fill: Extract<Fill, { kind: "gradient" | "custom" }>): Geometry {
+  if (fill.kind === "gradient") return GRADIENTS[fill.index] ?? GRADIENTS[0];
+  const { stops } = fill;
+  switch (fill.shape) {
+    case "vertical":
+      return { type: "linear", angle: 180, stops };
+    case "diagonal":
+      return { type: "linear", angle: 135, stops };
+    case "radial":
+      return { type: "radial", at: [0.5, 0.5], stops };
+    case "corner":
+      return { type: "radial", at: [0.2, 0.15], stops };
+    case "conic":
+      return { type: "conic", from: 200, at: [0.5, 0.5], stops: [...stops, stops[0]] };
+    case "mesh":
+      return { type: "mesh", base: stops[0], spots: stops.slice(1).map((color, i) => ({ at: SPOTS[i], color })) };
+  }
 }
 
-/** The gradient over a `w` by `h` image, as CSS draws it. */
-function gradientOf(ctx: Context, gradient: Gradient, w: number, h: number) {
+/** The colour at alpha 0, so a spot fades in its own hue: the canvas and CSS then blend it alike. */
+const clear = (color: string) => `${color.slice(0, 7)}00`;
+const pct = (at: [number, number]) => `${at[0] * 100}% ${at[1] * 100}%`;
+
+/** The gradient as CSS, for its swatch: the same drawing as the canvas, at any size. */
+export function gradientCss(geometry: Geometry) {
+  if (geometry.type === "mesh") {
+    const spots = geometry.spots.map(({ at, color }) => `radial-gradient(circle farthest-corner at ${pct(at)}, ${color} 0%, ${clear(color)} ${SPREAD}%)`);
+    return [...spots.reverse(), geometry.base].join(", ");
+  }
+  const stops = geometry.stops.join(", ");
+  if (geometry.type === "linear") return `linear-gradient(${geometry.angle}deg, ${stops})`;
+  return geometry.type === "radial"
+    ? `radial-gradient(circle farthest-corner at ${pct(geometry.at)}, ${stops})`
+    : `conic-gradient(from ${geometry.from}deg at ${pct(geometry.at)}, ${stops})`;
+}
+
+/** A circle centred at `at` that reaches the farthest corner of a `w` by `h` image, as CSS sizes it. */
+function farthest(ctx: Context, at: [number, number], w: number, h: number) {
+  const [x, y] = [at[0] * w, at[1] * h];
+  return ctx.createRadialGradient(x, y, 0, x, y, Math.hypot(Math.max(x, w - x), Math.max(y, h - y)));
+}
+
+/** Paints the gradient over a `w` by `h` image from the origin, as CSS draws it. */
+export function paintGradient(ctx: Context, geometry: Geometry, w: number, h: number) {
+  if (geometry.type === "mesh") {
+    ctx.fillStyle = geometry.base;
+    ctx.fillRect(0, 0, w, h);
+    for (const { at, color } of geometry.spots) {
+      const g = farthest(ctx, at, w, h);
+      g.addColorStop(0, color);
+      g.addColorStop(SPREAD / 100, clear(color));
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+    return;
+  }
   let g: CanvasGradient;
-  if (gradient.type === "linear") {
-    const angle = (gradient.angle * Math.PI) / 180;
+  if (geometry.type === "linear") {
+    const angle = (geometry.angle * Math.PI) / 180;
     const [dx, dy] = [Math.sin(angle), -Math.cos(angle)];
     const half = (Math.abs(w * dx) + Math.abs(h * dy)) / 2;
     g = ctx.createLinearGradient(w / 2 - dx * half, h / 2 - dy * half, w / 2 + dx * half, h / 2 + dy * half);
-  } else {
-    const [x, y] = [gradient.at[0] * w, gradient.at[1] * h];
-    g = gradient.type === "radial"
-      ? ctx.createRadialGradient(x, y, 0, x, y, Math.hypot(Math.max(x, w - x), Math.max(y, h - y)))
-      : ctx.createConicGradient(((gradient.from - 90) * Math.PI) / 180, x, y);
-  }
-  stopsOf(g, gradient.stops);
-  return g;
+  } else if (geometry.type === "radial") g = farthest(ctx, geometry.at, w, h);
+  else g = ctx.createConicGradient(((geometry.from - 90) * Math.PI) / 180, geometry.at[0] * w, geometry.at[1] * h);
+  geometry.stops.forEach((color, i) => g.addColorStop(i / (geometry.stops.length - 1), color));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
 }
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -210,10 +264,9 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
     if (fill.kind === "color") {
       ctx.fillStyle = fill.color;
       ctx.fillRect(-m, -m, w + 2 * m, h + 2 * m);
-    } else if (fill.kind === "gradient") {
+    } else if (fill.kind === "gradient" || fill.kind === "custom") {
       ctx.translate(-m, -m);
-      ctx.fillStyle = gradientOf(ctx, GRADIENTS[fill.index] ?? GRADIENTS[0], w + 2 * m, h + 2 * m);
-      ctx.fillRect(0, 0, w + 2 * m, h + 2 * m);
+      paintGradient(ctx, geometryOf(fill), w + 2 * m, h + 2 * m);
     } else if (picture) {
       // Covers the whole image, centred, its edges cut if needed.
       const cover = Math.max((w + 2 * m) / picture.width, (h + 2 * m) / picture.height);
@@ -406,6 +459,11 @@ function fillOf(value: unknown): Fill {
       return { kind: fill.kind };
     case "picture":
       return typeof fill.id === "string" ? { kind: "picture", id: fill.id } : DEFAULT_STYLE.fill;
+    case "custom": {
+      const stops = Array.isArray(fill.stops) ? fill.stops.map(hex) : [];
+      const known = SHAPES.includes(fill.shape as Shape) && stops.length >= 2 && stops.length <= 5 && stops.every(Boolean);
+      return known ? { kind: "custom", shape: fill.shape as Shape, stops: stops as string[] } : DEFAULT_STYLE.fill;
+    }
     default:
       return DEFAULT_STYLE.fill;
   }

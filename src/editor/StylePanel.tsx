@@ -29,7 +29,7 @@ const CHECKER = "repeating-conic-gradient(#c8c8cc 0 25%, #ffffff 0 50%) 0 0 / 10
 const FORMAT_LABELS: Partial<Record<Format, Key>> = { auto: "style.formatAuto", "4:5": "style.formatPortrait", "9:16": "style.formatStory", "1.91:1": "style.formatLink" };
 const TABS = ["gradients", "images", "colors"] as const;
 type Tab = (typeof TABS)[number];
-const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
+const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
 const same = (a: Fill, b: Fill) => JSON.stringify(a) === JSON.stringify(b);
 
 type Props = {
