@@ -130,6 +130,8 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 
 **Text and callouts** are written in bold, italic, underlined or struck through, aligned left, centred or right, the whole block at once: from their settings, or with `Ctrl+B`, `Ctrl+I` and `Ctrl+U` while typing. The **Font** menu picks a typeface that comes with Windows 11: Segoe UI, Arial, Georgia, Times New Roman, Consolas, Segoe Print, Ink Free, Comic Sans MS or Impact (the Mono styles keep their own). The handles on the left and right sides give the block a width: its lines then wrap at the spaces, or inside a word too long for it. A callout's tail leaves the side that faces the point it aims at, on any of the four sides.
 
+**Shadow.** The settings of a coloured annotation, an emoji or an added picture have a **Shadow** switch: a soft drop shadow under it, one for the whole annotation. Each tool remembers it for its next annotation. The magnifier and the Mono box text style keep their own shadow.
+
 **Colour** is shared by all tools, with your own colours, six recent ones and an opacity. `Tab` picks a colour from the image and copies its code; `Shift+Tab` moves the focus into the buttons.
 
 **View and files.** Wheel, `Ctrl` with `+`, `-` or `0`, or the zoom menu to zoom; hold `Space` and drag to pan. `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo. `Ctrl+C` copies the image (when no annotation is selected), `Ctrl+S` saves to the captures folder, `Ctrl+Shift+S` saves elsewhere in a chosen format, `Ctrl+P` prints. The grip in the bottom bar drags the image into another app. **Done** (`Ctrl+Enter`) puts the result back into its thumbnail, or makes a new capture.

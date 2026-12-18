@@ -46,6 +46,7 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `bold`, `italic`, `underline`, `strike` | boolean | How a text or a callout is written, the whole block. `bold` defaults to `true`, the others to `false`. |
 | `align` | string | Where the lines of a text or a callout sit in its block: `left` (the default), `center` or `right`. |
 | `font` | string | The typeface of a text or a callout: `Segoe UI` (the default), `Arial`, `Georgia`, `Times New Roman`, `Consolas`, `Segoe Print`, `Ink Free`, `Comic Sans MS` or `Impact`; any other name reads as `Segoe UI`. The `mono` and `monobox` text styles keep their own monospaced typeface. |
+| `shadow` | boolean | A drop shadow under the annotation, `false` by default. Ignored by `mask`, `spot` and `zoom` items and by a text in the `monobox` style, which keep their own look. |
 | `state` | string | A note is `open` (the default) or `done`. |
 | `reply` | string | The reply an agent gave to a note, `""` (the default) for none. |
 | `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |

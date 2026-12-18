@@ -44,6 +44,7 @@ import {
   render,
   restacked,
   setSmoothPencil,
+  shadowable,
   textLayout,
   tiny,
 } from "../editor/annotations";
@@ -1748,6 +1749,7 @@ export function Editor() {
         parts.push(slider("editor.magnify", "value", 1.5, 5, 0.5));
         break;
     }
+    if (shadowable(item)) parts.push(toggle("editor.shadow", item.shadow, () => restyle({ shadow: !item.shadow })));
     return parts.map((part, index) => (
       <span key={index} className="contents">
         {part}

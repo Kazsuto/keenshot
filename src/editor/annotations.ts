@@ -68,6 +68,8 @@ export type Item = {
   align: Align;
   /** The typeface of a text or a bubble, one of `FONTS`; the mono styles keep their own. */
   font: string;
+  /** A drop shadow under the annotation, when it is `shadowable`. */
+  shadow: boolean;
   /** A note: open, or done once its problem is fixed; the agent's reply; the id of the capture taken after the fix, 0 for none,
    * and where the fix shows in it, `null` when the agent did not say. */
   state: "open" | "done";
@@ -84,7 +86,7 @@ export const FONTS = ["Segoe UI", "Arial", "Georgia", "Times New Roman", "Consol
 export const fontOf = (item: Pick<Item, "font">) => (FONTS.includes(item.font) ? item.font : FONTS[0]);
 
 /** The settings each tool remembers for its next annotation. */
-export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters", "bold", "italic", "underline", "strike", "align", "font"] as const;
+export const SETTINGS = ["size", "value", "style", "corner", "closed", "fill", "letters", "bold", "italic", "underline", "strike", "align", "font", "shadow"] as const;
 export type Settings = Partial<Pick<Item, (typeof SETTINGS)[number] | "color">>;
 
 export const DEFAULTS: Record<Kind, Settings> = {
@@ -114,6 +116,9 @@ export const MASK_MODES = ["pixels", "blur", "safe", "black"] as const;
 
 /** Kinds drawn in the current colour; the loupe keeps a ring colour of its own. */
 export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count", "note"];
+/** Whether an annotation can take a drop shadow: the loupe and a mono box text keep a shadow of their own. */
+export const shadowable = (item: Pick<Item, "kind" | "style">) =>
+  [...COLORED, "emoji", "image"].includes(item.kind) && !(item.kind === "text" && item.style === "monobox");
 /** Kinds that keep two corners and resize by eight handles. */
 const BOXED: Kind[] = ["rect", "rectf", "ell", "ellf", "mask", "spot", "zoom", "emoji", "image"];
 /** Kinds that turn by a handle; a point kind turns its points. */
@@ -172,6 +177,7 @@ export function make(kind: Kind, id: number, color: string, settings: Settings, 
     strike: false,
     align: "left",
     font: FONTS[0],
+    shadow: false,
     state: "open",
     reply: "",
     after: 0,
@@ -854,6 +860,25 @@ function disc(ctx: Context, c: Point, r: number, label: string, scale: number) {
 
 /** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
 function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = "") {
+  if (!item.shadow || !shadowable(item)) return paintItem(ctx, item, scene, glyphs, label);
+  // Drawn whole on a layer first, then laid down with the one shadow: an annotation of several passes (a callout,
+  // an outlined text, an arrow's head over its shaft) casts a single shadow, not one per pass.
+  const scale = scene.scale;
+  const pad = (item.size + 16) * scale;
+  const b = bounds(item, scale);
+  const [x, y] = [Math.floor(b.x - pad), Math.floor(b.y - pad)];
+  const layer = new OffscreenCanvas(Math.max(1, Math.ceil(b.w + 2 * pad)), Math.max(1, Math.ceil(b.h + 2 * pad))).getContext("2d")!;
+  layer.translate(-x, -y);
+  paintItem(layer, item, scene, glyphs, label);
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, .35)";
+  ctx.shadowBlur = 8 * scale;
+  ctx.shadowOffsetY = 3 * scale;
+  ctx.drawImage(layer.canvas, x, y);
+  ctx.restore();
+}
+
+function paintItem(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label: string) {
   const scale = scene.scale;
   const box = frame(item, scale);
   ctx.save();
