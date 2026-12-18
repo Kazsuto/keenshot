@@ -72,17 +72,23 @@ static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
             |text, range| cut(text, range, valid_iban),
         ),
         shape(Kind::Ip, r"\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b", ipv4),
-        shape(Kind::Ip, r"[0-9A-Fa-f:]{3,39}", ipv6),
+        // No length limit: a label's hexadecimal letters may come before the 39 characters of an address.
+        shape(Kind::Ip, r"[0-9A-Fa-f:]{3,}", ipv6),
         // International, then French: 10 digits by pairs.
         shape(Kind::Phone, r"\+[0-9](?:[ .-]?[0-9]){8,14}\b", any),
         shape(Kind::Phone, r"\b0[1-9](?:[ .-]?[0-9]{2}){4}\b", any),
-        // Known prefixes (`sk-` covers `sk-ant-`), with a digit, then JSON Web Tokens, then any long run mixing letters
-        // and digits, a full commit hash hidden and a short one not, whole even after a `_`, then a run of base64
-        // that `/` or `+` cut.
+        // Known prefixes (`sk-` covers `sk-ant-`), then JSON Web Tokens, then any long run mixing letters and digits,
+        // a full commit hash hidden and a short one not, whole even after a `_`, then a run of base64 that `/` or `+`
+        // cut. After a prefix ending in `_`, no `_` or `-`: `hf_hub_download` is a name.
         shape(
             Kind::Key,
-            r"\b(?:sk-|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|npm_|hf_|xox[abp]-|glpat-)[A-Za-z0-9_-]{16,}",
-            mixed,
+            r"\b(?:sk-|github_pat_|xox[abp]-|glpat-)[A-Za-z0-9_-]{16,}",
+            any,
+        ),
+        shape(
+            Kind::Key,
+            r"\b(?:[sr]k_(?:live|test)_|gh[pousr]_|npm_|hf_)[A-Za-z0-9]{16,}",
+            any,
         ),
         shape(
             Kind::Key,
@@ -213,16 +219,18 @@ fn ranges(text: &str, kinds: &[Kind]) -> Vec<Range<usize>> {
             })
         })
         .collect();
-    merged(&mut found)
+    merged(&mut found, false)
 }
 
-/// `ranges` sorted, the overlapping and touching ones joined.
-fn merged(ranges: &mut [Range<usize>]) -> Vec<Range<usize>> {
+/// `ranges` sorted, the overlapping ones joined, and the ones that touch when `touching`.
+fn merged(ranges: &mut [Range<usize>], touching: bool) -> Vec<Range<usize>> {
     ranges.sort_by_key(|range| range.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for range in ranges.iter() {
         match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            Some(last) if range.start < last.end || (touching && range.start == last.end) => {
+                last.end = last.end.max(range.end)
+            }
             _ => merged.push(range.clone()),
         }
     }
@@ -280,7 +288,7 @@ fn located(line: &Line, kinds: &[Kind]) -> (String, Vec<[usize; 2]>, Vec<Range<u
             .into_iter()
             .map(|range| back(range.start, false)..back(range.end, true)),
     );
-    let found = merged(&mut found);
+    let found = merged(&mut found, false);
     (text, starts, found)
 }
 
@@ -303,7 +311,7 @@ pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
             })
             .collect();
         // Two values in one word make one box.
-        boxes.extend(merged(&mut spans).into_iter().map(|span| {
+        boxes.extend(merged(&mut spans, false).into_iter().map(|span| {
             let [mut x0, mut y0, mut x1, mut y1] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             for &(_, [x, y, w, h]) in &words[span] {
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
@@ -337,7 +345,7 @@ pub fn redact_line(line: &Line, kinds: &[Kind], covered: &[[f32; 4]]) -> (String
             found.push(read..end);
         }
     }
-    let found = merged(&mut found);
+    let found = merged(&mut found, true);
     if found.is_empty() {
         return (line.text.clone(), 0);
     }
@@ -443,6 +451,11 @@ mod tests {
             ),
             (Ip, "Device:2001:db8:0:0:0:0:0:1", "Device:[redacted]"),
             (Ip, "Deface:2001:db8::1", "Deface:[redacted]"),
+            (
+                Ip,
+                "Device:2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+                "Device:[redacted]",
+            ),
             (Ip, "Version 1.2.3.4.5, 300.1.1.1, 12:30:45, std::fmt", ""),
             (
                 Phone,
@@ -492,6 +505,16 @@ mod tests {
                 "{prefix}"
             );
         }
+        // Letters alone after a known prefix: a key too.
+        let letters = "abcdefghijklmnopqrstuvwxyz".to_string() + "ABCDEFGH";
+        for prefix in ["hf_", "glpat-", "sk_live_"] {
+            let text = "Key ".to_string() + prefix + &letters + " end";
+            assert_eq!(
+                redact_text(&text, &[Key]).0,
+                "Key [redacted] end",
+                "{prefix}"
+            );
+        }
         let aws = "wJalrXUtnFEMI/K7MDENG".to_string() + "/bPxRfiCYEXAMPLEKEY";
         assert_eq!(
             redact_text(&("secret ".to_string() + &aws), &[Key]).0,
@@ -535,6 +558,19 @@ mod tests {
             [[20.0, 5.0, 96.0, 10.0], [20.0, 5.0, 16.0, 10.0]]
         );
         assert_eq!(find(&lines, &[Email]), [[20.0, 5.0, 16.0, 10.0]]);
+    }
+
+    #[test]
+    fn keeps_two_values_in_two_words_apart() {
+        let lines = [line("Mail a@b.co c@d.co")];
+        assert_eq!(
+            find(&lines, &[Email]),
+            [[20.0, 5.0, 16.0, 10.0], [40.0, 5.0, 16.0, 10.0]]
+        );
+        assert_eq!(
+            redact_line(&lines[0], &[Email], &[]),
+            ("Mail [redacted] [redacted]".into(), 2)
+        );
     }
 
     #[test]
