@@ -154,6 +154,7 @@
   "editor.select": "Select",
   "editor.sensitive": "Hide sensitive information",
   "editor.sensitiveMany": "{n} sensitive values hidden",
+  "editor.sensitiveNoKinds": "No kind of sensitive information is turned on in the preferences",
   "editor.sensitiveNone": "Nothing sensitive found",
   "editor.sensitiveOne": "1 sensitive value hidden",
   "editor.sendToAgent": "Send to the agent ({n})",

@@ -334,6 +334,8 @@ export function Editor() {
   const draft = useRef<{ id: number; before: Item[] } | null>(null);
   /** Items before a slider of the settings started moving. */
   const sliding = useRef<Item[] | null>(null);
+  /** A search for sensitive values is under way. */
+  const seeking = useRef(false);
   /** The image point to keep under the pointer when the zoom changes. */
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number }>(undefined);
   /** The scale of the screen the editor opened on, or the one a project was drawn at. */
@@ -1112,22 +1114,40 @@ export function Editor() {
     }
   };
 
-  /** Masks each sensitive value the OCR reads in the image, of the kinds the settings check: one undo step. */
+  /** Masks each sensitive value the OCR reads in the image, of the kinds the settings check: one undo step. One
+   * search at a time: each sends the whole image. */
   const maskSensitive = () => {
-    if (!scene) return;
+    if (!scene || seeking.current) return;
+    seeking.current = true;
     const pixels = scene.pixels;
     editorSensitive(pixels)
       .then((boxes) => masksRef.current(pixels, boxes))
-      .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage"), error: true }) : fail("sensitive")(error)));
+      .catch((error) =>
+        error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage"), error: true })
+        : error === "no kinds" ? setStatus({ text: t("editor.sensitiveNoKinds"), error: true })
+        : fail("sensitive")(error))
+      .finally(() => (seeking.current = false));
   };
-  /** Lays the masks the OCR found, on the latest state; dropped when the image changed meanwhile. */
+  /** Lays the masks the OCR found, on the latest state, but not twice; dropped when the image changed meanwhile. */
   const placeMasks = (pixels: ImageData, boxes: [number, number, number, number][]) => {
     if (scene?.pixels !== pixels) return;
     const said = boxes.length === 0 ? "editor.sensitiveNone" : boxes.length === 1 ? "editor.sensitiveOne" : "editor.sensitiveMany";
     setStatus({ text: t(said).replace("{n}", String(boxes.length)) });
-    if (!boxes.length) return;
-    const masks = boxes.map(([x, y, w, h]) => ({ ...make("mask", nextId.current++, prefs.color, settingsFor("mask"), { x, y }), x2: x + w, y2: y + h }));
-    commit([...items, ...masks]);
+    const laid = new Set(items.filter((item) => item.kind === "mask").map((item) => [item.x1, item.y1, item.x2, item.y2].join()));
+    const masks = boxes
+      .filter(([x, y, w, h]) => !laid.has([x, y, x + w, y + h].join()))
+      .map(([x, y, w, h]) => ({ ...make("mask", nextId.current++, prefs.color, settingsFor("mask"), { x, y }), x2: x + w, y2: y + h }));
+    if (!masks.length) return;
+    // A gesture under way ends on the state it started from: the masks join that state, one undo step before it.
+    const now = gesture.current;
+    const under = [now && "before" in now ? now : null, draft.current, typingRef.current].filter((held) => !!held);
+    if (!under.length && !sliding.current) return commit([...items, ...masks]);
+    const start = under[0]?.before ?? sliding.current!;
+    for (const held of under) held.before = [...held.before, ...masks];
+    if (sliding.current) sliding.current = [...sliding.current, ...masks];
+    setItems([...current(items), ...masks]);
+    setPast([...past, { items: current(start), scene: scene! }]);
+    setFuture([]);
   };
   const masksRef = useRef(placeMasks);
   masksRef.current = placeMasks;
@@ -1404,7 +1424,7 @@ export function Editor() {
           v: paste,
           s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
           p: print,
-          r: () => event.shiftKey && maskSensitive(),
+          r: () => event.shiftKey && !event.repeat && maskSensitive(),
           enter: () => out("done"),
         };
         const run = zoomKey !== null ? () => zoomTo(zoomKey ? zoom + zoomKey * ZOOM.step : 1) : action[key];

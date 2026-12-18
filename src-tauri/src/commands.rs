@@ -354,15 +354,16 @@ pub fn editor_words(app: AppHandle, request: Request) -> Result<Vec<Vec<[f32; 4]
 }
 
 /// The box `[x, y, width, height]` to mask over each sensitive value of the editor's image, raw RGBA in the body with
-/// its `width` header, of the kinds the settings check: what the editor's button masks.
+/// its `width` header, of the kinds the settings check: what the editor's button masks. `no kinds` when none is.
 #[tauri::command(async)]
 pub fn editor_sensitive(app: AppHandle, request: Request) -> Result<Vec<[f32; 4]>, String> {
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };
     let settings = settings::get(&app);
+    // Rather than "nothing found", which the user would take for a clean image.
     if settings.redact_kinds.is_empty() {
-        return Ok(Vec::new());
+        return Err("no kinds".into());
     }
     let lines = crate::ocr::read(&pixels(&request, rgba)?, settings.text_language.as_deref())?;
     Ok(crate::sensitive::find(&lines, &settings.redact_kinds)

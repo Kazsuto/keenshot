@@ -154,6 +154,7 @@
   "editor.select": "Sélection",
   "editor.sensitive": "Masquer les infos sensibles",
   "editor.sensitiveMany": "{n} infos masquées",
+  "editor.sensitiveNoKinds": "Aucun type d'info sensible n'est coché dans les préférences",
   "editor.sensitiveNone": "Rien de sensible trouvé",
   "editor.sensitiveOne": "1 info masquée",
   "editor.sendToAgent": "Envoyer à l'agent ({n})",
