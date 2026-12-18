@@ -4,7 +4,7 @@
 //! it. An interactive capture is the user's: the bar opens, and whatever its mode, `modes::deliver` hands the image here.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -162,13 +162,22 @@ pub fn capture(
         Request::Window { id, title } => {
             let window = find_window(id, title)?;
             let source = shell::window_source(window.id);
-            let (image, notice) =
+            let (mut image, notice) =
                 capture::shot(Target::Window(window.id), false, method).map_err(failed)?;
+            let boxes = redact(app, &mut image, None)?;
             // SAFETY: takes a window handle by value; with MONITOR_DEFAULTTONEAREST it returns a monitor even for a stale one.
             let monitor =
                 unsafe { MonitorFromWindow(HWND(window.id as *mut _), MONITOR_DEFAULTTONEAREST) }.0
                     as isize;
-            let kept = keep(app, image, notice, source, number_of(app, monitor), preview);
+            let kept = keep(
+                app,
+                image,
+                boxes,
+                notice,
+                source,
+                number_of(app, monitor),
+                preview,
+            );
             surfaces::toast(app, "agentCapture");
             kept
         }
@@ -231,32 +240,73 @@ fn shoot(
             true => shell::window_source(front.0 as isize),
             false => Default::default(),
         };
-    let method = settings::get(app).method;
+    let settings = settings::get(app);
+    // With values to hide, the whole screen is shot and read: the part of a value the area cuts is hidden too.
+    let kinds = hidden(app);
+    let taken = if kinds.is_empty() { rect } else { WHOLE };
     let (image, notice) = surfaces::with_surfaces_shown(app, &[on.monitor], || {
-        capture::shot(Target::Monitor(on.monitor, rect), false, method)
+        capture::shot(Target::Monitor(on.monitor, taken), false, settings.method)
     })
     .map_err(failed)?;
-    let kept = keep(app, image, notice, source, Some(number), preview);
+    let (image, boxes) = match kinds.is_empty() {
+        true => (image, None),
+        false => {
+            let (image, boxes) = area_of(image, rect, &kinds, settings.text_language.as_deref())?;
+            (image, Some(boxes))
+        }
+    };
+    let kept = keep(app, image, boxes, notice, source, Some(number), preview);
     surfaces::toast(app, "agentCapture");
     kept
 }
 
+/// `rect` of `screen` with the values of `kinds` blacked out first over the whole screen, and the boxes of those in it,
+/// in its pixels.
+fn area_of(
+    mut screen: RgbaImage,
+    (left, top, right, bottom): capture::Rect,
+    kinds: &[Kind],
+    language: Option<&str>,
+) -> Result<(RgbaImage, Vec<[f32; 4]>), Failure> {
+    let boxes = blackout(&mut screen, kinds, language, None)?;
+    let (width, height) = (
+        right.min(screen.width()).saturating_sub(left),
+        bottom.min(screen.height()).saturating_sub(top),
+    );
+    if (left, top, width, height) == (0, 0, screen.width(), screen.height()) {
+        return Ok((screen, boxes));
+    }
+    let area = [left as f32, top as f32, width as f32, height as f32];
+    let boxes = boxes
+        .into_iter()
+        .filter(|&found| sensitive::overlap(found, area))
+        .map(|[x, y, w, h]| [x - area[0], y - area[1], w, h])
+        .collect();
+    let part = image::imageops::crop_imm(&screen, left, top, width, height).to_image();
+    Ok((part, boxes))
+}
+
 /// Writes the agent's file, lets the history keep a copy marked as an agent's, and says what it holds, with the image
-/// as a model sees it when `preview`.
+/// as a model sees it when `preview`. `boxes` are the values already blacked out in `image`, `None` when none is to be
+/// hidden.
 fn keep(
     app: &AppHandle,
-    mut image: RgbaImage,
+    image: RgbaImage,
+    boxes: Option<Vec<[f32; 4]>>,
     notice: Option<Notice>,
     (program, title): (String, String),
     screen: Option<u32>,
     preview: bool,
 ) -> Result<Value, Failure> {
-    // Before the file is written: the agent's file, its image and the history's copy all come from it.
-    let redacted = redact(app, &mut image)?;
     let id = history::now_id();
     let path = folder(app).map_err(failed)?.join(format!("{id}.png"));
     let png = output::encode(&image, output::Format::Png, 100).map_err(failed)?;
     crate::write_whole(&path, &png).map_err(failed)?;
+    if let Some(boxes) = &boxes {
+        // An agent that looks at its capture again has it read already.
+        let language = settings::get(app).text_language;
+        remember(reading(&path, &hidden(app), language.as_deref()), boxes);
+    }
     let name = output::name_for(&settings::get(app), (program.clone(), title.clone()));
     history::record_agent(app, id, path.clone(), name);
     prune(app);
@@ -271,8 +321,8 @@ fn keep(
     if let Some(screen) = screen {
         result["screen"] = json!(screen);
     }
-    if let Some(redacted) = redacted {
-        result["redacted"] = json!(redacted);
+    if let Some(boxes) = boxes {
+        result["redacted"] = json!(boxes.len());
     }
     // Content protected against capture comes out black whatever the method: trying again changes nothing.
     if notice == Some(Notice::Black) {
@@ -309,8 +359,9 @@ fn interactive(
         }
         Err(error) => abandoned(Code::Failed, &error.to_string()),
     }
-    let (image, notice) = wait(app, &inbox, token.as_deref(), gone)?;
-    keep(app, image, notice, surfaces::source(), None, preview)
+    let (mut image, notice) = wait(app, &inbox, token.as_deref(), gone)?;
+    let boxes = redact(app, &mut image, None)?;
+    keep(app, image, boxes, notice, surfaces::source(), None, preview)
 }
 
 /// The interactive capture's image, or why there is none. Escape, the selection shortcut, a selection that becomes
@@ -411,18 +462,24 @@ impl Area {
         }
     }
 
+    /// `given`, checked to lie in an image of `width` by `height`.
+    fn within(self, width: u32, height: u32) -> Result<Option<(u32, u32, u32, u32)>, Failure> {
+        let given = self.given()?;
+        if let Some((x, y, w, h)) = given {
+            if !fits(x, w, width) || !fits(y, h, height) {
+                return Err(invalid(format!(
+                    "the area leaves the image of {width} x {height}"
+                )));
+            }
+        }
+        Ok(given)
+    }
+
     /// The part of `image` it names, the whole image when it names none.
     fn of(self, image: RgbaImage) -> Result<RgbaImage, Failure> {
-        match self.given()? {
+        match self.within(image.width(), image.height())? {
             None => Ok(image),
             Some((x, y, width, height)) => {
-                if !fits(x, width, image.width()) || !fits(y, height, image.height()) {
-                    return Err(invalid(format!(
-                        "the area leaves the image of {} x {}",
-                        image.width(),
-                        image.height()
-                    )));
-                }
                 Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
             }
         }
@@ -453,8 +510,10 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     };
     let mut whole = history::decode(&path).map_err(failed)?;
     let (width, height) = whole.dimensions();
+    // Checked before the OCR reads anything.
+    let area = show.area.within(width, height)?;
     // The whole image is read, so that a value the area cuts is hidden too. The user's file is left as it is.
-    let redacted = redact(app, &mut whole)?;
+    let boxes = redact(app, &mut whole, Some(&path))?;
     let part = show.area.of(whole)?;
     let (image, shown) = for_model(app, &part)?;
     let mut result = json!({
@@ -465,7 +524,12 @@ pub fn image(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         "image": image,
         "shown": shown,
     });
-    if let Some(redacted) = redacted {
+    if let Some(boxes) = boxes {
+        let shown = |(x, y, w, h): (u32, u32, u32, u32)| [x as f32, y as f32, w as f32, h as f32];
+        let redacted = boxes
+            .into_iter()
+            .filter(|&found| area.is_none_or(|area| sensitive::overlap(found, shown(area))))
+            .count();
         result["redacted"] = json!(redacted);
     }
     if let Area {
@@ -572,34 +636,53 @@ pub fn text(app: &AppHandle, args: Value) -> Result<Value, Failure> {
         _ => return Err(invalid("give a file or a capture")),
     };
     let image = history::decode(&path).map_err(failed)?;
-    let image = read.area.of(image)?;
     let kinds = hidden(app);
-    let (lines, qr, redacted) = match crate::ocr::qr(&image) {
-        Some(code) => {
-            let (lines, redacted) = redact_lines(code.lines().map(String::from).collect(), &kinds);
-            (lines, true, redacted)
-        }
-        None => {
-            let language = settings::get(app).text_language;
-            let read = crate::ocr::read(&image, language.as_deref()).map_err(failed)?;
-            // From the words read, which finds a value the OCR cut apart.
-            let mut redacted = 0;
-            let lines = read
-                .iter()
-                .map(|line| {
-                    let (line, found) = sensitive::redact_line(line, &kinds);
-                    redacted += found;
-                    line
-                })
-                .collect();
-            (lines, false, redacted)
-        }
-    };
+    let language = settings::get(app).text_language;
+    let (lines, qr, redacted) =
+        read_area(image, read.area, &kinds, language.as_deref(), Some(&path))?;
     let mut result = json!({ "text": lines.join("\n"), "lines": lines, "qr": qr });
     if !kinds.is_empty() {
         result["redacted"] = json!(redacted);
     }
     Ok(result)
+}
+
+/// The lines of text of `area` of `image`, the one of file `path` when given: a QR code's, else what OCR reads, with
+/// the values of `kinds` replaced by `[redacted]`; whether it was a QR code, and how many values were replaced.
+fn read_area(
+    image: RgbaImage,
+    area: Area,
+    kinds: &[Kind],
+    language: Option<&str>,
+    path: Option<&Path>,
+) -> Result<(Vec<String>, bool, usize), Failure> {
+    // A value the area cuts is looked for on the whole image: its words in the area are hidden too.
+    let covered: Vec<[f32; 4]> = match area.within(image.width(), image.height())? {
+        Some((x, y, ..)) if !kinds.is_empty() => values(&image, kinds, language, path)
+            .map_err(failed)?
+            .into_iter()
+            .map(|[bx, by, w, h]| [bx - x as f32, by - y as f32, w, h])
+            .collect(),
+        _ => Vec::new(),
+    };
+    let image = area.of(image)?;
+    if let Some(code) = crate::ocr::qr(&image) {
+        // No value spans two lines: the lines stay as many.
+        let (code, redacted) = sensitive::redact_text(&code, kinds);
+        return Ok((code.lines().map(String::from).collect(), true, redacted));
+    }
+    let mut redacted = 0;
+    let lines = crate::ocr::read(&image, language)
+        .map_err(failed)?
+        .iter()
+        .map(|line| {
+            // From the words read, which finds a value the OCR cut apart.
+            let (line, found) = sensitive::redact_line(line, kinds, &covered);
+            redacted += found;
+            line
+        })
+        .collect();
+    Ok((lines, false, redacted))
 }
 
 /// The kinds of sensitive value an agent must not get, none when the user lets agents get them all.
@@ -611,45 +694,80 @@ fn hidden(app: &AppHandle) -> Vec<Kind> {
     }
 }
 
-/// Blacks out the sensitive values of `image` an agent must not get: how many, `None` when none is to be hidden.
-fn redact(app: &AppHandle, image: &mut RgbaImage) -> Result<Option<usize>, Failure> {
+/// Blacks out the sensitive values of `image` an agent must not get, the one of file `path` when given: their boxes,
+/// `None` when none is to be hidden.
+fn redact(
+    app: &AppHandle,
+    image: &mut RgbaImage,
+    path: Option<&Path>,
+) -> Result<Option<Vec<[f32; 4]>>, Failure> {
     let kinds = hidden(app);
     if kinds.is_empty() {
         return Ok(None);
     }
     let language = settings::get(app).text_language;
-    blackout(image, &kinds, language.as_deref()).map(Some)
+    blackout(image, &kinds, language.as_deref(), path).map(Some)
 }
 
-/// Blacks out the values of `kinds` the OCR reads in `image`, and says how many. Without OCR, nothing could be found:
-/// the image is refused rather than sent in clear.
+/// Blacks out the values of `kinds` the OCR reads in `image`, the one of file `path` when given, and gives their
+/// boxes. Without OCR, nothing could be found: the image is refused rather than sent in clear.
 fn blackout(
     image: &mut RgbaImage,
     kinds: &[Kind],
     language: Option<&str>,
-) -> Result<usize, Failure> {
-    let lines = crate::ocr::read(image, language).map_err(|error| match error.as_str() {
+    path: Option<&Path>,
+) -> Result<Vec<[f32; 4]>, Failure> {
+    let boxes = values(image, kinds, language, path).map_err(|error| match error.as_str() {
         crate::ocr::NO_LANGUAGE => (Code::Failed, NO_OCR.to_string()),
         _ => failed(format!("sensitive values could not be looked for: {error}")),
     })?;
-    let boxes = sensitive::find(&lines, kinds);
     sensitive::redact_image(image, &boxes);
-    Ok(boxes.len())
+    Ok(boxes)
 }
 
-/// Each line of a QR code with the values of `kinds` replaced by `[redacted]`, and how many were. Line by line: a
-/// value never spans two, and the lines stay as many.
-fn redact_lines(lines: Vec<String>, kinds: &[Kind]) -> (Vec<String>, usize) {
-    let mut count = 0;
-    let lines = lines
-        .into_iter()
-        .map(|line| {
-            let (line, found) = sensitive::redact_text(&line, kinds);
-            count += found;
-            line
-        })
-        .collect();
-    (lines, count)
+/// A file as it was read for sensitive values: its path and change time, the kinds and the OCR language.
+type Reading = (PathBuf, SystemTime, Vec<Kind>, Option<String>);
+
+/// The last file read for sensitive values, with their boxes: an agent that zooms in on a capture, or reads the text
+/// of an area of it, has it read once.
+static LAST_READ: Mutex<Option<(Reading, Vec<[f32; 4]>)>> = Mutex::new(None);
+
+fn reading(path: &Path, kinds: &[Kind], language: Option<&str>) -> Option<Reading> {
+    let changed = fs::metadata(path).and_then(|meta| meta.modified()).ok()?;
+    Some((
+        path.into(),
+        changed,
+        kinds.to_vec(),
+        language.map(String::from),
+    ))
+}
+
+fn remember(read: Option<Reading>, boxes: &[[f32; 4]]) {
+    if let Some(read) = read {
+        *LAST_READ.lock().unwrap_or_else(PoisonError::into_inner) = Some((read, boxes.to_vec()));
+    }
+}
+
+/// The boxes of the values of `kinds` the OCR reads in `image`, the one of file `path` when given, kept for the next
+/// ask on that file.
+fn values(
+    image: &RgbaImage,
+    kinds: &[Kind],
+    language: Option<&str>,
+    path: Option<&Path>,
+) -> Result<Vec<[f32; 4]>, String> {
+    let read = path.and_then(|path| reading(path, kinds, language));
+    if let Some((_, boxes)) = LAST_READ
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(was, _)| read.as_ref() == Some(was))
+    {
+        return Ok(boxes.clone());
+    }
+    let boxes = sensitive::find(&crate::ocr::read(image, language)?, kinds);
+    remember(read, &boxes);
+    Ok(boxes)
 }
 
 /// The file of capture `id`: an agent's, or a copy the history keeps. One the retention no longer keeps is not read,
@@ -981,37 +1099,42 @@ mod tests {
         assert!(request(json!({ "target": "interactive", "token": "1-2" })));
     }
 
-    #[test]
-    fn text_read_keeps_its_lines_with_the_values_hidden() {
-        let lines = vec!["Mail a@b.co".into(), "06 12 34 56 78 or 4.2.0".into()];
-        assert_eq!(
-            redact_lines(lines.clone(), &Kind::ALL),
-            (
-                vec!["Mail [redacted]".to_string(), "[redacted] or 4.2.0".into()],
-                2
-            )
-        );
-        assert_eq!(redact_lines(lines.clone(), &[]), (lines, 0));
-    }
-
     fn fixture(png: &[u8]) -> RgbaImage {
         image::load_from_memory(png).unwrap().to_rgba8()
     }
 
     #[test]
-    fn an_image_for_an_agent_has_its_values_blacked_out() {
-        let mut image = fixture(include_bytes!("../fixtures/sensitive.png"));
-        assert_eq!(blackout(&mut image, &Kind::ALL, None), Ok(7));
-        let after = crate::ocr::read(&image, None).unwrap();
-        let left = after
-            .iter()
-            .map(|line| sensitive::redact_line(line, &Kind::ALL).1);
-        assert_eq!(left.sum::<usize>(), 0);
-
+    fn an_image_with_nothing_to_hide_is_left_as_it_is() {
         let plain = fixture(include_bytes!("../fixtures/ocr.png"));
         let mut read = plain.clone();
-        assert_eq!(blackout(&mut read, &Kind::ALL, None), Ok(0));
-        assert!(read == plain, "nothing to hide, nothing changed");
+        assert_eq!(blackout(&mut read, &Kind::ALL, None, None), Ok(Vec::new()));
+        assert!(read == plain);
+    }
+
+    // The card number of the fixture runs from x 37 to 157, at y 30: these areas keep its first two groups.
+    #[test]
+    fn a_value_the_area_cuts_is_hidden_in_the_text_read() {
+        let image = fixture(include_bytes!("../fixtures/sensitive.png"));
+        let area = Area {
+            x: Some(0),
+            y: Some(25),
+            width: Some(110),
+            height: Some(20),
+        };
+        let (lines, _, redacted) = read_area(image, area, &Kind::ALL, None, None).unwrap();
+        assert!(lines.iter().all(|line| !line.contains("4539")), "{lines:?}");
+        assert_eq!(redacted, 1, "{lines:?}");
+    }
+
+    #[test]
+    fn a_value_the_area_cuts_is_blacked_out_in_a_capture() {
+        let screen = fixture(include_bytes!("../fixtures/sensitive.png"));
+        let (part, boxes) = area_of(screen, (0, 25, 110, 45), &Kind::ALL, None).unwrap();
+        assert_eq!(part.dimensions(), (110, 20));
+        assert_eq!(boxes.len(), 1);
+        let read = crate::ocr::read(&part, None).unwrap();
+        let read: Vec<&String> = read.iter().map(|line| &line.text).collect();
+        assert!(read.iter().all(|line| !line.contains("4539")), "{read:?}");
     }
 
     #[test]
@@ -1019,7 +1142,7 @@ mod tests {
         // Zulu: an OCR language Windows does not ship.
         let mut image = fixture(include_bytes!("../fixtures/ocr.png"));
         assert_eq!(
-            blackout(&mut image, &Kind::ALL, Some("zu-ZA")),
+            blackout(&mut image, &Kind::ALL, Some("zu-ZA"), None),
             Err((Code::Failed, NO_OCR.to_string()))
         );
     }

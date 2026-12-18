@@ -212,13 +212,13 @@ fn ranges(text: &str, kinds: &[Kind]) -> Vec<Range<usize>> {
     merged(&mut found)
 }
 
-/// `ranges` sorted, the overlapping ones joined.
+/// `ranges` sorted, the overlapping and touching ones joined.
 fn merged(ranges: &mut [Range<usize>]) -> Vec<Range<usize>> {
     ranges.sort_by_key(|range| range.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
     for range in ranges.iter() {
         match merged.last_mut() {
-            Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
             _ => merged.push(range.clone()),
         }
     }
@@ -310,10 +310,30 @@ pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
     boxes
 }
 
+/// Whether two boxes `[x, y, width, height]` share some area.
+pub fn overlap([x, y, w, h]: [f32; 4], [ox, oy, ow, oh]: [f32; 4]) -> bool {
+    x < ox + ow && ox < x + w && y < oy + oh && oy < y + h
+}
+
 /// The text of `line` as the OCR gave it, with each value of `kinds` replaced by `[redacted]`, and how many were.
-/// Values are looked for as `find` does, over words the OCR cut apart.
-pub fn redact_line(line: &Line, kinds: &[Kind]) -> (String, usize) {
-    let (_, starts, found) = located(line, kinds);
+/// Values are looked for as `find` does, over words the OCR cut apart; a word over one of `covered`, a value found
+/// on a larger image, is one too.
+pub fn redact_line(line: &Line, kinds: &[Kind], covered: &[[f32; 4]]) -> (String, usize) {
+    let (_, starts, mut found) = located(line, kinds);
+    let hit: Vec<bool> = (line.words.iter())
+        .map(|&bounds| covered.iter().any(|&value| overlap(bounds, value)))
+        .collect();
+    for (at, (&[read, _], word)) in starts.iter().zip(&line.texts).enumerate() {
+        if hit[at] {
+            // Up to the next word when it is covered too: one value, one `[redacted]`.
+            let end = match hit.get(at + 1) {
+                Some(true) => starts[at + 1][0],
+                _ => read + word.len(),
+            };
+            found.push(read..end);
+        }
+    }
+    let found = merged(&mut found);
     if found.is_empty() {
         return (line.text.clone(), 0);
     }
@@ -536,10 +556,10 @@ mod tests {
             [[34.0, 0.0, 172.0, 10.0]]
         );
         assert_eq!(
-            redact_line(&line, &Kind::ALL),
+            redact_line(&line, &Kind::ALL, &[]),
             ("Commit [redacted] done".into(), 1)
         );
-        assert_eq!(redact_line(&line, &[]), (line.text.clone(), 0));
+        assert_eq!(redact_line(&line, &[], &[]), (line.text.clone(), 0));
     }
 
     #[test]
@@ -559,7 +579,7 @@ mod tests {
         let lines = std::slice::from_ref(&line);
         assert_eq!(find(lines, &[Phone]), [[17.0, 0.0, 50.0, 10.0]]);
         assert_eq!(
-            redact_line(&line, &[Phone]),
+            redact_line(&line, &[Phone], &[]),
             ("Tel [redacted] now".into(), 1)
         );
     }
@@ -591,7 +611,9 @@ mod tests {
         redact_image(&mut image, &find(&lines, &Kind::ALL));
         let after = ocr::read(&image, None).unwrap();
         let read: Vec<&String> = after.iter().map(|line| &line.text).collect();
-        let left = after.iter().map(|line| redact_line(line, &Kind::ALL).1);
+        let left = after
+            .iter()
+            .map(|line| redact_line(line, &Kind::ALL, &[]).1);
         assert_eq!(left.sum::<usize>(), 0, "{read:?}");
         assert!(read.iter().any(|line| line.contains("2.4.1")), "{read:?}");
     }
