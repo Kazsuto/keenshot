@@ -233,17 +233,47 @@ fn read(line: &Line) -> (String, Vec<[usize; 2]>) {
     (text, starts)
 }
 
+/// The text `read` gives for `line`, where each word starts, and the byte ranges in that text of the values of
+/// `kinds`. Looked for in the words joined by spaces too: joined by nothing, a label the OCR set against its value
+/// (`Tel0612345678`) would take the word boundary the value needs.
+fn located(line: &Line, kinds: &[Kind]) -> (String, Vec<[usize; 2]>, Vec<Range<usize>>) {
+    let (text, starts) = read(line);
+    // A place in the words joined by spaces, as far into its word in `text`: a start in the word it begins, an end in
+    // the word it closes.
+    let back = |place: usize, end: bool| {
+        let word = starts
+            .iter()
+            .zip(&line.texts)
+            .rev()
+            .find(|([_, at], _)| match end {
+                true => *at < place,
+                false => *at <= place,
+            });
+        word.map_or(place, |(&[read, at], word)| {
+            read + (place - at).min(word.len())
+        })
+    };
+    let mut found = ranges(&text, kinds);
+    found.extend(
+        ranges(&line.texts.join(" "), kinds)
+            .into_iter()
+            .map(|range| back(range.start, false)..back(range.end, true)),
+    );
+    let found = merged(&mut found);
+    (text, starts, found)
+}
+
 /// One box per value of `kinds` in `lines`, `[x, y, width, height]`: the words it spans, joined.
 pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
     let mut boxes = Vec::new();
     for line in lines {
-        let (text, starts) = read(line);
+        let (_, starts, found) = located(line, kinds);
         let words: Vec<(Range<usize>, [f32; 4])> = starts
             .iter()
             .zip(line.texts.iter().zip(&line.words))
             .map(|(&[start, _], (word, &bounds))| (start..start + word.len(), bounds))
             .collect();
-        let mut spans: Vec<Range<usize>> = ranges(&text, kinds)
+        let mut spans: Vec<Range<usize>> = found
             .into_iter()
             .filter_map(|found| {
                 let first = words.iter().position(|(word, _)| found.start < word.end)?;
@@ -266,8 +296,7 @@ pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
 /// The text of `line` as the OCR gave it, with each value of `kinds` replaced by `[redacted]`, and how many were.
 /// Values are looked for as `find` does, over words the OCR cut apart.
 pub fn redact_line(line: &Line, kinds: &[Kind]) -> (String, usize) {
-    let (text, starts) = read(line);
-    let found = ranges(&text, kinds);
+    let (_, starts, found) = located(line, kinds);
     if found.is_empty() {
         return (line.text.clone(), 0);
     }
@@ -465,6 +494,28 @@ mod tests {
             ("Commit [redacted] done".into(), 1)
         );
         assert_eq!(redact_line(&line, &[]), (line.text.clone(), 0));
+    }
+
+    #[test]
+    fn finds_a_value_the_ocr_set_against_its_label() {
+        // `Tel` and its number 2 pixels apart: close enough to be joined, which would leave no word boundary.
+        let texts = ["Tel", "0612345678", "now"];
+        let words = [
+            [0.0, 0.0, 15.0, 10.0],
+            [17.0, 0.0, 50.0, 10.0],
+            [72.0, 0.0, 20.0, 10.0],
+        ];
+        let line = Line {
+            text: texts.join(" "),
+            words: words.to_vec(),
+            texts: texts.map(String::from).to_vec(),
+        };
+        let lines = std::slice::from_ref(&line);
+        assert_eq!(find(lines, &[Phone]), [[17.0, 0.0, 50.0, 10.0]]);
+        assert_eq!(
+            redact_line(&line, &[Phone]),
+            ("Tel [redacted] now".into(), 1)
+        );
     }
 
     #[test]
