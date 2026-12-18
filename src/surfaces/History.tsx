@@ -40,16 +40,20 @@ export function History() {
       .catch(() => setOcr(false));
   }, []);
 
+  const apps = [...new Set(view?.entries.map((entry) => entry.app ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  /** The app chosen in the menu, none once its captures all left the history and the menu with them. */
+  const app = apps.includes(program) ? program : "";
+
   // Searched again when the history changes, 150 ms after the last key.
   useEffect(() => {
-    if (!query.trim() && !program) {
+    if (!query.trim() && !app) {
       setHits(undefined);
       return;
     }
     let live = true;
     const timer = setTimeout(
       () =>
-        call("history_search", { query, program: program || null })
+        call("history_search", { query, program: app || null })
           .then((found) => live && setHits(new Map(found.map((hit) => [hit.id, hit]))))
           .catch(console.error),
       150,
@@ -58,13 +62,8 @@ export function History() {
       live = false;
       clearTimeout(timer);
     };
-  }, [query, program, view]);
+  }, [query, app, view]);
 
-  const apps = [...new Set(view?.entries.map((entry) => entry.app ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  // An app whose captures all left the history is no longer in the menu: its filter goes with it.
-  useEffect(() => {
-    if (program && view && !apps.includes(program)) setProgram("");
-  }, [view]);
   const shown = view?.entries.filter((entry) => (filter === "all" || entry.kind === filter) && (!hits || hits.has(entry.id))) ?? [];
   const current = shown.find((entry) => entry.id === selected) ?? shown[0];
   useEffect(() => {
@@ -76,7 +75,7 @@ export function History() {
   /** Restores the first capture the search and the filters keep, searched now: the band's own search may still be
    * waiting for its delay. */
   const restoreFirst = () =>
-    (query.trim() || program ? call("history_search", { query, program: program || null }).then((found) => new Set(found.map((hit) => hit.id))) : Promise.resolve(undefined))
+    (query.trim() || app ? call("history_search", { query, program: app || null }).then((found) => new Set(found.map((hit) => hit.id))) : Promise.resolve(undefined))
       .then((ids) => {
         const first = view?.entries.find((entry) => (filter === "all" || entry.kind === filter) && (!ids || ids.has(entry.id)));
         if (first) act("restore", first.id);
@@ -127,8 +126,8 @@ export function History() {
             {apps.length > 0 && (
               <Choice
                 label={t("history.app")}
-                options={[["", t("history.allApps")], ...apps.map((app): [string, string] => [app, app])]}
-                value={program}
+                options={[["", t("history.allApps")], ...apps.map((name): [string, string] => [name, name])]}
+                value={app}
                 onChange={setProgram}
               />
             )}
