@@ -1,2 +1,4 @@
 # A shortcut in a test ("Ctrl+Alt+Shift+KeyR") that gitleaks takes for an API key.
 ac2bda0ac2cfe5b96dc803f1b1b60934d2ca175b:src-tauri/src/shortcuts.rs:generic-api-key:324
+# A fake key a test feeds to the masking, cut the way the OCR cuts it.
+dc6a41cfe38f8decefe958ac5297828b8e7de5a6:src-tauri/src/sensitive.rs:generic-api-key:672
