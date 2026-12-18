@@ -1,0 +1,398 @@
+// Finding what should not leave the PC in clear text: e-mails, card numbers, API keys and tokens, IBANs, IP
+// addresses and phone numbers, in the lines the OCR read or in plain text. Shapes and checksums only: no model, no
+// network.
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use image::{Rgba, RgbaImage};
+use regex::Regex;
+
+use crate::ocr::Line;
+
+/// A kind of sensitive value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Email,
+    Card,
+    /// API keys and tokens.
+    Key,
+    Iban,
+    Ip,
+    Phone,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 6] = [
+        Kind::Email,
+        Kind::Card,
+        Kind::Key,
+        Kind::Iban,
+        Kind::Ip,
+        Kind::Phone,
+    ];
+}
+
+/// What a match must pass, given the text it was found in: the range to hide, or `None`.
+type Check = fn(&str, Range<usize>) -> Option<Range<usize>>;
+
+fn any(_: &str, range: Range<usize>) -> Option<Range<usize>> {
+    Some(range)
+}
+
+/// The shape of each kind, with its check.
+static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
+    let shape = |kind, pattern, check: Check| {
+        let regex = Regex::new(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        (kind, regex, check)
+    };
+    vec![
+        shape(
+            Kind::Email,
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
+            any,
+        ),
+        shape(
+            Kind::Card,
+            r"\b[0-9](?:[ -]?[0-9]){12,18}\b",
+            |text, range| luhn(&text[range.clone()]).then_some(range),
+        ),
+        shape(
+            Kind::Iban,
+            r"\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}\b",
+            iban,
+        ),
+        shape(Kind::Ip, r"\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b", ipv4),
+        shape(Kind::Ip, r"[0-9A-Fa-f:]{3,39}", ipv6),
+        // International, then French: 10 digits by pairs.
+        shape(Kind::Phone, r"\+[0-9](?:[ .-]?[0-9]){8,14}\b", any),
+        shape(Kind::Phone, r"\b0[1-9](?:[ .-]?[0-9]{2}){4}\b", any),
+        // Known prefixes (`sk-` covers `sk-ant-`), then JSON Web Tokens, then any long run mixing letters and
+        // digits: a full commit hash is hidden, a short one is not.
+        shape(
+            Kind::Key,
+            r"\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|glpat-)[A-Za-z0-9_-]{16,}",
+            any,
+        ),
+        shape(
+            Kind::Key,
+            r"\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})",
+            any,
+        ),
+        shape(
+            Kind::Key,
+            r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+            any,
+        ),
+        shape(Kind::Key, r"\b[A-Za-z0-9]{32,}\b", |text, range| {
+            let run = &text[range.clone()];
+            (run.contains(|c: char| c.is_ascii_digit())
+                && run.contains(|c: char| c.is_ascii_alphabetic()))
+            .then_some(range)
+        }),
+    ]
+});
+
+/// The Luhn check of a card number, 13 to 19 digits.
+fn luhn(number: &str) -> bool {
+    let digits: Vec<u32> = number.chars().filter_map(|c| c.to_digit(10)).collect();
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| match (i % 2, d * 2) {
+            (1, double) if double > 9 => double - 9,
+            (1, double) => double,
+            _ => d,
+        })
+        .sum();
+    (13..=19).contains(&digits.len()) && sum.is_multiple_of(10)
+}
+
+/// The longest start of the match, cut between two groups, that is an IBAN: what follows it on the line may look
+/// like one more group.
+fn iban(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let run = &text[range.clone()];
+    let mut ends: Vec<usize> = run.match_indices(' ').map(|(at, _)| at).collect();
+    ends.push(run.len());
+    ends.into_iter()
+        .rev()
+        .find(|&end| valid_iban(&run[..end]))
+        .map(|end| range.start..range.start + end)
+}
+
+/// 15 to 34 letters and digits whose modulo 97 is 1, the first four moved to the end.
+fn valid_iban(iban: &str) -> bool {
+    let chars: Vec<char> = iban.chars().filter(|c| *c != ' ').collect();
+    if !(15..=34).contains(&chars.len()) {
+        return false;
+    }
+    let (head, tail) = chars.split_at(4);
+    let rest = tail.iter().chain(head).try_fold(0u32, |rest, c| {
+        let value = c.to_digit(36)?;
+        Some(if value < 10 {
+            (rest * 10 + value) % 97
+        } else {
+            (rest * 100 + value) % 97
+        })
+    });
+    rest == Some(1)
+}
+
+/// An IPv4 address, unless a point and a digit follow it, as in a version number `1.2.3.4.5`.
+fn ipv4(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let version = text[range.end..]
+        .strip_prefix('.')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    (!version && text[range.clone()].parse::<Ipv4Addr>().is_ok()).then_some(range)
+}
+
+/// An IPv6 address of at least three groups (`std::fmt` and `12:30:45` are not), without the colon of a label
+/// before it or of a sentence after it.
+fn ipv6(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let run = &text[range.clone()];
+    let start = range.start + usize::from(run.starts_with(':') && !run.starts_with("::"));
+    let end = range.end - usize::from(run.ends_with(':') && !run.ends_with("::"));
+    let address = text.get(start..end)?;
+    let groups = address.split(':').filter(|group| !group.is_empty()).count();
+    (groups >= 3 && address.parse::<Ipv6Addr>().is_ok()).then_some(start..end)
+}
+
+/// `text` with the letters the OCR takes for digits (`O` for `0`, `l` for `1`) turned back into digits, when one
+/// stands next to a digit. Same length, so a range found in it holds in `text`.
+fn normalized(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let digit = match c {
+            'O' | 'o' => '0',
+            'l' | 'I' => '1',
+            _ => c,
+        };
+        let near = out.ends_with(|before: char| before.is_ascii_digit())
+            || chars.peek().is_some_and(char::is_ascii_digit);
+        out.push(if near { digit } else { c });
+    }
+    out
+}
+
+/// The byte ranges of `text` that hold a value of `kinds`, in order, none overlapping.
+fn ranges(text: &str, kinds: &[Kind]) -> Vec<Range<usize>> {
+    let fixed = normalized(text);
+    let mut found: Vec<Range<usize>> = SHAPES
+        .iter()
+        .filter(|(kind, ..)| kinds.contains(kind))
+        .flat_map(|(_, shape, check)| {
+            [text, fixed.as_str()].into_iter().flat_map(move |read| {
+                shape
+                    .find_iter(read)
+                    .filter_map(move |found| check(read, found.range()))
+            })
+        })
+        .collect();
+    merged(&mut found)
+}
+
+/// `ranges` sorted, the overlapping ones joined.
+fn merged(ranges: &mut [Range<usize>]) -> Vec<Range<usize>> {
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges.iter() {
+        match merged.last_mut() {
+            Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range.clone()),
+        }
+    }
+    merged
+}
+
+/// One box per value of `kinds` in `lines`, `[x, y, width, height]`: the words it spans, joined.
+pub fn find(lines: &[Line], kinds: &[Kind]) -> Vec<[f32; 4]> {
+    let mut boxes = Vec::new();
+    for line in lines {
+        // Read on the words joined by a space, as `Line.text`: a value may span several words.
+        let mut words = Vec::new();
+        let mut start = 0;
+        for (text, &bounds) in line.texts.iter().zip(&line.words) {
+            words.push((start..start + text.len(), bounds));
+            start += text.len() + 1;
+        }
+        let mut spans: Vec<Range<usize>> = ranges(&line.texts.join(" "), kinds)
+            .into_iter()
+            .filter_map(|found| {
+                let first = words.iter().position(|(word, _)| found.start < word.end)?;
+                let last = words.iter().rposition(|(word, _)| word.start < found.end)?;
+                (first <= last).then_some(first..last + 1)
+            })
+            .collect();
+        // Two values in one word make one box.
+        boxes.extend(merged(&mut spans).into_iter().map(|span| {
+            let [mut x0, mut y0, mut x1, mut y1] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for &(_, [x, y, w, h]) in &words[span] {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
+            }
+            [x0, y0, x1 - x0, y1 - y0]
+        }));
+    }
+    boxes
+}
+
+/// `image` with an opaque black rectangle over each box, a little larger: a model reads it as hidden, and nothing
+/// under it can be rebuilt.
+pub fn redact_image(image: &mut RgbaImage, boxes: &[[f32; 4]]) {
+    let (width, height) = image.dimensions();
+    // The cast saturates: below 0 and NaN give 0.
+    let edge = |value: f32, max: u32| (value as u32).min(max);
+    for &[x, y, w, h] in boxes {
+        let margin = 1.0 + h * 0.2;
+        for py in edge((y - margin).floor(), height)..edge((y + h + margin).ceil(), height) {
+            for px in edge((x - margin).floor(), width)..edge((x + w + margin).ceil(), width) {
+                image.put_pixel(px, py, Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+}
+
+/// `text` with each value of `kinds` replaced by `[redacted]`, and how many were.
+pub fn redact_text(text: &str, kinds: &[Kind]) -> (String, usize) {
+    let found = ranges(text, kinds);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for range in &found {
+        out.push_str(&text[at..range.start]);
+        out.push_str("[redacted]");
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    (out, found.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr;
+    use Kind::*;
+
+    #[test]
+    fn finds_each_kind_and_leaves_its_look_alikes() {
+        let cases = [
+            (
+                Email,
+                "Write to lucie.martin@example.com today",
+                "Write to [redacted] today",
+            ),
+            (Email, "user@localhost or @handle", ""),
+            (Card, "Card 4111 1111 1111 1111", "Card [redacted]"),
+            (Card, "Card 4111-1111-1111-1lll", "Card [redacted]"),
+            (Card, "Order 4111 1111 1111 1112", ""),
+            (
+                Iban,
+                "IBAN FR76 3000 6000 0112 3456 7890 189 BIC",
+                "IBAN [redacted] BIC",
+            ),
+            (
+                Iban,
+                "IBAN FR76 3OOO 6000 0112 3456 7890 189",
+                "IBAN [redacted]",
+            ),
+            (Iban, "IBAN FR76 3000 6000 0112 3456 7890 188", ""),
+            (Ip, "Server 192.168.1.24.", "Server [redacted]."),
+            (
+                Ip,
+                "Link fe80::1ff:fe23:4567:890a: up",
+                "Link [redacted]: up",
+            ),
+            (Ip, "Version 1.2.3.4.5, 300.1.1.1, 12:30:45, std::fmt", ""),
+            (
+                Phone,
+                "Call 06 12 34 56 78 or +33 6 12 34 56 78",
+                "Call [redacted] or [redacted]",
+            ),
+            (Phone, "Year 2026, code 0612, +33 6", ""),
+            (
+                Key,
+                "Token sk-KeenShotTest4f9a2b7c1d8e and eyJhbGciOiJ9.eyJzdWIiOiIxIn0.sig_x-1",
+                "Token [redacted] and [redacted]",
+            ),
+            (
+                Key,
+                "Commit 4f9a2b7c1d8e4f9a2b7c1d8e4f9a2b7c1d8e4f9a",
+                "Commit [redacted]",
+            ),
+            (
+                Key,
+                "Commit 4f9a2b7, task-runner, abcdefghijklmnopqrstuvwxyzabcdefgh",
+                "",
+            ),
+        ];
+        for (kind, text, hidden) in cases {
+            let expected = if hidden.is_empty() { text } else { hidden };
+            assert_eq!(redact_text(text, &[kind]).0, expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn counts_and_keeps_to_the_kinds_asked() {
+        let text = "a@b.co\n06 12 34 56 78";
+        assert_eq!(
+            redact_text(text, &Kind::ALL),
+            ("[redacted]\n[redacted]".into(), 2)
+        );
+        assert_eq!(
+            redact_text(text, &[Phone]),
+            ("a@b.co\n[redacted]".into(), 1)
+        );
+        assert_eq!(redact_text(text, &[]), (text.into(), 0));
+    }
+
+    /// A line as the OCR gives it: each word 16 pixels wide, every 20.
+    fn line(text: &str) -> Line {
+        let texts: Vec<String> = text.split(' ').map(String::from).collect();
+        Line {
+            text: text.into(),
+            words: (0..texts.len())
+                .map(|i| [i as f32 * 20.0, 5.0, 16.0, 10.0])
+                .collect(),
+            texts,
+        }
+    }
+
+    #[test]
+    fn gives_one_box_per_value_over_the_words_it_spans() {
+        let lines = [line("Call 06 12 34 56 78 now"), line("Mail a@b.co,c@d.co")];
+        assert_eq!(
+            find(&lines, &Kind::ALL),
+            [[20.0, 5.0, 96.0, 10.0], [20.0, 5.0, 16.0, 10.0]]
+        );
+        assert_eq!(find(&lines, &[Email]), [[20.0, 5.0, 16.0, 10.0]]);
+    }
+
+    #[test]
+    fn blacks_out_each_box_with_a_margin() {
+        let white = Rgba([255, 255, 255, 255]);
+        let mut image = RgbaImage::from_pixel(10, 10, white);
+        redact_image(
+            &mut image,
+            &[[2.0, 2.0, 2.0, 2.0], [8.0, 8.0, 50.0, 1.0], [f32::NAN; 4]],
+        );
+        assert_eq!(image.get_pixel(0, 0), &Rgba([0, 0, 0, 255]), "margin");
+        assert_eq!(image.get_pixel(5, 5), &Rgba([0, 0, 0, 255]));
+        assert_eq!(image.get_pixel(6, 2), &white);
+        assert_eq!(image.get_pixel(9, 9), &Rgba([0, 0, 0, 255]), "clipped");
+    }
+
+    #[test]
+    fn hides_what_the_ocr_reads_on_a_capture() {
+        // Segoe UI at 9 pt, one value of each kind and a version number.
+        let mut image = image::load_from_memory(include_bytes!("../fixtures/sensitive.png"))
+            .unwrap()
+            .to_rgba8();
+        let lines = ocr::read(&image, None).unwrap();
+        let read: Vec<&String> = lines.iter().map(|line| &line.text).collect();
+        assert_eq!(find(&lines, &Kind::ALL).len(), 6, "{read:?}");
+        redact_image(&mut image, &find(&lines, &Kind::ALL));
+        let after = ocr::lines(&image, None).unwrap();
+        assert_eq!(redact_text(&after.join("\n"), &Kind::ALL).1, 0, "{after:?}");
+        assert!(after.iter().any(|line| line.contains("2.4.1")), "{after:?}");
+    }
+}

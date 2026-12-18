@@ -28,6 +28,9 @@ mod pipe;
 mod record;
 mod retouch;
 mod scroll;
+// The agents and the editor use it next.
+#[cfg_attr(not(test), expect(dead_code))]
+mod sensitive;
 mod settings;
 mod shell;
 mod shortcuts;
