@@ -111,6 +111,9 @@ struct Meta {
     /// Started by an agent: a crash discards it rather than offering it to the user. Absent from older notes.
     #[serde(default)]
     agent: bool,
+    /// The program filmed, for the history; empty when unknown. Absent from older notes.
+    #[serde(default)]
+    app: String,
 }
 
 /// The recording in progress, `None` when there is none. Set from the panel's start to the file's delivery.
@@ -604,6 +607,7 @@ fn record(
         name,
         gif: request.gif,
         agent: request.agent.is_some(),
+        app: surfaces::source().0,
     };
     // Orders are taken from here: one given while the recording started was kept, and an abandon ends it now.
     let (controls, orders) = mpsc::channel();
@@ -938,13 +942,13 @@ fn finish(
             let _ = fs::remove_file(work.with_extension("json"));
             return Ok(None);
         }
-        let extension = if meta.gif { "gif" } else { "mp4" };
-        let name = format!("{stem}.{extension}");
-        crate::history::record_file(app, file.clone(), name, duration, true);
     } else {
         let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
         thumbs::add_recording(app, file.clone(), raw, poster, duration, true);
     }
+    let extension = if meta.gif { "gif" } else { "mp4" };
+    let name = format!("{stem}.{extension}");
+    crate::history::record_file(app, file.clone(), name, duration, agent, meta.app.clone());
     let _ = fs::remove_file(work.with_extension("json"));
     Ok(Some((file, duration)))
 }
@@ -1015,6 +1019,7 @@ pub fn recover(app: &AppHandle, keep: bool) -> Result<(), String> {
             name: thumbs::next_name(app, Default::default()),
             gif: false,
             agent: false,
+            app: String::new(),
         });
         let done = match keep {
             true => finish(app, &work, &meta, &settings).map(drop),
@@ -1139,6 +1144,7 @@ mod tests {
                 name,
                 gif: false,
                 agent,
+                app: String::new(),
             })
             .unwrap()
         };

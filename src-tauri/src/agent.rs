@@ -314,7 +314,7 @@ fn keep(
     let png = output::encode(&image, output::Format::Png, 100).map_err(failed)?;
     crate::write_whole(&path, &png).map_err(failed)?;
     let name = output::name_for(&settings::get(app), (program.clone(), title.clone()));
-    history::record_agent(app, id, path.clone(), name);
+    history::record_agent(app, id, path.clone(), name, program.clone());
     prune(app);
     let mut result = json!({
         "capture": id,

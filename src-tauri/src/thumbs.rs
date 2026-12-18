@@ -57,6 +57,8 @@ struct Thumb {
     rev: u32,
     image: Arc<RgbaImage>,
     name: String,
+    /// The program it was taken from, empty when unknown: the history keeps it with each image the thumbnail gives.
+    program: String,
     /// Where the user saved it, if they did.
     saved: Option<PathBuf>,
     /// Put on the clipboard as it is now: its hover then offers no copy.
@@ -127,7 +129,7 @@ impl Stack {
     fn insert(
         &mut self,
         image: RgbaImage,
-        name: String,
+        (name, program): (String, String),
         plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
         recording: Option<Recording>,
         anchor: Option<(f64, f64)>,
@@ -138,6 +140,7 @@ impl Stack {
             rev: 0,
             image: Arc::new(image),
             name,
+            program,
             saved: None,
             copied: false,
             editing: false,
@@ -416,6 +419,7 @@ pub fn add(
     plain: Option<(Arc<RgbaImage>, crate::editor::Look)>,
 ) -> u64 {
     let settings = settings::get(app);
+    let program = source.0.clone();
     let name = next_name(app, source);
     let after = match then {
         Then::Copy => settings::After {
@@ -430,7 +434,7 @@ pub fn add(
     };
     let anchor = after.thumbnail.then(|| pointer(app));
     let (id, image, file) = with(app, |stack| {
-        stack.insert(image, name.clone(), plain, None, anchor)
+        stack.insert(image, (name.clone(), program.clone()), plain, None, anchor)
     });
     if after.thumbnail {
         refresh(app); // the thumbnail shows first, then its file is written
@@ -447,13 +451,13 @@ pub fn add(
     // The history keeps a PNG: the temporary file once written, when it is one, rather than the same encoding twice.
     let png = (Format::of(&file) == Format::Png).then(|| file.clone());
     if png.is_none() {
-        crate::history::record(app, image.clone(), name.clone(), None);
+        crate::history::record(app, image.clone(), name.clone(), None, program.clone());
     }
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
     }
     if png.is_some() {
-        crate::history::record(app, image.clone(), name, png);
+        crate::history::record(app, image.clone(), name, png, program);
     }
     deliver(app, id, after, early.flatten());
     id
@@ -499,10 +503,12 @@ fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<(u32,
 }
 
 /// A capture of the history back on top of the stack, as if it had just been taken: neither saved nor
-/// copied again, and not recorded twice.
-pub fn restore(app: &AppHandle, image: RgbaImage, name: String) {
+/// copied again, and not recorded twice. `program` is the one it was taken from, empty when unknown.
+pub fn restore(app: &AppHandle, image: RgbaImage, name: String, program: String) {
     let anchor = Some(pointer(app));
-    let (_, image, file) = with(app, |stack| stack.insert(image, name, None, None, anchor));
+    let (_, image, file) = with(app, |stack| {
+        stack.insert(image, (name, program), None, None, anchor)
+    });
     refresh(app);
     if let Err(error) = ensure(app, &image, &file) {
         eprintln!("thumbnail file: {error}");
@@ -535,15 +541,15 @@ pub fn add_file(app: &AppHandle, path: &PathBuf) -> Result<(), String> {
                 .with_extension(Format::of(path).extension())
                 .to_string_lossy()
                 .into_owned();
-            restore(app, crate::history::decode(path)?, name);
+            restore(app, crate::history::decode(path)?, name, String::new());
             Ok(())
         }
     }
 }
 
 /// A recording just made (`fresh`), or restored from the history: its file, the MP4 a GIF was made from if
-/// it is kept, its first frame and its length. A fresh one follows the settings for recordings, like `add`.
-/// Returns the thumbnail's id.
+/// it is kept, its first frame and its length. A fresh one follows the settings for recordings, like `add`; its
+/// maker gives it to the history. Returns the thumbnail's id.
 pub fn add_recording(
     app: &AppHandle,
     file: PathBuf,
@@ -565,19 +571,16 @@ pub fn add_recording(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let recording = Recording {
-        file: file.clone(),
+        file,
         raw,
         duration_ms,
     };
     let anchor = after.thumbnail.then(|| pointer(app));
     let (id, ..) = with(app, |stack| {
-        stack.insert(poster, name.clone(), None, Some(recording), anchor)
+        stack.insert(poster, (name, String::new()), None, Some(recording), anchor)
     });
     if after.thumbnail {
         refresh(app);
-    }
-    if fresh {
-        crate::history::record_file(app, file, name, duration_ms, false);
     }
     deliver(app, id, after, None);
     if after.retouch {
@@ -983,9 +986,14 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         thumb.copied = false;
         thumb.plain = None;
         thumb.editing = false;
-        Some((thumb.image.clone(), thumb.file(), thumb.name.clone()))
+        Some((
+            thumb.image.clone(),
+            thumb.file(),
+            thumb.name.clone(),
+            thumb.program.clone(),
+        ))
     });
-    let Some((image, file, name)) = replaced else {
+    let Some((image, file, name, program)) = replaced else {
         return false;
     };
     refresh(app);
@@ -993,7 +1001,7 @@ pub fn replace(app: &AppHandle, id: u64, image: RgbaImage) -> bool {
         ensure(app, &image, &file).inspect_err(|error| eprintln!("thumbnail file: {error}"));
     // The history keeps the annotated image too: once the thumbnail leaves the stack, nothing else holds it.
     let png = (written.is_ok() && Format::of(&file) == Format::Png).then_some(file);
-    crate::history::record(app, image, name, png);
+    crate::history::record(app, image, name, png, program);
     true
 }
 
@@ -1083,6 +1091,7 @@ mod tests {
             rev: 0,
             image: Arc::new(RgbaImage::new(1, 1)),
             name: "a.png".into(),
+            program: String::new(),
             saved: None,
             copied: false,
             editing: false,

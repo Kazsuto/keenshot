@@ -2,7 +2,7 @@
 //! of days the settings say, apart from the captures folder. Restoring a copy brings the capture back as a
 //! thumbnail even when its saved file is gone. The band that shows it is `History.tsx`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::{editor, settings, shell, surfaces, thumbs};
+use crate::{editor, ocr, sensitive, settings, shell, surfaces, thumbs};
 
 /// Height of an entry's right-click menu: 4 rows of 28, one separator of 11, 5 of padding above and below.
 const MENU_HEIGHT: f64 = 133.0;
@@ -50,11 +50,14 @@ pub struct Entry {
     /// an agent's all the same, so it is never given as the user's last capture.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovered: bool,
+    /// The program the capture was taken from (`chrome.exe`), empty when unknown: one kept before it was noted.
+    #[serde(default)]
+    pub app: String,
 }
 
 impl Entry {
-    /// An entry taken now.
-    fn new(kind: Kind, name: String, duration_ms: Option<u64>) -> Self {
+    /// An entry taken now from `app`.
+    fn new(kind: Kind, name: String, duration_ms: Option<u64>, app: String) -> Self {
         Entry {
             id: now_id(),
             name,
@@ -63,6 +66,7 @@ impl Entry {
             duration_ms,
             agent: false,
             recovered: false,
+            app,
         }
     }
 
@@ -103,6 +107,18 @@ static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// How many times the history was cleared: a copy still being written when it is cleared is not added after.
 static CLEARS: AtomicU64 = AtomicU64::new(0);
+/// The text read in each image of the index, by id, kept in `text.json`; an image not read yet has none. Taken after
+/// `INDEX` when both are.
+static TEXT: Mutex<BTreeMap<u64, Text>> = Mutex::new(BTreeMap::new());
+const TEXT_FILE: &str = "text.json";
+
+/// The lines the OCR read in an image, top to bottom, as read and with every kind of sensitive value masked: what
+/// the search looks in, for the user and for an agent. An image without text has none.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+struct Text {
+    lines: Vec<String>,
+    masked: Vec<String>,
+}
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(crate::data_dir(app)?.join("history"))
@@ -156,12 +172,14 @@ pub fn init(app: &AppHandle) {
     read.sort_by_key(|entry| entry.id);
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
+    // Before `prune`, which writes the text of the entries it keeps.
+    load_text(&folder);
     prune(app);
     let kept: HashSet<String> = with(|entries| {
         entries
             .iter()
             .map(Entry::file)
-            .chain(["index.json".into()])
+            .chain(["index.json".into(), TEXT_FILE.into()])
             .collect()
     });
     for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
@@ -172,6 +190,92 @@ pub fn init(app: &AppHandle) {
         {
             let _ = fs::remove_file(file.path());
         }
+    }
+    let app = app.clone();
+    thread::spawn(move || catch_up(&app, &folder));
+}
+
+/// Reads `text.json` in `folder`, keeping only the text of the entries the index lists: one whose copy went while the
+/// text was not written is dropped. Unreadable, it is read again from the copies.
+fn load_text(folder: &Path) {
+    let read: BTreeMap<u64, Text> = match fs::read(folder.join(TEXT_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            eprintln!("history text: {error}");
+            BTreeMap::new()
+        }),
+        Err(_) => BTreeMap::new(),
+    };
+    *TEXT.lock().unwrap() = read;
+    forget_orphans();
+}
+
+/// Drops the text of the images the index no longer lists.
+fn forget_orphans() {
+    with(|entries| {
+        let ids: HashSet<u64> = entries.iter().map(|entry| entry.id).collect();
+        TEXT.lock().unwrap().retain(|id, _| ids.contains(id));
+    });
+}
+
+fn save_text(folder: &Path) {
+    let text = TEXT.lock().unwrap();
+    let written = serde_json::to_vec(&*text)
+        .map_err(crate::text)
+        .and_then(|bytes| crate::write_whole(&folder.join(TEXT_FILE), &bytes));
+    if let Err(error) = written {
+        eprintln!("history text: {error}");
+    }
+}
+
+/// The text of `lines`, as read and masked.
+fn text_of(lines: &[ocr::Line]) -> Text {
+    Text {
+        lines: lines.iter().map(|line| line.text.clone()).collect(),
+        masked: lines
+            .iter()
+            .map(|line| sensitive::redact_line(line, &sensitive::Kind::ALL, &[]).0)
+            .collect(),
+    }
+}
+
+/// Reads the text of the copy at `path`, in the OCR language of the settings.
+fn read_text(app: &AppHandle, path: &PathBuf) -> Result<Text, String> {
+    let language = settings::get(app).text_language;
+    Ok(text_of(&ocr::read(&decode(path)?, language.as_deref())?))
+}
+
+/// Keeps the text of image `id`, unless it left the history meanwhile.
+fn remember(id: u64, text: Text) {
+    with(|entries| {
+        if entries.iter().any(|entry| entry.id == id) {
+            TEXT.lock().unwrap().insert(id, text);
+        }
+    });
+}
+
+/// Reads, one by one, the images kept without their text: those kept before it was read, or when the OCR failed.
+/// What is read is written every ten images. Without an OCR language, none can be: it stops.
+fn catch_up(app: &AppHandle, folder: &Path) {
+    let unread: Vec<u64> = with(|entries| {
+        let text = TEXT.lock().unwrap();
+        (entries.iter())
+            .filter(|entry| entry.kind == Kind::Image && !text.contains_key(&entry.id))
+            .map(|entry| entry.id)
+            .collect()
+    });
+    for (done, id) in unread.iter().enumerate() {
+        match read_text(app, &folder.join(format!("{id}.png"))) {
+            Ok(text) => remember(*id, text),
+            Err(error) if error == ocr::NO_LANGUAGE => break,
+            // Its copy may have gone meanwhile.
+            Err(error) => eprintln!("history text {id}: {error}"),
+        }
+        if done % 10 == 9 {
+            save_text(folder);
+        }
+    }
+    if !unread.is_empty() {
+        save_text(folder);
     }
 }
 
@@ -205,6 +309,7 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
                 duration_ms: None,
                 agent,
                 recovered: !agent,
+                app: String::new(),
             })
         })
         .collect();
@@ -242,8 +347,8 @@ pub fn prune(app: &AppHandle) {
 
 /// Writes the index next to the copies, under the index's lock: two captures kept at once would
 /// otherwise write the same `.part` file together.
-fn save(app: &AppHandle) -> Result<(), String> {
-    let path = folder(app)?.join("index.json");
+fn save(folder: &Path) -> Result<(), String> {
+    let path = folder.join("index.json");
     with(|entries| crate::write_whole(&path, &serde_json::to_vec(entries).map_err(crate::text)?))
 }
 
@@ -253,9 +358,15 @@ fn changed(app: &AppHandle) {
 
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
 /// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
-/// copied instead; the image is encoded if that copy fails.
-pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<PathBuf>) {
-    let entry = Entry::new(Kind::Image, name, None);
+/// copied instead; the image is encoded if that copy fails. `program` is the one it was taken from, empty when unknown.
+pub fn record(
+    app: &AppHandle,
+    image: Arc<RgbaImage>,
+    name: String,
+    png: Option<PathBuf>,
+    program: String,
+) {
+    let entry = Entry::new(Kind::Image, name, None, program);
     keep(app, entry, move |app, path| {
         match png.map(|file| crate::link_or_copy(&file, path)) {
             Some(Ok(_)) => Ok(()),
@@ -265,8 +376,15 @@ pub fn record(app: &AppHandle, image: Arc<RgbaImage>, name: String, png: Option<
 }
 
 /// Keeps a copy of a recording's file, a video or a GIF, of `duration_ms`, unless the history is off; `agent` marks
-/// an agent's.
-pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u64, agent: bool) {
+/// an agent's, `program` is the one it was filmed in, empty when unknown.
+pub fn record_file(
+    app: &AppHandle,
+    file: PathBuf,
+    name: String,
+    duration_ms: u64,
+    agent: bool,
+    program: String,
+) {
     let kind = if file.extension().is_some_and(|extension| extension == "gif") {
         Kind::Gif
     } else {
@@ -276,23 +394,26 @@ pub fn record_file(app: &AppHandle, file: PathBuf, name: String, duration_ms: u6
         app,
         Entry {
             agent,
-            ..Entry::new(kind, name, Some(duration_ms))
+            ..Entry::new(kind, name, Some(duration_ms), program)
         },
         move |_, path| crate::link_or_copy(&file, path),
     );
 }
 
-/// Keeps a copy of an agent's capture `id`, its PNG `file`, marked as an agent's, unless the history is off.
-pub fn record_agent(app: &AppHandle, id: u64, file: PathBuf, name: String) {
+/// Keeps a copy of an agent's capture `id`, its PNG `file`, of `program`, marked as an agent's, unless the history is
+/// off.
+pub fn record_agent(app: &AppHandle, id: u64, file: PathBuf, name: String, program: String) {
     let entry = Entry {
         id,
         agent: true,
-        ..Entry::new(Kind::Image, name, None)
+        ..Entry::new(Kind::Image, name, None, program)
     };
     keep(app, entry, move |_, path| crate::link_or_copy(&file, path));
 }
 
-/// Writes a copy of `entry` with `write` on a thread of its own, then adds it, unless the history is off.
+/// Writes a copy of `entry` with `write` on a thread of its own, then adds it, unless the history is off. An image's
+/// text is read after: the band shows the copy without waiting for it, and the capture never does. When the OCR fails,
+/// `catch_up` tries again at the next launch.
 fn keep(
     app: &AppHandle,
     entry: Entry,
@@ -302,6 +423,7 @@ fn keep(
         return;
     }
     let clears = CLEARS.load(Ordering::SeqCst);
+    let (id, image) = (entry.id, entry.kind == Kind::Image);
     let app = app.clone();
     thread::spawn(move || {
         let written = folder(&app).and_then(|folder| {
@@ -330,10 +452,22 @@ fn keep(
                     return;
                 }
                 prune(&app);
-                if let Err(error) = save(&app) {
+                let Some(folder) = path.parent() else {
+                    return;
+                };
+                if let Err(error) = save(folder) {
                     eprintln!("history index: {error}");
                 }
                 changed(&app);
+                if image {
+                    match read_text(&app, &path) {
+                        Ok(text) => {
+                            remember(id, text);
+                            save_text(folder);
+                        }
+                        Err(error) => eprintln!("history text {id}: {error}"),
+                    }
+                }
             }
             Err(error) => eprintln!("history copy: {error}"),
         }
@@ -350,7 +484,13 @@ fn insert(entries: &mut Vec<Entry>, entry: Entry) {
 /// Removes entries and their copies; the files saved in the captures folder stay. An entry whose copy will not go
 /// stays listed, to be removed again, and the error comes back.
 fn remove(app: &AppHandle, ids: &[u64]) -> Result<(), String> {
-    let folder = folder(app)?;
+    let removed = remove_from(&folder(app)?, ids);
+    changed(app);
+    removed
+}
+
+/// `remove` in `folder`, with the text of what went.
+fn remove_from(folder: &Path, ids: &[u64]) -> Result<(), String> {
     let ids: HashSet<u64> = ids.iter().copied().collect();
     let gone: Vec<Entry> = with(|entries| {
         let (gone, kept) = entries.drain(..).partition(|entry| ids.contains(&entry.id));
@@ -374,10 +514,11 @@ fn remove(app: &AppHandle, ids: &[u64]) -> Result<(), String> {
             entries.sort_by_key(|entry| entry.id);
         });
     }
-    if let Err(error) = save(app) {
+    if let Err(error) = save(folder) {
         eprintln!("history index: {error}");
     }
-    changed(app);
+    forget_orphans();
+    save_text(folder);
     failed.map_or(Ok(()), Err)
 }
 
@@ -456,7 +597,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         // A thumbnail again, as if the capture had just been taken; the band stays open for more.
         // A copy of its own: the history may drop its copy while the thumbnail is still there.
         Action::Restore if recording => thumbs::restore_recording(app, &path, &entry.name)?,
-        Action::Restore => thumbs::restore(app, decode(&path)?, entry.name),
+        Action::Restore => thumbs::restore(app, decode(&path)?, entry.name, entry.app),
         Action::Annotate => editor::open(
             app,
             editor::Image::File(path),
@@ -504,6 +645,7 @@ mod tests {
             duration_ms: None,
             agent: false,
             recovered: false,
+            app: String::new(),
         }
     }
 
@@ -532,5 +674,46 @@ mod tests {
         insert(&mut entries, entry(2));
         let ids: Vec<u64> = entries.iter().map(|entry| entry.id).collect();
         assert_eq!(ids, [1, 2, 3]);
+    }
+
+    // The only test of the shared index and text: no other touches them.
+    #[test]
+    fn the_text_of_an_entry_gone_is_dropped_on_load_and_on_remove() {
+        let folder = std::env::temp_dir().join(format!("keenshot-history-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let text = |line: &str| Text {
+            lines: vec![line.into()],
+            masked: vec![line.into()],
+        };
+        // 3 left the index, its text was not written after.
+        let written = BTreeMap::from([(1, text("one")), (2, text("two")), (3, text("three"))]);
+        fs::write(
+            folder.join(TEXT_FILE),
+            serde_json::to_vec(&written).unwrap(),
+        )
+        .unwrap();
+        *INDEX.lock().unwrap() = Some(vec![entry(1), entry(2)]);
+        load_text(&folder);
+        assert_eq!(
+            *TEXT.lock().unwrap(),
+            BTreeMap::from([(1, text("one")), (2, text("two"))])
+        );
+        fs::write(folder.join("1.png"), b"").unwrap();
+        remove_from(&folder, &[1]).unwrap();
+        assert!(!folder.join("1.png").exists());
+        let saved: BTreeMap<u64, Text> =
+            serde_json::from_slice(&fs::read(folder.join(TEXT_FILE)).unwrap()).unwrap();
+        assert_eq!(saved, BTreeMap::from([(2, text("two"))]));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn keeps_the_text_read_in_an_image() {
+        let image = image::load_from_memory(include_bytes!("../fixtures/ocr.png"))
+            .unwrap()
+            .to_rgba8();
+        let text = text_of(&ocr::read(&image, None).unwrap());
+        assert_eq!(text.lines, ["Capture the text", "of any screen 2026"]);
+        assert_eq!(text.masked, text.lines, "nothing sensitive to mask");
     }
 }
