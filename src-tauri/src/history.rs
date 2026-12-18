@@ -464,6 +464,8 @@ fn keep(
                         Ok(text) => {
                             remember(id, text);
                             save_text(folder);
+                            // Again, now that a search can find it.
+                            changed(&app);
                         }
                         Err(error) => eprintln!("history text {id}: {error}"),
                     }

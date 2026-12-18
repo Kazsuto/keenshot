@@ -69,6 +69,15 @@ export function History() {
 
   const act = (action: HistoryAction, id = current?.id) => id !== undefined && call("history_do", { action, id }).catch(console.error);
   const close = () => getCurrentWindow().close();
+  /** Restores the first capture the search and the filters keep, searched now: the band's own search may still be
+   * waiting for its delay. */
+  const restoreFirst = () =>
+    (query.trim() || program ? call("history_search", { query, program: program || null }).then((found) => new Set(found.map((hit) => hit.id))) : Promise.resolve(undefined))
+      .then((ids) => {
+        const first = view?.entries.find((entry) => (filter === "all" || entry.kind === filter) && (!ids || ids.has(entry.id)));
+        if (first) act("restore", first.id);
+      })
+      .catch(console.error);
 
   const onKey = (event: KeyboardEvent) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -79,7 +88,7 @@ export function History() {
     } else if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
       // The other keys edit the field's text or choose in the menu; from the field, Enter restores the first
       // capture found and Down goes back to the tiles.
-      if (event.target === field.current && event.key === "Enter") act("restore", shown[0]?.id);
+      if (event.target === field.current && event.key === "Enter") restoreFirst();
       else if (event.target === field.current && event.key === "ArrowDown") root.current!.focus();
       else return;
     } else if (step && current) {
