@@ -5,6 +5,7 @@
 import { type StyleJob, call, styleResult } from "../commands";
 import { rawBitmap, rawPixels } from "../files";
 import { type Box, clamp, random } from "./annotations";
+import { DEVICES, DEVICE_THEMES, type Device, type DeviceTheme, type Framed, chromeOf, paintDevice, traceDevice } from "./devices";
 import { borderColor, cssColor, words } from "./transform";
 
 export type Fill =
@@ -41,6 +42,9 @@ export type Style = {
   balance: boolean;
   /** Width to height of the image, reached by adding background, never by cropping. */
   format: Format;
+  /** A frame around the capture: a window, a computer or a mobile; with one, `inset`, `radius` and `balance` are ignored. */
+  device: Device;
+  deviceTheme: DeviceTheme;
 };
 
 export const FORMATS = ["auto", "16:9", "4:3", "1:1", "4:5", "9:16", "1.91:1"] as const;
@@ -89,6 +93,8 @@ export const DEFAULT_STYLE: Style = {
   align: 4,
   balance: false,
   format: "auto",
+  device: "none",
+  deviceTheme: "light",
 };
 
 /** Where the mesh's spots sit, in order: the second colour first. */
@@ -168,13 +174,19 @@ export function paintGradient(ctx: Context, geometry: Geometry, w: number, h: nu
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
-/** Where everything goes: the image (`w` by `h`), the band around the capture (`frame`), the capture (`content`), and the part of the capture shown (`trim`). */
-export type Layout = { w: number; h: number; frame: Box; content: Box; trim: Box; radius: number };
+/**
+ * Where everything goes: the image (`w` by `h`), the band or the device around the capture (`frame`), the capture
+ * (`content`), the part of the capture shown (`trim`), and the device frame, `null` for none.
+ */
+export type Layout = { w: number; h: number; frame: Box; content: Box; trim: Box; radius: number; device: Framed | null };
 
 /** The capture of `width` by `height` pixels, of which `trim` shows, laid out by `style` on a screen of `scale`. */
 export function layout(width: number, height: number, style: Style, scale: number, trim: Box = { x: 0, y: 0, w: width, h: height }): Layout {
-  const [pad, inset] = [Math.round(style.padding * scale), Math.round(style.inset * scale)];
-  const frame = { w: trim.w + 2 * inset, h: trim.h + 2 * inset };
+  // A device shows the whole capture, centred in its screen, and has its own corners.
+  const chrome = chromeOf(style.device, { w: width, h: height }, scale);
+  if (chrome) trim = { x: 0, y: 0, w: width, h: height };
+  const [pad, inset] = [Math.round(style.padding * scale), chrome ? 0 : Math.round(style.inset * scale)];
+  const frame = chrome ? { w: chrome.w, h: chrome.h } : { w: trim.w + 2 * inset, h: trim.h + 2 * inset };
   let [w, h] = [frame.w + 2 * pad, frame.h + 2 * pad];
   if (style.format !== "auto") {
     const [a, b] = style.format.split(":").map(Number);
@@ -184,13 +196,15 @@ export function layout(width: number, height: number, style: Style, scale: numbe
   const [col, row] = [style.align % 3, Math.floor(style.align / 3)];
   const x = Math.round(pad + ((w - frame.w - 2 * pad) * col) / 2);
   const y = Math.round(pad + ((h - frame.h - 2 * pad) * row) / 2);
+  const screen = chrome?.screen ?? { x: inset, y: inset, w: trim.w, h: trim.h };
   return {
     w,
     h,
     frame: { x, y, ...frame },
-    content: { x: x + inset, y: y + inset, w: trim.w, h: trim.h },
+    content: { x: x + screen.x + Math.round((screen.w - trim.w) / 2), y: y + screen.y + Math.round((screen.h - trim.h) / 2), w: trim.w, h: trim.h },
     trim,
-    radius: Math.min(style.radius * scale, frame.w / 2, frame.h / 2),
+    radius: chrome ? 0 : Math.min(style.radius * scale, frame.w / 2, frame.h / 2),
+    device: chrome && { ...chrome, theme: style.deviceTheme === "dark" ? "dark" : "light", x, y },
   };
 }
 
@@ -248,8 +262,9 @@ function grain(strength: number) {
 }
 
 /**
- * The background, the shadow and the inset band, everything under the capture. `picture` is the image of a
- * wallpaper or picture fill; `shape`, when given, casts the shadow by its own outline (a window and its corners).
+ * The background, the shadow and the inset band or the device, everything under the capture. `picture` is the
+ * image of a wallpaper or picture fill. The shadow follows the device's outline when there is one; otherwise
+ * `shape`, when given, casts it by its own outline (a window and its corners).
  */
 export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, picture: ImageBitmap | null, shape?: CanvasImageSource) {
   const { w, h, frame } = at;
@@ -291,7 +306,13 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
     ctx.shadowBlur = (spread ? 56 : 14) * scale;
     ctx.shadowOffsetX = away;
     ctx.shadowOffsetY = (spread ? 0 : 5) * scale;
-    if (shape) ctx.drawImage(shape, at.trim.x, at.trim.y, at.trim.w, at.trim.h, at.content.x - away, at.content.y, at.content.w, at.content.h);
+    if (at.device) {
+      ctx.translate(-away, 0);
+      ctx.beginPath();
+      traceDevice(ctx, at.device);
+      ctx.translate(away, 0);
+      ctx.fill();
+    } else if (shape) ctx.drawImage(shape, at.trim.x, at.trim.y, at.trim.w, at.trim.h, at.content.x - away, at.content.y, at.content.w, at.content.h);
     else {
       ctx.fillStyle = "#000";
       ctx.beginPath();
@@ -300,7 +321,8 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
     }
     ctx.restore();
   }
-  if (frame.w > at.content.w) {
+  if (at.device) paintDevice(ctx, at.device, "under", insetColor);
+  else if (frame.w > at.content.w) {
     ctx.fillStyle = insetColor;
     ctx.beginPath();
     ctx.roundRect(frame.x, frame.y, frame.w, frame.h, at.radius);
@@ -308,15 +330,17 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
   }
 }
 
-/** The capture in its place, clipped to the rounded corners when there is no inset band. */
+/** The capture in its place, clipped to the rounded corners when there is no inset band, or to a device's screen, which then covers it with what it has over the screen. */
 export function paintCapture(ctx: Context, at: Layout, source: CanvasImageSource) {
-  const { content: c, trim } = at;
+  const { content: c, trim, device: d } = at;
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(c.x, c.y, c.w, c.h, at.frame.w > c.w ? 0 : at.radius);
+  if (d) ctx.roundRect(d.x + d.screen.x, d.y + d.screen.y, d.screen.w, d.screen.h, d.corners);
+  else ctx.roundRect(c.x, c.y, c.w, c.h, at.frame.w > c.w ? 0 : at.radius);
   ctx.clip();
   ctx.drawImage(source, trim.x, trim.y, trim.w, trim.h, c.x, c.y, c.w, c.h);
   ctx.restore();
+  if (d) paintDevice(ctx, d, "over");
 }
 
 /** The image of a wallpaper or picture fill. When `fresh`, the wallpaper is read again if it changed; a picture never changes. */
@@ -491,5 +515,7 @@ export function sanitizeStyle(look: unknown): Style {
     align: bounded(style.align, 0, 8, base.align),
     balance: typeof style.balance === "boolean" ? style.balance : base.balance,
     format: oneOf(FORMATS, style.format, base.format),
+    device: oneOf(DEVICES, style.device, base.device),
+    deviceTheme: oneOf(DEVICE_THEMES, style.deviceTheme, base.deviceTheme),
   };
 }

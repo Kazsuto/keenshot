@@ -76,6 +76,8 @@ A measure's label is not stored: it is the distance between its ends, rounded to
 | `align` | number | Where the capture sits when the format leaves room: 0 to 8, row by row, 4 in the middle. |
 | `balance` | boolean | Trims the capture's own plain border to the same width on every side. |
 | `format` | string | Width to height of the result: `auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` or `1.91:1`. |
+| `device` | string | A frame around the capture: `none` (the default), `windows`, `macos`, `browser` (windows with a title bar), `laptop`, `monitor`, `phone` or `tablet`. With a frame, `inset`, `radius` and `balance` are ignored and the shadow follows the frame's outline. |
+| `deviceTheme` | string | The frame's finish: `light` (the default) or `dark`. |
 
 Lengths are logical pixels, multiplied by `lookScale`.
 
@@ -89,6 +91,8 @@ A `custom` gradient's `shape` places its colours; it has no other setting. `stop
 | `corner` | Circle from (20 %, 15 %) of the image to the farthest corner. |
 | `conic` | Around the centre, from 200°, the first colour repeated at the end so there is no seam. |
 | `mesh` | The first colour fills the image; each next one is a spot at (15 %, 20 %), (85 %, 25 %), (70 %, 90 %) and (20 %, 85 %), fading to the same colour at alpha 0 over 55 % of the distance to the farthest corner. |
+
+A window frame's screen is the capture itself, under its title bar. The other frames have a screen of fixed proportions, the smallest that holds the whole capture: 16:10 for `laptop`, 16:9 for `monitor`, 9:19.5 for `phone` and 3:4 for `tablet`, the last two lying down when the capture is wider than tall. The capture sits in the middle of that screen, never cropped, and the rest of the screen takes the colour of `insetColor`, or the colour found on the capture's edges. A phone's camera island is drawn over the top of the screen. An older KeenShot ignores `device` and `deviceTheme`, and shows the capture without its frame.
 
 ## Example
 

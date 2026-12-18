@@ -8,7 +8,7 @@ import { test } from "node:test";
 const STUB = "data:text/javascript,export const call=0,styleResult=0,rawBitmap=0,rawPixels=0,borderColor=0,cssColor=0,words=0;";
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "./annotations") return next("./annotations.ts", context);
+    if (specifier === "./annotations" || specifier === "./devices") return next(`${specifier}.ts`, context);
     if (["../commands", "../files", "./transform"].includes(specifier)) return { url: STUB, shortCircuit: true };
     return next(specifier, context);
   },
