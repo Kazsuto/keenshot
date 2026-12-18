@@ -656,8 +656,16 @@ fn read_area(
     language: Option<&str>,
     path: Option<&Path>,
 ) -> Result<(Vec<String>, bool, usize), Failure> {
+    let given = area.within(image.width(), image.height())?;
+    let part = given.map(|(x, y, w, h)| image::imageops::crop_imm(&image, x, y, w, h).to_image());
+    let shown = part.as_ref().unwrap_or(&image);
+    if let Some(code) = crate::ocr::qr(shown) {
+        // No value spans two lines: the lines stay as many.
+        let (code, redacted) = sensitive::redact_text(&code, kinds);
+        return Ok((code.lines().map(String::from).collect(), true, redacted));
+    }
     // A value the area cuts is looked for on the whole image: its words in the area are hidden too.
-    let covered: Vec<[f32; 4]> = match area.within(image.width(), image.height())? {
+    let covered: Vec<[f32; 4]> = match given {
         Some((x, y, ..)) if !kinds.is_empty() => values(&image, kinds, language, path)
             .map_err(failed)?
             .into_iter()
@@ -665,14 +673,8 @@ fn read_area(
             .collect(),
         _ => Vec::new(),
     };
-    let image = area.of(image)?;
-    if let Some(code) = crate::ocr::qr(&image) {
-        // No value spans two lines: the lines stay as many.
-        let (code, redacted) = sensitive::redact_text(&code, kinds);
-        return Ok((code.lines().map(String::from).collect(), true, redacted));
-    }
     let mut redacted = 0;
-    let lines = crate::ocr::read(&image, language)
+    let lines = crate::ocr::read(shown, language)
         .map_err(failed)?
         .iter()
         .map(|line| {

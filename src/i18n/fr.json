@@ -494,7 +494,7 @@
   "prefs.recKeysHint": "Pendant un enregistrement, KeenShot écoute le clavier dans toutes les applications pour montrer les touches dans la vidéo. Rien n'est gardé ailleurs.",
   "prefs.recordingColumn": "Enregistrement",
   "prefs.redactAgents": "Masquer les infos sensibles envoyées aux agents",
-  "prefs.redactAgentsHint": "Avant qu'une capture ou un texte lu parte vers un agent, les types activés ci-dessous sont recouverts de noir, y compris dans le fichier d'une capture que l'agent prend lui-même. Ce que l'OCR ne lit pas reste visible : vérifiez vous-même ce qui est critique.",
+  "prefs.redactAgentsHint": "Avant qu'une capture ou un texte lu parte vers un agent, les types activés ci-dessous sont masqués : recouverts de noir dans une image, y compris dans le fichier d'une capture que l'agent prend lui-même, et remplacés par [redacted] dans un texte. Ce que l'OCR ne lit pas reste visible : vérifiez vous-même ce qui est critique.",
   "prefs.reopenPanel": "Rouvrir le panneau d'arrière-plan",
   "prefs.reopenPanelHint": "S'il était ouvert la dernière fois.",
   "prefs.selection": "Sélection",

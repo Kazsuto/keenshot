@@ -494,7 +494,7 @@
   "prefs.recKeysHint": "While recording, KeenShot listens to the keyboard in every application to show the keys in the video. Nothing is kept anywhere else.",
   "prefs.recordingColumn": "Recording",
   "prefs.redactAgents": "Hide sensitive information sent to agents",
-  "prefs.redactAgentsHint": "Before a capture or a text read reaches an agent, the kinds turned on below are covered with black, in the file of a capture the agent takes itself too. What the OCR cannot read stays visible, so check anything critical yourself.",
+  "prefs.redactAgentsHint": "Before a capture or a text read reaches an agent, the kinds turned on below are hidden: covered with black in an image, in the file of a capture the agent takes itself too, and replaced by [redacted] in a text. What the OCR cannot read stays visible, so check anything critical yourself.",
   "prefs.reopenPanel": "Reopen the background panel",
   "prefs.reopenPanelHint": "If it was open last time.",
   "prefs.selection": "Selection",
