@@ -50,3 +50,12 @@ export function snappedHandle(p: Point, key: string, lines: { xs: number[]; ys: 
   const y = snap(p.y, key.includes("s") ? 1 : key.includes("n") ? -1 : 0, lines.ys);
   return { p: { x: x.v, y: y.v }, xs: x.on, ys: y.on };
 }
+
+/** Where a measure's end pointed at `p` lands, its other end at `o`: held level or upright with `lock` (Shift), then on
+ * the image's nearest lines within `reach` (`cols` along x, `rows` along y), the held axis left where it is. */
+export function measureEnd(o: Point, p: Point, lock: boolean, lines: { cols: number[]; rows: number[] } | null, reach: number): Point {
+  const level = Math.abs(p.x - o.x) >= Math.abs(p.y - o.y);
+  const q = lock ? (level ? { x: p.x, y: o.y } : { x: o.x, y: p.y }) : p;
+  if (!lines) return q;
+  return { x: lock && !level ? q.x : snapTo(q.x, lines.cols, reach), y: lock && level ? q.y : snapTo(q.y, lines.rows, reach) };
+}

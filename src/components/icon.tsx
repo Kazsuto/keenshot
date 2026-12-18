@@ -87,6 +87,7 @@ export const icons = {
   ell: icon(<ellipse cx="8" cy="8" rx="6" ry="4.5" />),
   ellf: icon(<ellipse cx="8" cy="8" rx="6" ry="4.5" fill="currentColor" />),
   line: icon(<path d="M3 13L13 3" />),
+  measure: icon(<path d="M3 13L13 3M1.5 11.5l3 3M11.5 1.5l3 3" />),
   path: icon(<path d="M2.5 12.5l3-8 5 3 3-5M2.5 12.5h.01M5.5 4.5h.01M10.5 7.5h.01M13.5 2.5h.01" />),
   bubble: icon(<path d="M3 2.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.5L4.5 13.5v-3H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" />),
   count: icon(<path d="M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM7 6.2L8.4 5v6" />),

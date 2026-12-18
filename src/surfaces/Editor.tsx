@@ -74,7 +74,7 @@ import {
   spanned,
   turnedLeft,
 } from "../editor/transform";
-import { aligned, guideLines, snappedHandle, snapTo } from "../editor/guides";
+import { aligned, guideLines, measureEnd, snappedHandle, snapTo } from "../editor/guides";
 import { rawBitmap, rawPixels } from "../files";
 import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
@@ -112,7 +112,7 @@ function bounded(past: Step[], shown: Scene): Step[] {
   return kept;
 }
 
-/** The 23 tools and their keys. */
+/** The 24 tools and their keys. */
 export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
@@ -122,6 +122,7 @@ export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] =
   { tool: "line", key: "L", label: "editor.line", icon: icons.line },
   { tool: "path", key: "N", label: "editor.path", icon: icons.path },
   { tool: "arrow", key: "A", label: "editor.arrow", icon: icons.arrow },
+  { tool: "measure", key: "W", label: "editor.measure", icon: icons.measure },
   { tool: "text", key: "T", label: "editor.text", icon: icons.text },
   { tool: "bubble", key: "U", label: "editor.bubble", icon: icons.bubble },
   { tool: "count", key: "C", label: "editor.count", icon: icons.count },
@@ -140,7 +141,7 @@ export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] =
 ];
 const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
 /** Tools that share one button, which shows the last one chosen. */
-export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line"] } satisfies Record<string, Tool[]>;
+export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line", "measure"] } satisfies Record<string, Tool[]>;
 export type Family = keyof typeof FAMILIES;
 const familyOf = (tool: Tool) => (Object.keys(FAMILIES) as Family[]).find((family) => (FAMILIES[family] as Tool[]).includes(tool));
 export const PINS = 4;
@@ -358,8 +359,9 @@ export function Editor() {
     return portrait ? h / w : w / h;
   };
   const kept = ratioOf(ratio);
-  // The lines a crop edge snaps to and the colour a crop past the image takes, read once per image.
-  const lines = useMemo(() => (trimming && scene ? edgeLines(scene.pixels) : null), [trimming, scene]);
+  // The lines a crop edge or a measure's end snaps to and the colour a crop past the image takes, read once per image.
+  const snapsToLines = trimming || tool === "measure" || items.some((item) => item.kind === "measure");
+  const lines = useMemo(() => (snapsToLines && scene ? edgeLines(scene.pixels) : null), [snapsToLines, scene]);
   const found = useMemo(() => (scene ? borderColor(scene.pixels) : 0), [scene]);
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
@@ -627,6 +629,10 @@ export function Editor() {
   /** Snaps a crop edge or a strip edge to the image's lines, unless Alt says otherwise. */
   const snapper = (alt: boolean) => (v: number, vertical: boolean) =>
     prefs.magnet !== alt && lines ? snapTo(v, vertical ? lines.cols : lines.rows, MAGNET / k) : v;
+  /** Where a measure's end pointed at `p` lands, its other end at `o`: held level or upright with Shift, on the image's
+   * lines unless Alt says otherwise. */
+  const measureAt = (o: Point, p: Point, event: { shiftKey: boolean; altKey: boolean }) =>
+    measureEnd(o, p, event.shiftKey, prefs.magnet !== event.altKey ? lines : null, MAGNET / k);
   /** A crop reaches at most one image past each side. */
   const limited = (box: Box): Box => {
     if (!base) return box;
@@ -820,7 +826,7 @@ export function Editor() {
       return;
     }
     if (!isKind(tool) || tool === "emoji" || tool === "image") return;
-    const item = make(tool, nextId.current++, prefs.color, settingsFor(tool), p);
+    const item = make(tool, nextId.current++, prefs.color, settingsFor(tool), tool === "measure" ? measureAt(p, p, { shiftKey: false, altKey: event.altKey }) : p);
     if (tool === "text") {
       event.preventDefault(); // the focus goes to the new text field
       setItems([...items, item]);
@@ -957,6 +963,10 @@ export function Editor() {
     } else {
       next = items.map((item) => {
         if (item.id !== now.id) return item;
+        if (now.kind === "handle" && now.start.kind === "measure" && (now.key === "a" || now.key === "b")) {
+          const other = now.key === "a" ? { x: now.start.x2, y: now.start.y2 } : { x: now.start.x1, y: now.start.y1 };
+          return dragged(now.start, now.key, now.from, measureAt(other, p, event), false, scale);
+        }
         if (now.kind === "handle") {
           // A side, a corner or a line's end lines up as a move does, unless Alt, Shift or a turn says otherwise.
           let q = p;
@@ -977,6 +987,10 @@ export function Editor() {
         }
         // A bubble is placed where the pointer goes, its tail on the point pressed.
         if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+        if (item.kind === "measure") {
+          const end = measureAt({ x: now.start.x1, y: now.start.y1 }, p, event);
+          return { ...now.start, x2: end.x, y2: end.y };
+        }
         return drawn(now.start, now.from, p, event.shiftKey);
       });
     }
@@ -1686,6 +1700,7 @@ export function Editor() {
         break;
       case "ell":
       case "line":
+      case "measure":
       case "pencil":
         parts.push(slider("editor.thickness", "size", 1, 20));
         break;
@@ -1895,7 +1910,7 @@ export function Editor() {
   );
 
   // No frame around an annotation being drawn: it shows once the pointer is released.
-  const outlined = active && gesture.current?.kind === "draw" ? [] : chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
+  const outlined = active && gesture.current?.kind === "draw" ? [] : chosen.filter((item) => !(one && ["line", "arrow", "measure", "path"].includes(item.kind)));
   const flagged = items.filter((item) => item.id === hover || marked.includes(item.id));
 
   return (

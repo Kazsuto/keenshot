@@ -110,9 +110,11 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 | `U` | Callout | `Z` | Magnifier |
 | `I` | Image | `K` | Crop |
 | `B` | Background panel | `X` | Cut out |
-| `Q` | Feedback | | |
+| `Q` | Feedback | `W` | Measure |
 
 **Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can stay always visible in the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. A dragged annotation, or a side, corner or line end being dragged, snaps to the canvas's edges and middle and to those of the other annotations, a pink guide showing the line met; hold `Alt` once the drag has started to place it freely. Change the stacking order from the selection's bar: **Bring forward** (`Ctrl+]`), **Send backward** (`Ctrl+[`), **Bring to front** (`Ctrl+Shift+]`) and **Send to back** (`Ctrl+Shift+[`), by the key's place on the keyboard (`$` and `^` on AZERTY). An annotation moves within its layer only: added images and masks stay under the other annotations, counters and notes above them, and a counter or a note takes the number of its new rank. With a selection, `Ctrl+C` copies the annotations and `Ctrl+X` cuts them; `Ctrl+V` pastes them, slightly offset, in this editor or another one, as long as nothing else was copied since and KeenShot did not quit: the copy is held in memory, never written to disk. `Shift` while drawing makes a perfect shape or holds the angle.
+
+**Measure (`W`)** draws a line with a tick at each end and its length on a pill in the middle, in pixels of the image (`128 px`), whatever the zoom or the screen. It shares the Arrow and Line button. Its ends snap to the edges found in the image, as crop edges do, the crop's **Snap to edges** checkbox applying (`Alt` inverts it). `Shift` holds it level or upright. It is an annotation like the others: it moves, takes a colour and a thickness, and stays in the image.
 
 **Highlighter (`M`)** follows the text of the image: press on a word and drag to another, and each line between them gets its band, the height of the line; a click highlights one word. Away from text, it draws a straight horizontal band. It reads the text with the OCR languages installed in Windows, as **Copy text** does.
 

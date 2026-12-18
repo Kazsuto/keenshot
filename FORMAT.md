@@ -26,10 +26,10 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image` or `note` (a numbered feedback note). |
+| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image`, `note` (a numbered feedback note) or `measure` (a line labelled with its length in pixels of the image). |
 | `id` | number | Unique in the project. |
 | `color` | string | CSS colour, `#rrggbb` or `#rrggbbaa`. |
-| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. A text whose `x2` is greater than `x1` has a block `x2 - x1` pixels wide, its lines wrapping at the spaces, or inside a word too long for it; with `x2` equal to `x1` (the default) the block hugs the lines typed. A callout has a width the same way when, in addition, `y2` equals `y1`: before widths existed a callout kept the point it was drawn from in `x2`, `y2`. |
+| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line, an arrow or a measure. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. A text whose `x2` is greater than `x1` has a block `x2 - x1` pixels wide, its lines wrapping at the spaces, or inside a word too long for it; with `x2` equal to `x1` (the default) the block hugs the lines typed. A callout has a width the same way when, in addition, `y2` equals `y1`: before widths existed a callout kept the point it was drawn from in `x2`, `y2`. |
 | `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
 | `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier; the diameter of a note's numbered disc. |
 | `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
@@ -55,6 +55,8 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
 
 A note's number is not stored: it is the note's rank among the notes of `items`, from 1, so the numbering stays continuous when a note is deleted. KeenShot 0.2.3 and earlier leave notes out, like any unknown `kind`.
+
+A measure's label is not stored: it is the distance between its ends, rounded to the pixel. KeenShot 0.3.1 and earlier leave measures out.
 
 ## Look
 

@@ -22,7 +22,8 @@ export type Kind =
   | "spot"
   | "zoom"
   | "image"
-  | "note";
+  | "note"
+  | "measure";
 
 /**
  * One annotation. Positions are in pixels of the image; `size` (a stroke width or a font size) is in logical
@@ -108,6 +109,7 @@ export const DEFAULTS: Record<Kind, Settings> = {
   zoom: { size: 120, value: 2, color: "#ffffff" },
   image: {},
   note: { size: 24 },
+  measure: { size: 2 },
 };
 
 export const ARROW_STYLES = ["straight", "curved", "double", "thin"] as const;
@@ -115,7 +117,7 @@ export const TEXT_STYLES = ["standard", "mono", "outline", "box", "pill", "monob
 export const MASK_MODES = ["pixels", "blur", "safe", "black"] as const;
 
 /** Kinds drawn in the current colour; the loupe keeps a ring colour of its own. */
-export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count", "note"];
+export const COLORED: Kind[] = ["rect", "rectf", "ell", "ellf", "line", "arrow", "path", "pencil", "hl", "text", "bubble", "count", "note", "measure"];
 /** Whether an annotation can take a drop shadow: the loupe and a mono box text keep a shadow of their own. */
 export const shadowable = (item: Pick<Item, "kind" | "style">) =>
   [...COLORED, "emoji", "image"].includes(item.kind) && !(item.kind === "text" && item.style === "monobox");
@@ -135,6 +137,7 @@ export const STEPS: Partial<Record<Kind, { field: "size" | "value"; values: numb
   rect: { field: "size", values: [1, 2, 4, 6, 10, 16] },
   ell: { field: "size", values: [1, 2, 4, 6, 10, 16] },
   line: { field: "size", values: [1, 2, 4, 6, 10, 16] },
+  measure: { field: "size", values: [1, 2, 4, 6, 10, 16] },
   arrow: { field: "size", values: [1, 2, 4, 6, 10, 16] },
   path: { field: "size", values: [1, 2, 4, 6, 10, 16] },
   pencil: { field: "size", values: [1, 2, 4, 6, 10, 16] },
@@ -334,6 +337,16 @@ export function bounds(item: Item, scale: number): Box {
     { x: box.x + box.w, y: box.y + box.h },
   ].map((p) => turn(p, c, item.rot));
   if (item.kind === "bubble") corners.push({ x: item.tx, y: item.ty });
+  if (item.kind === "measure") {
+    const { box: label } = measureLabel(item, scale);
+    const t = tickOf(item, scale);
+    return extent([
+      { x: box.x - t, y: box.y - t },
+      { x: box.x + box.w + t, y: box.y + box.h + t },
+      { x: label.x, y: label.y },
+      { x: label.x + label.w, y: label.y + label.h },
+    ]);
+  }
   const stroked = ["rect", "ell", "line", "arrow", "path", "pencil", "hl"].includes(item.kind);
   const half = stroked ? item.size * scale * (item.kind === "arrow" ? 2 : 0.5) : 0;
   const out = extent(corners);
@@ -395,6 +408,12 @@ export function hits(item: Item, p: Point, scale: number, reach: number) {
     }
     case "line":
       return segmentDistance(q, { x: item.x1, y: item.y1 }, { x: item.x2, y: item.y2 }) <= half;
+    case "measure": {
+      // Its line, a tick, or its label.
+      const label = measureLabel(item, scale).box;
+      const onLabel = q.x >= label.x - reach && q.x <= label.x + label.w + reach && q.y >= label.y - reach && q.y <= label.y + label.h + reach;
+      return onLabel || segmentDistance(q, { x: item.x1, y: item.y1 }, { x: item.x2, y: item.y2 }) <= Math.max(half, tickOf(item, scale) / 2 + reach);
+    }
     case "arrow":
       return polylineDistance(q, curvePoints(item), false) <= half;
     case "path":
@@ -444,7 +463,7 @@ export function handlesOf(item: Item, scale: number, lift: number): { key: Handl
   }
   // A text or a bubble is given a width by its sides: its lines then wrap.
   if (item.kind === "text" || item.kind === "bubble") out.push({ key: "w", p: at("w") }, { key: "e", p: at("e") });
-  if (item.kind === "line" || item.kind === "arrow") {
+  if (item.kind === "line" || item.kind === "arrow" || item.kind === "measure") {
     out.push({ key: "a", p: { x: item.x1, y: item.y1 } }, { key: "b", p: { x: item.x2, y: item.y2 } });
   }
   if (item.kind === "arrow") out.push({ key: "bend", p: curveMiddle(item) });
@@ -755,6 +774,57 @@ function paintArrow(ctx: Context, item: Item, width: number, scale: number) {
   if (both) head({ x: item.x1, y: item.y1 }, c);
 }
 
+/** How far a measure's ticks reach on each side of its line, in image pixels. */
+const tickOf = (item: Item, scale: number) => 4 * scale + 1.5 * item.size * scale;
+
+/** A measure's length in pixels of the image, as its label says it. */
+export const measured = (item: Pick<Item, "x1" | "y1" | "x2" | "y2">) => Math.round(Math.hypot(item.x2 - item.x1, item.y2 - item.y1));
+
+/** A measure's label: its text, its font and the pill it sits on, level, over the middle of the line. */
+function measureLabel(item: Item, scale: number) {
+  const text = `${measured(item)} px`;
+  const size = (11 + item.size) * scale;
+  const style = font(size);
+  measurer.font = style;
+  const [w, h] = [measurer.measureText(text).width + size, size * 1.6];
+  const [x, y] = [(item.x1 + item.x2) / 2, (item.y1 + item.y2) / 2];
+  return { text, style, box: { x: x - w / 2, y: y - h / 2, w, h } };
+}
+
+/** Dark letters on a light colour, white ones on a dark colour. */
+const inkOn = (color: string) => {
+  const hex = /^#([0-9a-f]{6})/i.exec(color)?.[1];
+  if (!hex) return "#ffffff";
+  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 160 ? "#161618" : "#ffffff";
+};
+
+/** A measure: its line, a tick across each end, and its length on a pill in the middle. */
+function paintMeasure(ctx: Context, item: Item, width: number, scale: number) {
+  const length = Math.hypot(item.x2 - item.x1, item.y2 - item.y1) || 1;
+  const t = tickOf(item, scale);
+  const [nx, ny] = [(-(item.y2 - item.y1) / length) * t, ((item.x2 - item.x1) / length) * t];
+  ctx.lineCap = "butt";
+  ctx.beginPath();
+  ctx.moveTo(item.x1, item.y1);
+  ctx.lineTo(item.x2, item.y2);
+  for (const [x, y] of [[item.x1, item.y1], [item.x2, item.y2]]) {
+    ctx.moveTo(x - nx, y - ny);
+    ctx.lineTo(x + nx, y + ny);
+  }
+  ctx.lineWidth = width;
+  ctx.stroke();
+  const { text, style, box } = measureLabel(item, scale);
+  ctx.beginPath();
+  ctx.roundRect(box.x, box.y, box.w, box.h, box.h / 2);
+  ctx.fill();
+  ctx.font = style;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = inkOn(item.color);
+  ctx.fillText(text, box.x + box.w / 2, box.y + box.h / 2 + scale * 0.5);
+}
+
 /** The pencil's strokes are smoothed (a preference); the highlighter's always are. */
 let smoothPencil = true;
 export const setSmoothPencil = (on: boolean) => void (smoothPencil = on);
@@ -915,6 +985,9 @@ function paintItem(ctx: Context, item: Item, scene: Scene, glyphs: boolean, labe
       break;
     case "arrow":
       paintArrow(ctx, item, width, scale);
+      break;
+    case "measure":
+      paintMeasure(ctx, item, width, scale);
       break;
     case "path":
       if (item.points.length < 2) break;
