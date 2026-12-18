@@ -336,7 +336,7 @@ The server tells the model that each capture is visible to you, to take only wha
 
 - **A capture the agent takes** (`capture_*`, `keenshot-cli capture`) is blacked out before its file is written: the image the model gets, the file in `agent` and the history's copy are all masked. An area (`capture_area`) is read on its whole screen, so that a value the area cuts is hidden too.
 - **`get_capture`** blacks out the image it sends, read on the whole capture so that a value the area cuts is hidden too. Your file stays as it was, and its `path` still points to it: an agent that opens that file itself sees it in clear.
-- **`read_text`** and `keenshot-cli text` replace each value by `[redacted]`, in a QR code's content too. An area is read on the whole image too, and a word of it that a value cut by its edge holds is replaced.
+- **`read_text`** and `keenshot-cli text` replace each value by `[redacted]`, in a QR code's content too. An area is read on the whole image too: its text is the words whose middle lies in it, and a value its edge cuts is found whole and replaced.
 - Each of these answers carries `"redacted": n`, how many values were hidden; the field is absent when hiding is off or no kind is on. The server tells the model that this is on purpose, not a display fault.
 - Values are found in the text the OCR reads, so without an OCR language in Windows nothing can be found: rather than send the image in clear, a capture or `get_capture` fails (`failed`) with a message giving both ways out, adding an OCR language in Windows (Settings › Time & language › Language & region) or turning hiding off. `read_text` needs an OCR language whether hiding is on or not: without one it fails with `no OCR language`, unless the image is a QR code.
 
