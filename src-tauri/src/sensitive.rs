@@ -55,12 +55,12 @@ static SHAPES: LazyLock<Vec<(Kind, Regex, Check)>> = LazyLock::new(|| {
         shape(
             Kind::Card,
             r"\b[0-9](?:[ -]?[0-9]){12,18}\b",
-            |text, range| luhn(&text[range.clone()]).then_some(range),
+            |text, range| cut(text, range, luhn),
         ),
         shape(
             Kind::Iban,
             r"\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}\b",
-            iban,
+            |text, range| cut(text, range, valid_iban),
         ),
         shape(Kind::Ip, r"\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b", ipv4),
         shape(Kind::Ip, r"[0-9A-Fa-f:]{3,39}", ipv6),
@@ -109,15 +109,15 @@ fn luhn(number: &str) -> bool {
     (13..=19).contains(&digits.len()) && sum.is_multiple_of(10)
 }
 
-/// The longest start of the match, cut between two groups, that is an IBAN: what follows it on the line may look
-/// like one more group.
-fn iban(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+/// The longest start of the match, cut between two groups, that passes `valid`: what follows a card number or an
+/// IBAN on the line (an expiry date, a CVC) may look like one more group.
+fn cut(text: &str, range: Range<usize>, valid: fn(&str) -> bool) -> Option<Range<usize>> {
     let run = &text[range.clone()];
-    let mut ends: Vec<usize> = run.match_indices(' ').map(|(at, _)| at).collect();
+    let mut ends: Vec<usize> = run.match_indices([' ', '-']).map(|(at, _)| at).collect();
     ends.push(run.len());
     ends.into_iter()
         .rev()
-        .find(|&end| valid_iban(&run[..end]))
+        .find(|&end| valid(&run[..end]))
         .map(|end| range.start..range.start + end)
 }
 
@@ -284,6 +284,12 @@ mod tests {
             (Email, "user@localhost or @handle", ""),
             (Card, "Card 4111 1111 1111 1111", "Card [redacted]"),
             (Card, "Card 4111-1111-1111-1lll", "Card [redacted]"),
+            (
+                Card,
+                "Card 5555 5555 5555 4444 12/27",
+                "Card [redacted] 12/27",
+            ),
+            (Card, "5555555555554444 123", "[redacted] 123"),
             (Card, "Order 4111 1111 1111 1112", ""),
             (
                 Iban,
