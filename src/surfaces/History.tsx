@@ -1,32 +1,67 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type HistoryAction, type HistoryView, type Kind, call, tileUrl } from "../commands";
+import { type HistoryAction, type HistoryHit, type HistoryView, type Kind, call, tileUrl } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton } from "../components/icon";
 import { age, weight } from "../files";
 import { useOn } from "../hooks";
 import { t } from "../i18n";
 import { FILTERS } from "./Library";
-import { Seg } from "./Preferences";
+import { Choice, Seg } from "./Preferences";
 import { clock } from "./RecordBar";
 
+/** Characters of a found line kept before its bold word, fewer for a long word: a tile's width shows about `FITS`. */
+const LEAD = 3;
+const FITS = 13;
+
 /** The history band, at the top of the screen: the captures it keeps, newest on the left. It stays open
- * while captures are restored, and closes on Escape or its close button. */
+ * while captures are restored, and closes on Escape or its close button. A search keeps only the captures whose
+ * text holds it, each with the line found under it. */
 export function History() {
   const [view, setView] = useState<HistoryView>();
   const [filter, setFilter] = useState<"all" | Kind>("all");
+  const [query, setQuery] = useState("");
+  const [program, setProgram] = useState("");
+  /** What the search found, by id; none while nothing is searched. */
+  const [hits, setHits] = useState<Map<number, HistoryHit>>();
+  const [ocr, setOcr] = useState(true);
   const [selected, setSelected] = useState<number>();
   const root = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
 
   const load = () => call("history_list").then(setView).catch(console.error);
   useOn("history:changed", load);
   useEffect(() => {
     load();
     root.current!.focus();
+    call("ocr_languages")
+      .then((tags) => setOcr(tags.length > 0))
+      .catch(() => setOcr(false));
   }, []);
 
-  const shown = view?.entries.filter((entry) => filter === "all" || entry.kind === filter) ?? [];
+  // Searched again when the history changes, 150 ms after the last key.
+  useEffect(() => {
+    if (!query.trim() && !program) {
+      setHits(undefined);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(
+      () =>
+        call("history_search", { query, program: program || null })
+          .then((found) => live && setHits(new Map(found.map((hit) => [hit.id, hit]))))
+          .catch(console.error),
+      150,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [query, program, view]);
+
+  const apps = [...new Set(view?.entries.map((entry) => entry.app ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const shown = view?.entries.filter((entry) => (filter === "all" || entry.kind === filter) && (!hits || hits.has(entry.id))) ?? [];
   const current = shown.find((entry) => entry.id === selected) ?? shown[0];
   useEffect(() => {
     strip.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -37,11 +72,20 @@ export function History() {
 
   const onKey = (event: KeyboardEvent) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (step && current) {
+    if ((event.ctrlKey && event.key.toLowerCase() === "f") || (event.key === "/" && event.target !== field.current)) field.current!.focus();
+    else if (event.key === "Escape") {
+      if (query) setQuery("");
+      else close();
+    } else if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
+      // The other keys edit the field's text or choose in the menu; from the field, Enter restores the first
+      // capture found and Down goes back to the tiles.
+      if (event.target === field.current && event.key === "Enter") act("restore", shown[0]?.id);
+      else if (event.target === field.current && event.key === "ArrowDown") root.current!.focus();
+      else return;
+    } else if (step && current) {
       const next = shown[shown.indexOf(current) + step];
       if (next) setSelected(next.id);
-    } else if (event.key === "Escape") close();
-    else if (event.key === "Enter") act("restore");
+    } else if (event.key === "Enter") act("restore");
     else if (event.key === " ") act("preview");
     else if (event.key === "Delete") act("delete");
     else if (event.ctrlKey && event.key.toLowerCase() === "c") act("copy");
@@ -55,9 +99,28 @@ export function History() {
     <div className="h-full p-(--gc-margin)">
       <Glass thickness="standard" className="h-full rounded-[18px]">
         <div ref={root} tabIndex={-1} onKeyDown={onKey} className="flex h-full flex-col gap-3 p-3.5 outline-none">
-          <header className="relative flex items-center justify-center">
+          <header className="flex items-center gap-2">
+            <input
+              ref={field}
+              type="search"
+              value={query}
+              spellCheck={false}
+              placeholder={t(ocr ? "history.search" : "history.searchNoOcr")}
+              aria-label={t("history.search")}
+              title={`${t(ocr ? "history.search" : "history.searchNoOcr")} · Ctrl F`}
+              onChange={(event) => setQuery(event.target.value)}
+              className="h-7 w-[260px] min-w-0 rounded-lg bg-transparent px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line-2)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
+            />
+            {apps.length > 0 && (
+              <Choice
+                label={t("history.app")}
+                options={[["", t("history.allApps")], ...apps.map((app): [string, string] => [app, app])]}
+                value={program}
+                onChange={setProgram}
+              />
+            )}
             <Seg label={t("history.title")} options={FILTERS.map(([value, key]) => [value, t(key)])} value={filter} onChange={setFilter} />
-            <div className="absolute right-0 flex items-center gap-2">
+            <div className="ml-auto flex items-center gap-2">
               {view?.enabled && view.entries.length > 0 && (
                 <span className="text-[12px] text-gc-muted tabular-nums">
                   {t("history.count").replace("{n}", String(view.entries.length))} · {weight(total)}
@@ -74,7 +137,7 @@ export function History() {
               </button>
             </Empty>
           ) : view && shown.length === 0 ? (
-            <Empty text={t("history.empty")} />
+            <Empty text={hits && query.trim() ? t("history.noMatch").replace("{q}", query.trim()) : t("history.empty")} />
           ) : (
             <div
               ref={strip}
@@ -85,6 +148,15 @@ export function History() {
             >
               {shown.map((entry) => {
                 const chosen = entry.id === current?.id;
+                const hit = hits?.get(entry.id);
+                const restore = (
+                  <button
+                    onClick={() => act("restore", entry.id)}
+                    className="h-[22px] rounded-md bg-gc-primary px-2 text-[11px] font-semibold text-white hover:bg-[var(--gc-primary-h)]"
+                  >
+                    {t("history.restore")} ↵
+                  </button>
+                );
                 return (
                   <figure
                     key={entry.id}
@@ -119,14 +191,13 @@ export function History() {
                         {entry.durationMs != null && <span>{clock(entry.durationMs)}</span>}
                       </em>
                     )}
+                    {/* The found line keeps its place under the tile: the button goes on the picture. */}
+                    {chosen && hit?.line && <span className="absolute inset-x-0 bottom-1.5 flex justify-center">{restore}</span>}
                     </span>
-                    {chosen ? (
-                      <button
-                        onClick={() => act("restore", entry.id)}
-                        className="h-[22px] rounded-md bg-gc-primary px-2 text-[11px] font-semibold text-white hover:bg-[var(--gc-primary-h)]"
-                      >
-                        {t("history.restore")} ↵
-                      </button>
+                    {hit?.line ? (
+                      <Excerpt {...hit} />
+                    ) : chosen ? (
+                      restore
                     ) : (
                       <span className="h-[22px] leading-[22px]">{age(entry.id)}</span>
                     )}
@@ -138,6 +209,21 @@ export function History() {
         </div>
       </Glass>
     </div>
+  );
+}
+
+/** A found line, cut on the left so that its bold word shows; whole in its tooltip. */
+function Excerpt({ line, bold }: HistoryHit) {
+  const chars = Array.from(line);
+  const [start, end] = bold ?? [0, 0];
+  const before = chars.slice(0, start);
+  const lead = Math.min(LEAD, Math.max(0, FITS - 1 - (end - start)));
+  return (
+    <span title={line} className="h-[22px] w-full truncate text-center leading-[22px]">
+      {before.length > lead ? `…${lead ? before.slice(-lead).join("") : ""}` : before.join("")}
+      <b className="font-semibold text-gc-ink">{chars.slice(start, end).join("")}</b>
+      {chars.slice(end).join("")}
+    </span>
   );
 }
 

@@ -566,10 +566,6 @@ pub fn view(app: &AppHandle) -> Result<View, String> {
 
 /// A capture the search found: the line read in it where the first word is, and that word's place in the line, in
 /// characters. Both are left out when only the program was asked for.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the band and the agents call it next")
-)]
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Hit {
     pub id: u64,
@@ -580,17 +576,12 @@ pub struct Hit {
 /// The captures, newest first, of `program` (`chrome.exe`, any case) when one is given, whose text holds every word of
 /// `query`, case, accents and spaces ignored: `0x80070005` finds a line read `0x8007 0005`. For an agent, while the
 /// settings mask what agents see, the search looks in the masked text: a masked value is never found, never shown.
-#[expect(dead_code, reason = "the band and the agents call it next")]
 pub fn search(app: &AppHandle, query: &str, program: Option<&str>, agent_view: bool) -> Vec<Hit> {
     prune(app);
     let masked = agent_view && settings::get(app).redact_agents;
     with(|entries| search_in(entries, &TEXT.lock().unwrap(), query, program, masked))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the band and the agents call it next")
-)]
 fn search_in(
     entries: &[Entry],
     text: &BTreeMap<u64, Text>,
@@ -641,10 +632,6 @@ fn search_in(
 
 /// `text` in lower case, without accents nor spaces, and for each of its characters the place in `text` of the
 /// one it comes from.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the band and the agents call it next")
-)]
 fn folded(text: &str) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut from = Vec::new();

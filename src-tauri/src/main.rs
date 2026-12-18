@@ -305,6 +305,7 @@ fn main() {
             commands::pin_do,
             commands::history_open,
             commands::history_list,
+            commands::history_search,
             commands::history_do,
             commands::history_clear,
             commands::library_open,

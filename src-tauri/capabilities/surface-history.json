@@ -9,6 +9,8 @@
     "allow-glass-backdrop",
     "allow-history-do",
     "allow-history-list",
+    "allow-history-search",
+    "allow-ocr-languages",
     "allow-preferences-open"
   ]
 }

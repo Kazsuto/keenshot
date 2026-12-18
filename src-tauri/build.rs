@@ -67,6 +67,7 @@ const COMMANDS: &[&str] = &[
     "pin_do",
     "history_open",
     "history_list",
+    "history_search",
     "history_do",
     "history_clear",
     "library_open",

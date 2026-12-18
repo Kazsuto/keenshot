@@ -206,7 +206,10 @@ export type ShortcutsView = {
 
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
-export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean };
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean; app?: string };
+/** An entry the history search found: the line read in it where the first word is, and that word's place in the line,
+ * in characters ([start, end)). Both are left out (empty line, no bold) when only the program was asked for. */
+export type HistoryHit = { id: number; line: string; bold?: [number, number] | null };
 /** The history, newest first. `enabled` is false when the settings keep none. */
 export type HistoryView = { enabled: boolean; entries: HistoryEntry[] };
 export type HistoryAction = "restore" | "annotate" | "pin" | "copy" | "copy_path" | "preview" | "delete" | "menu";
@@ -369,6 +372,8 @@ type Commands = {
   /** Opens the history band at the top of the screen, or brings it forward. */
   history_open: () => void;
   history_list: () => HistoryView;
+  /** The entries, newest first, of `program` (`chrome`) when given, whose text holds every word of `query`. */
+  history_search: (request: { query: string; program: string | null }) => HistoryHit[];
   history_do: (request: { action: HistoryAction; id: number }) => void;
   /** Empties the history; the files saved in the captures folder stay. Rejects when a copy would not go: it stays
    * listed, and clearing again tries it again. */
