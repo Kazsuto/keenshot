@@ -23,6 +23,7 @@
     "allow-record-microphones",
     "allow-settings-set",
     "allow-shortcut-set",
+    "allow-editor-key-set",
     "allow-shortcuts-get",
     "allow-shortcuts-suspend",
     "allow-style-result",

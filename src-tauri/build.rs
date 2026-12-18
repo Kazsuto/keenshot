@@ -84,6 +84,7 @@ const COMMANDS: &[&str] = &[
     "settings_set",
     "shortcuts_get",
     "shortcut_set",
+    "editor_key_set",
     "shortcuts_suspend",
     "autostart_get",
     "autostart_set",

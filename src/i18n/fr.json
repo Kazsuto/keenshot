@@ -420,6 +420,8 @@
   "prefs.dropClose": "Fermer après un glisser-déposer",
   "prefs.dropCloseHint": "Ctrl pendant le dépôt garde la vignette.",
   "prefs.during": "Pendant l'enregistrement",
+  "prefs.editorKeyLetter": "Un outil de l'éditeur prend une seule lettre, de A à Z.",
+  "prefs.editorKeyTaken": "Déjà pris par « {tool} ». Choisis une autre lettre ou change d'abord cet outil.",
   "prefs.editorWindow": "Fenêtre",
   "prefs.file": "Fichier",
   "prefs.folder": "Dossier",

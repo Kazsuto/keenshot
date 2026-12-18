@@ -420,6 +420,8 @@
   "prefs.dropClose": "Close after a drag and drop",
   "prefs.dropCloseHint": "Holding Ctrl at the drop keeps the thumbnail.",
   "prefs.during": "While recording",
+  "prefs.editorKeyLetter": "An editor tool takes a single letter, A to Z.",
+  "prefs.editorKeyTaken": "Already used by “{tool}”. Pick another letter or change that tool first.",
   "prefs.editorWindow": "Window",
   "prefs.file": "File",
   "prefs.folder": "Folder",

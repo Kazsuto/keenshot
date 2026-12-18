@@ -322,6 +322,7 @@ fn main() {
             commands::settings_set,
             commands::shortcuts_get,
             commands::shortcut_set,
+            commands::editor_key_set,
             commands::shortcuts_suspend,
             commands::autostart_get,
             commands::autostart_set,

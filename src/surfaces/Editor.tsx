@@ -121,7 +121,7 @@ function bounded(past: Step[], shown: Scene): Step[] {
   return kept;
 }
 
-/** The 25 tools and their keys. */
+/** The 25 tools and their factory keys; `keyOf` gives the one the user set (`editorKeys`, Preferences › Shortcuts). */
 export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
   { tool: "select", key: "V", label: "editor.select", icon: icons.select },
   { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
@@ -150,6 +150,8 @@ export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] =
   { tool: "background", key: "B", label: "editor.background", icon: icons.background },
 ];
 const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
+/** The letter that picks `tool`. */
+export const keyOf = (tool: Tool) => appSettings()?.editorKeys?.[tool] ?? entryOf(tool).key;
 /** Tools that share one button, which shows the last one chosen. */
 export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line", "measure"] } satisfies Record<string, Tool[]>;
 export type Family = keyof typeof FAMILIES;
@@ -1574,7 +1576,7 @@ export function Editor() {
       const digit = /^(Digit|Numpad)([1-6])$/.exec(event.code);
       if (digit) return step(Number(digit[2]) - 1);
       if (event.altKey) return;
-      const picked = TOOLS.find((entry) => entry.key.toLowerCase() === key);
+      const picked = TOOLS.find((entry) => keyOf(entry.tool).toLowerCase() === key);
       if (picked) choose(picked.tool);
     };
     window.addEventListener("keydown", onKey);
@@ -1624,7 +1626,7 @@ export function Editor() {
         key={pick}
         aria-pressed={pick === "background" ? panel : tool === pick}
         aria-label={t(entry.label)}
-        title={`${t(entry.label)} · ${entry.key}`}
+        title={`${t(entry.label)} · ${keyOf(pick)}`}
         onClick={() => choose(pick)}
         style={pick === "emoji" ? ({ anchorName: "--emoji" } as CSSProperties) : undefined}
         className={(pick === "background" ? panel : tool === pick) ? on : plain}
@@ -1654,7 +1656,7 @@ export function Editor() {
               <button role="menuitem" popoverTarget={`family-${family}`} popoverTargetAction="hide" onClick={() => choose(member)} className={row}>
                 {entry.icon}
                 {t(entry.label)}
-                <span className="ml-auto text-[12px] opacity-70">{entry.key}</span>
+                <span className="ml-auto text-[12px] opacity-70">{keyOf(member)}</span>
               </button>
               <button
                 aria-pressed={pinned}
@@ -1897,7 +1899,7 @@ export function Editor() {
           <button
             key={mode}
             aria-pressed={tool === mode}
-            title={`${t(entryOf(mode).label)} · ${entryOf(mode).key}`}
+            title={`${t(entryOf(mode).label)} · ${keyOf(mode)}`}
             onClick={() => choose(mode)}
             className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-[550] ${tool === mode ? "bg-gc-primary text-white" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
           >

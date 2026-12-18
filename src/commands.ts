@@ -111,6 +111,8 @@ export type Settings = {
   /** Changed through `shortcut_set` only. */
   shortcuts: Record<Action, Binding>;
   shortcutsUpgraded: boolean;
+  /** The letter of each editor tool, by its name in `Editor.tsx`; changed only through `editor_key_set`. */
+  editorKeys: Record<string, string>;
   thumbCorner: Corner;
   /** 1 (smallest) to 5, 3 being the factory size. */
   thumbSize: number;
@@ -398,6 +400,8 @@ type Commands = {
   shortcuts_get: () => ShortcutsView;
   /** Keys another action has are refused with `conflict:<action>`. */
   shortcut_set: (request: { action: Action } & Binding) => ShortcutsView;
+  /** Puts editor tool `tool` on letter `key`; a letter another tool has fails with `conflict:<tool>`. */
+  editor_key_set: (request: { tool: string; key: string }) => Settings;
   /** Gives every shortcut back while a field listens for keys (`on`), then takes them again. */
   shortcuts_suspend: (request: { on: boolean }) => void;
   /** KeenShot starts when the user signs in to Windows. */

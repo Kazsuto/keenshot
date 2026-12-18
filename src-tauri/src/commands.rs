@@ -639,8 +639,8 @@ pub fn settings_get(app: AppHandle) -> Settings {
     settings::get(&app)
 }
 
-/// Replaces the settings the preferences change. The folder, the counter and the shortcuts stay as they
-/// are: only `folder_pick`, the captures and `shortcut_set` change them. Every other page changes only the
+/// Replaces the settings the preferences change. The folder, the counter, the shortcuts and the editor's letters
+/// stay as they are: only `folder_pick`, the captures, `shortcut_set` and `editor_key_set` change them. Every other page changes only the
 /// fields it shows; whatever else it sends is ignored.
 #[tauri::command]
 pub fn settings_set(
@@ -678,7 +678,7 @@ fn not_saved(app: &AppHandle) {
 }
 
 /// Takes from `sent` what page `label` may change: the preferences everything but the folder, the counter, the
-/// shortcuts and the start at sign-in; any other page only the fields it shows.
+/// shortcuts, the editor's letters and the start at sign-in; any other page only the fields it shows.
 fn accept(label: &str, current: &mut Settings, sent: Settings) {
     match label {
         "preferences" => {
@@ -686,6 +686,7 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
                 folder: current.folder.clone(),
                 counter: current.counter,
                 shortcuts: current.shortcuts.clone(),
+                editor_keys: current.editor_keys.clone(),
                 autostart: current.autostart,
                 ..sent
             }
@@ -726,6 +727,16 @@ pub fn shortcut_set(
 ) -> Result<shortcuts::View, String> {
     shortcuts::set(&app, action, shortcuts::Binding { keys, on })?;
     Ok(shortcuts::view(&app))
+}
+
+/// Puts editor tool `tool` on letter `key`; a letter another tool has comes back as `conflict:<tool>`.
+#[tauri::command(async)]
+pub fn editor_key_set(app: AppHandle, tool: String, key: String) -> Result<Settings, String> {
+    let mut outcome = Ok(());
+    let saved = settings::update(&app, |settings| {
+        outcome = settings.set_editor_key(&tool, &key)
+    })?;
+    outcome.map(|()| saved)
 }
 
 /// Gives every shortcut back while a field of the preferences listens for keys (`on`), then takes them again.
