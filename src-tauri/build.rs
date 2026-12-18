@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "editor_image",
     "editor_output",
     "editor_words",
+    "editor_sensitive",
     "editor_capture",
     "editor_added",
     "editor_project",

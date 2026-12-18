@@ -353,6 +353,24 @@ pub fn editor_words(app: AppHandle, request: Request) -> Result<Vec<Vec<[f32; 4]
     )
 }
 
+/// The box `[x, y, width, height]` to mask over each sensitive value of the editor's image, raw RGBA in the body with
+/// its `width` header, of the kinds the settings check: what the editor's button masks.
+#[tauri::command(async)]
+pub fn editor_sensitive(app: AppHandle, request: Request) -> Result<Vec<[f32; 4]>, String> {
+    let InvokeBody::Raw(rgba) = request.body() else {
+        return Err("the image is missing".into());
+    };
+    let settings = settings::get(&app);
+    if settings.redact_kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines = crate::ocr::read(&pixels(&request, rgba)?, settings.text_language.as_deref())?;
+    Ok(crate::sensitive::find(&lines, &settings.redact_kinds)
+        .into_iter()
+        .map(crate::sensitive::padded)
+        .collect())
+}
+
 /// Hides the calling editor and starts a selection whose capture comes back into it.
 #[tauri::command(async)]
 pub fn editor_capture(app: AppHandle, window: WebviewWindow) -> Result<(), String> {

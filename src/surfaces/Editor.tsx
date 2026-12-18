@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorWords, on as onEvent } from "../commands";
+import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorSensitive, editorWords, on as onEvent } from "../commands";
 import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
@@ -1112,6 +1112,26 @@ export function Editor() {
     }
   };
 
+  /** Masks each sensitive value the OCR reads in the image, of the kinds the settings check: one undo step. */
+  const maskSensitive = () => {
+    if (!scene) return;
+    const pixels = scene.pixels;
+    editorSensitive(pixels)
+      .then((boxes) => masksRef.current(pixels, boxes))
+      .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage"), error: true }) : fail("sensitive")(error)));
+  };
+  /** Lays the masks the OCR found, on the latest state; dropped when the image changed meanwhile. */
+  const placeMasks = (pixels: ImageData, boxes: [number, number, number, number][]) => {
+    if (scene?.pixels !== pixels) return;
+    const said = boxes.length === 0 ? "editor.sensitiveNone" : boxes.length === 1 ? "editor.sensitiveOne" : "editor.sensitiveMany";
+    setStatus({ text: t(said).replace("{n}", String(boxes.length)) });
+    if (!boxes.length) return;
+    const masks = boxes.map(([x, y, w, h]) => ({ ...make("mask", nextId.current++, prefs.color, settingsFor("mask"), { x, y }), x2: x + w, y2: y + h }));
+    commit([...items, ...masks]);
+  };
+  const masksRef = useRef(placeMasks);
+  masksRef.current = placeMasks;
+
   const placeEmoji = (emoji: string) => {
     emojiMenu.current?.hidePopover();
     if (!base) return;
@@ -1384,6 +1404,7 @@ export function Editor() {
           v: paste,
           s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
           p: print,
+          r: () => event.shiftKey && maskSensitive(),
           enter: () => out("done"),
         };
         const run = zoomKey !== null ? () => zoomTo(zoomKey ? zoom + zoomKey * ZOOM.step : 1) : action[key];
@@ -1891,6 +1912,9 @@ export function Editor() {
                   })}
                 </div>
               </span>
+              <button aria-label={t("editor.sensitive")} title={`${t("editor.sensitive")} · Ctrl ${shift} R`} disabled={!base} onClick={maskSensitive} className={plain}>
+                {icons.sensitive}
+              </button>
               {(["spot", "zoom"] as Tool[]).map(toolButton)}
               {sep}
               {toolButton("note")}

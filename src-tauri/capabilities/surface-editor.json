@@ -20,6 +20,7 @@
     "allow-editor-output",
     "allow-editor-project",
     "allow-editor-words",
+    "allow-editor-sensitive",
     "allow-glass-backdrop",
     "allow-settings-set",
     "allow-style-result",

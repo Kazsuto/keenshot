@@ -245,14 +245,20 @@ pub fn redact_image(image: &mut RgbaImage, boxes: &[[f32; 4]]) {
     let (width, height) = image.dimensions();
     // The cast saturates: below 0 and NaN give 0.
     let edge = |value: f32, max: u32| (value as u32).min(max);
-    for &[x, y, w, h] in boxes {
-        let margin = 1.0 + h * 0.2;
-        for py in edge((y - margin).floor(), height)..edge((y + h + margin).ceil(), height) {
-            for px in edge((x - margin).floor(), width)..edge((x + w + margin).ceil(), width) {
+    for &found in boxes {
+        let [x, y, w, h] = padded(found);
+        for py in edge(y.floor(), height)..edge((y + h).ceil(), height) {
+            for px in edge(x.floor(), width)..edge((x + w).ceil(), width) {
                 image.put_pixel(px, py, Rgba([0, 0, 0, 255]));
             }
         }
     }
+}
+
+/// A box `find` gave, grown so that what hides it also covers the edges of its letters the OCR box leaves out.
+pub fn padded([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let margin = 1.0 + h * 0.2;
+    [x - margin, y - margin, w + 2.0 * margin, h + 2.0 * margin]
 }
 
 /// `text` with each value of `kinds` replaced by `[redacted]`, and how many were.

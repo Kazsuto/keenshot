@@ -257,6 +257,7 @@ fn main() {
             commands::editor_image,
             commands::editor_output,
             commands::editor_words,
+            commands::editor_sensitive,
             commands::editor_capture,
             commands::editor_added,
             commands::editor_project,

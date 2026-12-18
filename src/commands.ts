@@ -444,6 +444,12 @@ export const editorWords = (image: ImageData) =>
     headers: { width: String(image.width) },
   });
 
+/** The box to mask over each sensitive value of the editor's image, of the kinds the settings check. */
+export const editorSensitive = (image: ImageData) =>
+  invoke<[number, number, number, number][]>("editor_sensitive", new Uint8Array(image.data.buffer), {
+    headers: { width: String(image.width) },
+  });
+
 /** Saves the calling editor's project (the bytes of its file, FORMAT.md) where the user chooses; resolves to the
  * file written, or `null` when the dialog was cancelled. */
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);

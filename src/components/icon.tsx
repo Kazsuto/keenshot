@@ -96,6 +96,7 @@ export const icons = {
   hl: icon(<path d="M9.5 2.5l4 4-5 5H6.5v-2zM6.5 11.5L4 14H2l2.5-4.5M2 14h12" />),
   eraser: icon(<path d="M6 13.5l-3.3-3.3a1 1 0 0 1 0-1.4l6.1-6.1a1 1 0 0 1 1.4 0l3.3 3.3a1 1 0 0 1 0 1.4L8 13.5zM5.2 6.2l4.6 4.6M6 13.5h8" />),
   mask: icon(<path d="M2.5 2.5h3v3h-3zM8.5 2.5h3v3h-3zM5.5 5.5h3v3h-3zM11.5 5.5h2v3h-2zM2.5 8.5h3v3h-3zM8.5 8.5h3v3h-3zM5.5 11.5h3v2h-3z" />),
+  sensitive: icon(<path d="M8 1.5l5 2v4c0 3.2-2.2 5.6-5 7-2.8-1.4-5-3.8-5-7v-4zM5.5 8h5" />),
   spot: icon(<path d="M8 4.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1" />),
   loupe: icon(<path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.3 10.3L14 14M5 7h4M7 5v4" />),
   crop: icon(<path d="M4 1.5V12h10.5M1.5 4H12v10.5" />),
