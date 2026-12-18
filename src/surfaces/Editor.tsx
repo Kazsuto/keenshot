@@ -1141,13 +1141,10 @@ export function Editor() {
     // A gesture under way ends on the state it started from: the masks join that state, one undo step before it.
     const now = gesture.current;
     const under = [now && "before" in now ? now : null, draft.current, typingRef.current].filter((held) => !!held);
-    if (!under.length && !sliding.current) return commit([...items, ...masks]);
-    const start = under[0]?.before ?? sliding.current!;
+    const start = under[0]?.before ?? sliding.current ?? items;
     for (const held of under) held.before = [...held.before, ...masks];
     if (sliding.current) sliding.current = [...sliding.current, ...masks];
-    setItems([...current(items), ...masks]);
-    setPast([...past, { items: current(start), scene: scene! }]);
-    setFuture([]);
+    commit([...items, ...masks], start);
   };
   const masksRef = useRef(placeMasks);
   masksRef.current = placeMasks;
