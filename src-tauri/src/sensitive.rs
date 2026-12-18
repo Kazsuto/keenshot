@@ -167,14 +167,18 @@ fn ipv4(text: &str, range: Range<usize>) -> Option<Range<usize>> {
 }
 
 /// An IPv6 address of at least three groups (`std::fmt` and `12:30:45` are not), without the colon of a label
-/// before it or of a sentence after it.
+/// before it or of a sentence after it, nor the hexadecimal letters that end a label set against it (`Device:2001:…`).
 fn ipv6(text: &str, range: Range<usize>) -> Option<Range<usize>> {
-    let run = &text[range.clone()];
-    let start = range.start + usize::from(run.starts_with(':') && !run.starts_with("::"));
-    let end = range.end - usize::from(run.ends_with(':') && !run.ends_with("::"));
-    let address = text.get(start..end)?;
-    let groups = address.split(':').filter(|group| !group.is_empty()).count();
-    (groups >= 3 && address.parse::<Ipv6Addr>().is_ok()).then_some(start..end)
+    let address = |start: usize| {
+        let run = &text[start..range.end];
+        let start = start + usize::from(run.starts_with(':') && !run.starts_with("::"));
+        let end = range.end - usize::from(run.ends_with(':') && !run.ends_with("::"));
+        let address = text.get(start..end)?;
+        let groups = address.split(':').filter(|group| !group.is_empty()).count();
+        (groups >= 3 && address.parse::<Ipv6Addr>().is_ok()).then_some(start..end)
+    };
+    let label = text[range.clone()].find(':').filter(|&at| at > 0);
+    address(range.start).or_else(|| address(range.start + label?))
 }
 
 /// `text` with the letters the OCR takes for digits (`O` for `0`, `l` for `1`) turned back into digits, when one
@@ -384,8 +388,10 @@ pub fn redact_image(image: &mut RgbaImage, boxes: &[[f32; 4]]) {
 
 /// A box `find` gave, grown so that what hides it also covers the edges of its letters the OCR box leaves out.
 pub fn padded([x, y, w, h]: [f32; 4]) -> [f32; 4] {
-    let margin = 1.0 + h * 0.2;
-    [x - margin, y - margin, w + 2.0 * margin, h + 2.0 * margin]
+    // Across, less than the space the OCR leaves between two words (about 0.28 of the height): the letter next to it
+    // stays whole.
+    let (across, down) = (0.5 + h * 0.1, 1.0 + h * 0.2);
+    [x - across, y - down, w + 2.0 * across, h + 2.0 * down]
 }
 
 /// `text` with each value of `kinds` replaced by `[redacted]`, and how many were.
@@ -435,6 +441,8 @@ mod tests {
                 "Link fe80::1ff:fe23:4567:890a: up",
                 "Link [redacted]: up",
             ),
+            (Ip, "Device:2001:db8:0:0:0:0:0:1", "Device:[redacted]"),
+            (Ip, "Deface:2001:db8::1", "Deface:[redacted]"),
             (Ip, "Version 1.2.3.4.5, 300.1.1.1, 12:30:45, std::fmt", ""),
             (
                 Phone,
@@ -592,10 +600,22 @@ mod tests {
             &mut image,
             &[[2.0, 2.0, 2.0, 2.0], [8.0, 8.0, 50.0, 1.0], [f32::NAN; 4]],
         );
-        assert_eq!(image.get_pixel(0, 0), &Rgba([0, 0, 0, 255]), "margin");
-        assert_eq!(image.get_pixel(5, 5), &Rgba([0, 0, 0, 255]));
+        assert_eq!(image.get_pixel(1, 0), &Rgba([0, 0, 0, 255]), "margin");
+        assert_eq!(image.get_pixel(0, 2), &white, "narrower across");
+        assert_eq!(image.get_pixel(4, 5), &Rgba([0, 0, 0, 255]));
         assert_eq!(image.get_pixel(6, 2), &white);
         assert_eq!(image.get_pixel(9, 9), &Rgba([0, 0, 0, 255]), "clipped");
+    }
+
+    #[test]
+    fn pads_less_across_than_a_space_between_two_words() {
+        // The OCR leaves about 0.28 of the height between two words.
+        for h in [5.0, 9.0, 12.0, 30.0] {
+            let [x, y, w, _] = padded([100.0, 100.0, 50.0, h]);
+            assert!(100.0 - x < 0.28 * h, "{h}");
+            assert!((w - 50.0 - 2.0 * (100.0 - x)).abs() < 1e-3);
+            assert!(100.0 - y >= 100.0 - x, "{h}");
+        }
     }
 
     #[test]
