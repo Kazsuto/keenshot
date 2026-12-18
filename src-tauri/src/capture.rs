@@ -110,6 +110,18 @@ pub fn shot(
     cursor: bool,
     method: Method,
 ) -> Result<(RgbaImage, Option<Notice>), String> {
+    shot_kept(target, cursor, method, WHOLE)
+}
+
+/// As `shot`, told black on `kept` alone, the rectangle of the shot that will be kept: a protected window under an
+/// area of a whole screen is noticed.
+pub fn shot_kept(
+    target: Target,
+    cursor: bool,
+    method: Method,
+    kept: Rect,
+) -> Result<(RgbaImage, Option<Notice>), String> {
+    let black = |image: &RgbaImage| black_in(image, kept);
     let image = match method {
         Method::Fast => fast(target, cursor)?,
         Method::Compatible => compatible(target, cursor)?,
@@ -136,6 +148,18 @@ pub fn shot(
 /// Pixels left out at each side when telling a black shot: the shot of a protected window keeps the
 /// frame DWM draws around it, and its rounded corners, which reach about 5 pixels in at 200 %.
 const EDGE: u32 = 8;
+
+/// `black` on the rectangle `(left, top, right, bottom)` of `image`.
+fn black_in(image: &RgbaImage, (left, top, right, bottom): Rect) -> bool {
+    if (left, top, right, bottom) == WHOLE {
+        return black(image);
+    }
+    let (width, height) = (
+        right.min(image.width()).saturating_sub(left),
+        bottom.min(image.height()).saturating_sub(top),
+    );
+    black(&image::imageops::crop_imm(image, left, top, width, height).to_image())
+}
 
 /// True when no visible pixel has any color, a border of `EDGE` pixels aside on a shot large enough.
 pub fn black(image: &RgbaImage) -> bool {
@@ -413,6 +437,20 @@ pub(crate) fn gdi(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_is_told_black_on_the_part_kept() {
+        // A white screen with a protected window, black, from (100, 50) to (300, 150).
+        let mut screen = RgbaImage::from_pixel(400, 200, image::Rgba([255, 255, 255, 255]));
+        for (x, y, pixel) in screen.enumerate_pixels_mut() {
+            if (100..300).contains(&x) && (50..150).contains(&y) {
+                *pixel = image::Rgba([0, 0, 0, 255]);
+            }
+        }
+        assert!(!black_in(&screen, WHOLE));
+        assert!(black_in(&screen, (120, 60, 280, 140)));
+        assert!(!black_in(&screen, (0, 0, 200, 100)));
+    }
 
     #[test]
     fn both_methods_give_the_requested_area() {

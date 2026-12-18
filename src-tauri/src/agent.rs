@@ -243,9 +243,17 @@ fn shoot(
     let settings = settings::get(app);
     // With values to hide, the whole screen is shot and read: the part of a value the area cuts is hidden too.
     let kinds = hidden(app);
-    let taken = if kinds.is_empty() { rect } else { WHOLE };
+    let (taken, kept) = match kinds.is_empty() {
+        true => (rect, WHOLE),
+        false => (WHOLE, rect),
+    };
     let (image, notice) = surfaces::with_surfaces_shown(app, &[on.monitor], || {
-        capture::shot(Target::Monitor(on.monitor, taken), false, settings.method)
+        capture::shot_kept(
+            Target::Monitor(on.monitor, taken),
+            false,
+            settings.method,
+            kept,
+        )
     })
     .map_err(failed)?;
     let (image, boxes) = match kinds.is_empty() {
