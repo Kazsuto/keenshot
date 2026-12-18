@@ -94,9 +94,11 @@ A recording's thumbnail shows its length and weight; copying it puts the file on
 
 ## Editor
 
-Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2`, from the tray menu (an image file or the clipboard's image), from File Explorer's right-click menu on images ("Annotate with KeenShot", under "Show more options"; not in the [Store version](#microsoft-store-version)), by double-clicking a `.keenshot` project, or with `keenshot --edit <file>`.
+Opens from a thumbnail (pencil button, `Ctrl+E` or its menu), from `Ctrl+Shift+2`, from the tray menu (an image file, the clipboard's image, or **New editor**), from File Explorer's right-click menu on images ("Annotate with KeenShot", under "Show more options"; not in the [Store version](#microsoft-store-version)), by double-clicking a `.keenshot` project, or with `keenshot --edit <file>`.
 
 A file on a network share (`\\server\share\…`, or a drive letter mapped to one), named on the command line, copied in File Explorer for **Paste into the editor**, or given to a link, is refused with a message, without reaching the share: Windows could send your identity to its server. Open it with **Open a file in the editor**, whose dialog takes any file.
+
+**New editor**, in the tray menu, opens the editor without an image, on a zone where you drop a file from File Explorer: an image, a `.keenshot` project or a video, which opens in an editor of its own (a video in the retouch) in its place. Its **Open…** button picks a file, **Paste** opens the clipboard's image and says so when there is none. A file KeenShot does not open is refused in the zone, and one on a network share with a message, unread.
 
 | Key | Tool | Key | Tool |
 | --- | --- | --- | --- |

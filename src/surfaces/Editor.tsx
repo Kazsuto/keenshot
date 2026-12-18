@@ -1,3 +1,4 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorSensitive, editorWords, on as onEvent } from "../commands";
@@ -253,6 +254,9 @@ const hexOf = (pixels: ImageData, x: number, y: number) => {
 export function Editor() {
   const [scene, setScene] = useState<Scene>();
   const [failed, setFailed] = useState(false);
+  /** No image: the empty editor, and whether a file is dragged over it. */
+  const [empty, setEmpty] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [past, setPast] = useState<Step[]>([]);
   const [future, setFuture] = useState<Step[]>([]);
@@ -407,7 +411,9 @@ export function Editor() {
 
   useEffect(() => {
     (async () => {
-      const [info, bytes] = await Promise.all([call("editor_info"), call("editor_image")]);
+      const info = await call("editor_info");
+      if (info.empty) return setEmpty(true);
+      const bytes = await call("editor_image");
       let bitmap: ImageBitmap;
       // A project: its image, its annotations and its look, as they were saved.
       const project = info.project ? await decode(bytes) : null;
@@ -1265,6 +1271,19 @@ export function Editor() {
     );
     return () => void off.then((stop) => stop());
   }, []);
+  // The empty editor: Windows gives the core the files dropped on it; the page shows the drag and a refusal.
+  useEffect(() => {
+    if (!empty) return;
+    const stops = [
+      getCurrentWebview().onDragDropEvent(({ payload }) => setHovered(payload.type === "enter" || payload.type === "over")),
+      getCurrentWindow().listen("editor:refused", () => setStatus({ text: t("editor.dropRefused"), error: true })),
+    ];
+    return () => stops.forEach((off) => void off.then((stop) => stop()));
+  }, [empty]);
+  const fill = (from: "file" | "clipboard") => {
+    setStatus(null);
+    call("editor_fill", { from }).catch(fail("open"));
+  };
   // An agent's replies, and agents starting or stopping to wait.
   useEffect(() => {
     const stops = [
@@ -2175,6 +2194,32 @@ export function Editor() {
           }}
         >
           {failed && <p className="grid h-full place-items-center text-[14px] text-gc-muted">{t("editor.unreadable")}</p>}
+          {empty && (
+            <div className="grid h-full place-items-center p-9">
+              <div
+                data-drop-zone
+                className={`flex size-full max-h-[420px] max-w-[640px] flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed text-center transition-colors ${hovered ? "border-gc-primary bg-gc-primary/10" : "border-gc-line"}`}
+              >
+                <span className="text-gc-ink-2 [&_svg]:size-8">{icons.image}</span>
+                <p className="text-[16px] font-[600] text-gc-ink">{t("editor.dropHere")}</p>
+                <p className="text-[13px] text-gc-muted">{t("editor.dropHint")}</p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    onClick={() => fill("file")}
+                    className="h-8 rounded-full bg-gc-primary px-4 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] hover:bg-(--gc-primary-h)"
+                  >
+                    {t("editor.openFile")}
+                  </button>
+                  <button
+                    onClick={() => fill("clipboard")}
+                    className="h-8 rounded-full bg-gc-fill px-4 text-[13px] font-[550] text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
+                  >
+                    {t("editor.paste")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {base && (
             <div className="grid min-h-full w-max min-w-full place-items-center" style={{ padding: pad }}>
               <div

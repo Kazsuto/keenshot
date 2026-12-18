@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "annotations_copy",
     "annotations_paste",
     "editor_open",
+    "editor_fill",
     "editor_info",
     "editor_image",
     "editor_output",

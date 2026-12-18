@@ -304,14 +304,21 @@ pub fn overlay_windows(window: WebviewWindow) -> Result<Vec<pick::Aim>, String> 
     Ok(pick::rects(screen))
 }
 
-/// Opens the editor on an image file the user picks, or on the clipboard's image.
+/// Opens the editor on an image file the user picks, on the clipboard's image, or empty, to drop a file on.
 #[tauri::command(async)]
 pub fn editor_open(app: AppHandle, from: String) -> Result<(), String> {
     match from.as_str() {
         "file" => editor::open_file_dialog(&app),
         "clipboard" => editor::open_clipboard(&app),
+        "empty" => editor::open_empty(&app),
         _ => Err(format!("cannot open the editor from {from}")),
     }
+}
+
+/// The empty editor opens an image file the user picks, or the clipboard's image, in its place.
+#[tauri::command(async)]
+pub fn editor_fill(app: AppHandle, window: WebviewWindow, from: String) -> Result<(), String> {
+    editor::fill(&app, &window, &from)
 }
 
 #[tauri::command]

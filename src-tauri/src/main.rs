@@ -253,6 +253,7 @@ fn main() {
             commands::annotations_copy,
             commands::annotations_paste,
             commands::editor_open,
+            commands::editor_fill,
             commands::editor_info,
             commands::editor_image,
             commands::editor_output,

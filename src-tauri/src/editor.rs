@@ -9,7 +9,7 @@ use std::thread;
 
 use image::RgbaImage;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewWindow, WindowEvent};
 
 use crate::output::Format;
 use crate::{settings, shell, surfaces, text, thumbs};
@@ -20,6 +20,8 @@ pub enum Image {
     Raw(Arc<RgbaImage>),
     /// An image file, decoded by the web view, which reads every format KeenShot writes.
     File(PathBuf),
+    /// None yet: the empty editor, where a file dropped, picked or pasted opens in an editor of its own.
+    Empty,
 }
 
 struct Doc {
@@ -77,7 +79,10 @@ pub fn open(
             .ok()
             .and_then(|reader| reader.with_guessed_format().ok())
             .and_then(|reader| reader.into_dimensions().ok()),
+        Image::Empty => None,
     };
+    // The empty editor takes the files dropped on it from Windows, with their paths; an editor takes them in its page.
+    let empty = matches!(image, Image::Empty);
     crate::commands::trace(format_args!(
         "editor_open {label} {pixels:?} thumb={thumb:?}"
     ));
@@ -98,9 +103,80 @@ pub fn open(
         )
     };
     // HTML drops: an image dropped on an edge joins the canvas.
-    surfaces::open_plain(app, &label, "editor", SMALLEST, true, size, forget)
+    surfaces::open_plain(app, &label, "editor", SMALLEST, !empty, size, forget)
         .map_err(text)
-        .inspect_err(|_| forget(app, &label))
+        .inspect_err(|_| forget(app, &label))?;
+    if let Some(window) = app.get_webview_window(&label).filter(|_| empty) {
+        let app = app.clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                let (app, label, path) = (app.clone(), label.clone(), paths.first().cloned());
+                // Windows deadlocks when a window is created from an event handler: build it on another thread.
+                thread::spawn(move || dropped(&app, &label, path));
+            }
+        });
+    }
+    Ok(())
+}
+
+/// The empty editor: no image until one is dropped on it, picked or pasted (`fill`).
+pub fn open_empty(app: &AppHandle) -> Result<(), String> {
+    open(
+        app,
+        Image::Empty,
+        None,
+        Default::default(),
+        Default::default(),
+    )
+}
+
+/// What the empty editor opens, by its extension: an image, a project or a video.
+fn opens(path: &Path) -> bool {
+    shell::is_image(path) || is_project(path) || crate::retouch::is_video(path)
+}
+
+/// A file dropped on empty editor `label` opens in an editor of its own, which takes its place. One on a network
+/// share is refused unread, as on the command line; a file KeenShot does not open is refused in the page.
+fn dropped(app: &AppHandle, label: &str, path: Option<PathBuf>) {
+    let Some(path) = path else { return };
+    if !crate::links::on_this_pc(&path) {
+        return surfaces::toast(app, "networkFile");
+    }
+    let opened = match opens(&path) {
+        true => open_path(app, path)
+            .inspect_err(|error| eprintln!("drop: {error}"))
+            .is_ok(),
+        false => false,
+    };
+    match (opened, app.get_webview_window(label)) {
+        (true, Some(window)) => {
+            let _ = window.destroy();
+        }
+        (false, _) => {
+            let _ = app.emit_to(label, "editor:refused", ());
+        }
+        (true, None) => {}
+    }
+}
+
+/// The empty editor `window` opens the file the user picks, or the clipboard's image, in an editor of its own,
+/// and closes; it stays when the user cancels or the clipboard holds no image.
+pub fn fill(app: &AppHandle, window: &WebviewWindow, from: &str) -> Result<(), String> {
+    if !with(window.label(), |doc| matches!(doc.image, Image::Empty))? {
+        return Err("this editor has an image".into());
+    }
+    let opened = match from {
+        "file" => match shell::pick_image(true)? {
+            Some(path) => open_path(app, path).map(|()| true)?,
+            None => false,
+        },
+        "clipboard" => clipboard(app)?,
+        _ => return Err(format!("cannot fill the editor from {from}")),
+    };
+    if opened {
+        window.destroy().map_err(text)?;
+    }
+    Ok(())
 }
 
 /// The editor `label` closed: its image goes, and its thumbnail may close itself again.
@@ -159,6 +235,8 @@ pub struct Info {
     /// The file is a KeenShot project, not an image.
     project: bool,
     thumb: bool,
+    /// No image: the empty editor.
+    empty: bool,
     #[serde(flatten)]
     look: Look,
 }
@@ -168,6 +246,7 @@ pub fn info(label: &str) -> Result<Info, String> {
         file: matches!(doc.image, Image::File(_)),
         project: matches!(&doc.image, Image::File(path) if is_project(path)),
         thumb: doc.thumb.is_some(),
+        empty: matches!(doc.image, Image::Empty),
         look: doc.look.clone(),
     })
 }
@@ -175,10 +254,11 @@ pub fn info(label: &str) -> Result<Info, String> {
 /// The editor's image: width and height as little-endian `u32` then the RGBA pixels, or the bytes of its file.
 pub fn image(label: &str) -> Result<Vec<u8>, String> {
     let image = with(label, |doc| match &doc.image {
-        Image::Raw(image) => Ok(image.clone()),
-        Image::File(path) => Err(path.clone()),
+        Image::Raw(image) => Some(Ok(image.clone())),
+        Image::File(path) => Some(Err(path.clone())),
+        Image::Empty => None,
     })?;
-    match image {
+    match image.ok_or("this editor has no image")? {
         Ok(image) => Ok(crate::style::raw(&image)),
         Err(path) => std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display())),
     }
@@ -308,31 +388,25 @@ pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
 
 /// Opens the image on the clipboard, or says there is none.
 pub fn open_clipboard(app: &AppHandle) -> Result<(), String> {
-    match shell::paste()? {
-        Some(shell::Pasted::Image(image)) => open(
-            app,
-            Image::Raw(Arc::new(image)),
-            None,
-            Default::default(),
-            Default::default(),
-        ),
+    clipboard(app).map(|_| ())
+}
+
+/// Opens the image on the clipboard, or says there is none. True when an editor opened.
+fn clipboard(app: &AppHandle) -> Result<bool, String> {
+    let image = match shell::paste()? {
+        Some(shell::Pasted::Image(image)) => Image::Raw(Arc::new(image)),
         // A file copied from a share is not read: Windows may send the user's identity to its host.
         Some(shell::Pasted::File(path)) if !crate::links::on_this_pc(&path) => {
             surfaces::toast(app, "networkFile");
-            Ok(())
+            return Ok(false);
         }
-        Some(shell::Pasted::File(path)) => open(
-            app,
-            Image::File(path),
-            None,
-            Default::default(),
-            Default::default(),
-        ),
+        Some(shell::Pasted::File(path)) => Image::File(path),
         None => {
             surfaces::toast(app, "noImage");
-            Ok(())
+            return Ok(false);
         }
-    }
+    };
+    open(app, image, None, Default::default(), Default::default()).map(|()| true)
 }
 
 /// The file the command line names: after `--edit`, as File Explorer's "Annotate with KeenShot" passes it, or
@@ -456,7 +530,18 @@ fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::file_arg;
+    use super::{file_arg, opens};
+    use std::path::Path;
+
+    #[test]
+    fn the_empty_editor_opens_images_projects_and_videos_only() {
+        for name in ["a.PNG", "b.jpeg", "c.webp", "d.keenshot", "e.mp4", "f.MKV"] {
+            assert!(opens(Path::new(name)), "{name}");
+        }
+        for name in ["g.txt", "h.exe", "i.lnk", "keenshot", "j.png.exe"] {
+            assert!(!opens(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn finds_the_file_with_or_without_edit() {
