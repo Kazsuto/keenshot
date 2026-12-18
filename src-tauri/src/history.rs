@@ -564,6 +564,118 @@ pub fn view(app: &AppHandle) -> Result<View, String> {
     })
 }
 
+/// A capture the search found: the line read in it where the first word is, and that word's place in the line, in
+/// characters. Both are left out when only the program was asked for.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the band and the agents call it next")
+)]
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Hit {
+    pub id: u64,
+    pub line: String,
+    pub bold: Option<[usize; 2]>,
+}
+
+/// The captures, newest first, of `program` (`chrome.exe`, any case) when one is given, whose text holds every word of
+/// `query`, case, accents and spaces ignored: `0x80070005` finds a line read `0x8007 0005`. For an agent, while the
+/// settings mask what agents see, the search looks in the masked text: a masked value is never found, never shown.
+#[expect(dead_code, reason = "the band and the agents call it next")]
+pub fn search(app: &AppHandle, query: &str, program: Option<&str>, agent_view: bool) -> Vec<Hit> {
+    prune(app);
+    let masked = agent_view && settings::get(app).redact_agents;
+    with(|entries| search_in(entries, &TEXT.lock().unwrap(), query, program, masked))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the band and the agents call it next")
+)]
+fn search_in(
+    entries: &[Entry],
+    text: &BTreeMap<u64, Text>,
+    query: &str,
+    program: Option<&str>,
+    masked: bool,
+) -> Vec<Hit> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|word| folded(word).0)
+        .collect();
+    entries
+        .iter()
+        .rev()
+        .filter(|entry| program.is_none_or(|program| entry.app.eq_ignore_ascii_case(program)))
+        .filter_map(|entry| {
+            let Some(first) = words.first() else {
+                return Some(Hit {
+                    id: entry.id,
+                    line: String::new(),
+                    bold: None,
+                });
+            };
+            let found = text.get(&entry.id)?;
+            let read = if masked { &found.masked } else { &found.lines };
+            let lines: Vec<(String, Vec<usize>)> = read.iter().map(|line| folded(line)).collect();
+            if !words
+                .iter()
+                .all(|word| lines.iter().any(|(line, _)| line.contains(word.as_str())))
+            {
+                return None;
+            }
+            // The first line holding the first word, which every match has.
+            let (at, (line, from)) = lines
+                .iter()
+                .enumerate()
+                .find(|(_, (line, _))| line.contains(first.as_str()))?;
+            let start = line[..line.find(first.as_str())?].chars().count();
+            let end = start + first.chars().count();
+            Some(Hit {
+                id: entry.id,
+                line: read[at].clone(),
+                bold: Some([from[start], from[end - 1] + 1]),
+            })
+        })
+        .collect()
+}
+
+/// `text` in lower case, without accents nor spaces, and for each of its characters the place in `text` of the
+/// one it comes from.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the band and the agents call it next")
+)]
+fn folded(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut from = Vec::new();
+    for (at, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            let plain = match lower {
+                'à' | 'â' | 'ä' | 'á' => "a",
+                'é' | 'è' | 'ê' | 'ë' => "e",
+                'î' | 'ï' | 'í' => "i",
+                'ô' | 'ö' | 'ó' => "o",
+                'ù' | 'û' | 'ü' | 'ú' => "u",
+                'ÿ' => "y",
+                'ç' => "c",
+                'œ' => "oe",
+                'æ' => "ae",
+                _ => {
+                    out.push(lower);
+                    from.push(at);
+                    continue;
+                }
+            };
+            out.push_str(plain);
+            from.extend(plain.chars().map(|_| at));
+        }
+    }
+    (out, from)
+}
+
 /// The copy of entry `id` and its entry.
 fn find(app: &AppHandle, id: u64) -> Result<(PathBuf, Entry), String> {
     let entry = with(|entries| entries.iter().find(|entry| entry.id == id).cloned())
@@ -705,6 +817,116 @@ mod tests {
             serde_json::from_slice(&fs::read(folder.join(TEXT_FILE)).unwrap()).unwrap();
         assert_eq!(saved, BTreeMap::from([(2, text("two"))]));
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Entries 1 to 3, the newest last, with their text: 1 from `chrome.exe`, 2 from `code.exe`, 3 a video.
+    fn searched() -> (Vec<Entry>, BTreeMap<u64, Text>) {
+        let read = |lines: &[&str]| Text {
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+            masked: lines
+                .iter()
+                .map(|line| sensitive::redact_text(line, &sensitive::Kind::ALL).0)
+                .collect(),
+        };
+        let entries = vec![
+            Entry {
+                app: "chrome.exe".into(),
+                ..entry(1)
+            },
+            Entry {
+                app: "Code.exe".into(),
+                ..entry(2)
+            },
+            Entry {
+                kind: Kind::Video,
+                app: "chrome.exe".into(),
+                ..entry(3)
+            },
+        ];
+        let text = BTreeMap::from([
+            (
+                1,
+                read(&["Résumé de la réunion", "Erreur 0x8007 0005 : accès refusé"]),
+            ),
+            (
+                2,
+                read(&["Token sk-KeenShotTest4f9a2b7c1d8e", "ERREUR de build"]),
+            ),
+        ]);
+        (entries, text)
+    }
+
+    fn found(query: &str, program: Option<&str>, masked: bool) -> Vec<Hit> {
+        let (entries, text) = searched();
+        search_in(&entries, &text, query, program, masked)
+    }
+
+    fn ids(hits: &[Hit]) -> Vec<u64> {
+        hits.iter().map(|hit| hit.id).collect()
+    }
+
+    #[test]
+    fn a_value_the_ocr_cut_in_two_is_found_whole() {
+        assert_eq!(
+            found("0x80070005", None, false),
+            [Hit {
+                id: 1,
+                line: "Erreur 0x8007 0005 : accès refusé".into(),
+                bold: Some([7, 18]),
+            }]
+        );
+    }
+
+    #[test]
+    fn every_word_must_be_found_in_one_line_or_another() {
+        assert_eq!(ids(&found("réunion refusé", None, false)), [1]);
+        assert_eq!(ids(&found("réunion build", None, false)), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn case_and_accents_are_ignored_newest_first() {
+        let hits = found("erreur", None, false);
+        assert_eq!(ids(&hits), [2, 1]);
+        assert_eq!(hits[0].bold, Some([0, 6]), "ERREUR");
+        assert_eq!(ids(&found("ACCES", None, false)), [1]);
+        let hits = found("resume", None, false);
+        assert_eq!(hits[0].line, "Résumé de la réunion");
+        assert_eq!(hits[0].bold, Some([0, 6]));
+        // The excerpt is the first line with the first word, the bold that word in it.
+        let hits = found("refusé erreur", None, false);
+        assert_eq!(hits[0].line, "Erreur 0x8007 0005 : accès refusé");
+        assert_eq!(hits[0].bold, Some([27, 33]));
+    }
+
+    #[test]
+    fn a_masked_value_is_never_found_by_an_agent() {
+        assert_eq!(ids(&found("sk-KeenShotTest", None, false)), [2]);
+        assert_eq!(
+            found("sk-KeenShotTest", None, true),
+            Vec::<Hit>::new(),
+            "the agent cannot find the key by typing it"
+        );
+        let hits = found("token", None, true);
+        assert_eq!(ids(&hits), [2]);
+        assert!(!hits[0].line.contains("KeenShotTest"), "{}", hits[0].line);
+        assert_eq!(hits[0].bold, Some([0, 5]));
+    }
+
+    #[test]
+    fn a_program_alone_gives_all_its_captures_without_an_excerpt() {
+        assert_eq!(
+            found("", Some("chrome.exe"), false),
+            [3, 1].map(|id| Hit {
+                id,
+                line: String::new(),
+                bold: None,
+            })
+        );
+        assert_eq!(ids(&found("erreur", Some("code.exe"), false)), [2]);
+        assert_eq!(
+            ids(&found("erreur", Some("notepad.exe"), false)),
+            Vec::<u64>::new()
+        );
     }
 
     #[test]
