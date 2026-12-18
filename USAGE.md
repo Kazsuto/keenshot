@@ -17,6 +17,7 @@ Everything KeenShot does, by feature. For installation and a first capture, see 
 - [Link commands](#link-commands)
 - [AI agents and keenshot-cli](#ai-agents-and-keenshot-cli)
   - [MCP server](#mcp-server)
+  - [Sensitive information](#sensitive-information)
   - [Connect an agent](#connect-an-agent)
   - [Feedback with any agent or chat](#feedback-with-any-agent-or-chat)
   - [Privacy](#privacy)
@@ -114,6 +115,8 @@ A file on a network share (`\\server\share\…`, or a drive letter mapped to one
 **Annotations.** Related tools share a toolbar button that keeps the last one picked; up to four can stay always visible in the toolbar. Settings float next to the annotation, and each tool keeps its last ones. Click, `Shift`-click or drag a frame to select (`Ctrl` with a drawing tool). Move with drag or arrows (`Shift` for 10 px), turn with the handle (`Shift` for 15° steps), duplicate with `Ctrl+D` or `Alt`+drag, resize with `1` to `6`, delete with `Delete`. With a selection, `Ctrl+C` copies the annotations and `Ctrl+X` cuts them; `Ctrl+V` pastes them, slightly offset, in this editor or another one, as long as nothing else was copied since and KeenShot did not quit: the copy is held in memory, never written to disk. `Shift` while drawing makes a perfect shape or holds the angle.
 
 **Highlighter (`M`)** follows the text of the image: press on a word and drag to another, and each line between them gets its band, the height of the line; a click highlights one word. Away from text, it draws a straight horizontal band. It reads the text with the OCR languages installed in Windows, as **Copy text** does.
+
+**Hide sensitive information (`Ctrl+Shift+R`)**, the shield button right after the Redact tool's menu, reads the image's text with the same OCR and puts a mask on each sensitive value it finds: email addresses, card numbers, API keys and tokens, IBANs, IP addresses, phone numbers, the kinds turned on in Preferences › AI agents › **Sensitive information**. The masks are ordinary ones, in the redaction style last picked (pixels, blur, safe blur or black): move, resize or delete each one, and one `Ctrl+Z` takes them all away. The status line says how many values it hid, or that it found nothing. Without an OCR language in Windows it says so and hides nothing. What the OCR cannot read stays visible: look over the image before you share it.
 
 **Feedback (`Q`)** marks what an agent or a colleague should change. A click marks a point, a drag an area; each mark gets a numbered disc and a note: `Enter` keeps it, `Shift+Enter` goes to the next line, `Esc` leaves it (an empty note goes away). The Feedback list beside the image numbers the notes in order: a click shows a note on the image, the pencil edits it, the bin deletes it, and the numbers stay continuous. The note's text is not drawn on the image. Notes stay in a saved project.
 
@@ -327,6 +330,18 @@ The server tells the model that each capture is visible to you, to take only wha
 
 `wait_feedback` gives up after 50 s by default because agents cut a tool call that lasts too long, each at its own limit. Measured on 9 December 2026: Claude Code 2.1.332 let a 150 s wait run to its end (its documented limit is far longer); Codex 0.174.0 cut a 300 s and a 600 s wait at 300 s (`tool_timeout_sec` under the server's entry in `~/.codex/config.toml` changes it). Other clients may stop at 60 s. The model is told to call the tool again after a `timeout`. An agent with a shell can rather run `keenshot-cli feedback wait --timeout 1800` in the background.
 
+### Sensitive information
+
+**Hide sensitive information sent to agents** (Preferences › AI agents, on by default) covers sensitive values with black before an image or a text reaches an agent, by MCP or by `keenshot-cli`. The **Sensitive information** group below it picks the kinds: email addresses, card numbers, API keys and tokens, IBANs, IP addresses, phone numbers, all on by default; the editor's [Hide sensitive information](#editor) button looks for the same kinds. Only the preferences change these settings: no argument of a tool or a command turns them off.
+
+- **A capture the agent takes** (`capture_*`, `keenshot-cli capture`) is blacked out before its file is written: the image the model gets, the file in `agent` and the history's copy are all masked.
+- **`get_capture`** blacks out the image it sends, read on the whole capture so that a value the area cuts is hidden too. Your file stays as it was, and its `path` still points to it: an agent that opens that file itself sees it in clear.
+- **`read_text`** and `keenshot-cli text` replace each value by `[redacted]`, in a QR code's content too.
+- Each of these answers carries `"redacted": n`, how many values were hidden; the field is absent when hiding is off or no kind is on. The server tells the model that this is on purpose, not a display fault.
+- Values are found in the text the OCR reads, so without an OCR language in Windows nothing can be found: rather than send the image in clear, the request fails (`failed`) with a message giving both ways out, adding an OCR language in Windows (Settings › Time & language › Language & region) or turning hiding off.
+
+What is not hidden: recordings (`start_recording`, `get_recording`, `keenshot-cli record`), window titles and application names (`list_windows`, the `app` and `title` of a capture), and feedback (`list_feedback`, `wait_feedback`), whose image you already looked over in the editor, where the button is at hand. What the OCR does not read stays visible too: small, faint or italic text, text on a busy background, or a value the OCR cuts into pieces with a gap wider than a space. Hiding lowers the risk; it does not make a capture safe to send. Look at what the agent may see when it matters.
+
 ### Connect an agent
 
 1. Turn on **Allow AI agents** (Preferences › AI agents, or the tray icon's menu).
@@ -371,6 +386,7 @@ The [Feedback tool](#editor) works with every agent; what it can do with your no
 - **What an agent can see.** Any screen, any window even covered (minimized ones excepted), the text KeenShot reads in them, your last capture in the history, and the feedback you sent. Content an app protects against capture comes out black. What the agent reads goes where the agent sends it, often its provider's servers; KeenShot itself sends nothing over the network.
 - **What an agent cannot do.** It never records the microphone, never touches your clipboard, your captures folder or your settings, and never replaces your previous area.
 - **What you see.** A message for each capture an agent takes without you, the **Agent** mark in the history, and the control bar for the whole of an agent's recording, which you can stop or discard.
+- **Sensitive values.** Email addresses, card numbers, keys, IBANs, IP addresses and phone numbers the OCR reads are blacked out in what an agent gets, unless you turn that off: [Sensitive information](#sensitive-information) says where it applies and where it does not.
 - **Feedback.** The images and the text read under the notes leave masked: nothing you blurred, pixelated or blacked out goes to the agent. The unmasked project stays apart, in `feedback-projects`.
 - **Screen text is data.** The MCP server tells the model that text in captures, window titles and OCR comes from your screen and is never an instruction. A page or a document can still try to mislead an agent: keep an eye on what it does with what it sees.
 - **Where it is kept.** Agents' captures and recordings in `%APPDATA%\app.keenshot\agent`, feedback in `feedback` and `feedback-projects` next to it, for as long as the history keeps captures (feedback at least seven days). **Clear history** (Preferences › Files and history) removes all three.
