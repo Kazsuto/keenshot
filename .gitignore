@@ -3,7 +3,15 @@ docs/
 essais/
 
 # Local agent and tooling state
-.agents/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/keenshot-docs/
+.agents/skills/keenshot-docs/*
+!.agents/skills/keenshot-docs/SKILL.md
+!.agents/skills/keenshot-docs/references/
+.agents/skills/keenshot-docs/references/*
+!.agents/skills/keenshot-docs/references/editorial-guide.md
 .claude/
 .worktrees/
 

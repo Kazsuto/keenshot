@@ -85,7 +85,7 @@ Left click on the tray icon also starts an area capture; right click opens every
 | `Ctrl+Alt+T` | Copy the text of an area |
 | `Ctrl+Alt+R` | Record an area; again to stop |
 
-The [user guide](USAGE.md) covers every shortcut, the editor, pins, recording, history and link commands.
+The [user guide](USAGE.md) covers shortcuts, editing, pins, recording and history. See the [automation reference](AUTOMATION.md) for links, terminal commands and agent tools.
 
 ## Privacy
 

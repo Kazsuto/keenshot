@@ -30,7 +30,7 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - Original work only: never reuse another product's assets, text or UI copy, and never name a competing app in code, UI strings or public docs. Naming dependencies and platforms is fine.
 - At runtime, the app makes no network request except the daily update check (`updates.rs`), which the `updates` setting turns off. Never add another.
 - Every user-facing string exists in `src/i18n/en.json` and `fr.json`. Never hardcode one.
-- A change to a `keenshot://` command, a user-facing feature or a shortcut updates `USAGE.md` in the same commit; a change to the `.keenshot` format updates `FORMAT.md`.
+- Before editing or reviewing README.md, USAGE.md, AUTOMATION.md or FORMAT.md, load and follow [keenshot-docs](.agents/skills/keenshot-docs/SKILL.md). Update the relevant document in the same commit: current user tasks and shortcuts in USAGE.md, link commands, CLI and MCP reference in AUTOMATION.md, project format in FORMAT.md. Keep release history in the website changelog and GitHub release notes. This repo has no CHANGELOG.md.
 - A change to a user-facing feature, a shortcut or a release also needs the private site (`../../keenshot-site`) updated: end the task by asking the owner, with what to change page by page (`.agents/rules/release.md`, "Website"), and edit the site only after that yes. Read `../../keenshot-site/AGENTS.md` before editing it.
 
 ## Change → required check
@@ -41,7 +41,7 @@ A change is done only when every row it touches has passed. `pnpm check` runs in
 | --- | --- | --- | --- |
 | Rust core (`src-tauri/src/`) | `pnpm check`; a test in the changed file's `tests` module for the fixed or added behaviour | Whole crate; the test targets the behaviour | CI |
 | `#[tauri::command]` or capability | `pnpm check`; the command listed in `build.rs`; the capability no wider than the surface needs; the command called from the dev app | Command and the surfaces that call it | CI, the dev app PC only |
-| UI and user-facing strings (`src/`) | `pnpm check`, `pnpm build`; the string in `en.json` and `fr.json`; `USAGE.md` for a feature or shortcut; the surface seen in the dev app | Changed surfaces | CI, the dev app PC only |
+| UI and user-facing strings (`src/`) | `pnpm check`, `pnpm build`; the string in `en.json` and `fr.json`; `USAGE.md` for changed tasks or shortcuts; the surface seen in the dev app | Changed surfaces | CI, the dev app PC only |
 | `.keenshot` format | `FORMAT.md` in the same commit; a test that reads a file written before the change | Format reader and writer | CI |
 | History and user data | A Rust test of the path (clear, remove, restart, retention); never run against the installed app's data | History, settings, captures, projects | CI |
 | Privacy and public files | `node scripts/public-check.mjs`; the diff read for absolute paths, personal names and `docs/` content | Every tracked file and the history | `docs/` and identities CI; paths of this machine and private terms PC only (pre-push hook); diff reading PC only |

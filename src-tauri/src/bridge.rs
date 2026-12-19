@@ -75,7 +75,7 @@ pub struct Failure {
     pub message: String,
 }
 
-/// The error codes of `USAGE.md`, each with its exit code for `keenshot-cli`.
+/// The error codes of `AUTOMATION.md`, each with its exit code for `keenshot-cli`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {

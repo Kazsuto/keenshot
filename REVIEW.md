@@ -11,7 +11,8 @@ What a reviewer of this repository looks for, and what it leaves alone. Every fi
 - Any new network request. The daily update check is the only one allowed.
 - Lost or corrupted user data: a capture, a `.keenshot` file or the settings file overwritten or misread, or a format change without `FORMAT.md`.
 - A leak into this public repository: an absolute local path, a personal name or email, content from `docs/`.
-- Code that contradicts the brief or proposal in scope, or a feature half wired: a user-facing string missing from `en.json` or `fr.json`, a feature or shortcut change without `USAGE.md`.
+- Code that contradicts the brief or proposal in scope, or a feature half wired: a user-facing string missing from `en.json` or `fr.json`, a changed task or shortcut missing from `USAGE.md`, or a changed link, CLI or MCP command missing from `AUTOMATION.md`.
+- For guide changes, follow [keenshot-docs](.agents/skills/keenshot-docs/SKILL.md). Flag duplicate steps, obsolete advice, misplaced release notes or command reference, and hidden safety warnings. Cite what a reader would miss.
 - A weakened check: a test or assertion removed, disabled or narrowed, an expected value copied from the actual result, a tolerance, timeout or retry count widened, a CI step removed, without a behaviour change that sets an expectation at least as strict (`AGENTS.md`, "Change → required check").
 - Extra code: a duplicate of an existing helper, an abstraction with a single use, dead code, a new dependency for what a few lines do.
 

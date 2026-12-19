@@ -1,6 +1,6 @@
 //! `keenshot-cli`: KeenShot for scripts and AI agents, in a terminal. A console program that does not load Tauri:
 //! it asks the running KeenShot over the user's channel (`bridge`), starting it if needed, and prints one JSON line,
-//! then exits with the code of `USAGE.md`. `keenshot-cli mcp` is the MCP server an agent starts (`mcp.rs`).
+//! then exits with the code of `AUTOMATION.md`. `keenshot-cli mcp` is the MCP server an agent starts (`mcp.rs`).
 
 mod mcp;
 
@@ -336,7 +336,7 @@ fn take_note(name: &str) -> Option<Vec<u8>> {
 }
 
 /// For the uninstaller: takes KeenShot out of every agent whose own command can remove it, and notes which ones.
-/// OpenCode has no such command; its entry stays (`USAGE.md`). Local: it needs no KeenShot running.
+/// OpenCode has no such command; its entry stays (`AUTOMATION.md`). Local: it needs no KeenShot running.
 fn agents_disconnect() -> Response {
     let removed: Vec<&str> = bridge::AGENTS
         .iter()
