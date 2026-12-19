@@ -22,12 +22,14 @@ const variants = (path) => {
   const bash = slashed.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
   return [slashed, bash, slashed.replace(/\//g, "\\"), slashed.replace(/\//g, "\\\\")];
 };
+// GitHub Actions runs on a runner whose folders hold nothing private: no path is looked for there.
+const ci = process.env.GITHUB_ACTIONS === "true";
 const home = homedir().replace(/\\/g, "/");
-// `D:/Projects` on Windows, `/home/runner` on Linux (the leading `/` gives an empty first part). Skipped when the
-// home folder already covers it: `C:/Users` alone would flag the made-up paths of the tests.
+// `D:/Projects` on Windows, the first two folders on Linux (the leading `/` gives an empty first part). Skipped when
+// the home folder already covers it: `C:/Users` alone would flag the made-up paths of the tests.
 const parts = resolve(git("rev-parse", "--show-toplevel").trim()).split(/[\\/]/);
 const workspace = parts.slice(0, parts[0] ? 2 : 3).join("/");
-const roots = home.toLowerCase().startsWith(workspace.toLowerCase()) ? [home] : [home, workspace];
+const roots = ci ? [] : home.toLowerCase().startsWith(workspace.toLowerCase()) ? [home] : [home, workspace];
 const termsFile = git("rev-parse", "--git-path", "info/private-terms").trim();
 // Three characters or less would match too much: `hub` is in every noreply address.
 const terms = existsSync(termsFile)
@@ -58,7 +60,8 @@ if (docs.size) problems.push(`docs/ is tracked: ${docs.size} file(s)`);
 // Every commit's tree, binary files included, a hundred at a time to stay under the Windows command line limit.
 // A line still there in later commits is named once, at the newest commit that has it.
 const places = new Map();
-for (let i = 0; i < commits.length; i += 100) {
+// Without a path or a term there is nothing to look for: `git grep` refuses no pattern.
+for (let i = 0; needles.length && i < commits.length; i += 100) {
   const grep = ["grep", "-n", "-o", "-i", "-F", ...needles.flatMap((n) => ["-e", n]), ...commits.slice(i, i + 100), "--"];
   const found = spawnSync("git", grep, { encoding: "utf8", maxBuffer: 1 << 30 });
   if (found.status !== 0 && found.status !== 1) throw new Error(found.error?.message ?? found.stderr);
@@ -103,4 +106,6 @@ if (unique.length) {
   console.error(`Public check failed on ${rev}:\n- ${unique.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`Public check passed on ${rev}${terms.length ? "" : " (no .git/info/private-terms here: names not checked)"}.`);
+const skipped = [ci && "GitHub Actions: paths not checked", !terms.length && "no .git/info/private-terms here: names not checked"];
+const note = skipped.filter(Boolean).join("; ");
+console.log(`Public check passed on ${rev}${note ? ` (${note})` : ""}.`);

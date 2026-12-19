@@ -13,7 +13,11 @@ const good = { name: "Tester", email: "1+Tester@users.noreply.github.com" };
 const bad = { name: "Someone", email: "someone@example.com" };
 
 // No global or system Git configuration (signing, hooks, identity), and the made-up home on Windows and Linux alike.
-const env = (dir) => ({ ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(dir, "no-config"), GIT_CONFIG_NOSYSTEM: "1" });
+// `GITHUB_ACTIONS` is dropped: the `test` job runs in GitHub Actions too, where the script looks for no home path.
+const env = (dir) => {
+  const { GITHUB_ACTIONS, ...rest } = process.env;
+  return { ...rest, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(dir, "no-config"), GIT_CONFIG_NOSYSTEM: "1" };
+};
 const git = (dir, args, extra = {}) => execFileSync("git", args, { cwd: dir, env: { ...env(dir), ...extra }, encoding: "utf8" });
 
 const temp = (t) => {
@@ -42,8 +46,8 @@ const repo = (t, files, { who, terms } = {}) => {
   return dir;
 };
 
-const run = (dir, path = script, args = []) => {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [path, ...args], { cwd: dir, env: env(dir), encoding: "utf8" });
+const run = (dir, path = script, args = [], extra = {}) => {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [path, ...args], { cwd: dir, env: { ...env(dir), ...extra }, encoding: "utf8" });
   return { code: status, out: stdout + stderr };
 };
 
@@ -257,4 +261,25 @@ test("a private term in a tracked file name fails, naming the commit only", (t) 
   assert.equal(code, 1, `a file name with a private term passed the check:\n${out}`);
   assert.match(out, new RegExp(`commit ${hash.slice(0, 7)}: private path or term in a file name`));
   quiet(out);
+});
+
+// The CI reads the whole public history, where this script's own comments may name a runner's home folder.
+const runner = { HOME: "/home/runner", USERPROFILE: "/home/runner" };
+const ci = { ...runner, GITHUB_ACTIONS: "true" };
+
+test("in GitHub Actions the runner's home folder in a file passes, and the same repository fails elsewhere", (t) => {
+  const dir = repo(t, { "notes.txt": "/home/runner/x\n" });
+  const inCi = run(dir, script, [], ci);
+  assert.equal(inCi.code, 0, `in GitHub Actions, the runner's home folder was taken for a private path:\n${inCi.out}`);
+  assert.match(inCi.out, /paths not checked/);
+  const onPc = run(dir, script, [], runner);
+  assert.equal(onPc.code, 1, `outside GitHub Actions, the home folder in a file passed:\n${onPc.out}`);
+  assert.match(onPc.out, /notes\.txt:1/);
+});
+
+test("in GitHub Actions a docs/ file and a non-noreply author still fail", (t) => {
+  const { code, out } = run(repo(t, { "docs/notes.md": "private\n" }, { who: bad }), script, [], ci);
+  assert.equal(code, 1, out);
+  assert.match(out, /docs\/ is tracked/);
+  assert.match(out, /not a GitHub noreply handle/);
 });
