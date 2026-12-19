@@ -14,12 +14,13 @@ Screen capture, annotation and recording for Windows 11. Source available, offli
 - **Capture** an area, a window, a screen, after a delay, or content longer than the screen by scrolling.
 - **Copy the text** of an area, a window or a screen, QR codes included, read offline by Windows.
 - **Keep each capture at hand** in a floating thumbnail: copy, save, drag into another app, or pin it above every window.
-- **Annotate**: shapes, arrows, text, callouts, counters, emojis, freehand, redaction, spotlight, magnifier.
-- **Edit**: crop, cut out, rotate, resize, join images, set the capture on a background, save an editable project.
+- **Annotate** with 25 tools. Measure a distance in pixels, select text to copy, align arrows and callouts, or [hide sensitive information](USAGE.md#sensitive-information). Check the result before sharing, as text recognition can miss details.
+- **Edit** an image from a file, the clipboard or a capture. Crop, rotate, resize, join images, or add a custom gradient, device frame and 3D tilt. Save an editable project to keep the original and its annotations.
 - **Record** an area, a window or a screen as MP4 or GIF, with the microphone, the PC's sound, clicks and keys. Trim or lighten the video afterwards.
-- **Find captures again** in a history of the last days and a library of the captures folder.
+- **Find captures again** by text or application in history, reopen annotated projects, or browse saved files in the library.
+- **Work with [AI agents](USAGE.md#ai-agents-and-keenshot-cli)** when you enable access. Send numbered feedback, compare changes and let an agent capture the screen or search history. KeenShot masks detected sensitive values by default in agent captures and text results.
 - **Automate** any capture with [`keenshot://` links](USAGE.md#link-commands).
-- English or French, light or dark theme, every shortcut configurable.
+- Choose English or French, light or dark theme, global shortcuts and editor tool letters.
 
 <table>
   <tr>
@@ -55,7 +56,7 @@ To install the `.exe`:
    To check it is the file published, compare its SHA-256 with the one at the end of the release notes. In PowerShell, in the folder of the download:
 
    ```powershell
-   (Get-FileHash .\KeenShot_<version>_x64-setup.exe -Algorithm SHA256).Hash
+   (Get-FileHash -LiteralPath (Read-Host "Downloaded installer file name") -Algorithm SHA256).Hash
    ```
 
 2. Run it. It installs for your account only, without administrator rights.
