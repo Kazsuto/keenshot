@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "check": "pnpm check:lint && pnpm check:test",
     "check:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && tsc --noEmit",
-    "check:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked && node --test \"src/**/*.test.mjs\"",
+    "check:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked && node --test \"src/**/*.test.mjs\" \"scripts/*.test.mjs\"",
     "licenses:check": "node scripts/licenses.mjs",
     "pack:msix": "node scripts/pack-msix.mjs"
   },
