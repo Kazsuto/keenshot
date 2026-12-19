@@ -216,38 +216,44 @@ export const clamp = (value: number, min: number, max: number) => Math.min(Math.
 export const font = (size: number, mono = false, bold = true, italic = false, family = FONTS[0]) =>
   `${italic ? "italic " : ""}${bold ? (mono ? 500 : 700) : 400} ${size}px ${mono ? MONO : `"${family}", ${FONT}`}`;
 const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
-const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
+export const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
 
 /**
  * The width a text or a bubble wraps at, the width of its frame; 0 when its frame hugs the lines typed.
  * A bubble's `x2, y2` held the point it was first drawn from before widths existed: its width counts only with `y2` on `y1`.
  */
-export const wrapWidth = (item: Item) =>
+const wrapWidth = (item: Item) =>
   item.x2 > item.x1 && (item.kind === "text" || (item.kind === "bubble" && item.y2 === item.y1)) ? item.x2 - item.x1 : 0;
 
-/** A line cut to fit `max`: at the spaces, or between letters for a word wider than `max`. */
+/** A line cut to fit `max`: at the spaces, or between letters for a word wider than `max`. The spaces that start the
+ * line stay, as in the field it is typed in. */
 function wrapped(line: string, max: number) {
   const fits = (part: string) => measurer.measureText(part).width <= max;
   const out: string[] = [];
-  let current = "";
+  // Null until a word, even an empty one between two spaces, starts the line being filled.
+  let current: string | null = null;
   for (const word of line.split(" ")) {
-    const tried = current ? `${current} ${word}` : word;
+    const tried: string = current === null ? word : `${current} ${word}`;
     if (fits(tried)) {
       current = tried;
       continue;
     }
-    if (current) out.push(current);
-    // Whole characters, so an emoji is never cut in two.
+    if (current?.trim()) out.push(current);
+    // Whole characters, so an emoji is never cut in two; the most that fit, found by halves.
     let chars = Array.from(word);
     while (chars.length > 1 && !fits(chars.join(""))) {
-      let n = 1;
-      while (n < chars.length - 1 && fits(chars.slice(0, n + 1).join(""))) n++;
+      let [n, most] = [1, chars.length - 1];
+      while (n < most) {
+        const mid = Math.ceil((n + most) / 2);
+        if (fits(chars.slice(0, mid).join(""))) n = mid;
+        else most = mid - 1;
+      }
       out.push(chars.slice(0, n).join(""));
       chars = chars.slice(n);
     }
     current = chars.join("");
   }
-  out.push(current);
+  out.push(current ?? "");
   return out;
 }
 
@@ -265,7 +271,8 @@ export function textLayout(item: Item, scale: number) {
     : BOXES.includes(item.style) ? { x: size * 0.35, y: size * 0.15 }
     : { x: 0, y: 0 };
   // A frame never narrower than one letter of the size.
-  const wrap = wrapWidth(item) && Math.max(size, wrapWidth(item) - 2 * pad.x);
+  const given = wrapWidth(item);
+  const wrap = given && Math.max(size, given - 2 * pad.x);
   const lines = item.text.split("\n").flatMap((line) => (wrap ? wrapped(line, wrap) : [line]));
   const widths = lines.map((line) => measurer.measureText(line).width);
   const width = wrap || Math.max(size / 3, ...widths);
@@ -967,6 +974,10 @@ function disc(ctx: Context, c: Point, r: number, label: string, scale: number) {
   ctx.fillText(label, c.x, c.y + 2 * r * 0.03);
 }
 
+/** The layer `paint` draws a shadowed annotation on, kept from one to the next. */
+// ponytail: it only grows, so a large shadowed picture keeps its size in memory until the page closes.
+let shadowLayer: OffscreenCanvasRenderingContext2D | undefined;
+
 /** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
 function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = "") {
   if (!item.shadow || !shadowable(item)) return paintItem(ctx, item, scene, glyphs, label);
@@ -976,14 +987,19 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
   const pad = (item.size + 16) * scale;
   const b = bounds(item, scale);
   const [x, y] = [Math.floor(b.x - pad), Math.floor(b.y - pad)];
-  const layer = new OffscreenCanvas(Math.max(1, Math.ceil(b.w + 2 * pad)), Math.max(1, Math.ceil(b.h + 2 * pad))).getContext("2d")!;
+  const [w, h] = [Math.max(1, Math.ceil(b.w + 2 * pad)), Math.max(1, Math.ceil(b.h + 2 * pad))];
+  const kept = shadowLayer?.canvas;
+  if (!kept || kept.width < w || kept.height < h) shadowLayer = new OffscreenCanvas(Math.max(w, kept?.width ?? 0), Math.max(h, kept?.height ?? 0)).getContext("2d")!;
+  const layer = shadowLayer!;
+  layer.setTransform(1, 0, 0, 1, 0, 0);
+  layer.clearRect(0, 0, w, h);
   layer.translate(-x, -y);
   paintItem(layer, item, scene, glyphs, label);
   ctx.save();
   ctx.shadowColor = "rgba(0, 0, 0, .35)";
   ctx.shadowBlur = 8 * scale;
   ctx.shadowOffsetY = 3 * scale;
-  ctx.drawImage(layer.canvas, x, y);
+  ctx.drawImage(layer.canvas, 0, 0, w, h, x, y, w, h);
   ctx.restore();
 }
 
@@ -1115,7 +1131,7 @@ let composed: { key: string; from: Scene["base"]; pictures: Scene["pictures"]; c
 /** The scene masks and loupes read: the image with its added pictures, so a mask hides a picture it covers. Its pixels
  * are read only when `read` (a mask needs them; a loupe reads the canvas): otherwise they are the image's. */
 function withPictures(scene: Scene, images: Item[], read: boolean): Scene {
-  const key = JSON.stringify(images.map(({ id, x1, y1, x2, y2, rot, src }) => [id, x1, y1, x2, y2, rot, src, scene.pictures.has(src)]));
+  const key = JSON.stringify(images.map(({ id, x1, y1, x2, y2, rot, src, shadow }) => [id, x1, y1, x2, y2, rot, src, shadow, scene.pictures.has(src)]));
   if (!composed || composed.key !== key || composed.from !== scene.base || composed.pictures !== scene.pictures) {
     const base = new OffscreenCanvas(scene.base.width, scene.base.height);
     const ctx = base.getContext("2d", { willReadFrequently: true })!;
@@ -1173,7 +1189,7 @@ export function render(ctx: Context, scene: Scene, items: Item[], typing?: numbe
   }
   const counters = items.filter((item) => item.kind === "count");
   for (const item of items) {
-    if (!["image", "mask", "zoom", "spot", "count", "note"].includes(item.kind)) paint(ctx, item, scene, item.id !== typing);
+    if (layerOf(item) === "ink") paint(ctx, item, scene, item.id !== typing);
   }
   counters.forEach((item, index) => paint(ctx, item, scene, true, counterLabel(counters[0], index)));
   notesOf(items).forEach((item, index) => paint(ctx, item, scene, true, String(index + 1)));

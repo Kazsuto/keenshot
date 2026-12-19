@@ -54,6 +54,8 @@ const AFTER = [
   ["pin", "prefs.afterPin"],
   ["retouch", "prefs.afterRetouch"],
 ] as const;
+/** What a shortcut or a letter refused for being taken names: the action or the tool that has it. */
+const conflictOf = (error: unknown) => String(error).match(/^conflict:(\w+)$/)?.[1];
 /** Rows of one column only: the retouch is for videos, the editor and the pin for images. */
 const VIDEO_ONLY: string[] = ["retouch"];
 const IMAGE_ONLY: string[] = ["editor", "pin"];
@@ -303,7 +305,7 @@ function Shortcuts() {
       setView(await call("shortcut_set", { action, keys, on }));
       setRefusal(undefined);
     } catch (error) {
-      const other = String(error).match(/^conflict:(\w+)$/)?.[1] as Action | undefined;
+      const other = conflictOf(error) as Action | undefined;
       const text = other ? t("shortcuts.conflict").replace("{action}", actionLabel(other)) : t("shortcuts.invalid");
       setRefusal({ action, text });
     }
@@ -412,7 +414,7 @@ function EditorKeys({ tools }: { tools: Tool[] }) {
       call("editor_key_set", { tool, key: event.key }).then(
         () => setRefusal(undefined),
         (error) => {
-          const other = String(error).match(/^conflict:(\w+)$/)?.[1] as Tool | undefined;
+          const other = conflictOf(error) as Tool | undefined;
           setRefusal({ tool, text: other ? t("prefs.editorKeyTaken").replace("{tool}", label(other)) : t("prefs.editorKeyLetter") });
         },
       );

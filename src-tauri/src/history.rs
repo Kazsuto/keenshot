@@ -38,7 +38,7 @@ pub struct Entry {
     /// The capture's file name.
     pub name: String,
     pub kind: Kind,
-    /// Size of the copy on disk.
+    /// Size of the copy on disk, with its project.
     pub bytes: u64,
     /// A recording's length.
     #[serde(default, rename = "durationMs")]
@@ -53,8 +53,9 @@ pub struct Entry {
     /// The program the capture was taken from (`chrome`), empty when unknown: one kept before it was noted.
     #[serde(default)]
     pub app: String,
-    /// An image annotated in the editor, kept with its project, `<id>.keenshot` (`FORMAT.md`): "Annotate" opens it with
-    /// its annotations still editable. It holds the image under the masks: it never leaves for an agent.
+    /// An image annotated in the editor, kept with its project, `history-projects/<id>.keenshot` (`FORMAT.md`):
+    /// "Annotate" opens it with its annotations still editable. It holds the image under the masks: it is kept apart
+    /// from the copies, whose path an agent gets, and never leaves for an agent.
     #[serde(default)]
     pub project: bool,
 }
@@ -84,17 +85,26 @@ impl Entry {
         format!("{}.{extension}", self.id)
     }
 
-    /// Its project's file, kept only when `project` says so.
-    fn project_file(&self) -> String {
-        format!("{}.{}", self.id, editor::PROJECT)
+    /// Its project's file for the history `folder`, kept only when `project` says so.
+    fn project_path(&self, folder: &Path) -> PathBuf {
+        projects_of(folder).join(format!("{}.{}", self.id, editor::PROJECT))
     }
 
-    /// Its copy and, when it has one, its project.
-    fn files(&self) -> impl Iterator<Item = String> {
-        [Some(self.file()), self.project.then(|| self.project_file())]
-            .into_iter()
-            .flatten()
+    /// Its copy in the history `folder` and, when it has one, its project.
+    fn files(&self, folder: &Path) -> impl Iterator<Item = PathBuf> {
+        [
+            Some(folder.join(self.file())),
+            self.project.then(|| self.project_path(folder)),
+        ]
+        .into_iter()
+        .flatten()
     }
+}
+
+/// The projects of the history `folder`, in a folder beside it: never next to a copy an agent gets the path of, and
+/// out of reach of an older KeenShot, whose sweep at launch knows only the copies.
+fn projects_of(folder: &Path) -> PathBuf {
+    folder.with_file_name("history-projects")
 }
 
 /// What the band shows, newest first.
@@ -192,25 +202,27 @@ pub fn init(app: &AppHandle) {
     // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
     let mut read = read;
     read.sort_by_key(|entry| entry.id);
+    // From the projects there: an older KeenShot rewrites the index without them.
+    for entry in &mut read {
+        entry.project = entry.kind == Kind::Image && entry.project_path(&folder).is_file();
+    }
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     // Before `prune`, which writes the text of the entries it keeps.
     load_text(&folder);
     prune(app);
-    let kept: HashSet<String> = with(|entries| {
+    let kept: HashSet<PathBuf> = with(|entries| {
         entries
             .iter()
-            .flat_map(Entry::files)
-            .chain(["index.json".into(), TEXT_FILE.into()])
+            .flat_map(|entry| entry.files(&folder))
+            .chain([folder.join("index.json"), folder.join(TEXT_FILE)])
             .collect()
     });
-    for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
-        if !file
-            .file_name()
-            .to_str()
-            .is_some_and(|name| kept.contains(name))
-        {
-            let _ = fs::remove_file(file.path());
+    for dir in [folder.clone(), projects_of(&folder)] {
+        for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if !kept.contains(&file.path()) {
+                let _ = fs::remove_file(file.path());
+            }
         }
     }
     let app = app.clone();
@@ -311,7 +323,7 @@ fn catch_up(app: &AppHandle, folder: &Path) {
 }
 
 /// The entries the copies in `folder` stand for, oldest first, named after their copy: what is left when the index is lost.
-/// An image whose agent's file is still there was an agent's; any other may have been.
+/// An image whose agent's file is still there was an agent's; any other may have been. `init` finds their projects.
 fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
     let agents = crate::agent::folder(app).ok();
     let mut entries: Vec<Entry> = fs::read_dir(folder)
@@ -327,14 +339,12 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
                 "gif" => Kind::Gif,
                 _ => return None,
             };
-            let bytes = file.metadata().map_or(0, |meta| meta.len());
+            let mut bytes = file.metadata().map_or(0, |meta| meta.len());
             let name = file.file_name().to_string_lossy().into_owned();
             let agent = agents
                 .as_ref()
                 .is_some_and(|agents| agents.join(&name).is_file());
-            let project =
-                kind == Kind::Image && folder.join(format!("{id}.{}", editor::PROJECT)).is_file();
-            Some(Entry {
+            let entry = Entry {
                 id,
                 name,
                 kind,
@@ -343,8 +353,10 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
                 agent,
                 recovered: !agent,
                 app: String::new(),
-                project,
-            })
+                project: false,
+            };
+            bytes += fs::metadata(entry.project_path(folder)).map_or(0, |meta| meta.len());
+            Some(Entry { bytes, ..entry })
         })
         .collect();
     entries.sort_by_key(|entry| entry.id);
@@ -393,8 +405,8 @@ fn changed(app: &AppHandle) {
 /// Keeps a copy of a capture named `name`, unless the history is off. Encoded on a thread of its own:
 /// the capture's thumbnail, copy and file do not wait for it. `png`, a PNG of the image written already, is
 /// copied instead; the image is encoded if that copy fails. `program` is the one it was taken from, empty when unknown.
-/// `project`, the editor's project of an annotated image (`FORMAT.md`), is kept next to it; the copy is kept without
-/// it if it will not write.
+/// `project`, the editor's project of an annotated image (`FORMAT.md`), is kept with it, in `history-projects`; the
+/// copy is kept without it if it will not write.
 pub fn record(
     app: &AppHandle,
     image: Arc<RgbaImage>,
@@ -407,13 +419,13 @@ pub fn record(
         project: project.is_some(),
         ..Entry::new(Kind::Image, name, None, program)
     };
+    let project = project.zip(folder(app).ok().map(|folder| entry.project_path(&folder)));
     keep(app, entry, move |app, path| {
         match png.map(|file| crate::link_or_copy(&file, path)) {
             Some(Ok(_)) => Ok(()),
             _ => thumbs::write(app, &image, path),
         }?;
-        if let Some(project) = project {
-            let file = path.with_extension(editor::PROJECT);
+        if let Some((project, file)) = project {
             if let Err(error) = crate::write_whole(&file, &project) {
                 eprintln!("history project: {error}");
             }
@@ -477,18 +489,16 @@ fn keep(
             let path = folder.join(entry.file());
             fs::create_dir_all(&folder).map_err(crate::text)?;
             write(&app, &path)?;
-            Ok((
-                fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
-                path,
-                folder.join(entry.project_file()),
-            ))
+            Ok((path, entry.project_path(&folder)))
         });
         match written {
-            Ok((bytes, path, project)) => {
-                // A project that would not write is not one to open.
+            Ok((path, project)) => {
+                let size = |file: &Path| fs::metadata(file).map(|meta| meta.len()).ok();
+                // A project that would not write is not one to open; one that did weighs in the history's size.
+                let project_bytes = size(&project).filter(|_| entry.project);
                 let entry = Entry {
-                    bytes,
-                    project: entry.project && project.is_file(),
+                    bytes: size(&path).unwrap_or(0) + project_bytes.unwrap_or(0),
+                    project: project_bytes.is_some(),
                     ..entry
                 };
                 // Checked under the index's lock, which `clear` takes after counting itself.
@@ -562,10 +572,10 @@ fn remove_from(folder: &Path, ids: &[u64]) -> Result<(), String> {
     let mut failed = None;
     for entry in gone {
         let mut left = None;
-        for file in entry.files() {
-            match fs::remove_file(folder.join(&file)) {
+        for file in entry.files(folder) {
+            match fs::remove_file(&file) {
                 Err(error) if error.kind() != ErrorKind::NotFound => {
-                    left = Some(format!("{file}: {error}"))
+                    left = Some(format!("{}: {error}", file.display()))
                 }
                 _ => {}
             }
@@ -761,6 +771,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
     crate::commands::trace(format_args!("history {action:?} {id}"));
     let (path, entry) = find(app, id)?;
     let recording = entry.kind != Kind::Image;
+    let project = entry.project_path(path.parent().ok_or("no folder")?);
     if recording && matches!(action, Action::Annotate | Action::Pin) {
         return Err("not for a recording".into());
     }
@@ -773,7 +784,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
         Action::Annotate => editor::open(
             app,
             editor::Image::File(match entry.project {
-                true => path.with_extension(editor::PROJECT),
+                true => project,
                 false => path,
             }),
             None,
@@ -862,7 +873,8 @@ mod tests {
     // The only test of the shared index and text: no other touches them.
     #[test]
     fn the_text_and_the_project_of_an_entry_gone_are_dropped() {
-        let folder = std::env::temp_dir().join(format!("keenshot-history-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("keenshot-history-{}", std::process::id()));
+        let folder = root.join("history");
         fs::create_dir_all(&folder).unwrap();
         let text = |line: &str| Text {
             lines: vec![line.into()],
@@ -886,14 +898,17 @@ mod tests {
             BTreeMap::from([(1, text("one")), (2, text("two"))])
         );
         fs::write(folder.join("1.png"), b"").unwrap();
-        fs::write(folder.join("1.keenshot"), b"").unwrap();
+        // Apart from the copies, out of an agent's sight and of an older version's sweep.
+        let project = root.join("history-projects").join("1.keenshot");
+        assert_eq!(with(|entries| entries[0].project_path(&folder)), project);
+        crate::write_whole(&project, b"").unwrap();
         remove_from(&folder, &[1]).unwrap();
         assert!(!folder.join("1.png").exists());
-        assert!(!folder.join("1.keenshot").exists());
+        assert!(!project.exists());
         let saved: BTreeMap<u64, Text> =
             serde_json::from_slice(&fs::read(folder.join(TEXT_FILE)).unwrap()).unwrap();
         assert_eq!(saved, BTreeMap::from([(2, text("two"))]));
-        let _ = fs::remove_dir_all(&folder);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Entries 1 to 3, the newest last, with their text: 1 from `chrome`, 2 from `Code`, 3 a video.

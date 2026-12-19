@@ -19,6 +19,9 @@ export type Fill =
 
 export const SHAPES = ["vertical", "diagonal", "radial", "corner", "conic", "mesh"] as const;
 export type Shape = (typeof SHAPES)[number];
+/** A gradient of the user's own has 2 to 5 colours. */
+export const MIN_STOPS = 2;
+export const MAX_STOPS = 5;
 
 /** Lengths are logical pixels, multiplied by the scale of the capture's screen. */
 export type Style = {
@@ -210,7 +213,7 @@ export function layout(width: number, height: number, style: Style, scale: numbe
     content: { x: x + screen.x + Math.round((screen.w - trim.w) / 2), y: y + screen.y + Math.round((screen.h - trim.h) / 2), w: trim.w, h: trim.h },
     trim,
     radius: chrome ? 0 : Math.min(style.radius * scale, frame.w / 2, frame.h / 2),
-    device: chrome && { ...chrome, theme: style.deviceTheme === "dark" ? "dark" : "light", x, y },
+    device: chrome && { ...chrome, theme: style.deviceTheme, x, y },
   };
 }
 
@@ -287,8 +290,16 @@ export function paintUnder(ctx: Context, at: Layout, style: Style, scale: number
       ctx.fillStyle = fill.color;
       ctx.fillRect(-m, -m, w + 2 * m, h + 2 * m);
     } else if (fill.kind === "gradient" || fill.kind === "custom") {
-      ctx.translate(-m, -m);
-      paintGradient(ctx, geometryOf(fill), w + 2 * m, h + 2 * m);
+      const geometry = geometryOf(fill);
+      // A mesh is several fills: blurred, it is painted on a layer first, so the blur runs once, not once per fill.
+      if (blur && geometry.type === "mesh") {
+        const flat = new OffscreenCanvas(w + 2 * m, h + 2 * m).getContext("2d")!;
+        paintGradient(flat, geometry, w + 2 * m, h + 2 * m);
+        ctx.drawImage(flat.canvas, -m, -m);
+      } else {
+        ctx.translate(-m, -m);
+        paintGradient(ctx, geometry, w + 2 * m, h + 2 * m);
+      }
     } else if (picture) {
       // Covers the whole image, centred, its edges cut if needed.
       const cover = Math.max((w + 2 * m) / picture.width, (h + 2 * m) / picture.height);
@@ -350,20 +361,47 @@ function paintFrame(ctx: Context, at: Layout, insetColor: string) {
   }
 }
 
+type Layer = OffscreenCanvasRenderingContext2D;
+/**
+ * A tilted front, kept from one draw to the next: `flat` (the frame and the capture), `front` (tilted) and `out` (with
+ * its shadow), with what they were painted from. `version` names the source's content, given by the caller.
+ */
+// ponytail: three canvases as large as the look stay in memory while the page lives; drop them if memory matters.
+const tilted: { version?: object; frontKey: string; outKey: string; flat?: Layer; front?: Layer; out?: Layer } = { frontKey: "", outKey: "" };
+
+/** `kept`, cleared, when it is `w` by `h`; a new layer otherwise. */
+function reused(kept: Layer | undefined, w: number, h: number): Layer {
+  if (kept?.canvas.width !== w || kept.canvas.height !== h) return new OffscreenCanvas(w, h).getContext("2d")!;
+  kept.clearRect(0, 0, w, h);
+  return kept;
+}
+
 /**
  * What lies over `paintUnder`'s background: the capture, and when the look is tilted, the frame and the shadow too.
  * Tilted, the frame and the capture are painted flat on a transparent layer, laid tilted, and the shadow is cast by
- * the tilted layer's outline.
+ * the tilted layer's outline. `version`, an object that stays the same while `source` shows the same pixels, lets a
+ * redraw reuse the tilted front, and its shadow, as long as neither changed: a tilt is slow on a large image.
  */
-export function paintFront(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, source: CanvasImageSource) {
+export function paintFront(ctx: Context, at: Layout, style: Style, scale: number, insetColor: string, source: CanvasImageSource, version?: object) {
   if (style.tilt === "none") return paintCapture(ctx, at, source);
-  const flat = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-  paintFrame(flat, at, insetColor);
-  paintCapture(flat, at, source);
-  const front = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-  paintTilt(front, flat.canvas, at.frame, style.tilt);
-  paintShadow(ctx, at, style, scale, undefined, front.canvas);
-  ctx.drawImage(front.canvas, 0, 0);
+  const frontKey = JSON.stringify([at, style.tilt, insetColor]);
+  const outKey = JSON.stringify([frontKey, style.shadow, style.opacity, scale]);
+  const same = !!version && version === tilted.version;
+  if (!same || tilted.frontKey !== frontKey) {
+    const flat = (tilted.flat = reused(tilted.flat, at.w, at.h));
+    paintFrame(flat, at, insetColor);
+    paintCapture(flat, at, source);
+    tilted.front = reused(tilted.front, at.w, at.h);
+    paintTilt(tilted.front, flat.canvas, at.frame, style.tilt);
+    tilted.outKey = "";
+  }
+  if (tilted.outKey !== outKey) {
+    const out = (tilted.out = reused(tilted.out, at.w, at.h));
+    paintShadow(out, at, style, scale, undefined, tilted.front!.canvas);
+    out.drawImage(tilted.front!.canvas, 0, 0);
+  }
+  Object.assign(tilted, { version, frontKey, outKey });
+  ctx.drawImage(tilted.out!.canvas, 0, 0);
 }
 
 /** How far each tilt turns, in degrees. */
@@ -581,7 +619,7 @@ function fillOf(value: unknown): Fill {
       return typeof fill.id === "string" ? { kind: "picture", id: fill.id } : DEFAULT_STYLE.fill;
     case "custom": {
       const stops = Array.isArray(fill.stops) ? fill.stops.map(hex) : [];
-      const known = SHAPES.includes(fill.shape as Shape) && stops.length >= 2 && stops.length <= 5 && stops.every(Boolean);
+      const known = SHAPES.includes(fill.shape as Shape) && stops.length >= MIN_STOPS && stops.length <= MAX_STOPS && stops.every(Boolean);
       return known ? { kind: "custom", shape: fill.shape as Shape, stops: stops as string[] } : DEFAULT_STYLE.fill;
     }
     default:

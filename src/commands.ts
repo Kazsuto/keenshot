@@ -447,9 +447,13 @@ export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
 /** Sends the editor's flat image, raw RGBA, where `action` says, followed by its `project` (FORMAT.md), which the
  * history keeps with the image `done` makes; resolves to the file written, if any. */
 export const editorOutput = (action: EditorOutput, image: ImageData, project = new Uint8Array()) => {
-  const body = new Uint8Array(image.data.length + project.length);
-  body.set(image.data);
-  body.set(project, image.data.length);
+  // Without a project the pixels go as they are, never copied: Copy, Save and Drag send a 4K image often.
+  let body = new Uint8Array(image.data.buffer);
+  if (project.length) {
+    body = new Uint8Array(image.data.length + project.length);
+    body.set(image.data);
+    body.set(project, image.data.length);
+  }
   return invoke<string | null>("editor_output", body, {
     headers: { action, width: String(image.width), project: String(project.length) },
   });

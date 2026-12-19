@@ -166,10 +166,7 @@ pub fn fill(app: &AppHandle, window: &WebviewWindow, from: &str) -> Result<(), S
         return Err("this editor has an image".into());
     }
     let opened = match from {
-        "file" => match shell::pick_image(true)? {
-            Some(path) => open_path(app, path).map(|()| true)?,
-            None => false,
-        },
+        "file" => pick(app)?,
         "clipboard" => clipboard(app)?,
         _ => return Err(format!("cannot fill the editor from {from}")),
     };
@@ -380,9 +377,14 @@ pub fn open_capture(
 
 /// Asks for an image or a video file and opens it, a video in the retouch.
 pub fn open_file_dialog(app: &AppHandle) -> Result<(), String> {
+    pick(app).map(|_| ())
+}
+
+/// Asks for an image or a video file and opens it. True when one opened.
+fn pick(app: &AppHandle) -> Result<bool, String> {
     match shell::pick_image(true)? {
-        Some(path) => open_path(app, path),
-        None => Ok(()),
+        Some(path) => open_path(app, path).map(|()| true),
+        None => Ok(false),
     }
 }
 

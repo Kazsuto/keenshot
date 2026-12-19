@@ -2,7 +2,7 @@ import { useState } from "react";
 import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { ColorPicker, FIXED } from "./ColorPicker";
-import { type CustomFill, type Shape, SHAPES, geometryOf, gradientCss } from "./style";
+import { type CustomFill, MAX_STOPS, MIN_STOPS, type Shape, SHAPES, geometryOf, gradientCss } from "./style";
 
 const SHAPE_LABELS: Record<Shape, Key> = {
   vertical: "style.gradientVertical",
@@ -12,8 +12,6 @@ const SHAPE_LABELS: Record<Shape, Key> = {
   conic: "style.gradientConic",
   mesh: "style.gradientMesh",
 };
-const MIN_STOPS = 2;
-const MAX_STOPS = 5;
 
 type Props = {
   value: CustomFill;

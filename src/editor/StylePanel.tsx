@@ -46,7 +46,18 @@ type Tab = (typeof TABS)[number];
 const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
 const same = (a: Fill, b: Fill) => JSON.stringify(a) === JSON.stringify(b);
 /** Where a new gradient starts: drawn as the default background is. */
-const FIRST_CUSTOM: CustomFill = { kind: "custom", shape: "diagonal", stops: ["#8b5cf6", "#ff4f8b"] };
+const FIRST_CUSTOM: CustomFill = { kind: "custom", shape: "diagonal", stops: [...GRADIENTS[0].stops] };
+/** The cross that takes a kept tile away, shown while the tile is hovered. */
+const removeCross = (label: string, onClick: () => void) => (
+  <button
+    aria-label={label}
+    title={label}
+    onClick={onClick}
+    className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
+  >
+    {icons.quit}
+  </button>
+);
 
 type Props = {
   /** The look in force; `null`: no background, the capture leaves as it is. */
@@ -327,14 +338,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
                 fill,
                 `${t("style.myGradient")} ${index + 1} · ${t("style.gradientEditHint")}`,
                 gradientCss(geometryOf(fill)),
-                <button
-                  aria-label={t("style.gradientRemove")}
-                  title={t("style.gradientRemove")}
-                  onClick={() => removeGradient(index)}
-                  className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
-                >
-                  {icons.quit}
-                </button>,
+                removeCross(t("style.gradientRemove"), () => removeGradient(index)),
                 () => compose(fill, index),
               ),
             )}
@@ -358,16 +362,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
               <span className="pointer-events-none absolute inset-0 grid place-items-center text-white">{icons.fullscreen}</span>
             ))}
             {own.map((entry) =>
-              tile({ kind: "picture", id: entry.id }, t("style.picture"), `center / cover url(${entry.url})`, (
-                <button
-                  aria-label={t("style.removePicture")}
-                  title={t("style.removePicture")}
-                  onClick={() => removePicture(entry.id)}
-                  className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
-                >
-                  {icons.quit}
-                </button>
-              )),
+              tile({ kind: "picture", id: entry.id }, t("style.picture"), `center / cover url(${entry.url})`, removeCross(t("style.removePicture"), () => removePicture(entry.id))),
             )}
             <button
               aria-label={t("style.addPictures")}

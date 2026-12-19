@@ -2,7 +2,7 @@
 // annotations that follow it; those the change cuts through are dropped and counted.
 // Pixels are moved word by word, so a crop, a cut, a turn or a flip keeps every pixel exactly.
 
-import { type Box, type Item, type Point, type Scene, bounds, centre, clamp, flatten, frame, make, moved } from "./annotations";
+import { type Box, type Item, type Point, type Scene, type Settings, bounds, centre, clamp, flatten, frame, make, moved } from "./annotations";
 
 /** Rows (`h`) or columns (`v`) from `a` up to `b` to take out. */
 export type Band = { dir: "h" | "v"; a: number; b: number };
@@ -252,10 +252,11 @@ export function sideOf(p: Point, w: number, h: number): Side {
 
 /**
  * Another image joined on `side`: the canvas grows by its size on that side, transparent where neither image lies,
- * and the picture `src` (`width` × `height`) becomes an image item `id` there, aligned on the top or left edge.
+ * and the picture `src` (`width` × `height`) becomes an image item `id` there, aligned on the top or left edge, with
+ * the image tool's `settings`.
  * `null` when the canvas would pass `MAX_SIDE`.
  */
-export function joined(scene: Scene, items: Item[], side: Side, width: number, height: number, id: number, src: number): (Reshaped & { added: Item }) | null {
+export function joined(scene: Scene, items: Item[], side: Side, width: number, height: number, id: number, src: number, settings: Settings): (Reshaped & { added: Item }) | null {
   const { width: w, height: h } = scene.pixels;
   const across = side === "left" || side === "right";
   const [cw, ch] = across ? [w + width, Math.max(h, height)] : [Math.max(w, width), h + height];
@@ -264,6 +265,6 @@ export function joined(scene: Scene, items: Item[], side: Side, width: number, h
   const [dx, dy] = [side === "left" ? width : 0, side === "top" ? height : 0];
   const grown = cropped(scene, items, { x: -dx, y: -dy, w: cw, h: ch }, null);
   const [x, y] = [side === "right" ? w : 0, side === "bottom" ? h : 0];
-  const added = { ...make("image", id, "#000000", {}, { x, y }), src, x2: x + width, y2: y + height };
+  const added = { ...make("image", id, "#000000", settings, { x, y }), src, x2: x + width, y2: y + height };
   return { ...grown, items: [...grown.items, added], added };
 }
