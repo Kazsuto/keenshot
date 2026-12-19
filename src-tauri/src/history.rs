@@ -421,12 +421,37 @@ fn too_old(id: u64, days: u16, now: u64) -> bool {
 
 /// Drops the copies the retention no longer keeps: all of them when the history is off.
 pub fn prune(app: &AppHandle) {
-    let gone = with(|entries| expired(entries, settings::get(app).history_days, now()));
+    let days = settings::get(app).history_days;
+    let gone = with(|entries| expired(entries, days, now()));
     if !gone.is_empty() {
         if let Err(error) = remove(app, &gone) {
             eprintln!("history prune: {error}");
         }
     }
+    if let Err(error) = folder(app).and_then(|folder| discard_aside(&folder, days, now())) {
+        eprintln!("history prune: {error}");
+    }
+}
+
+/// Removes the unreadable indexes `load` set aside next to `folder` that the retention no longer keeps: all of them
+/// when `days` is 0, as for a clear.
+fn discard_aside(folder: &Path, days: u16, now: u64) -> Result<(), String> {
+    let Some(parent) = folder.parent() else {
+        return Ok(());
+    };
+    let aside = fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| file.path())
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.strip_prefix("history-index.json.")
+                .and_then(|rest| rest.strip_suffix(".bad"))
+                .and_then(|seconds| seconds.parse::<u64>().ok())
+                .is_some_and(|seconds| too_old(seconds.saturating_mul(1000), days, now))
+        });
+    discard_leftovers(aside)
 }
 
 /// Writes the index next to the copies, under the index's lock: two captures kept at once would
@@ -648,6 +673,7 @@ pub fn clear(app: &AppHandle) -> Result<(), String> {
     let failed: Vec<String> = [
         remove(app, &all),
         discard_leftovers([]),
+        folder(app).and_then(|folder| discard_aside(&folder, 0, now())),
         crate::feedback::clear(app),
         crate::agent::clear(app),
     ]
@@ -1117,6 +1143,49 @@ mod tests {
             aside,
             [b"{".to_vec()],
             "the unreadable index was not set aside: the next save wrote over it"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_index_set_aside_goes_with_the_retention_and_the_clear() {
+        let _shared = shared();
+        let (root, folder) = named("aside-gone");
+        let now = 100 * DAY_MS;
+        let old = (now - 8 * DAY_MS) / 1000;
+        let recent = (now - DAY_MS) / 1000;
+        for name in [
+            format!("history-index.json.{old}.bad"),
+            format!("history-index.json.{recent}.bad"),
+            format!("settings.json.{old}.bad"),
+        ] {
+            fs::write(root.join(name), b"{").unwrap();
+        }
+        let left = || {
+            let mut names: Vec<String> = fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .map(|file| file.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".bad"))
+                .collect();
+            names.sort();
+            names
+        };
+        discard_aside(&folder, 7, now).unwrap();
+        assert_eq!(
+            left(),
+            [
+                format!("history-index.json.{recent}.bad"),
+                format!("settings.json.{old}.bad")
+            ],
+            "an index set aside outlived the retention"
+        );
+        // As `clear` does.
+        discard_aside(&folder, 0, now).unwrap();
+        assert_eq!(
+            left(),
+            [format!("settings.json.{old}.bad")],
+            "an index set aside outlived a cleared history"
         );
         let _ = fs::remove_dir_all(&root);
     }
