@@ -39,6 +39,8 @@ export type Item = {
   y1: number;
   x2: number;
   y2: number;
+  /** Explicit callout frame width in image pixels. Older callouts always fit their text. */
+  bubbleWidth?: number;
   /** Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. */
   rot: number;
   size: number;
@@ -218,12 +220,12 @@ export const font = (size: number, mono = false, bold = true, italic = false, fa
 const measurer = new OffscreenCanvas(1, 1).getContext("2d")!;
 export const isMono = (item: Item) => item.kind === "text" && (item.style === "mono" || item.style === "monobox");
 
-/**
- * The width a text or a bubble wraps at, the width of its frame; 0 when its frame hugs the lines typed.
- * A bubble's `x2, y2` held the point it was first drawn from before widths existed: its width counts only with `y2` on `y1`.
- */
-const wrapWidth = (item: Item) =>
-  item.x2 > item.x1 && (item.kind === "text" || (item.kind === "bubble" && item.y2 === item.y1)) ? item.x2 - item.x1 : 0;
+/** A legacy bubble's x2, y2 are the start of the drag, even when it was horizontal. */
+const wrapWidth = (item: Item) => {
+  if (item.kind === "text") return Math.max(0, item.x2 - item.x1);
+  const width = item.bubbleWidth;
+  return item.kind === "bubble" && width && Number.isFinite(width) && width > 0 ? width : 0;
+};
 
 /** A line cut to fit `max`: at the spaces, or between letters for a word wider than `max`. The spaces that start the
  * line stay, as in the field it is typed in. */
@@ -555,8 +557,10 @@ export function dragged(start: Item, key: HandleKey, from: Point, p: Point, shif
     const least = start.size * scale + 2 * textLayout(start, scale).pad.x;
     const [l, r] = key === "w" ? [Math.min(q.x, box.x + box.w - least), box.x + box.w] : [box.x, Math.max(q.x, box.x + least)];
     const at = turn({ x: (l + r) / 2, y: c.y }, c, start.rot);
-    const [x, y] = start.kind === "bubble" ? [at.x, at.y] : [at.x - (r - l) / 2, at.y - box.h / 2];
-    return { ...start, x1: x, y1: y, x2: x + r - l, y2: y };
+    if (start.kind === "bubble") return { ...start, x1: at.x, y1: at.y, bubbleWidth: r - l };
+    const text = { ...start, x1: at.x - (r - l) / 2, x2: at.x + (r - l) / 2 };
+    const y = start.rot ? at.y - textLayout(text, scale).box.h / 2 : box.y;
+    return { ...text, y1: y, y2: y };
   }
   // A side or a corner: the opposite one stays where it is on the image, whatever the turn.
   const [left, right, top, bottom] = [box.x - c.x, box.x + box.w - c.x, box.y - c.y, box.y + box.h - c.y];
@@ -975,7 +979,6 @@ function disc(ctx: Context, c: Point, r: number, label: string, scale: number) {
 }
 
 /** The layer `paint` draws a shadowed annotation on, kept from one to the next. */
-// ponytail: it only grows, so a large shadowed picture keeps its size in memory until the page closes.
 let shadowLayer: OffscreenCanvasRenderingContext2D | undefined;
 
 /** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
@@ -989,7 +992,7 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
   const [x, y] = [Math.floor(b.x - pad), Math.floor(b.y - pad)];
   const [w, h] = [Math.max(1, Math.ceil(b.w + 2 * pad)), Math.max(1, Math.ceil(b.h + 2 * pad))];
   const kept = shadowLayer?.canvas;
-  if (!kept || kept.width < w || kept.height < h) shadowLayer = new OffscreenCanvas(Math.max(w, kept?.width ?? 0), Math.max(h, kept?.height ?? 0)).getContext("2d")!;
+  if (!kept || kept.width < w || kept.height < h) shadowLayer = new OffscreenCanvas(w, h).getContext("2d")!;
   const layer = shadowLayer!;
   layer.setTransform(1, 0, 0, 1, 0, 0);
   layer.clearRect(0, 0, w, h);

@@ -190,7 +190,7 @@ type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type Layout = { w: number; h: number; frame: Box; content: Box; trim: Box; radius: number; device: Framed | null };
 
 /** The capture of `width` by `height` pixels, of which `trim` shows, laid out by `style` on a screen of `scale`. */
-export function layout(width: number, height: number, style: Style, scale: number, trim: Box = { x: 0, y: 0, w: width, h: height }): Layout {
+export function layout(width: number, height: number, style: Style, scale: number, trim: Box = { x: 0, y: 0, w: width, h: height }): Layout | null {
   // A device shows the whole capture, centred in its screen, and has its own corners.
   const chrome = chromeOf(style.device, { w: width, h: height }, scale);
   if (chrome) trim = { x: 0, y: 0, w: width, h: height };
@@ -202,6 +202,13 @@ export function layout(width: number, height: number, style: Style, scale: numbe
     if (w / h < a / b) w = Math.round(h * (a / b));
     else h = Math.round(w / (a / b));
   }
+  // Budget 512 MiB for the annotation layer, backdrop, canvas, separate export and readback.
+  // A tilted export also needs its own backdrop and three layers. A blurred mesh needs an enlarged layer.
+  const surfaces = style.tilt === "none" ? 4 : 8;
+  const mesh = style.effect === "blur" && (style.fill.kind === "custom" || style.fill.kind === "gradient") && geometryOf(style.fill).type === "mesh";
+  const margin = mesh ? Math.ceil(12 * style.strength * scale) : 0;
+  const pixels = width * height + w * h * surfaces + (margin ? (w + 2 * margin) * (h + 2 * margin) : 0);
+  if (!(w > 0 && h > 0 && pixels * 4 <= 512 * 1024 * 1024)) return null;
   const [col, row] = [style.align % 3, Math.floor(style.align / 3)];
   const x = Math.round(pad + ((w - frame.w - 2 * pad) * col) / 2);
   const y = Math.round(pad + ((h - frame.h - 2 * pad) * row) / 2);
@@ -496,6 +503,7 @@ export async function pictureOf(fill: Fill, fresh = false): Promise<ImageBitmap 
 export async function dress(source: CanvasImageSource, pixels: ImageData, style: Style, scale: number, window: boolean) {
   const look = window ? { ...style, inset: 0, radius: 0, balance: false } : style;
   const at = layout(pixels.width, pixels.height, look, scale, look.balance ? balanced(pixels) : undefined);
+  if (!at) throw new RangeError("Background too large");
   const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
   const insetColor = insetColorOf(look, pixels);
   paintUnder(ctx, at, look, scale, insetColor, await pictureOf(look.fill, true), window ? source : undefined);
@@ -508,7 +516,7 @@ export async function dressJob(job: StyleJob) {
   try {
     const found = presetStyle(job.preset);
     if (!found) return await styleResult(job.id);
-    const style = job.shuffle ? { ...found, fill: nextGradient() } : found;
+    const style = job.shuffle ? { ...found, fill: await nextGradient() } : found;
     const bytes = await call("style_source", { id: job.id });
     const pixels = rawPixels(bytes);
     const bitmap = await rawBitmap(pixels);
@@ -571,7 +579,7 @@ export const DEFAULT_ID = "default";
 export type CustomFill = Extract<Fill, { kind: "custom" }>;
 /** The presets, the last one applied, the background turn of "a different background at each capture", and the user's gradients. */
 type Saved = { presets: Preset[]; last: string; turn: number; gradients: CustomFill[] };
-const SAVED = "keenshot.styles";
+export const SAVED = "keenshot.styles";
 export const NAME_LENGTH = 20;
 export const KEPT_GRADIENTS = 24;
 
@@ -580,7 +588,16 @@ export function loadSaved(): Saved {
   const gradients = (Array.isArray(saved.gradients) ? saved.gradients : []).map(fillOf).filter((fill: Fill): fill is CustomFill => fill.kind === "custom");
   return { ...saved, gradients: gradients.slice(0, KEPT_GRADIENTS) };
 }
-export const storeSaved = (saved: Saved) => localStorage.setItem(SAVED, JSON.stringify(saved));
+/** Editors and the capture surface share one record. Read it inside the lock, including for preset changes. */
+export async function updateSaved(change: (saved: Saved) => void) {
+  const write = () => {
+    const saved = loadSaved();
+    change(saved);
+    localStorage.setItem(SAVED, JSON.stringify(saved));
+    return saved;
+  };
+  return navigator.locks ? navigator.locks.request(SAVED, write) : write();
+}
 /** The look of a preset, filled with today's fields; `null` when it is gone. */
 export function presetStyle(id: string): Style | null {
   if (id === DEFAULT_ID) return DEFAULT_STYLE;
@@ -589,10 +606,9 @@ export function presetStyle(id: string): Style | null {
 }
 
 /** "A different background at each capture": the next gradient, never the one of the capture before. */
-export function nextGradient(): Fill {
-  const saved = loadSaved();
-  storeSaved({ ...saved, turn: saved.turn + 1 });
-  return { kind: "gradient", index: saved.turn % GRADIENTS.length };
+async function nextGradient(): Promise<Fill> {
+  const saved = await updateSaved((now) => now.turn++);
+  return { kind: "gradient", index: (saved.turn - 1) % GRADIENTS.length };
 }
 
 /** `#rrggbb`, or `#rrggbbaa` as the colour picker writes a colour with opacity. */

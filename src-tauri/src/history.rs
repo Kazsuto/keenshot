@@ -93,11 +93,27 @@ impl Entry {
     /// Its copy in the history `folder` and, when it has one, its project.
     fn files(&self, folder: &Path) -> impl Iterator<Item = PathBuf> {
         [
-            Some(folder.join(self.file())),
             self.project.then(|| self.project_path(folder)),
+            Some(folder.join(self.file())),
         ]
         .into_iter()
         .flatten()
+    }
+
+    /// Delete the private project first. A locked project leaves the flat copy usable too.
+    fn remove_files(&mut self, folder: &Path) -> Result<(), String> {
+        for file in self.files(folder) {
+            if let Err(error) = fs::remove_file(&file) {
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(format!("{}: {error}", file.display()));
+                }
+            }
+            if self.project {
+                self.project = false;
+                self.bytes = fs::metadata(folder.join(self.file())).map_or(0, |meta| meta.len());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -496,7 +512,7 @@ fn keep(
                 let size = |file: &Path| fs::metadata(file).map(|meta| meta.len()).ok();
                 // A project that would not write is not one to open; one that did weighs in the history's size.
                 let project_bytes = size(&project).filter(|_| entry.project);
-                let entry = Entry {
+                let mut entry = Entry {
                     bytes: size(&path).unwrap_or(0) + project_bytes.unwrap_or(0),
                     project: project_bytes.is_some(),
                     ..entry
@@ -510,12 +526,14 @@ fn keep(
                     added
                 });
                 if !added {
-                    for file in [&path, &project] {
-                        match fs::remove_file(file) {
-                            Err(error) if error.kind() != ErrorKind::NotFound => {
-                                eprintln!("history copy after clearing: {error}")
+                    if let Some(folder) = path.parent() {
+                        if let Err(error) = entry.remove_files(folder) {
+                            eprintln!("history copy after clearing: {error}");
+                            with(|entries| insert(entries, entry));
+                            if let Err(error) = save(folder) {
+                                eprintln!("history index: {error}");
                             }
-                            _ => {}
+                            changed(&app);
                         }
                     }
                     return;
@@ -570,18 +588,9 @@ fn remove_from(folder: &Path, ids: &[u64]) -> Result<(), String> {
     });
     let mut stuck = Vec::new();
     let mut failed = None;
-    for entry in gone {
-        let mut left = None;
-        for file in entry.files(folder) {
-            match fs::remove_file(&file) {
-                Err(error) if error.kind() != ErrorKind::NotFound => {
-                    left = Some(format!("{}: {error}", file.display()))
-                }
-                _ => {}
-            }
-        }
-        if left.is_some() {
-            failed = left;
+    for mut entry in gone {
+        if let Err(error) = entry.remove_files(folder) {
+            failed = Some(error);
             stuck.push(entry);
         }
     }

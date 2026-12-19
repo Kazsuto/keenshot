@@ -19,6 +19,7 @@ import {
   GRADIENTS,
   KEPT_GRADIENTS,
   NAME_LENGTH,
+  SAVED,
   geometryOf,
   type Preset,
   type Style,
@@ -29,7 +30,7 @@ import {
   loadSaved,
   pictures,
   presetStyle,
-  storeSaved,
+  updateSaved,
 } from "./style";
 
 const CHECKER = "repeating-conic-gradient(#c8c8cc 0 25%, #ffffff 0 50%) 0 0 / 10px 10px";
@@ -75,8 +76,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
-  /** The gradient being composed, and its place in the user's gradients once kept. */
-  const [draft, setDraft] = useState<{ fill: CustomFill; index: number | null } | null>(null);
+  /** The original colours and shape identify the entry even when another editor removes a tile. */
+  const [draft, setDraft] = useState<{ fill: CustomFill; original: CustomFill | null } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const gradientEditor = useRef<HTMLDivElement>(null);
 
@@ -84,13 +85,18 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
   const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
-  const keep = (next: typeof saved) => {
-    storeSaved(next);
-    setSaved(next);
-  };
+  const keep = (change: (now: typeof saved) => void) => updateSaved(change).then(setSaved);
   const presetName = (preset: Preset) => (preset.id === DEFAULT_ID ? t("style.default") : preset.name);
   const all: Preset[] = [{ id: DEFAULT_ID, name: "", style: DEFAULT_STYLE }, ...saved.presets];
   const active = all.find((preset) => preset.id === saved.last) ?? all[0];
+
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key === SAVED) setSaved(loadSaved());
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
 
   useEffect(() => {
     let urls: string[] = [];
@@ -105,31 +111,45 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   }, []);
 
   const apply = (id: string) => {
-    keep({ ...saved, last: id });
+    keep((now) => { now.last = id; });
     onLook(presetStyle(id));
   };
   const create = () => {
     const named = name.trim().slice(0, NAME_LENGTH);
     if (!named) return;
     const preset = { id: `s${Date.now()}`, name: named, style: sanitizeStyle(current) };
-    keep({ ...saved, presets: [...saved.presets, preset], last: preset.id });
+    keep((now) => {
+      now.presets.push(preset);
+      now.last = preset.id;
+    });
     onLook(current);
     setName("");
   };
   const rename = () => {
     if (!renaming) return;
     const named = renaming.name.trim().slice(0, NAME_LENGTH);
-    if (named) keep({ ...saved, presets: saved.presets.map((preset) => (preset.id === renaming.id ? { ...preset, name: named } : preset)) });
+    if (named) keep((now) => {
+      const preset = now.presets.find((other) => other.id === renaming.id);
+      if (preset) preset.name = named;
+    });
     setRenaming(null);
   };
   const update = (preset: Preset) => {
     if (!confirm(t("style.updateConfirm").replace("{name}", preset.name))) return;
-    keep({ ...saved, presets: saved.presets.map((other) => (other.id === preset.id ? { ...other, style: sanitizeStyle(current) } : other)), last: preset.id });
+    keep((now) => {
+      const target = now.presets.find((other) => other.id === preset.id);
+      if (!target) return;
+      target.style = sanitizeStyle(current);
+      now.last = preset.id;
+    });
   };
   /** Gone at once. The look it gave goes back to the built-in one; every capture stops wearing it. */
   const remove = async (preset: Preset) => {
     const wasLast = saved.last === preset.id;
-    keep({ ...saved, presets: saved.presets.filter((other) => other.id !== preset.id), last: wasLast ? DEFAULT_ID : saved.last });
+    await keep((now) => {
+      now.presets = now.presets.filter((other) => other.id !== preset.id);
+      if (now.last === preset.id) now.last = DEFAULT_ID;
+    });
     if (wasLast && look) onLook(DEFAULT_STYLE);
     const settings = await call("settings_get");
     if (settings.stylePreset === preset.id) await call("settings_set", { settings: { ...settings, stylePreset: null } });
@@ -153,8 +173,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   };
 
   /** Opens the gradient editor on `fill`; every change shows at once on the capture. */
-  const compose = (fill: CustomFill, index: number | null) => {
-    setDraft({ fill, index });
+  const compose = (fill: CustomFill, original: CustomFill | null) => {
+    setDraft({ fill, original });
     set({ fill });
     gradientEditor.current?.showPopover();
   };
@@ -164,20 +184,28 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   };
   const keepGradient = () => {
     if (!draft) return;
-    const gradients = draft.index === null ? [...saved.gradients, draft.fill] : saved.gradients.map((other, i) => (i === draft.index ? draft.fill : other));
-    keep({ ...saved, gradients });
-    setDraft({ ...draft, index: draft.index ?? gradients.length - 1 });
+    const { original, fill } = draft;
+    keep(({ gradients }) => {
+      const index = original ? gradients.findIndex((other) => same(other, original)) : -1;
+      // An edit elsewhere leaves this draft available as a new gradient.
+      if (!gradients.some((other) => same(other, fill))) {
+        if (index >= 0) gradients[index] = fill;
+        else if (gradients.length < KEPT_GRADIENTS) gradients.push(fill);
+        else return;
+      }
+      setDraft((now) => now === draft ? { fill, original: fill } : now);
+    });
   };
   /** Only the list changes: a capture or preset wearing it keeps the whole gradient. */
-  const removeGradient = (index: number) => {
-    keep({ ...saved, gradients: saved.gradients.filter((_, i) => i !== index) });
+  const removeGradient = (fill: CustomFill) => {
+    keep(({ gradients }) => {
+      const index = gradients.findIndex((other) => same(other, fill));
+      if (index >= 0) gradients.splice(index, 1);
+    });
     setDraft(null);
   };
-  const keepState = !draft
-    ? "ready"
-    : draft.index !== null
-      ? same(saved.gradients[draft.index], draft.fill) ? "kept" : "ready"
-      : saved.gradients.some((other) => same(other, draft.fill)) ? "kept" : saved.gradients.length >= KEPT_GRADIENTS ? "full" : "ready";
+  const keepState = draft && saved.gradients.some((other) => same(other, draft.fill)) ? "kept"
+    : saved.gradients.length >= KEPT_GRADIENTS && !saved.gradients.some((other) => draft?.original && same(other, draft.original)) ? "full" : "ready";
 
   const tile = (fill: Fill, label: string, background: string, extra?: ReactNode, onOpen?: () => void) => (
     <span key={label + JSON.stringify(fill)} className="group relative">
@@ -338,8 +366,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
                 fill,
                 `${t("style.myGradient")} ${index + 1} · ${t("style.gradientEditHint")}`,
                 gradientCss(geometryOf(fill)),
-                removeCross(t("style.gradientRemove"), () => removeGradient(index)),
-                () => compose(fill, index),
+                removeCross(t("style.gradientRemove"), () => removeGradient(fill)),
+                () => compose(fill, fill),
               ),
             )}
             <button

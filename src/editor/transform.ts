@@ -236,7 +236,8 @@ export function resized(scene: Scene, items: Item[], width: number, height: numb
   const map = (p: Point) => ({ x: p.x * fx, y: p.y * fy });
   const scaled = (item: Item): Item => {
     const [a, b, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.x2, y: item.y2 }), map({ x: item.tx, y: item.ty })];
-    return { ...item, x1: a.x, y1: a.y, x2: b.x, y2: b.y, tx: tail.x, ty: tail.y, points: item.points.map(map), size: item.size * f, bend: item.bend * f };
+    const bubbleWidth = item.bubbleWidth && item.bubbleWidth * fx;
+    return { ...item, x1: a.x, y1: a.y, x2: b.x, y2: b.y, tx: tail.x, ty: tail.y, points: item.points.map(map), size: item.size * f, bend: item.bend * f, bubbleWidth };
   };
   return { scene: { ...scene, base, pixels: ctx.getImageData(0, 0, w, h) }, items: flat ? [] : items.map(scaled), removed: 0 };
 }

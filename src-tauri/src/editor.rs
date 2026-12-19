@@ -9,7 +9,9 @@ use std::thread;
 
 use image::RgbaImage;
 use serde::Serialize;
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+pub(super) mod file_drop;
 
 use crate::output::Format;
 use crate::{settings, shell, surfaces, text, thumbs};
@@ -103,20 +105,9 @@ pub fn open(
         )
     };
     // HTML drops: an image dropped on an edge joins the canvas.
-    surfaces::open_plain(app, &label, "editor", SMALLEST, !empty, size, forget)
+    surfaces::open_plain(app, &label, "editor", SMALLEST, empty, size, forget)
         .map_err(text)
-        .inspect_err(|_| forget(app, &label))?;
-    if let Some(window) = app.get_webview_window(&label).filter(|_| empty) {
-        let app = app.clone();
-        window.on_window_event(move |event| {
-            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-                let (app, label, path) = (app.clone(), label.clone(), paths.first().cloned());
-                // Windows deadlocks when a window is created from an event handler: build it on another thread.
-                thread::spawn(move || dropped(&app, &label, path));
-            }
-        });
-    }
-    Ok(())
+        .inspect_err(|_| forget(app, &label))
 }
 
 /// The empty editor: no image until one is dropped on it, picked or pasted (`fill`).
@@ -138,11 +129,14 @@ fn opens(path: &Path) -> bool {
 /// A file dropped on empty editor `label` opens in an editor of its own, which takes its place. One on a network
 /// share is refused unread, as on the command line; a file KeenShot does not open is refused in the page.
 fn dropped(app: &AppHandle, label: &str, path: Option<PathBuf>) {
-    let Some(path) = path else { return };
+    let Some(path) = path else {
+        let _ = app.emit_to(label, "editor:refused", ());
+        return;
+    };
     if !crate::links::on_this_pc(&path) {
         return surfaces::toast(app, "networkFile");
     }
-    let opened = match opens(&path) {
+    let opened = match opens(&path) && file_drop::regular_file(&path) {
         true => open_path(app, path)
             .inspect_err(|error| eprintln!("drop: {error}"))
             .is_ok(),

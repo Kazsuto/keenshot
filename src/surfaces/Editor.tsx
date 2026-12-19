@@ -1,4 +1,3 @@
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorSensitive, editorWords, on as onEvent } from "../commands";
@@ -118,7 +117,9 @@ function bounded(past: Step[], shown: Scene): Step[] {
   let kept = past;
   while (kept.length && weight(kept) > KEPT_PIXELS) {
     const next = kept.findIndex((step) => step.scene !== kept[0].scene);
-    kept = next < 0 ? [] : kept.slice(next);
+    // Even a single oversized image must be recoverable after a revert or reshape.
+    if (next < 0) return kept.slice(-1);
+    kept = kept.slice(next);
   }
   return kept;
 }
@@ -274,7 +275,7 @@ export function Editor() {
    * highlighter snaps to and the selection takes. Empty while they are read. */
   const words = useRef<{ pixels: ImageData; words: Words; texts: string[][] } | null>(null);
   /** The words the text selection holds, line by line. */
-  const [chosenText, setChosenText] = useState<Run[] | null>(null);
+  const [taken, setTaken] = useState<{ runs: Run[]; pixels: ImageData; maskKey: string } | null>(null);
   /** Logs what failed and says so in the status line. */
   const fail = (what: string, key: Key = "editor.failed") => (error: unknown) => {
     console.error(`editor ${what}:`, error);
@@ -289,13 +290,13 @@ export function Editor() {
       .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, ...read })))
       .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage") }) : console.error("editor words:", error)));
   }, [tool, scene]);
-  // Other pixels hold other words.
-  useEffect(() => setChosenText(null), [scene]);
   /** The words the text selection may take: none a mask touches, so what the user hid is never copied. A mask that
    * comes or goes changes the words, so it lets go of what was taken. */
   const masks = items.filter((item) => item.kind === "mask");
   const maskKey = JSON.stringify(masks);
-  useEffect(() => setChosenText(null), [maskKey]);
+  const chosenText = taken && taken.pixels === scene?.pixels && taken.maskKey === maskKey ? taken.runs : null;
+  if (taken && !chosenText) setTaken(null);
+  const setChosenText = (runs: Run[] | null) => setTaken(runs?.length && scene ? { runs, pixels: scene.pixels, maskKey } : null);
   const readable = () =>
     unmasked(words.current?.words ?? [], words.current?.texts ?? [], masks.map((item) => bounds(item, scale)));
   const [printed, setPrinted] = useState<string>();
@@ -360,6 +361,7 @@ export function Editor() {
   const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
   /** Whether closing would lose changes: worked out only when asked, not at every render. */
   const dirty = useRef<() => boolean>(() => false);
+  const screen = useRef<HTMLDivElement>(null);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
   /** What the files last said of each sent note (the agent's reply, the user's mark), by note id: a state put back by
@@ -401,6 +403,10 @@ export function Editor() {
   // The look: where everything goes, and what lies under the capture, drawn once per change of the look.
   const trimBox = useMemo(() => (look?.balance && scene ? balanced(scene.pixels) : undefined), [look?.balance, scene]);
   const at = useMemo(() => (look && base ? layout(base.width, base.height, look, lookScale, trimBox) : null), [look, base, lookScale, trimBox]);
+  // A saved look can also stop fitting after a resize. Keep it in the project for when it fits again.
+  useEffect(() => {
+    if (base && look && !at) setStatus({ text: t("editor.lookTooLarge"), error: true });
+  }, [base, look, at]);
   /** The look shows, except while cropping or cutting: those change the capture alone. */
   const dressed = trimming ? null : at;
   // One annotates flat: the tilt shows while the background panel is open, and every image that leaves has it.
@@ -451,7 +457,7 @@ export function Editor() {
       // The look the capture already wore, or the one of the preset that dresses every capture.
       const worn: Style | null = project ? project.look : info.style ? JSON.parse(info.style) : info.preset ? presetStyle(info.preset) : null;
       const wornScale = project?.lookScale ?? info.scale ?? scaleRef.current;
-      const outer = worn ? layout(bitmap.width, bitmap.height, worn, wornScale, worn.balance ? balanced(pixels) : undefined) : { w: bitmap.width, h: bitmap.height };
+      const outer = (worn && layout(bitmap.width, bitmap.height, worn, wornScale, worn.balance ? balanced(pixels) : undefined)) ?? { w: bitmap.width, h: bitmap.height };
       const box = view.current!.getBoundingClientRect();
       const fit = Math.min((box.width - 2 * PAD) / outer.w, (box.height - 2 * PAD) / outer.h) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
@@ -531,7 +537,7 @@ export function Editor() {
   useEffect(() => {
     const current = getCurrentWindow();
     const offClose = current.onCloseRequested((event) => {
-      if (dirty.current() && !confirm(t("editor.discard"))) event.preventDefault();
+      if (screen.current?.inert || (dirty.current() && !confirm(t("editor.discard")))) event.preventDefault();
     });
     const offResize = current.onResized(() => current.isMaximized().then(setMaximized));
     // A link or file dropped where nothing takes it would load in this window and lose the unsaved work.
@@ -778,6 +784,7 @@ export function Editor() {
     commit(next, typed.before);
   };
   const startTyping = (id: number, before: Item[]) => {
+    if (tilted) setPanel(false);
     typingRef.current = { id, before };
     setSelection([id]);
     setTyping(id);
@@ -1310,7 +1317,7 @@ export function Editor() {
   useEffect(() => {
     if (!empty) return;
     const stops = [
-      getCurrentWebview().onDragDropEvent(({ payload }) => setHovered(payload.type === "enter" || payload.type === "over")),
+      getCurrentWindow().listen<boolean>("editor:hover", ({ payload }) => setHovered(payload)),
       getCurrentWindow().listen("editor:refused", () => setStatus({ text: t("editor.dropRefused"), error: true })),
     ];
     return () => stops.forEach((off) => void off.then((stop) => stop()));
@@ -1463,18 +1470,21 @@ export function Editor() {
 
   /**
    * Sends the flat image out; marks the annotations and the look as kept once it left. Done sends the project too, when
-   * there is something to edit again, for the history to open later: the image goes without it if it will not encode.
+   * there is something to edit again and history is enabled. Rust destroys the window after a successful Done.
    */
   const out = async (action: EditorOutput) => {
-    if (!scene) return;
-    const image = flat(scene);
-    if (action === "done") clean.current = { items, base: scene.base, look };
+    const root = screen.current;
+    if (!scene || !root || root.inert) return;
+    if (action === "done") root.inert = true;
+    saving.current++;
     try {
+      const image = flat(scene);
       const project =
-        action === "done" && (items.length > 0 || look)
-          ? await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current).catch((error) => void console.error("editor project:", error))
+        action === "done" && appSettings().historyDays > 0 && (items.length > 0 || look)
+          ? await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current)
           : undefined;
-      const file = await editorOutput(action, image, project || undefined);
+      const file = await editorOutput(action, image, project);
+      if (action === "done") return;
       if (action === "copy") {
         setStatus({ text: t("thumb.copied") });
         if (appSettings().editorHideAfterCopy) getCurrentWindow().minimize();
@@ -1485,7 +1495,10 @@ export function Editor() {
       }
       clean.current = { items, base: scene.base, look };
     } catch (error) {
+      if (action === "done") root.inert = false;
       fail(action)(error);
+    } finally {
+      saving.current--;
     }
   };
 
@@ -1538,6 +1551,7 @@ export function Editor() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (screen.current?.inert) return;
       if (typingRef.current) return; // the text field takes every key
       const target = event.target as Element;
       if (target.closest("dialog")) return; // a dialog over the editor keeps its keys, Escape closing it
@@ -2036,7 +2050,7 @@ export function Editor() {
 
   return (
     <Glass thickness="thick" className="h-full">
-      <div className="gc-screen flex h-full flex-col">
+      <div ref={screen} className="gc-screen flex h-full flex-col">
         <header data-tauri-drag-region className="flex items-start gap-2 border-b border-gc-line px-[11px] py-[9px]">
           {/* The tools go to a second line when the window is narrow; the actions stay on the first one. */}
           <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -2205,7 +2219,11 @@ export function Editor() {
         {panel && (
           <StylePanel
             look={look}
-            onLook={setLook}
+            onLook={(next) => {
+              if (next && base && !layout(base.width, base.height, next, lookScale, next.balance ? trimBox ?? balanced(scene!.pixels) : undefined))
+                return setStatus({ text: t("editor.lookTooLarge"), error: true });
+              setLook(next);
+            }}
             mine={prefs.mine}
             recent={prefs.recent}
             onAddMine={addMine}
@@ -2224,7 +2242,7 @@ export function Editor() {
           onDragLeave={(event) => !view.current!.contains(event.relatedTarget as Node) && setDropSide(null)}
           onDrop={onDrop}
           onDoubleClick={(event) => {
-            if (tilted) return;
+            if (!stage.current || tilted) return;
             if (draft.current) return finishPath(false);
             const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble" || item.kind === "note");
             if (target && tool !== "eraser") startTyping(target.id, items);
@@ -2653,7 +2671,7 @@ export function Editor() {
           </button>
           )}
           <div className="flex items-center justify-end gap-1.5">
-            {look && look.tilt !== "none" && isKind(tool) && !trimming && (
+            {dressed && look && look.tilt !== "none" && isKind(tool) && (
               // One draws flat: the tilt is put on the image as it leaves.
               <span className="mr-1 flex h-6 items-center rounded-full bg-gc-fill px-2.5 text-[12px] font-[550] whitespace-nowrap text-gc-ink-2 shadow-[inset_0_0_0_1px_var(--gc-line)]">
                 {t("editor.tiltBadge")}

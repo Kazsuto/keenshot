@@ -195,6 +195,7 @@
   "editor.tiltBadge": "Inclinée à l'export",
   "editor.tiltFlat": "On annote à plat : fermez le panneau Arrière-plan pour dessiner.",
   "editor.tooLarge": "L'image dépasserait 16 384 px",
+  "editor.lookTooLarge": "Ce fond est trop grand pour l’image et n’a pas été appliqué",
   "editor.trim": "Rogner ou découper",
   "editor.turnLeft": "Pivoter à gauche",
   "editor.turnStrip": "Glisser pour découper dans l'autre sens",

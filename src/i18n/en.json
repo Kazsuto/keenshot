@@ -195,6 +195,7 @@
   "editor.tiltBadge": "Tilted on export",
   "editor.tiltFlat": "You annotate flat: close the Background panel to draw.",
   "editor.tooLarge": "The image would exceed 16,384 px",
+  "editor.lookTooLarge": "This background is too large for the image and was skipped",
   "editor.trim": "Crop or cut out",
   "editor.turnLeft": "Rotate left",
   "editor.turnStrip": "Drag to cut the other way",
