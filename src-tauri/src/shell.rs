@@ -380,14 +380,32 @@ pub fn clip(image: &RgbaImage) -> Result<Clip, String> {
 pub fn copy_clip(clip: &Clip, file: Option<&Path>) -> Result<(), String> {
     // SAFETY: a static null-terminated name.
     let png_format = CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16);
-    let mut formats = vec![
-        (CF_DIB, global(&clip.bitmap)?),
-        (png_format, global(&clip.png)?),
-    ];
-    if let Some(file) = file {
-        formats.push((CF_HDROP, global(&file_list(file))?));
+    let list = file.map(file_list);
+    let mut blocks = vec![(CF_DIB, &clip.bitmap[..]), (png_format, &clip.png[..])];
+    if let Some(list) = &list {
+        blocks.push((CF_HDROP, list));
     }
-    put(formats)
+    put(globals(blocks)?)
+}
+
+/// A global block for each of `blocks`, or none: those allocated already are freed when one fails.
+fn globals(
+    blocks: Vec<(CLIPBOARD_FORMAT, &[u8])>,
+) -> Result<Vec<(CLIPBOARD_FORMAT, HGLOBAL)>, String> {
+    let mut formats = Vec::with_capacity(blocks.len());
+    for (format, bytes) in blocks {
+        match global(bytes) {
+            Ok(memory) => formats.push((format, memory)),
+            Err(error) => {
+                for (_, memory) in formats {
+                    // SAFETY: allocated just above and given to no one.
+                    let _ = unsafe { GlobalFree(Some(memory)) };
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(formats)
 }
 
 /// Puts a file alone on the clipboard, as File Explorer does: a video pastes as a video.

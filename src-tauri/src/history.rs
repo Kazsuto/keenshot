@@ -210,22 +210,31 @@ pub fn init(app: &AppHandle) {
 }
 
 /// The part of `init` that reads only `folder`: the index, or the copies read back with the files of `agents`
-/// when it will not read, and the text.
+/// when it will not read, and the text. An index that will not read is kept aside as `history-index.json.<seconds>.bad`
+/// next to `folder`, out of reach of `sweep`, instead of being overwritten by the next save.
 fn load(folder: &Path, agents: Option<&Path>) {
-    let read: Vec<Entry> = match fs::read_to_string(folder.join("index.json")) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+    let path = folder.join("index.json");
+    let read: Vec<Entry> = match crate::read_held(&path) {
+        // Missing, the index may still have had copies: read them back rather than clean them all away. A folder
+        // without copies gives none.
+        Err(error) if error.kind() == ErrorKind::NotFound => rebuilt(folder, agents),
+        read => match read
+            .map_err(crate::text)
+            .and_then(|text| serde_json::from_str(&text).map_err(crate::text))
+        {
+            Ok(read) => read,
             // Read back from the copies rather than lose them all to an index that will not read.
-            eprintln!("history index: {error}");
-            rebuilt(folder, agents)
-        }),
-        // Missing, locked or unreadable, the index may still have had copies: read them back rather than clean them
-        // all away. A folder without copies gives none.
-        Err(error) => {
-            if error.kind() != ErrorKind::NotFound {
+            // ponytail: still held after 2 s, it cannot be set aside either, and the next save writes over it.
+            Err(error) => {
                 eprintln!("history index: {error}");
+                let seconds = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
+                let aside = folder.with_file_name(format!("history-index.json.{seconds}.bad"));
+                if let Err(error) = fs::rename(&path, aside) {
+                    eprintln!("history index: {error}");
+                }
+                rebuilt(folder, agents)
             }
-            rebuilt(folder, agents)
-        }
+        },
     };
     // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
     let mut read = read;
@@ -1040,6 +1049,75 @@ mod tests {
         let (ids, files) = restarted(&folder);
         assert_eq!(ids, Vec::<u64>::new(), "entries rebuilt from erased copies");
         assert_eq!(files, Vec::<String>::new(), "files left after a restart");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A history folder in a new temporary root, holding copy 1 from `chrome` and the index that lists it.
+    fn named(test: &str) -> (PathBuf, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("keenshot-history-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("history");
+        for dir in [&folder, &projects_of(&folder)] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let named = Entry {
+            name: "1.png".into(),
+            app: "chrome".into(),
+            ..entry(1)
+        };
+        fs::write(folder.join(named.file()), b"copy").unwrap();
+        *INDEX.lock().unwrap() = Some(vec![named]);
+        save(&folder).unwrap();
+        (root, folder)
+    }
+
+    #[test]
+    fn an_index_held_for_a_moment_is_read_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _shared = shared();
+        let (root, folder) = named("held");
+        // Held for a moment, as a sync client or an antivirus does at sign-in.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.join("index.json"))
+            .unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        let (ids, _) = restarted(&folder);
+        release.join().unwrap();
+        assert_eq!(ids, [1]);
+        assert_eq!(
+            with(|entries| entries[0].app.clone()),
+            "chrome",
+            "an index held for a moment was rebuilt from the copies"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_index_that_will_not_read_is_set_aside_before_any_save() {
+        let _shared = shared();
+        let (root, folder) = named("aside");
+        fs::write(folder.join("index.json"), b"{").unwrap();
+        let (ids, _) = restarted(&folder);
+        assert_eq!(ids, [1], "the copy is read back");
+        save(&folder).unwrap();
+        // Out of the history folder, which `sweep` empties of what the index does not name.
+        let aside: Vec<Vec<u8>> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|file| file.file_name().to_string_lossy().ends_with(".bad"))
+            .map(|file| fs::read(file.path()).unwrap())
+            .collect();
+        assert_eq!(
+            aside,
+            [b"{".to_vec()],
+            "the unreadable index was not set aside: the next save wrote over it"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

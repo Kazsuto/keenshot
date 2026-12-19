@@ -882,6 +882,11 @@ pub fn prune(app: &AppHandle) {
     else {
         return;
     };
+    prune_in(&data, oldest);
+}
+
+/// The part of `prune` that reads only `data`: drops what changed last before `oldest`.
+fn prune_in(data: &Path, oldest: SystemTime) {
     for folder in [FOLDER, PROJECTS] {
         for entry in fs::read_dir(data.join(folder))
             .into_iter()
@@ -889,8 +894,15 @@ pub fn prune(app: &AppHandle) {
             .flatten()
         {
             let path = entry.path();
-            // A feedback folder is as old as its last sending.
-            let changed = fs::metadata(path.join(JSON))
+            // A feedback folder is as old as its last sending, and the project `<id>.keenshot` as its feedback.
+            let json = match folder {
+                PROJECTS => path
+                    .file_stem()
+                    .map(|id| data.join(FOLDER).join(id).join(JSON)),
+                _ => Some(path.join(JSON)),
+            };
+            let changed = json
+                .map_or(Err(ErrorKind::NotFound.into()), fs::metadata)
                 .or_else(|_| entry.metadata())
                 .and_then(|meta| meta.modified());
             if changed.is_ok_and(|time| time < oldest) {
@@ -1095,5 +1107,55 @@ mod tests {
             0,
         );
         assert_eq!(under(&image, &notes, None), ["", "", ""]);
+    }
+
+    #[test]
+    fn the_project_of_a_feedback_lasts_as_long_as_the_feedback() {
+        let data =
+            std::env::temp_dir().join(format!("keenshot-feedback-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let month_ago = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+        let oldest = SystemTime::now() - Duration::from_secs(7 * 24 * 60 * 60);
+        // 1 was sent a month ago and answered today, 2 was last answered a month ago, 3 has no feedback left.
+        for (id, answered) in [(1, SystemTime::now()), (2, month_ago)] {
+            let json = data.join(FOLDER).join(id.to_string()).join(JSON);
+            fs::create_dir_all(json.parent().unwrap()).unwrap();
+            fs::write(&json, b"{}").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&json)
+                .unwrap()
+                .set_modified(answered)
+                .unwrap();
+        }
+        let project = |id: u64| {
+            data.join(PROJECTS)
+                .join(format!("{id}.{}", editor::PROJECT))
+        };
+        for id in 1..=3 {
+            crate::write_whole(&project(id), b"{}").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(project(id))
+                .unwrap()
+                .set_modified(month_ago)
+                .unwrap();
+        }
+        prune_in(&data, oldest);
+        assert!(data.join(FOLDER).join("1").is_dir());
+        assert!(
+            project(1).is_file(),
+            "the project of a feedback still answered was dropped: it can no longer reopen"
+        );
+        assert!(
+            !data.join(FOLDER).join("2").exists(),
+            "an old feedback stays"
+        );
+        assert!(!project(2).exists(), "the project of an old feedback stays");
+        assert!(
+            !project(3).exists(),
+            "an old project without feedback stays"
+        );
+        let _ = fs::remove_dir_all(&data);
     }
 }

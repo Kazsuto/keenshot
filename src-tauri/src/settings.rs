@@ -459,21 +459,8 @@ pub fn load(app: &AppHandle) -> Store {
                 .map_or(0, |time| time.as_secs());
             fs::rename(&path, path.with_extension(format!("json.{seconds}.bad"))).is_ok()
         };
-        // A file locked for a moment at sign-in (a sync client, an antivirus) is read again rather than taken for none.
         // ponytail: still locked after 2 s, it cannot be set aside either, and the next change writes over it.
-        let mut read = fs::read_to_string(&path);
-        for _ in 0..10 {
-            match &read {
-                Err(error)
-                    if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    read = fs::read_to_string(&path);
-                }
-                _ => break,
-            }
-        }
-        match read {
+        match crate::read_held(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => {
                 aside(&error);

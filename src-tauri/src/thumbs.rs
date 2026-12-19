@@ -361,12 +361,23 @@ pub(crate) fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
 /// the counter when the template has one.
 pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
     let settings = settings::get(app);
-    if settings.template.contains("{counter}") {
-        if let Err(error) = settings::update(app, |settings| settings.counter += 1) {
+    if !settings.template.contains("{counter}") {
+        return output::name_for(&settings, source);
+    }
+    // From what `update` wrote, under the settings' lock: two captures at once never share a value.
+    match settings::update(app, |settings| settings.counter += 1) {
+        Ok(next) => output::name_for(
+            &settings::Settings {
+                counter: next.counter - 1,
+                ..next
+            },
+            source,
+        ),
+        Err(error) => {
             eprintln!("settings: {error}");
+            output::name_for(&settings, source)
         }
     }
-    output::name_for(&settings, source)
 }
 
 /// Takes a capture shot on a screen of `scale`, makes it what the settings want (`output::finish`), dresses

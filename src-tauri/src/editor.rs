@@ -330,7 +330,7 @@ pub fn save_project(
     let Some(path) = shell::save_file_dialog(&name.to_string_lossy(), PROJECT) else {
         return Ok(None);
     };
-    std::fs::write(&path, project).map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::write_whole(&path, project).map_err(|error| format!("{}: {error}", path.display()))?;
     crate::commands::trace(format_args!(
         "editor_project {} {} bytes",
         window.label(),

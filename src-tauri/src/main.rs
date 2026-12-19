@@ -66,6 +66,28 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     whole(path, |file| std::io::Write::write_all(file, bytes))
 }
 
+/// Reads a text file, again for up to 2 s while it is held: a file locked for a moment at sign-in (a sync client, an
+/// antivirus) is read rather than taken for missing or unreadable.
+/// ponytail: still held after 2 s, the error comes back.
+pub fn read_held(path: &std::path::Path) -> std::io::Result<String> {
+    let mut read = std::fs::read_to_string(path);
+    for _ in 0..10 {
+        match &read {
+            Err(error)
+                if !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                read = std::fs::read_to_string(path);
+            }
+            _ => break,
+        }
+    }
+    read
+}
+
 /// `write_whole` for any content: `write` fills the `.part` file, which is removed when anything fails.
 fn whole(
     path: &std::path::Path,
