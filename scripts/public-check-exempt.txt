@@ -1,0 +1,4 @@
+# Commits already public whose author or committer is not a GitHub noreply address: Git cannot take that back.
+# `scripts/public-check.mjs` skips only their author and committer; the files of the revision are checked as before.
+# Full hashes, one per line. Add one only with the owner's yes.
+ae510284f79c742c17c6dc7b195ce19af0584c95

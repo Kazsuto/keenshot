@@ -76,6 +76,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # The full history is here (fetch-depth 0), so every commit's identity is checked.
+      - name: Private files, paths and identities
+        run: node scripts/public-check.mjs
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Known vulnerabilities in npm packages
         run: pnpm audit
