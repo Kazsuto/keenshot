@@ -29,10 +29,10 @@ const commit = (dir, files, who = good, message = "test") => {
   }
   for (const name of Object.keys(files).filter((name) => files[name] === null)) rmSync(join(dir, name));
   git(dir, ["add", "-A"]);
-  const id = { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email };
-  git(dir, ["commit", "-q", "-m", message], id);
+  git(dir, ["commit", "-q", "-m", message], as(who));
   return git(dir, ["rev-parse", "HEAD"]).trim();
 };
+const as = (who) => ({ GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email });
 
 const repo = (t, files, { who, terms } = {}) => {
   const dir = temp(t);
@@ -194,6 +194,59 @@ test("a private path in a binary file fails, naming the file only", (t) => {
   const { code, out } = run(repo(t, { "img.bin": `${slashed}/x\0bin` }));
   assert.equal(code, 1, `a binary file with a private path passed the check:\n${out}`);
   assert.match(out, /img\.bin/);
+  quiet(out);
+});
+
+// A plain `git log` shows no files for a merge commit: what the merge itself adds must still be read.
+const merged = (t, files) => {
+  const dir = repo(t, { "readme.txt": "hello\n" }, { terms: `${term}\n` });
+  git(dir, ["checkout", "-q", "-b", "side"]);
+  commit(dir, { "side.txt": "side\n" });
+  git(dir, ["checkout", "-q", "-"]);
+  commit(dir, { "main.txt": "main\n" });
+  git(dir, ["merge", "-q", "--no-commit", "side"], as(good));
+  const hash = commit(dir, files, good, "merge");
+  assert.equal(git(dir, ["rev-list", "--parents", "-n", "1", hash]).trim().split(" ").length, 3, "not a merge commit");
+  return { dir, hash };
+};
+
+test("a docs/ file and a private file name added by a merge commit itself fail", (t) => {
+  const { dir, hash } = merged(t, { "docs/secret.md": "private\n", [`${term}-notes.txt`]: "hello\n" });
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `files added by the merge commit itself passed the check:\n${out}`);
+  assert.match(out, /docs\/ is tracked: 1 file/);
+  assert.match(out, new RegExp(`commit ${hash.slice(0, 7)}: private path or term in a file name`));
+  quiet(out);
+});
+
+test("a clean merge passes", (t) => {
+  const { code, out } = run(merged(t, {}).dir);
+  assert.equal(code, 0, out);
+});
+
+test("a private term after a \\x01 byte in a commit message still fails", (t) => {
+  const dir = repo(t, { "readme.txt": "hello\n" }, { terms: `${term}\n` });
+  const hash = commit(dir, { "more.txt": "more\n" }, good, `fix\x01 thanks ${term}`);
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `the message after a \\x01 byte was not read:\n${out}`);
+  assert.match(out, new RegExp(`commit ${hash.slice(0, 7)}: private path or term in the message`));
+  quiet(out);
+});
+
+test("a docs/ file whose name Git would quote (a tab) fails", (t) => {
+  // NTFS refuses the name, so it goes straight into the index, as a commit made on another system would bring it.
+  const dir = repo(t, { "readme.txt": "hello\n" });
+  const blob = git(dir, ["hash-object", "-w", "readme.txt"]).trim();
+  git(dir, ["-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", `100644,${blob},docs/a\tb.md`]);
+  git(dir, ["-c", "core.protectNTFS=false", "commit", "-q", "-m", "tab"], as(good));
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `a quoted docs/ name passed the check:\n${out}`);
+  assert.match(out, /docs\/ is tracked: 1 file/);
+});
+
+test("a private path in a file whose name holds a private term names the commit, not the file", (t) => {
+  const { code, out } = run(repo(t, { [`${term}-notes.txt`]: `${slashed}/x\n` }, { terms: `${term}\n` }));
+  assert.equal(code, 1, out);
   quiet(out);
 });
 

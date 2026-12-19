@@ -38,12 +38,20 @@ const lowered = needles.map((n) => n.toLowerCase());
 const leaks = (text) => lowered.some((n) => text.toLowerCase().includes(n));
 
 // Only the place is printed, never the matched text: the output can end up in a log or a transcript.
-// Every path each commit adds or changes, with `docs/` and private terms looked for in the names.
+// Every path each commit adds or changes, with `docs/` and private terms looked for in the names. `--cc` lists what
+// a merge commit itself brings (a plain log shows no files for a merge); `-z` keeps names unquoted, split on NUL,
+// which a name cannot hold. A commit's line is its full hash; its first name follows a `\n`.
 const docs = new Set();
-for (const block of git("-c", "core.quotePath=false", "log", "--no-renames", "--diff-filter=d", "--name-only", "--format=%x00%h", ...range).split("\0")) {
-  const [hash, ...paths] = block.split("\n").filter(Boolean);
-  for (const path of paths) if (path.startsWith("docs/")) docs.add(path);
-  if (paths.some(leaks)) problems.push(`commit ${hash}: private path or term in a file name`);
+const all = new Set(commits);
+let hash;
+for (const token of git("log", "-z", "--cc", "--no-renames", "--diff-filter=d", "--name-only", "--format=%H", ...range).split("\0")) {
+  if (all.has(token)) {
+    hash = token.slice(0, 7);
+    continue;
+  }
+  const path = token.replace(/^\n/, "");
+  if (path.startsWith("docs/")) docs.add(path);
+  if (leaks(path)) problems.push(`commit ${hash}: private path or term in a file name`);
 }
 if (docs.size) problems.push(`docs/ is tracked: ${docs.size} file(s)`);
 
@@ -58,15 +66,17 @@ for (let i = 0; i < commits.length; i += 100) {
     // `<commit>:<file>:<line>:<match>`, or `Binary file <commit>:<file> matches`.
     const binary = line.match(/^Binary file ([0-9a-f]+):(.+) matches$/);
     const [hash, file, number] = binary ? [binary[1], binary[2]] : line.split(":");
-    const place = number ? `${file}:${number}` : `${file} (binary)`;
+    // A file whose name is private too is left unnamed: its commit is named instead.
+    const place = leaks(file) ? "a file with a private name" : number ? `${file}:${number}` : `${file} (binary)`;
     if (!places.has(place)) places.set(place, hash.slice(0, 7));
   }
 }
 for (const [place, hash] of places) problems.push(`private path or term in ${place} at commit ${hash}`);
 
-for (const block of git("log", "--format=%h%x00%B%x01", ...range).split("\x01")) {
-  const [hash, message] = block.trim().split("\0");
-  if (message && leaks(message)) problems.push(`commit ${hash}: private path or term in the message`);
+// One commit per NUL, which Git refuses in a message: the hash, then the message.
+for (const block of git("log", "-z", "--format=%h%n%B", ...range).split("\0")) {
+  const newline = block.indexOf("\n");
+  if (newline > 0 && leaks(block.slice(newline))) problems.push(`commit ${block.slice(0, newline)}: private path or term in the message`);
 }
 
 // Full hashes, one per line, `#` for a comment.
