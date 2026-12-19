@@ -8,11 +8,12 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Once;
 
+use crate::shell::Apartment;
 use image::RgbaImage;
 use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt64, PROPVARIANT};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::text;
 
@@ -43,18 +44,18 @@ pub fn aac_bytes(channels: u32) -> u32 {
 }
 
 /// Joins the calling thread to COM and starts Media Foundation, once for the process.
-pub fn init_thread() {
+pub fn init_thread() -> Result<Option<Apartment>, String> {
+    let com = Apartment::join(COINIT_MULTITHREADED)?;
     static STARTED: Once = Once::new();
     // SAFETY: COM and Media Foundation startup take no pointer; `Once` runs MFStartup a single time for the process.
     unsafe {
-        // Already joined, maybe in another mode: either way COM works on this thread.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         STARTED.call_once(|| {
             if let Err(error) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
                 eprintln!("Media Foundation: {error}");
             }
         });
     }
+    Ok(com)
 }
 
 fn pack(high: u32, low: u32) -> u64 {
@@ -135,11 +136,9 @@ pub struct Writer {
     video: u32,
     audio: Vec<(u32, u32)>,
     fps: u32,
+    // Last so the sink is released while COM is still active.
+    _com: Option<Apartment>,
 }
-
-// The sink writer is free-threaded; the recording moves it to its own thread.
-// SAFETY: `IMFSinkWriter` is free-threaded (Media Foundation docs), and `Writer` holds nothing else tied to a thread.
-unsafe impl Send for Writer {}
 
 impl Writer {
     /// `tracks` gives the channels (1 or 2) of each audio track; `bpp` the video's bits per pixel and frame.
@@ -151,7 +150,7 @@ impl Writer {
         tracks: &[u32],
         bpp: f64,
     ) -> Result<Writer, String> {
-        init_thread();
+        let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; `attributes` is written by MFCreateAttributes before use.
         unsafe {
             let mut attributes = None;
@@ -195,6 +194,7 @@ impl Writer {
             }
             sink.BeginWriting().map_err(text)?;
             Ok(Writer {
+                _com: com,
                 sink,
                 video,
                 audio,
@@ -257,13 +257,14 @@ pub struct Frames {
     pub fps: f64,
     /// Bytes from one row to the next, negative when they run bottom-up.
     stride: i32,
+    _com: Option<Apartment>,
 }
 
 impl Frames {
     /// The frames at the video's size, or `width` pixels wide (never wider than the video), the height following,
     /// made even as H.264 needs.
     pub fn open(path: &Path, width: Option<u32>) -> Result<Frames, String> {
-        init_thread();
+        let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread.
         unsafe {
             let reader = reader(path).map_err(text)?;
@@ -301,6 +302,7 @@ impl Frames {
                 _ => 30.0,
             };
             Ok(Frames {
+                _com: com,
                 reader,
                 width,
                 height,
@@ -517,7 +519,9 @@ unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
 
 /// The video at `path` has a sound track.
 pub fn has_sound(path: &Path) -> bool {
-    init_thread();
+    let Ok(_com) = init_thread() else {
+        return false;
+    };
     // SAFETY: `init_thread` started COM and Media Foundation on this thread.
     unsafe {
         MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
@@ -544,12 +548,13 @@ pub struct Mix {
     taken: usize,
     /// What is mixed from `taken` on, interleaved.
     mixed: VecDeque<i32>,
+    _com: Option<Apartment>,
 }
 
 impl Mix {
     /// The sound of the video at `path` from `start` to `end`; `None` when the video has no sound.
     pub fn open(path: &Path, start: i64, end: i64) -> Result<Option<Self>, String> {
-        init_thread();
+        let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; the position is a VT_I8 PROPVARIANT
         // with GUID_NULL, the format every source takes.
         unsafe {
@@ -598,6 +603,7 @@ impl Mix {
             }
             let length = ((end - start).max(0) as i128 * RATE as i128 / SECOND as i128) as usize;
             Ok(Some(Mix {
+                _com: com,
                 reader,
                 formats,
                 ended: vec![false; streams.len()],
@@ -919,8 +925,62 @@ fn finish_gif<W: std::io::Write>(encoder: gif::Encoder<W>) -> Result<(), String>
 }
 
 #[cfg(test)]
+pub(crate) fn assert_com_released() {
+    // SAFETY: probe the current test thread and release only a successful probe.
+    let result = unsafe {
+        let status = windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED);
+        if status.is_ok() {
+            windows::Win32::System::Com::CoUninitialize();
+        }
+        status
+    };
+    assert_eq!(result, windows::Win32::Foundation::S_OK);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_reader_failure_balances_com() {
+        std::thread::spawn(|| {
+            let missing =
+                std::env::temp_dir().join(format!("absent-{}/file.mp4", std::process::id()));
+            assert!(Frames::open(&missing, None).is_err());
+            assert!(!has_sound(&missing));
+            assert_com_released();
+            let folder = std::env::temp_dir().join(format!("preview-video-{}", std::process::id()));
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("recording.mp4");
+            record(&path, (640, 360), true);
+            assert_com_released();
+            let bytes = std::fs::read(&path).unwrap();
+            let uri = format!(
+                "asset://localhost/{}",
+                percent_encoding::utf8_percent_encode(
+                    path.to_str().unwrap(),
+                    percent_encoding::NON_ALPHANUMERIC
+                )
+            );
+            let request = tauri::http::Request::builder()
+                .uri(uri)
+                .header("Range", "bytes=32-63")
+                .body(vec![])
+                .unwrap();
+            let response = crate::library::preview(&request, |file| file == path);
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.body(), &bytes[32..64]);
+            {
+                let mut frames = Frames::open(&path, None).unwrap();
+                assert!(has_sound(&path));
+                assert!(frames.next().unwrap().is_some());
+            }
+            assert_com_released();
+            std::fs::remove_dir_all(folder).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn files_gif_reports_trailer_and_buffer_failures() {

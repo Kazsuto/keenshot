@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, GetSysColor, BITMAPINFOHEADER, COLOR_BACKGROUND,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, IServiceProvider, CLSCTX_ALL,
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject, IServiceProvider,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
@@ -32,8 +32,8 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_DIB, CF_HDROP, CF_UNICODETEXT,
-    CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_DIB, CF_HDROP,
+    CF_UNICODETEXT, CLIPBOARD_FORMAT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
@@ -155,12 +155,33 @@ pub fn nudge(dx: i32, dy: i32) {
     }
 }
 
+/// One successful COM or OLE call, including S_FALSE. Never move its release to another thread.
+pub(crate) struct Apartment(unsafe fn(), std::marker::PhantomData<*mut ()>);
+
+impl Apartment {
+    pub(crate) fn join(mode: COINIT) -> Result<Option<Self>, String> {
+        // SAFETY: null reserved argument. An existing incompatible apartment is borrowed, never released.
+        let result = unsafe { CoInitializeEx(None, mode) };
+        if result == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            return Ok(None);
+        }
+        result.ok().map_err(text)?;
+        Ok(Some(Self(CoUninitialize, std::marker::PhantomData)))
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: the matching initializer succeeded on this thread and the guard drops once.
+        unsafe { (self.0)() };
+    }
+}
+
 /// The view of the desktop folder, which shows the desktop icons.
-fn desktop_view() -> Result<IFolderView2, String> {
+fn desktop_view() -> Result<(IFolderView2, Option<Apartment>), String> {
+    let com = Apartment::join(COINIT_APARTMENTTHREADED)?;
     // SAFETY: COM is joined on this thread first; every interface comes from a call that succeeded, and `window` is a writable i32.
     unsafe {
-        // Any apartment will do: an error here only says the thread already has one.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let windows: IShellWindows =
             CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).map_err(text)?;
         let (desktop, none) = (VARIANT::from(0i32), VARIANT::default()); // CSIDL_DESKTOP
@@ -170,18 +191,19 @@ fn desktop_view() -> Result<IFolderView2, String> {
             .map_err(text)?;
         let provider: IServiceProvider = found.cast().map_err(text)?;
         let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser).map_err(text)?;
-        browser
+        let view = browser
             .QueryActiveShellView()
             .map_err(text)?
             .cast()
-            .map_err(text)
+            .map_err(text)?;
+        Ok((view, com))
     }
 }
 
 pub fn icons_shown() -> bool {
     let flags =
         // SAFETY: `view` is a live interface on the thread that made it.
-        desktop_view().and_then(|view| unsafe { view.GetCurrentFolderFlags() }.map_err(text));
+        desktop_view().and_then(|view| unsafe { view.0.GetCurrentFolderFlags() }.map_err(text));
     flags.is_ok_and(|flags| flags & FWF_NOICONS.0 as u32 == 0)
 }
 
@@ -193,7 +215,11 @@ pub fn show_icons(show: bool) {
     let flags = if show { FOLDERFLAGS(0) } else { FWF_NOICONS };
     if let Err(error) = desktop_view().and_then(|view| {
         // SAFETY: `view` is a live interface on the thread that made it.
-        unsafe { view.SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32) }.map_err(text)
+        unsafe {
+            view.0
+                .SetCurrentFolderFlags(FWF_NOICONS.0 as u32, flags.0 as u32)
+        }
+        .map_err(text)
     }) {
         eprintln!("desktop icons: {error}");
     }
@@ -737,7 +763,7 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
     // SAFETY: COM is joined on this thread, single-threaded as the dialog needs; the display name is a CoTaskMem string, freed once after being read.
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = Apartment::join(COINIT_APARTMENTTHREADED)?.ok_or("the dialog needs an STA")?;
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(text)?;
         let kind = if start.is_some() {
@@ -856,7 +882,8 @@ fn drag_file(path: &Path, preview: Option<&RgbaImage>) -> Result<bool, String> {
     // SAFETY: runs on the main thread (caller), where OLE is initialized; `pixels` holds `width` * `height` 32-bit pixels for CreateBitmap, and the bitmap goes to the helper or is deleted.
     unsafe {
         // Already done by the window runtime on its thread; a second call only counts a reference.
-        let _ = OleInitialize(None);
+        OleInitialize(None).map_err(text)?;
+        let _ole = Apartment(OleUninitialize, std::marker::PhantomData);
         let item: IShellItem =
             SHCreateItemFromParsingName(&HSTRING::from(path), None).map_err(text)?;
         // The shell's own data object for the file: every format a target may ask for.
@@ -1079,6 +1106,29 @@ pub fn print_screen_reserved() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_failed_drag_balances_nested_ole() {
+        std::thread::spawn(|| {
+            // SAFETY: this fresh thread owns the successful OLE call and balances it here.
+            unsafe { OleInitialize(None) }.unwrap();
+            let missing =
+                std::env::temp_dir().join(format!("absent-{}/file.png", std::process::id()));
+            assert!(drag_file(&missing, None).is_err());
+            // SAFETY: release our OLE count, then probe for a leaked initialization on this same thread.
+            let status = unsafe {
+                OleUninitialize();
+                let result = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                if result.is_ok() {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+                result
+            };
+            assert_eq!(status, S_OK);
+        })
+        .join()
+        .unwrap();
+    }
 
     /// The busy blocks of the process heap, where global memory is allocated, that are `size` bytes long.
     fn heap_blocks(size: usize) -> usize {

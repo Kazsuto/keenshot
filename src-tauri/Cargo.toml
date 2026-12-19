@@ -66,6 +66,8 @@ windows = { version = "0.62", features = [
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "avif", "bmp"] }
 webp = { version = "0.3", default-features = false }
 gif = "0.14"
+http-range = "0.1"
+percent-encoding = "2"
 serde_json = "1"
 windows-core = "0.62"
 rqrr = { version = "0.11.0", default-features = false }

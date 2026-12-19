@@ -81,7 +81,14 @@ unsafe fn describe(device: &IMMDevice) -> windows::core::Result<Microphone> {
 }
 
 pub fn microphones() -> Result<Microphones, String> {
-    init_thread();
+    // SAFETY: called after COM initialization in microphones_from.
+    microphones_from(|| unsafe { enumerator() })
+}
+
+fn microphones_from(
+    enumerator: impl FnOnce() -> windows::core::Result<IMMDeviceEnumerator>,
+) -> Result<Microphones, String> {
+    let _com = init_thread()?;
     // SAFETY: `init_thread` initialized COM on this thread.
     unsafe {
         let enumerator = enumerator().map_err(text)?;
@@ -179,7 +186,7 @@ fn capture(
     stop: &AtomicBool,
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
-    init_thread();
+    let _com = init_thread()?;
     // SAFETY: `init_thread` initialized COM on this thread. `GetBuffer` returns `frames` frames of
     // `CHANNELS` i16 samples (the format set below), valid until the matching `ReleaseBuffer`.
     unsafe {
@@ -257,6 +264,16 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_audio_setup_error_releases_com() {
+        std::thread::spawn(|| {
+            assert!(microphones_from(|| Err(windows::core::Error::empty())).is_err());
+            crate::media::assert_com_released();
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn the_pc_sound_and_the_microphones_can_be_read() {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, WebviewWindow};
 
 use crate::media::{self, Cut, GifOptions, Sound, SCREEN_BPP, SECOND};
 use crate::{settings, shell, surfaces, text, thumbs};
@@ -43,8 +43,6 @@ pub fn open(app: &AppHandle, file: PathBuf, thumb: Option<u64>) -> Result<(), St
         "retouch_open {label} {} thumb={thumb:?}",
         file.display()
     ));
-    // The page plays the video itself.
-    let _ = app.asset_protocol_scope().allow_file(&file);
     DOCS.lock().unwrap().push(Doc {
         label: label.clone(),
         file,
@@ -60,6 +58,10 @@ pub fn open(app: &AppHandle, file: PathBuf, thumb: Option<u64>) -> Result<(), St
     surfaces::open_plain(app, &label, "retouch", SMALLEST, false, size, forget)
         .map_err(text)
         .inspect_err(|_| forget(app, &label))
+}
+
+pub(crate) fn preview(label: &str, path: &Path) -> bool {
+    with(label, |doc| doc.file == path).unwrap_or(false)
 }
 
 /// The window `label` closed: its thumbnail may close itself again.
@@ -346,6 +348,23 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_retouch_preview_belongs_to_its_open_document() {
+        let path = std::env::temp_dir().join("example.mp4");
+        let label = "retouch-test";
+        DOCS.lock().unwrap().push(Doc {
+            label: label.into(),
+            file: path.clone(),
+            thumb: None,
+            probed: None,
+        });
+        assert!(preview(label, &path));
+        assert!(!preview("retouch-other", &path));
+        assert!(!preview(label, &path.with_extension("webm")));
+        DOCS.lock().unwrap().retain(|doc| doc.label != label);
+        assert!(!preview(label, &path));
+    }
 
     #[test]
     fn files_only_gif_cleanup_removes_the_intermediate() {

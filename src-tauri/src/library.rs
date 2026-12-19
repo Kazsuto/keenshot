@@ -2,13 +2,15 @@
 //! The UI names a file by its name in that folder, never by a path; a deletion goes to the recycle bin.
 
 use std::fs;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::http::{Request, Response};
+use tauri::AppHandle;
 
 use crate::history::Kind;
 use crate::output::Format;
@@ -48,10 +50,9 @@ fn kind(path: &Path) -> Option<Kind> {
     }
 }
 
-/// The files of the captures folder, its subfolders left out, and lets the pages load them.
+/// The files of the captures folder, its subfolders left out.
 pub fn list(app: &AppHandle) -> Result<Listing, String> {
     let folder = settings::folder(app)?;
-    let _ = app.asset_protocol_scope().allow_directory(&folder, false);
     let files = fs::read_dir(&folder)
         .into_iter()
         .flatten()
@@ -73,11 +74,149 @@ pub fn list(app: &AppHandle) -> Result<Listing, String> {
     Ok(Listing { folder, files })
 }
 
+/// Check the requested parent before touching the filesystem. Do not follow a link at the leaf.
+pub(crate) fn contains(folder: &Path, path: &Path) -> bool {
+    path.parent() == Some(folder)
+        && path
+            .file_name()
+            .is_some_and(|name| !name.to_string_lossy().contains(':'))
+        && kind(path).is_some()
+}
+
+fn open_media(path: &Path) -> Result<(fs::File, String), String> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(crate::text)?;
+    let meta = file.metadata().map_err(crate::text)?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err("not a regular file".into());
+    }
+    let mut header = [0; 8192];
+    let size = meta.len().min(header.len() as u64) as usize;
+    file.read_exact(&mut header[..size]).map_err(crate::text)?;
+    file.rewind().map_err(crate::text)?;
+    // No extension fallback: a renamed document is not a preview.
+    let mime = tauri::utils::mime_type::MimeType::parse(&header[..size], "");
+    let valid = match kind(path) {
+        Some(Kind::Video) if shell::has_extension(path, &["webm"]) => mime == "video/webm",
+        Some(Kind::Video) => mime == "video/mp4" || mime == "video/x-m4v",
+        Some(_) => mime == image_type(path),
+        None => crate::retouch::is_video(path) && mime.starts_with("video/"),
+    };
+    if !valid {
+        return Err("unexpected media type".into());
+    }
+    Ok((file, mime))
+}
+
+pub(crate) fn preview(
+    request: &Request<Vec<u8>>,
+    allowed: impl FnOnce(&Path) -> bool,
+) -> Response<Vec<u8>> {
+    let serve = || -> Result<_, String> {
+        let encoded = request
+            .uri()
+            .path()
+            .strip_prefix('/')
+            .ok_or("missing path")?;
+        let decoded = percent_encoding::percent_decode_str(encoded)
+            .decode_utf8()
+            .map_err(crate::text)?;
+        let path = Path::new(decoded.as_ref());
+        if !allowed(path) {
+            return Err("outside preview scope".into());
+        }
+        let (mut file, mime) = open_media(path)?;
+        let len = file.metadata().map_err(crate::text)?.len();
+        let mut response = Response::builder()
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Type", &mime)
+            .header("Accept-Ranges", "bytes")
+            .header("Access-Control-Expose-Headers", "Content-Range");
+        if let Some(origin) = request.headers().get("Origin") {
+            if origin == "http://tauri.localhost"
+                || origin == "https://tauri.localhost"
+                || (cfg!(debug_assertions) && origin == "http://localhost:1420")
+            {
+                response = response.header("Access-Control-Allow-Origin", origin);
+            }
+        }
+        if request.method() == "HEAD" {
+            return response
+                .header("Content-Length", len)
+                .body(Vec::new())
+                .map_err(crate::text);
+        }
+        let mut body = Vec::new();
+        if let Some(range) = request.headers().get("Range") {
+            let ranges =
+                http_range::HttpRange::parse_bytes(range.as_bytes(), len).unwrap_or_default();
+            // Bound multipart allocations while keeping the same per-range cap as Tauri.
+            if ranges.is_empty() || ranges.len() > 16 {
+                return response
+                    .status(416)
+                    .header("Content-Range", format!("bytes */{len}"))
+                    .body(body)
+                    .map_err(crate::text);
+            }
+            response = response.status(206);
+            let multiple = ranges.len() > 1;
+            if multiple {
+                response.headers_mut().ok_or("invalid headers")?.insert(
+                    "Content-Type",
+                    "multipart/byteranges; boundary=keenshot-range"
+                        .parse()
+                        .map_err(crate::text)?,
+                );
+            }
+            for range in ranges {
+                let start = range.start;
+                let count = range.length.min(1000 * 1024);
+                let span = format!("bytes {start}-{}/{len}", start + count - 1);
+                if multiple {
+                    body.extend_from_slice(format!("--keenshot-range\r\nContent-Type: {mime}\r\nContent-Range: {span}\r\n\r\n").as_bytes());
+                } else {
+                    response = response.header("Content-Range", span);
+                }
+                file.seek(SeekFrom::Start(start)).map_err(crate::text)?;
+                (&mut file)
+                    .take(count)
+                    .read_to_end(&mut body)
+                    .map_err(crate::text)?;
+                if multiple {
+                    body.extend_from_slice(b"\r\n");
+                }
+            }
+            if multiple {
+                body.extend_from_slice(b"--keenshot-range--\r\n");
+            }
+        } else {
+            file.read_to_end(&mut body).map_err(crate::text)?;
+        }
+        response
+            .header("Content-Length", body.len())
+            .body(body)
+            .map_err(crate::text)
+    };
+    serve().unwrap_or_else(|_| {
+        let mut denied = Response::new(Vec::new());
+        *denied.status_mut() = tauri::http::StatusCode::FORBIDDEN;
+        denied
+    })
+}
+
 /// The file `name` of the captures folder. A name that would leave the folder is refused.
 fn path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
     let path = settings::folder(app)?.join(name);
-    if !plain || kind(&path).is_none() || !path.is_file() {
+    if !plain || kind(&path).is_none() || open_media(&path).is_err() {
         return Err(format!("{name} is not in the captures folder"));
     }
     Ok(path)
@@ -98,16 +237,24 @@ pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
 /// The picture of a tile, for a `tile://` address: `?library=<name>` names a file of the captures folder,
 /// `?history=<id>` a copy of the history. Shrunk to cover twice a tile of 120 × 80, as PNG, so the page never
 /// decodes a whole capture for a tile; a video gives its first frame. A file the core does not decode (WebP,
-/// AVIF, GIF) is sent whole, for the page to decode as before. Returns the bytes and their content type.
-pub fn tile(app: &AppHandle, address: &str) -> Result<(Vec<u8>, &'static str), String> {
+/// AVIF) is sent whole, for the page to decode as before. Returns the bytes and their content type.
+pub fn tile(
+    app: &AppHandle,
+    label: &str,
+    address: &str,
+) -> Result<(Vec<u8>, &'static str), String> {
     let address = tauri::Url::parse(address).map_err(crate::text)?;
     let path = match address.query_pairs().next() {
-        Some((key, name)) if key == "library" => path(app, &name)?,
-        Some((key, id)) if key == "history" => {
+        Some((key, name)) if label == "library" && key == "library" => path(app, &name)?,
+        Some((key, id)) if label == "history" && key == "history" => {
             crate::history::copy_of(app, id.parse().map_err(crate::text)?)?
         }
         _ => return Err(format!("{address} names no file")),
     };
+    tile_file(path)
+}
+
+fn tile_file(path: PathBuf) -> Result<(Vec<u8>, &'static str), String> {
     let _turn = Turn::take();
     let image = match crate::retouch::is_video(&path) {
         // The first frame made small by Media Foundation, wide enough to cover a 16:9 tile: no length is read.
@@ -117,6 +264,7 @@ pub fn tile(app: &AppHandle, address: &str) -> Result<(Vec<u8>, &'static str), S
                 .ok_or("the video has no frame")?
                 .1
         }
+        false if kind(&path) == Some(Kind::Gif) => gif_poster(&path)?,
         false => match crate::history::decode(&path) {
             Ok(image) => image,
             Err(_) => return Ok((fs::read(&path).map_err(crate::text)?, image_type(&path))),
@@ -125,6 +273,37 @@ pub fn tile(app: &AppHandle, address: &str) -> Result<(Vec<u8>, &'static str), S
     let cover = (240.0 / image.width() as f64).max(160.0 / image.height() as f64);
     let png = crate::output::encode(&thumbs::scaled(&image, cover), Format::Png, 100)?;
     Ok((png, "image/png"))
+}
+
+/// Decode only the first frame, including its position on a potentially larger canvas.
+fn gif_poster(path: &Path) -> Result<RgbaImage, String> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    options.check_frame_consistency(true);
+    let decoder = options
+        .read_info(BufReader::new(fs::File::open(path).map_err(crate::text)?))
+        .map_err(crate::text)?;
+    let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
+    if width == 0 || height == 0 || width * height > 16 * 1024 * 1024 {
+        return Err("invalid or oversized GIF canvas".into());
+    }
+    let frame = decoder
+        .into_iter()
+        .next()
+        .ok_or("empty GIF")?
+        .map_err(crate::text)?;
+    let pixels = RgbaImage::from_raw(
+        frame.width.into(),
+        frame.height.into(),
+        frame.buffer.into_owned(),
+    )
+    .ok_or("invalid GIF frame")?;
+    if pixels.dimensions() == (width, height) {
+        return Ok(pixels);
+    }
+    let mut canvas = RgbaImage::new(width, height);
+    image::imageops::replace(&mut canvas, &pixels, frame.left.into(), frame.top.into());
+    Ok(canvas)
 }
 
 /// The content type of an image file sent whole, by its extension (`shell::IMAGES`).
@@ -216,6 +395,103 @@ fn convert_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_library_only_serves_current_media() {
+        let root = std::env::temp_dir().join(format!("preview-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let next = root.join("next");
+        fs::create_dir(&next).unwrap();
+        let old = root.join("a.png");
+        let other = root.join("note.txt");
+        let video = next.join("clip.mp4");
+        RgbaImage::new(1, 1).save(&old).unwrap();
+        fs::write(&other, b"fixture").unwrap();
+        let fake = root.join("note.png");
+        fs::write(&fake, b"fixture").unwrap();
+        fs::write(&video, b"\0\0\0\x14ftypisom\0\0\0\0isom").unwrap();
+        let read = |folder: &Path, file: &Path, range: &str| {
+            let url = format!(
+                "asset://localhost/{}",
+                percent_encoding::utf8_percent_encode(
+                    file.to_str().unwrap(),
+                    percent_encoding::NON_ALPHANUMERIC
+                )
+            );
+            let request = Request::builder()
+                .uri(url)
+                .header("Range", range)
+                .body(vec![])
+                .unwrap();
+            preview(&request, |path| contains(folder, path))
+        };
+        let allowed =
+            |folder: &Path, file: &Path| read(folder, file, "bytes=0-").status().is_success();
+        assert!(allowed(&root, &old));
+        for format in [Format::Jpeg, Format::Webp, Format::Avif] {
+            let file = root.join(format!("été + 1.{}", format.extension()));
+            fs::write(
+                &file,
+                crate::output::encode(&RgbaImage::new(32, 32), format, 90).unwrap(),
+            )
+            .unwrap();
+            assert!(allowed(&root, &file), "{format:?}");
+        }
+        let unrelated = allowed(&root, &other);
+        let renamed = allowed(&root, &fake);
+        let nested = allowed(&root, &video);
+        assert!(allowed(&next, &video));
+        let stale = allowed(&next, &old);
+        let chunk = read(&next, &video, "bytes=4-7");
+        assert_eq!(chunk.status(), 206);
+        assert_eq!(chunk.headers()["Content-Range"], "bytes 4-7/20");
+        assert_eq!(chunk.body(), b"ftyp");
+        assert_eq!(read(&next, &video, "bytes=-4").body(), b"isom");
+        assert_eq!(read(&next, &video, "bytes=21-").status(), 416);
+        assert_eq!(read(&next, &video, "bytes=0-1,4-7").status(), 206);
+        assert!(allowed(&root, &old));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            (unrelated, nested, stale, renamed),
+            (false, false, false, false)
+        );
+    }
+
+    #[test]
+    fn review_gif_tile_is_the_first_frame_only() {
+        let path = std::env::temp_dir().join(format!("tile-{}.GIF", std::process::id()));
+        let mut bytes = Vec::new();
+        {
+            let mut gif = gif::Encoder::new(&mut bytes, 480, 320, &[255, 0, 0, 0, 0, 255]).unwrap();
+            for index in [0, 1] {
+                gif.write_frame(&gif::Frame::from_indexed_pixels(
+                    480,
+                    320,
+                    vec![index; 480 * 320],
+                    None,
+                ))
+                .unwrap();
+            }
+        }
+        fs::write(&path, &bytes).unwrap();
+        let (small, mime) = tile_file(path.clone()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut original = Vec::new();
+        open_media(&path)
+            .unwrap()
+            .0
+            .read_to_end(&mut original)
+            .unwrap();
+        assert_eq!(original, bytes);
+        fs::write(&path, b"broken").unwrap();
+        let broken = tile_file(path.clone());
+        fs::remove_file(path).unwrap();
+        assert_eq!(mime, "image/png");
+        let image = image::load_from_memory(&small).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (240, 160));
+        assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert!(broken.is_err());
+    }
 
     #[test]
     fn files_conversion_keeps_a_file_created_during_encoding() {

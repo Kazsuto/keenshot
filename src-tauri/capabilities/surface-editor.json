@@ -6,6 +6,8 @@
     "editor-*"
   ],
   "permissions": [
+    "core:window:allow-destroy",
+    "core:window:allow-is-maximized",
     "allow-agents-waiting",
     "allow-annotations-copy",
     "allow-annotations-paste",

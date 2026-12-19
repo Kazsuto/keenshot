@@ -210,6 +210,17 @@ fn open_args(
     editor::from_args(app, &args)
 }
 
+fn preview_allowed(
+    label: &str,
+    path: &std::path::Path,
+    folder: impl FnOnce() -> Result<std::path::PathBuf, String>,
+) -> bool {
+    match label {
+        "library" => folder().is_ok_and(|folder| library::contains(&folder, path)),
+        _ => retouch::preview(label, path),
+    }
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     // A debug build keeps its own data folder, `%APPDATA%\app.keenshot.dev`: it never reads, cleans or writes the
@@ -240,12 +251,24 @@ fn main() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(thumbs::Thumbs::default())
+        // Tauri's asset scope is shared and additive. Recheck the requesting window on every read.
+        .register_asynchronous_uri_scheme_protocol("asset", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let label = context.webview_label().to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = library::preview(&request, |path| {
+                    preview_allowed(&label, path, || settings::folder(&app))
+                });
+                responder.respond(response);
+            });
+        })
         // The small pictures of the library and history tiles (`library::tile`), made off the main thread.
         .register_asynchronous_uri_scheme_protocol("tile", |context, request, responder| {
             let app = context.app_handle().clone();
             let address = request.uri().to_string();
+            let label = context.webview_label().to_owned();
             thread::spawn(move || {
-                let (status, body, kind) = match library::tile(&app, &address) {
+                let (status, body, kind) = match library::tile(&app, &label, &address) {
                     Ok((body, kind)) => (200, body, kind),
                     Err(error) => {
                         eprintln!("tile: {error}");
@@ -569,6 +592,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn review_preview_is_not_shared_with_unrelated_windows() {
+        let folder = std::env::temp_dir();
+        let path = folder.join("example.png");
+        let allowed = |label: &str| super::preview_allowed(label, &path, || Ok(folder.clone()));
+        assert!(allowed("library"));
+        assert!(!allowed("menu"));
+    }
+
     #[test]
     fn the_store_package_names_its_data_folder_by_its_real_path() {
         use std::path::{Path, PathBuf};

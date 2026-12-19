@@ -186,7 +186,14 @@ pub fn capture(
 
 /// A window by its handle, or the frontmost whose title holds `title`, in any case.
 fn find_window(id: Option<isize>, title: Option<String>) -> Result<pick::Listed, Failure> {
-    let listed = pick::list();
+    find_window_in(pick::list(), id, title)
+}
+
+pub(crate) fn find_window_in(
+    listed: Vec<pick::Listed>,
+    id: Option<isize>,
+    title: Option<String>,
+) -> Result<pick::Listed, Failure> {
     let found = match (id, title) {
         (Some(id), None) => listed.into_iter().find(|window| window.id == id),
         (None, Some(title)) if !title.trim().is_empty() => {
@@ -450,7 +457,7 @@ pub fn latest(app: &AppHandle) -> Result<Value, Failure> {
 }
 
 /// How many captures a page of `search` gives.
-const PAGE: usize = 10;
+pub(crate) const PAGE: usize = 10;
 
 /// `search`: the images the history keeps, newest first, `PAGE` from `offset`, whose text holds every word of
 /// `query`, taken from program `app` (`chrome`, any case) when given: each one's id, for `image` and `text`, and the
@@ -488,31 +495,35 @@ pub fn search(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             "history is off: KeenShot keeps no capture".into(),
         ));
     }
-    let hits = history::search(app, &asked.query, program, true);
-    let entries = history::view(app).map_err(failed)?.entries;
-    let found: Vec<Value> = hits
+    let hits = history::image_search(app, &asked.query, program, asked.offset);
+    Ok(page(hits, asked.offset, utc))
+}
+
+fn page(
+    hits: Vec<(history::Entry, String)>,
+    offset: usize,
+    taken: impl Fn(u64) -> String,
+) -> Value {
+    let more = hits.len() > PAGE;
+    let captures: Vec<Value> = hits
         .into_iter()
-        .filter_map(|hit| {
-            let entry = entries.iter().find(|entry| entry.id == hit.id)?;
-            (entry.kind == history::Kind::Image).then(|| {
-                json!({
-                    "capture": entry.id,
-                    "name": entry.name,
-                    "taken": utc(entry.id),
-                    "app": entry.app,
-                    "agent": entry.agent,
-                    "line": hit.line,
-                })
+        .take(PAGE)
+        .map(|(entry, line)| {
+            json!({
+                "capture": entry.id,
+                "name": entry.name,
+                "taken": taken(entry.id),
+                "app": entry.app,
+                "agent": entry.agent,
+                "line": line,
             })
         })
         .collect();
-    let mut result = json!({
-        "captures": found.iter().skip(asked.offset).take(PAGE).collect::<Vec<_>>(),
-    });
-    if asked.offset.saturating_add(PAGE) < found.len() {
-        result["next_offset"] = json!(asked.offset + PAGE);
+    let mut result = json!({ "captures": captures });
+    if more {
+        result["next_offset"] = json!(offset + PAGE);
     }
-    Ok(result)
+    result
 }
 
 /// `ms` milliseconds since 1970 as a time in UTC, `2026-12-09T10:12:00Z`.
@@ -1140,6 +1151,41 @@ pub fn record_get(args: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_only_the_requested_page_is_formatted() {
+        let entries: Vec<history::Entry> = (1..=21)
+            .rev()
+            .map(|id| {
+                serde_json::from_value(json!({
+                    "id": id, "name": format!("{id}.png"), "kind": "image", "bytes": 1
+                }))
+                .unwrap()
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0);
+        let taken = |id| {
+            calls.set(calls.get() + 1);
+            utc(id)
+        };
+        let get = |offset| {
+            let hits = entries
+                .iter()
+                .skip(offset)
+                .take(PAGE + 1)
+                .map(|entry| (entry.clone(), "masked".into()))
+                .collect();
+            page(hits, offset, taken)
+        };
+        let first = get(0);
+        assert_eq!(first["captures"][9]["capture"], 12);
+        assert_eq!(first["next_offset"], 10);
+        let second = get(10);
+        assert_eq!(second["captures"][0]["capture"], 11);
+        assert_eq!(second["captures"][0]["line"], "masked");
+        assert!(get(20).get("next_offset").is_none());
+        assert_eq!(calls.get(), 21);
+    }
 
     #[test]
     fn a_capture_id_is_told_as_its_time_in_utc() {

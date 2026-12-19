@@ -807,19 +807,60 @@ pub struct Hit {
 pub fn search(app: &AppHandle, query: &str, program: Option<&str>, agent_view: bool) -> Vec<Hit> {
     prune(app);
     let masked = agent_view && settings::get(app).redact_agents;
-    let mut hits =
-        with(|entries| search_in(entries, &TEXT.lock().unwrap(), query, program, masked));
-    hits.retain(|hit| !agent_view || !outlived(app, hit.id));
-    hits
+    with(|entries| {
+        search_in(entries, &TEXT.lock().unwrap(), query, program, masked)
+            .filter(|(entry, _)| !agent_view || !outlived(app, entry.id))
+            .map(|(_, hit)| hit)
+            .collect()
+    })
 }
 
-fn search_in(
+/// Only the requested images and one lookahead, in the same snapshot as their text.
+pub fn image_search(
+    app: &AppHandle,
+    query: &str,
+    program: Option<&str>,
+    offset: usize,
+) -> Vec<(Entry, String)> {
+    prune(app);
+    let settings = settings::get(app);
+    with(|entries| {
+        image_page(
+            entries,
+            &TEXT.lock().unwrap(),
+            query,
+            program,
+            settings.redact_agents,
+            offset,
+            settings.history_days,
+        )
+    })
+}
+
+fn image_page(
     entries: &[Entry],
     text: &BTreeMap<u64, Text>,
     query: &str,
     program: Option<&str>,
     masked: bool,
-) -> Vec<Hit> {
+    offset: usize,
+    days: u16,
+) -> Vec<(Entry, String)> {
+    search_in(entries, text, query, program, masked)
+        .filter(|(entry, _)| entry.kind == Kind::Image && !expired_now(entry.id, days))
+        .skip(offset)
+        .take(crate::agent::PAGE + 1)
+        .map(|(entry, hit)| (entry.clone(), hit.line))
+        .collect()
+}
+
+fn search_in<'a>(
+    entries: &'a [Entry],
+    text: &'a BTreeMap<u64, Text>,
+    query: &str,
+    program: Option<&'a str>,
+    masked: bool,
+) -> impl Iterator<Item = (&'a Entry, Hit)> {
     let words: Vec<String> = query
         .split_whitespace()
         .map(|word| folded(word).0)
@@ -827,14 +868,17 @@ fn search_in(
     entries
         .iter()
         .rev()
-        .filter(|entry| program.is_none_or(|program| entry.app.eq_ignore_ascii_case(program)))
-        .filter_map(|entry| {
+        .filter(move |entry| program.is_none_or(|program| entry.app.eq_ignore_ascii_case(program)))
+        .filter_map(move |entry| {
             let Some(first) = words.first() else {
-                return Some(Hit {
-                    id: entry.id,
-                    line: String::new(),
-                    bold: None,
-                });
+                return Some((
+                    entry,
+                    Hit {
+                        id: entry.id,
+                        line: String::new(),
+                        bold: None,
+                    },
+                ));
             };
             let found = text.get(&entry.id)?;
             let read = if masked { &found.masked } else { &found.lines };
@@ -852,13 +896,15 @@ fn search_in(
                 .find(|(_, (line, _))| line.contains(first.as_str()))?;
             let start = line[..line.find(first.as_str())?].chars().count();
             let end = start + first.chars().count();
-            Some(Hit {
-                id: entry.id,
-                line: read[at].clone(),
-                bold: Some([from[start], from[end - 1] + 1]),
-            })
+            Some((
+                entry,
+                Hit {
+                    id: entry.id,
+                    line: read[at].clone(),
+                    bold: Some([from[start], from[end - 1] + 1]),
+                },
+            ))
         })
-        .collect()
 }
 
 /// `text` in lower case, without accents nor spaces, and for each of its characters the place in `text` of the
@@ -970,6 +1016,25 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_image_search_keeps_one_page_and_lookahead() {
+        let (mut entries, text) = searched();
+        entries.extend((4..=25).map(entry));
+        let ids =
+            |page: &[(Entry, String)]| page.iter().map(|(entry, _)| entry.id).collect::<Vec<_>>();
+        let search =
+            |query: &str, offset| image_page(&entries, &text, query, None, true, offset, u16::MAX);
+        let masked = search("Token", 0);
+        assert_eq!(ids(&masked), [2]);
+        assert!(!masked[0].1.contains("KeenShotTest"));
+        assert!(search("KeenShotTest", 0).is_empty());
+        assert_eq!(ids(&search("", 0)), (15..=25).rev().collect::<Vec<_>>());
+        assert_eq!(ids(&search("", 10)), (5..=15).rev().collect::<Vec<_>>());
+        assert_eq!(ids(&search("", 20)), [5, 4, 2, 1]);
+        assert!(search("", usize::MAX).is_empty());
+        assert!(image_page(&entries, &text, "", None, false, 0, 0).is_empty());
+    }
 
     thread_local! {
         pub(super) static FAIL_READ: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
@@ -1453,6 +1518,8 @@ mod tests {
     fn found(query: &str, program: Option<&str>, masked: bool) -> Vec<Hit> {
         let (entries, text) = searched();
         search_in(&entries, &text, query, program, masked)
+            .map(|(_, hit)| hit)
+            .collect()
     }
 
     fn ids(hits: &[Hit]) -> Vec<u64> {

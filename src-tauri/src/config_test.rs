@@ -8,9 +8,8 @@ use serde_json::Value;
 /// All a capability for every window (`"windows": ["*"]`) may grant: the window basics, and the settings every page
 /// renders with (`followSettings` in `main.tsx`).
 const FOR_EVERY_WINDOW: &[&str] = &[
-    "core:default",
-    "core:window:allow-close",
-    "core:window:allow-destroy",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-settings-get",
 ];
 
@@ -142,7 +141,9 @@ fn the_checks_catch_what_they_promise() {
         r#"{"identifier": "one", "windows": ["main"], "permissions": ["fs:default", "shell:allow-execute", "sql:allow-execute"]}"#,
     )
     .unwrap();
-    assert_eq!(capability_problems(&bad).len(), 4);
+    let problems = capability_problems(&bad);
+    assert_eq!(problems.len(), 5);
+    assert!(problems.contains(&"default.json: core:default granted to every window".into()));
     std::fs::remove_dir_all(bad).unwrap();
 
     for csp in [
@@ -156,4 +157,72 @@ fn the_checks_catch_what_they_promise() {
         assert!(!csp_problems(csp).is_empty(), "{csp}");
     }
     assert!(csp_problems("default-src 'self'; connect-src ipc: http://ipc.localhost").is_empty());
+}
+
+#[test]
+fn review_window_permissions_are_scoped() {
+    let app = tauri::test::mock_builder()
+        .build(tauri::generate_context!())
+        .unwrap();
+    let allowed = |label: &str, plugin: &str, command: &str| {
+        let window = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        window
+            .resolve_command_scope::<Value>(plugin, command)
+            .unwrap()
+            .is_some()
+    };
+    assert!(allowed("editor-1", "window", "destroy"));
+    assert!(allowed("editor-2", "window", "is_maximized"));
+    assert!(allowed("library", "window", "start_dragging"));
+    assert!(allowed("preferences", "window", "internal_toggle_maximize"));
+    assert!(allowed("overlay-1", "event", "listen"));
+    assert!(!allowed("menu", "window", "destroy"));
+    assert!(!allowed("overlay-2", "event", "emit"));
+    assert!(!allowed("overlay-3", "tray", "remove_by_id"));
+    let mut grants = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for file in std::fs::read_dir(root().join("capabilities")).unwrap() {
+        let capability = read(&file.unwrap().path());
+        for permission in capability["permissions"].as_array().unwrap() {
+            let id = permission
+                .as_str()
+                .or_else(|| permission["identifier"].as_str())
+                .unwrap();
+            if id.starts_with("core:") {
+                for window in capability["windows"].as_array().unwrap() {
+                    grants
+                        .entry(id.into())
+                        .or_default()
+                        .push(window.as_str().unwrap().into());
+                }
+            }
+        }
+    }
+    for windows in grants.values_mut() {
+        windows.sort();
+    }
+    let drag = [
+        "editor-*",
+        "library",
+        "pin-*",
+        "preferences",
+        "recbar-*",
+        "retouch-*",
+        "welcome",
+    ];
+    assert_eq!(
+        serde_json::json!(grants),
+        serde_json::json!({
+            "core:event:allow-listen": ["*"],
+            "core:event:allow-unlisten": ["*"],
+            "core:window:allow-close": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
+            "core:window:allow-destroy": ["editor-*"],
+            "core:window:allow-is-maximized": ["editor-*"],
+            "core:window:allow-start-dragging": drag,
+            "core:window:allow-internal-toggle-maximize": drag,
+            "core:window:allow-minimize": ["editor-*", "retouch-*"],
+            "core:window:allow-toggle-maximize": ["editor-*", "retouch-*"]
+        })
+    );
 }

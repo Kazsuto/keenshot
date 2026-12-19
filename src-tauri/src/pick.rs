@@ -82,9 +82,15 @@ pub fn rects(screen: RECT) -> Vec<Aim> {
         .collect()
 }
 
+fn selected(id: isize, windows: impl FnOnce() -> Vec<Listed>) -> Result<Target, String> {
+    crate::agent::find_window_in(windows(), Some(id), None)
+        .map(|window| Target::Window(window.id))
+        .map_err(|(_, message)| message)
+}
+
 /// PNG of a window, shrunk for the grid.
 pub fn thumbnail(app: &AppHandle, id: isize) -> Result<Vec<u8>, String> {
-    let (image, _) = capture::shot(Target::Window(id), false, settings::get(app).method)?;
+    let (image, _) = capture::shot(selected(id, list)?, false, settings::get(app).method)?;
     output::encode(
         &crate::thumbs::fitted(&image, (THUMB.0 as f64, THUMB.1 as f64)),
         output::Format::Png,
@@ -105,8 +111,9 @@ pub struct Held {
 pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     surfaces::close(app, "windows");
     let settings = settings::get(app);
+    let target = selected(id, list)?;
     surfaces::set_source(shell::window_source(id));
-    let (image, notice) = capture::shot(Target::Window(id), false, settings.method)?;
+    let (image, notice) = capture::shot(target, false, settings.method)?;
     let mut rect = RECT::default();
     // SAFETY: `rect` is a writable RECT; a stale handle only makes the call fail.
     let _ = unsafe { GetWindowRect(HWND(id as *mut c_void), &mut rect) };
@@ -137,6 +144,26 @@ pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_selection_is_checked_when_the_delay_ends() {
+        let present = std::cell::Cell::new(true);
+        let current = || {
+            if present.get() {
+                vec![Listed {
+                    id: 7,
+                    title: "Test".into(),
+                }]
+            } else {
+                vec![]
+            }
+        };
+        let delayed = || selected(7, current);
+        assert!(matches!(selected(7, current), Ok(Target::Window(7))));
+        present.set(false);
+        assert!(delayed().is_err());
+    }
+
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
