@@ -33,6 +33,26 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 - A change to a `keenshot://` command, a user-facing feature or a shortcut updates `USAGE.md` in the same commit; a change to the `.keenshot` format updates `FORMAT.md`.
 - A change to a user-facing feature, a shortcut or a release also needs the private site (`../../keenshot-site`) updated: end the task by asking the owner, with what to change page by page (`.agents/rules/release.md`, "Website"), and edit the site only after that yes. Read `../../keenshot-site/AGENTS.md` before editing it.
 
+## Change → required check
+
+A change is done only when every row it touches has passed. `pnpm check` runs in the CI's `lint` and `test` jobs on every pull request; "PC only" means no CI job replays it, so the result is reported with its evidence. "The dev app" is a debug build launched and driven as the local verify rule says.
+
+| Change | Required check | Scope | Where |
+| --- | --- | --- | --- |
+| Rust core (`src-tauri/src/`) | `pnpm check`; a test in the changed file's `tests` module for the fixed or added behaviour | Whole crate; the test targets the behaviour | CI |
+| `#[tauri::command]` or capability | `pnpm check`; the command listed in `build.rs`; the capability no wider than the surface needs; the command called from the dev app | Command and the surfaces that call it | CI, the dev app PC only |
+| UI and user-facing strings (`src/`) | `pnpm check`, `pnpm build`; the string in `en.json` and `fr.json`; `USAGE.md` for a feature or shortcut; the surface seen in the dev app | Changed surfaces | CI, the dev app PC only |
+| `.keenshot` format | `FORMAT.md` in the same commit; a test that reads a file written before the change | Format reader and writer | CI |
+| History and user data | A Rust test of the path (clear, remove, restart, retention); never run against the installed app's data | History, settings, captures, projects | CI, the dev app PC only |
+| Privacy and public files | `node scripts/public-check.mjs`; the diff read for absolute paths, personal names and `docs/` content | Every tracked file and the history | CI and pre-push hook; diff reading PC only |
+| Build scripts and deliverable (`scripts/`, `pnpm pack:msix`) | The script run in a throwaway worktree, never in the working copy; the output folder holds only files from that run | Script and its output | PC only |
+| CI and checks (`.github/workflows/`, `pnpm check` scripts) | A push to a `ci/**` branch before `main`; the check shown failing on a planted defect | Changed jobs | CI |
+| Dependency | Licence in the allowed list; `cargo audit` with no vulnerability for a `Cargo.lock` change | Added or updated packages | `cargo audit` PC only; `cargo-deny`, `pnpm audit`, `pnpm licenses:check` CI |
+
+- Regression tests: Rust in the `tests` module of the fixed file; JavaScript in `src/**/*.test.mjs` beside the module; scripts in `scripts/*.test.mjs`. Each one fails on the code before the fix.
+- **NEVER** weaken a check: remove, disable or narrow a test or assertion, copy the expected value from the actual result, widen a tolerance, timeout or retry count, or remove a CI step. Only a change to that behaviour may do it, with an expectation at least as strict.
+- A build that carries the installed identifier (`app.keenshot`: release exes, the installer, the `.msix`) is never launched without an isolated profile. Only a debug build, which keeps its own data folder, is launched to check a change.
+
 ## Rules
 
 Detailed rules live in `.agents/rules/` (local, not published); read the relevant file before acting. Link each new file here.

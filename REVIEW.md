@@ -12,11 +12,12 @@ What a reviewer of this repository looks for, and what it leaves alone. Every fi
 - Lost or corrupted user data: a capture, a `.keenshot` file or the settings file overwritten or misread, or a format change without `FORMAT.md`.
 - A leak into this public repository: an absolute local path, a personal name or email, content from `docs/`.
 - Code that contradicts the brief or proposal in scope, or a feature half wired: a user-facing string missing from `en.json` or `fr.json`, a feature or shortcut change without `USAGE.md`.
+- A weakened check: a test or assertion removed, disabled or narrowed, an expected value copied from the actual result, a tolerance, timeout or retry count widened, a CI step removed, without a behaviour change that sets an expectation at least as strict (`AGENTS.md`, "Change → required check").
 - Extra code: a duplicate of an existing helper, an abstraction with a single use, dead code, a new dependency for what a few lines do.
 
 ## Skip
 
-- Formatting, lint, types, tests, dependency audits and licences: `pnpm check` and the CI already enforce them.
+- Formatting, lint, types, whether the tests pass, dependency audits and licences: `pnpm check` and the CI already enforce them. What a test still detects is reviewed (see above).
 - Style preferences and naming taste.
 - Code the change did not touch, unless the change breaks it.
 
