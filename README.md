@@ -2,7 +2,7 @@
 
 Screen capture, annotation and recording for Windows 11. Source available, offline, no account; only the update check is counted, anonymously.
 
-<img src=".github/readme/area-capture.gif" alt="Animation of an area capture: the screen dims, an area is traced over a budget chart, its thumbnail lands in the bottom-right corner and a message says the capture is copied." width="880">
+<img src=".github/readme/editor-demo.webp" alt="In KeenShot's editor, a pointer outlines failed payments on a sales dashboard, creates a three-color mesh gradient, adds a dark laptop frame and tilts it in 3D." width="880">
 
 **[Download the latest release](https://github.com/Kazsuto/keenshot/releases/latest)** · Windows 11 x64 · [User guide](USAGE.md) · [Website](https://keenshot.app)
 
