@@ -1,7 +1,8 @@
 // `pnpm pack:msix`: builds the release exes (keenshot.exe and keenshot-cli.exe, without the installer) and packs
 // them into the Microsoft Store package, `src-tauri/target/msix/KeenShot_<version>_x64.msix`, unsigned: the Store
 // signs it. Needs the Windows SDK (makeappx, makepri); the images come from `src-tauri/icons/icon.svg` through the
-// Tauri CLI.
+// Tauri CLI. It empties `src-tauri/target/msix` before anything else, so after any failure no older package is left
+// there to pass for a new one.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ const root = join(import.meta.dirname, "..", "src-tauri");
 const release = join(root, "target", "release");
 const out = join(root, "target", "msix");
 const layout = join(out, "layout");
+rmSync(out, { recursive: true, force: true });
 
 const fail = (message) => {
   console.error(`pack:msix: ${message}`);
@@ -32,7 +34,6 @@ const tool = (name, args) => execFileSync(join(kits, sdk, "x64", name), args, { 
 const tauri = join(root, "..", "node_modules", "@tauri-apps", "cli", "tauri.js");
 execFileSync(process.execPath, [tauri, "build", "--no-bundle"], { cwd: join(root, ".."), stdio: "inherit" });
 
-rmSync(out, { recursive: true, force: true });
 mkdirSync(join(layout, "Assets"), { recursive: true });
 writeFileSync(join(layout, "AppxManifest.xml"), manifest);
 for (const exe of ["keenshot.exe", "keenshot-cli.exe"]) copyFileSync(join(release, exe), join(layout, exe));
