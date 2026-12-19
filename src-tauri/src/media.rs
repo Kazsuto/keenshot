@@ -1165,6 +1165,7 @@ mod tests {
         record(&raw, (640, 360), false); // dropped without `finish`, as a crash would leave it
         let (frames, _, last) = count(&raw);
         assert!(frames > 0, "nothing recovered");
+        let _com = init_thread().unwrap();
         assert!(
             (last_frame(&raw).unwrap() - last).abs() < SECOND / 30,
             "the length read without decoding"

@@ -29,8 +29,22 @@ pub struct Listed {
 /// not KeenShot's own and not the desktop.
 // ponytail: minimized windows are left out, Windows gives no picture of them.
 pub fn list() -> Vec<Listed> {
+    candidates(None)
+}
+
+fn candidates(id: Option<isize>) -> Vec<Listed> {
     let own = std::process::id();
-    let windows = Window::enumerate().unwrap_or_default();
+    let windows = match id {
+        None => Window::enumerate().unwrap_or_default(),
+        Some(id) => {
+            // Match the visibility and style checks performed by Window::enumerate.
+            let window = Window::from_raw_hwnd(id as *mut c_void);
+            if !window.is_valid() {
+                return Vec::new();
+            }
+            vec![window]
+        }
+    };
     windows
         .into_iter()
         .filter_map(|window| {
@@ -82,15 +96,18 @@ pub fn rects(screen: RECT) -> Vec<Aim> {
         .collect()
 }
 
-fn selected(id: isize, windows: impl FnOnce() -> Vec<Listed>) -> Result<Target, String> {
-    crate::agent::find_window_in(windows(), Some(id), None)
+fn selected(
+    id: isize,
+    windows: impl FnOnce(Option<isize>) -> Vec<Listed>,
+) -> Result<Target, String> {
+    crate::agent::find_window_in(windows(Some(id)), Some(id), None)
         .map(|window| Target::Window(window.id))
         .map_err(|(_, message)| message)
 }
 
 /// PNG of a window, shrunk for the grid.
 pub fn thumbnail(app: &AppHandle, id: isize) -> Result<Vec<u8>, String> {
-    let (image, _) = capture::shot(selected(id, list)?, false, settings::get(app).method)?;
+    let (image, _) = capture::shot(selected(id, candidates)?, false, settings::get(app).method)?;
     output::encode(
         &crate::thumbs::fitted(&image, (THUMB.0 as f64, THUMB.1 as f64)),
         output::Format::Png,
@@ -111,7 +128,7 @@ pub struct Held {
 pub fn capture(app: &AppHandle, id: isize, held: Held) -> Result<(), String> {
     surfaces::close(app, "windows");
     let settings = settings::get(app);
-    let target = selected(id, list)?;
+    let target = selected(id, candidates)?;
     surfaces::set_source(shell::window_source(id));
     let (image, notice) = capture::shot(target, false, settings.method)?;
     let mut rect = RECT::default();
@@ -146,9 +163,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tour_thumbnails_query_one_window_each() {
+        let mut examined = 0;
+        for id in 1..=30 {
+            let target = selected(id, |requested| {
+                (1..=30)
+                    .filter(|n| requested.is_none_or(|key| key == *n))
+                    .map(|id| {
+                        examined += 1;
+                        Listed {
+                            id,
+                            title: id.to_string(),
+                        }
+                    })
+                    .collect()
+            });
+            assert!(matches!(target, Ok(Target::Window(found)) if found == id));
+        }
+        assert_eq!(examined, 30);
+    }
+
+    #[test]
     fn review_selection_is_checked_when_the_delay_ends() {
         let present = std::cell::Cell::new(true);
-        let current = || {
+        let current = |_| {
             if present.get() {
                 vec![Listed {
                     id: 7,

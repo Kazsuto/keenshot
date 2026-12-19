@@ -352,34 +352,49 @@ pub(crate) fn save_named(
     name: &str,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
+    save_staged(folder, name, write, false)
+}
+
+pub(crate) fn save_staged(
+    folder: &Path,
+    name: &str,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+    replacing: bool,
+) -> Result<PathBuf, String> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::MoveFileW;
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']) {
         return Err("invalid file name".into());
     }
     fs::create_dir_all(folder).map_err(crate::text)?;
-    let staging = folder.join(format!(
+    // Use the canonical Windows path for both MoveFileW arguments, including long staging paths.
+    let real = fs::canonicalize(folder).map_err(crate::text)?;
+    let stage = format!(
         ".keenshot-{}-{}",
         std::process::id(),
         crate::history::now_id()
-    ));
+    );
+    let staging = folder.join(&stage);
+    let source = HSTRING::from(real.join(stage).join(name).as_path());
     fs::create_dir(&staging).map_err(crate::text)?;
     let file = staging.join(name);
+    let mut preserve = false;
     let saved = write(&file).and_then(|()| loop {
         let target = free_path(folder, name);
+        let destination = real.join(target.file_name().unwrap_or_default());
         // SAFETY: both paths are live, nul-terminated strings. MoveFileW never replaces a target.
-        match unsafe {
-            MoveFileW(
-                &HSTRING::from(file.as_path()),
-                &HSTRING::from(target.as_path()),
-            )
-        } {
+        match unsafe { MoveFileW(&source, &HSTRING::from(destination.as_path())) } {
             Ok(()) => break Ok(target),
             Err(_) if target.exists() => continue,
+            Err(error) if replacing => {
+                // The original has already gone to the recycle bin. Keep the edit outside the session.
+                preserve = true;
+                break Err(format!("{}: {error}", file.display()));
+            }
             Err(error) => break Err(crate::text(error)),
         }
     });
-    if saved.is_err() {
+    if saved.is_err() && !preserve {
         let _ = fs::remove_file(file);
     }
     let _ = fs::remove_dir(staging);
@@ -1221,6 +1236,33 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_failed_publication_keeps_only_completed_replacements() {
+        let folder = std::env::temp_dir().join(format!("staged-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let name = format!("{}.mp4", "v".repeat(250));
+        fs::write(folder.join(&name), b"other").unwrap();
+        let write = |path: &Path| fs::write(path, b"edited").map_err(crate::text);
+        assert!(save_named(&folder, &name, write).is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        let mut prepared = PathBuf::new();
+        let error = save_staged(
+            &folder,
+            &name,
+            |file| {
+                prepared = file.to_owned();
+                write(file)
+            },
+            true,
+        )
+        .unwrap_err();
+        let copy = fs::read(&prepared);
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"other");
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(copy.unwrap(), b"edited");
+        assert!(error.contains(&*prepared.to_string_lossy()));
+    }
 
     fn session(root: &Path, debug: bool) -> std::io::Result<(PathBuf, fs::File)> {
         let path = session_path(root, debug);

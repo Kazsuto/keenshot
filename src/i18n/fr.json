@@ -235,6 +235,8 @@
   "history.count": "{n} captures",
   "history.delete": "Retirer de l'historique",
   "history.empty": "Aucune capture pour l'instant. Ctrl Maj 1 capture une zone.",
+  "history.retry": "Réessayer",
+  "history.unavailable": "Historique indisponible. Impossible de lire les captures conservées.",
   "history.gifs": "GIF",
   "history.images": "Images",
   "history.noMatch": "Aucune capture ne contient « {q} ».",

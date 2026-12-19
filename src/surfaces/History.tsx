@@ -30,7 +30,17 @@ export function History() {
   const strip = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
 
-  const load = () => call("history_list").then(setView).catch(console.error);
+  const [unavailable, setUnavailable] = useState(false);
+  const load = () => call("history_list")
+    .then((next) => {
+      setView(next);
+      setUnavailable(false);
+    })
+    .catch((error) => {
+      console.error(error);
+      setView(undefined);
+      setUnavailable(true);
+    });
   useOn("history:changed", load);
   useEffect(() => {
     load();
@@ -142,7 +152,13 @@ export function History() {
             </div>
           </header>
 
-          {view && !view.enabled ? (
+          {unavailable ? (
+            <Empty text={t("history.unavailable")}>
+              <button onClick={load} className="h-7 rounded-lg bg-gc-fill px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h">
+                {t("history.retry")}
+              </button>
+            </Empty>
+          ) : view && !view.enabled ? (
             <Empty text={t("history.off")}>
               <button onClick={() => call("preferences_open")} className="h-7 rounded-lg bg-gc-fill px-3 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h">
                 {t("history.openPreferences")}

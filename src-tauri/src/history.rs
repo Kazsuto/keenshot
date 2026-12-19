@@ -7,7 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -150,7 +150,9 @@ static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// How many times the history was cleared: a copy still being written when it is cleared is not added after.
 static CLEARS: AtomicU64 = AtomicU64::new(0);
-/// Leftovers of writes overtaken by a clear. Never indexed, retried on clear or swept at startup.
+/// Copies may run together. A clear waits for publication and excludes new writes during inventory.
+static COPIES: RwLock<()> = RwLock::new(());
+/// Private files outside the index, retried on clear or swept at startup.
 static LEFTOVERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// The text read in each image of the index, by id, kept in `text.json`; an image not read yet has none. Taken after
 /// `INDEX` when both are.
@@ -200,19 +202,9 @@ fn with<T>(run: impl FnOnce(&mut Vec<Entry>) -> T) -> T {
 /// Reads the index, drops what the retention no longer keeps and the files no entry names (a capture cut
 /// short by a crash), and lets the pages load the copies.
 pub fn init(app: &AppHandle) {
-    let Ok(folder) = folder(app) else {
-        return;
-    };
-    if let Err(error) = load(&folder, crate::agent::folder(app).ok().as_deref()) {
+    if let Err(error) = folder(app).and_then(|folder| prepare(&folder, Some(app))) {
         eprintln!("history: {error}");
-        return;
     }
-    prune(app);
-    if let Err(error) = sweep(&folder) {
-        eprintln!("history cleanup: {error}");
-    }
-    let app = app.clone();
-    thread::spawn(move || catch_up(&app, &folder));
 }
 
 /// The part of `init` that reads only `folder`: the index, or the copies read back with the files of `agents`
@@ -220,36 +212,35 @@ pub fn init(app: &AppHandle) {
 /// next to `folder`, out of reach of `sweep`, instead of being overwritten by the next save.
 fn load(folder: &Path, agents: Option<&Path>) -> Result<(), String> {
     let path = folder.join("index.json");
-    let read: Vec<Entry> = match crate::read_held(&path) {
-        // Missing, the index may still have had copies: read them back rather than clean them all away. A folder
-        // without copies gives none.
+    let mut read: Vec<Entry> = match crate::read_held(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => rebuilt(folder, agents)?,
-        read => match read
-            .map_err(crate::text)
-            .and_then(|text| serde_json::from_str(&text).map_err(crate::text))
-        {
-            Ok(read) => read,
-            // Read back from the copies rather than lose them all to an index that will not read.
-            // ponytail: still held after 2 s, it cannot be set aside either, and the next save writes over it.
-            Err(error) => {
-                eprintln!("history index: {error}");
-                let seconds = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
-                let aside = folder.with_file_name(format!("history-index.json.{seconds}.bad"));
-                if let Err(error) = fs::rename(&path, aside) {
-                    eprintln!("history index: {error}");
+        Err(error) if error.kind() != ErrorKind::InvalidData => return Err(crate::text(error)),
+        read => match read.ok().and_then(|text| serde_json::from_str(&text).ok()) {
+            Some(entries) => entries,
+            None => {
+                let entries = rebuilt(folder, agents)?;
+                let stamp = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs());
+                let aside = folder.with_file_name(format!("history-index.json.{stamp}.bad"));
+                if aside.try_exists().map_err(crate::text)? {
+                    return Err("history index backup already exists".into());
                 }
-                rebuilt(folder, agents)?
+                fs::rename(&path, aside).map_err(crate::text)?;
+                entries
             }
         },
     };
     // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
-    let mut read = read;
     read.sort_by_key(|entry| entry.id);
     // From the projects there: an older KeenShot rewrites the index without them.
     for entry in &mut read {
-        entry.project = entry.kind == Kind::Image && entry.project_path(folder).is_file();
+        entry.project = entry.kind == Kind::Image
+            && match fs::metadata(entry.project_path(folder)) {
+                Ok(meta) => meta.is_file(),
+                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) => return Err(crate::text(error)),
+            };
     }
-    LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
+    LAST.fetch_max(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     // Before `prune`, which writes the text of the entries it keeps.
     load_text(folder);
@@ -274,12 +265,14 @@ fn internal(name: &str, project: bool) -> bool {
 }
 
 fn sweep(folder: &Path) -> Result<(), String> {
-    let kept: HashSet<PathBuf> = with(|entries| {
-        entries
-            .iter()
-            .flat_map(|entry| entry.files(folder))
-            .collect()
-    });
+    // Do not mistake an index or text write in progress for an abandoned .part file.
+    let index = INDEX.lock().unwrap();
+    let entries = index.as_ref().ok_or("history inventory incomplete")?;
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept: HashSet<PathBuf> = entries
+        .iter()
+        .flat_map(|entry| entry.files(folder))
+        .collect();
     // Rebuild the retry list after a restart without exposing unlisted copies in the history.
     let mut leftovers = Vec::new();
     for (dir, project) in [(folder.to_owned(), false), (projects_of(folder), true)] {
@@ -598,6 +591,36 @@ pub fn record_agent(app: &AppHandle, id: u64, file: PathBuf, name: String, progr
     keep(app, entry, move |_, path| crate::link_or_copy(&file, path));
 }
 
+/// Retry startup once per failed inventory, before any new copy. A clear needs no OCR catch-up.
+fn prepare(folder: &Path, app: Option<&AppHandle>) -> Result<(), String> {
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().unwrap();
+    if INDEX.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let agents = app.map(crate::agent::folder).transpose()?;
+    load(folder, agents.as_deref())?;
+    if let Some(app) = app {
+        prune(app);
+        if let Err(error) = sweep(folder) {
+            eprintln!("history cleanup: {error}");
+        }
+        let app = app.clone();
+        let folder = folder.to_owned();
+        thread::spawn(move || catch_up(&app, &folder));
+    }
+    Ok(())
+}
+
+fn dispatch(clears: u64, task: impl FnOnce(RwLockReadGuard<'static, ()>) + Send + 'static) {
+    thread::spawn(move || {
+        let copying = COPIES.read().unwrap();
+        if CLEARS.load(Ordering::SeqCst) == clears {
+            task(copying);
+        }
+    });
+}
+
 /// Writes a copy of `entry` with `write` on a thread of its own, then adds it, unless the history is off. An image's
 /// text is read after: the band shows the copy without waiting for it, and the capture never does. When the OCR fails,
 /// `catch_up` tries again at the next launch.
@@ -607,13 +630,17 @@ fn keep(
     write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
 ) {
     let clears = CLEARS.load(Ordering::SeqCst);
-    if settings::get(app).history_days == 0 || INDEX.lock().unwrap().is_none() {
+    if settings::get(app).history_days == 0 {
         return;
     }
     let (id, image) = (entry.id, entry.kind == Kind::Image);
     let app = app.clone();
-    thread::spawn(move || {
+    dispatch(clears, move |copying| {
         let written = folder(&app).and_then(|folder| {
+            prepare(&folder, Some(&app))?;
+            if with(|entries| entries.binary_search_by_key(&id, |other| other.id).is_ok()) {
+                return Err("history id already in use".into());
+            }
             let path = folder.join(entry.file());
             fs::create_dir_all(&folder).map_err(crate::text)?;
             write(&app, &path)?;
@@ -630,21 +657,8 @@ fn keep(
                     project: project_bytes.is_some(),
                     ..entry
                 };
-                // Checked under the index's lock, which `clear` takes after counting itself.
-                let added = with(|entries| {
-                    let added = CLEARS.load(Ordering::SeqCst) == clears;
-                    if added {
-                        insert(entries, entry);
-                    }
-                    added
-                });
-                if !added {
-                    if let Err(error) = discard_leftovers(project.into_iter().chain([path])) {
-                        eprintln!("history copy after clearing: {error}");
-                        surfaces::toast(&app, "historyDeleteFailed");
-                    }
-                    return;
-                }
+                with(|entries| insert(entries, entry));
+                drop(copying);
                 prune(&app);
                 let Some(folder) = path.parent() else {
                     return;
@@ -735,6 +749,8 @@ fn remove_notifying(folder: &Path, ids: &[u64], notify: impl FnOnce()) -> Result
 fn discard_leftovers(files: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
     let mut pending = LEFTOVERS.lock().unwrap_or_else(PoisonError::into_inner);
     pending.extend(files);
+    pending.sort_unstable();
+    pending.dedup();
     let mut failed = None;
     pending.retain(|file| match fs::remove_file(file) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -749,11 +765,8 @@ fn discard_leftovers(files: impl IntoIterator<Item = PathBuf>) -> Result<(), Str
 /// Empties the history, and the agents' captures and the feedback sent to agents with it. What will not go stays,
 /// for another try, and the errors come back.
 pub fn clear(app: &AppHandle) -> Result<(), String> {
-    CLEARS.fetch_add(1, Ordering::SeqCst);
-    let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
     let failed: Vec<String> = [
-        remove(app, &all),
-        discard_leftovers([]),
+        folder(app).and_then(|folder| clear_copies(&folder, || changed(app))),
         folder(app).and_then(|folder| discard_aside(&folder, 0, now())),
         crate::feedback::clear(app),
         crate::agent::clear(app),
@@ -765,6 +778,17 @@ pub fn clear(app: &AppHandle) -> Result<(), String> {
         true => Ok(()),
         false => Err(failed.join("; ")),
     }
+}
+
+fn clear_copies(folder: &Path, notify: impl FnOnce()) -> Result<(), String> {
+    let _exclusive = COPIES.write().unwrap();
+    CLEARS.fetch_add(1, Ordering::SeqCst);
+    prepare(folder, None)?;
+    // Repeat both inventories even if startup could not finish building the retry list.
+    let cleanup = sweep(folder);
+    let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
+    let removed = remove_notifying(folder, &all, notify);
+    removed.and(cleanup)
 }
 
 /// The user's last capture the history keeps, an image not taken by an agent: its id, copy and name.
@@ -783,6 +807,7 @@ pub fn latest(app: &AppHandle) -> Option<(u64, PathBuf, String)> {
 }
 
 pub fn view(app: &AppHandle) -> Result<View, String> {
+    prepare(&folder(app)?, Some(app))?;
     prune(app);
     Ok(View {
         enabled: settings::get(app).history_days > 0,
@@ -799,17 +824,11 @@ pub struct Hit {
     pub bold: Option<[usize; 2]>,
 }
 
-/// The captures, newest first, of `program` (`chrome`, any case) when one is given, whose text holds every word of
-/// `query`, case, accents and spaces ignored: `0x80070005` finds a line read `0x8007 0005`. For an agent, while the
-/// settings mask what agents see, the search looks in the masked text: a masked value is never found, never shown.
-/// An agent never gets a capture the retention no longer keeps, though its copy could not be removed: the band still
-/// lists it, to delete it again.
-pub fn search(app: &AppHandle, query: &str, program: Option<&str>, agent_view: bool) -> Vec<Hit> {
+/// The band's search includes every listed entry, including a locked copy the user can retry deleting.
+pub fn search(app: &AppHandle, query: &str, program: Option<&str>) -> Vec<Hit> {
     prune(app);
-    let masked = agent_view && settings::get(app).redact_agents;
     with(|entries| {
-        search_in(entries, &TEXT.lock().unwrap(), query, program, masked)
-            .filter(|(entry, _)| !agent_view || !outlived(app, entry.id))
+        search_in(entries, &TEXT.lock().unwrap(), query, program, false)
             .map(|(_, hit)| hit)
             .collect()
     })
@@ -1016,6 +1035,74 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_clear_retries_both_folders_after_partial_sweep() {
+        let _shared = shared();
+        let (root, folder) = named("retry-sweep");
+        let orphan = folder.join("2.mp4");
+        let project = projects_of(&folder).join("2.keenshot");
+        let saved = projects_of(&folder).join("saved.keenshot");
+        for path in [&orphan, &project, &saved] {
+            fs::write(path, b"fixture").unwrap();
+        }
+        FAIL_READ.set(projects_of(&folder));
+        assert!(sweep(&folder).unwrap_err().contains("entry unreadable"));
+        let failed = clear_copies(&folder, || {});
+        FAIL_READ.set(PathBuf::new());
+        clear_copies(&folder, || {}).unwrap();
+        let remaining = (orphan.exists(), project.exists(), saved.exists());
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!((failed.is_err(), remaining), (true, (false, false, true)));
+    }
+
+    #[test]
+    fn tour_capture_retries_inventory_before_saving() {
+        let _shared = shared();
+        let (root, folder) = named("retry-load");
+        *INDEX.lock().unwrap() = None;
+        fs::remove_file(folder.join("index.json")).unwrap();
+        fs::write(folder.join("private.txt"), b"foreign").unwrap();
+        FAIL_READ.set(folder.clone());
+        assert!(load(&folder, None).is_err());
+        assert!(prepare(&folder, None).is_err());
+        assert!(!folder.join("index.json").exists());
+        FAIL_READ.set(PathBuf::new());
+        let ready = prepare(&folder, None);
+        if ready.is_ok() {
+            fs::write(folder.join("2.png"), b"new").unwrap();
+            with(|entries| insert(entries, entry(2)));
+            save(&folder).unwrap();
+            prepare(&folder, None).unwrap();
+        }
+        let restored = restarted(&folder);
+        assert_eq!(fs::read(folder.join("1.png")).unwrap(), b"copy");
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(ready, Ok(()));
+        assert_eq!(
+            restored,
+            (
+                vec![1, 2],
+                vec!["1.png".into(), "2.png".into(), "private.txt".into()]
+            )
+        );
+    }
+
+    #[test]
+    fn tour_dispatch_returns_while_deletion_holds_the_index() {
+        let _shared = shared();
+        let mut deleting = INDEX.lock().unwrap();
+        *deleting = Some(vec![]);
+        let (sent, received) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            dispatch(CLEARS.load(Ordering::SeqCst), |_| {});
+            sent.send(()).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(2));
+        drop(deleting);
+        caller.join().unwrap();
+        assert_eq!(result, Ok(()), "capture waited for the index");
+    }
 
     #[test]
     fn review_image_search_keeps_one_page_and_lookahead() {

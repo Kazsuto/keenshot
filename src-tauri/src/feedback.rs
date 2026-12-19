@@ -163,6 +163,22 @@ fn load(folder: &Path, days: u16) -> Option<Feedback> {
     serde_json::from_slice(&bytes).ok()
 }
 
+fn next_sending(root: &Path, feedback: u64, days: u16) -> Result<(u64, u32), String> {
+    if feedback != 0 {
+        if let Some(previous) = load(&root.join(feedback.to_string()), days) {
+            let rev = previous.rev.checked_add(1).ok_or("too many revisions")?;
+            return Ok((feedback, rev));
+        }
+    }
+    // Never restart numbering under an expired, deleted or unreadable identity.
+    loop {
+        let id = history::now_id();
+        if id != feedback && !root.join(id.to_string()).try_exists().map_err(text)? {
+            return Ok((id, 1));
+        }
+    }
+}
+
 /// Writes `feedback.json` and `feedback.md` of `folder`; returns the Markdown.
 fn save(app: &AppHandle, folder: &Path, feedback: &Feedback) -> Result<String, String> {
     crate::write_whole(
@@ -196,13 +212,9 @@ pub fn send(
     }
     let (app_name, title) = editor::source(label)?;
     let settings = settings::get(app);
-    let id = match feedback {
-        0 => history::now_id(),
-        id => id,
-    };
-    let folder = folder_of(app, id)?;
     let files = FILES.lock().unwrap();
-    let rev = load(&folder, settings.history_days).map_or(1, |previous| previous.rev + 1);
+    let (id, rev) = next_sending(&data(app)?.join(FOLDER), feedback, settings.history_days)?;
+    let folder = folder_of(app, id)?;
     thumbs::write(app, &annotated, &folder.join(ANNOTATED))?;
     thumbs::write(app, &original, &folder.join(ORIGINAL))?;
     let read = under(&original, &notes, settings.text_language.as_deref());
@@ -965,6 +977,47 @@ fn remove(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_expired_or_deleted_feedback_rejects_delayed_reply() {
+        let root = std::env::temp_dir().join(format!("resend-{}", std::process::id()));
+        let mut first = sent();
+        first.rev = 1;
+        let folder = root.join(first.feedback.to_string());
+        fs::create_dir_all(&folder).unwrap();
+        let json = folder.join(JSON);
+        fs::write(&json, serde_json::to_vec(&first).unwrap()).unwrap();
+        assert_eq!(
+            next_sending(&root, first.feedback, 1).unwrap(),
+            (first.feedback, 2)
+        );
+        fs::File::options()
+            .write(true)
+            .open(&json)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(8 * 86400))
+            .unwrap();
+        let mut reordered = sent();
+        reordered.notes.swap(0, 1);
+        for (i, note) in reordered.notes.iter_mut().enumerate() {
+            note.n = i + 1;
+        }
+        (reordered.feedback, reordered.rev) = next_sending(&root, first.feedback, 1).unwrap();
+        let new_folder = root.join(reordered.feedback.to_string());
+        fs::create_dir_all(&new_folder).unwrap();
+        fs::write(
+            new_folder.join(JSON),
+            serde_json::to_vec(&reordered).unwrap(),
+        )
+        .unwrap();
+        let stale = load(&folder, 1).is_some_and(|current| current.rev == first.rev);
+        assert_ne!(load(&new_folder, 1).unwrap().notes[0].id, first.notes[0].id);
+        fs::remove_file(json).unwrap();
+        let deleted = next_sending(&root, first.feedback, 1).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(!stale, "old revision still addresses note 1");
+        assert_ne!(deleted, (first.feedback, first.rev));
+    }
 
     #[test]
     fn files_clear_waits_for_notes_and_private_project() {

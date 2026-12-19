@@ -235,6 +235,8 @@
   "history.count": "{n} captures",
   "history.delete": "Remove from history",
   "history.empty": "No capture yet. Ctrl Shift 1 captures an area.",
+  "history.retry": "Try again",
+  "history.unavailable": "History unavailable. KeenShot couldn’t read the saved history.",
   "history.gifs": "GIFs",
   "history.images": "Images",
   "history.noMatch": "No capture contains “{q}”.",

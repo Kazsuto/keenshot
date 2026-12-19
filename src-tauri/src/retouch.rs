@@ -320,16 +320,25 @@ fn cleanup(work: &Path, gif: bool) {
 /// Puts `made` in place of `original`, which goes to the recycle bin: under the original's name, with the
 /// extension of `made` when the format changed. The result reaches the folder first, so a failure loses nothing.
 fn replace(original: &Path, made: &Path) -> Result<PathBuf, String> {
+    replace_with(original, made, shell::recycle)
+}
+
+fn replace_with(
+    original: &Path,
+    made: &Path,
+    recycle: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let folder = original.parent().ok_or("no folder")?;
     let name = original.with_extension(made.extension().unwrap_or_default());
-    let target = thumbs::save_named(
+    let target = thumbs::save_staged(
         folder,
         &name.file_name().unwrap_or_default().to_string_lossy(),
         |part| {
             // Keep the result in the work folder until publication succeeds too.
             crate::link_or_copy(made, part)?;
-            shell::recycle(original)
+            recycle(original)
         },
+        true,
     )?;
     let _ = fs::remove_file(made);
     Ok(target)
@@ -348,6 +357,34 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_refused_move_after_recycling_keeps_a_durable_edit() {
+        let root = std::env::temp_dir().join(format!("replacing-{}", std::process::id()));
+        let folder = root.join("saved");
+        fs::create_dir_all(&folder).unwrap();
+        let original = folder.join(format!("{}.mp4", "a".repeat(250)));
+        let made = root.join("work.mp4");
+        fs::write(&made, b"edited").unwrap();
+        fs::write(&original, b"original").unwrap();
+        let recycled = root.join("bin.mp4");
+        let failed = replace_with(&original, &made, |old| {
+            fs::rename(old, &recycled).unwrap();
+            // The numbered alternative would exceed the volume's component limit.
+            fs::write(old, b"concurrent").unwrap();
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(recycled).unwrap(), b"original");
+        assert_eq!(fs::read(&original).unwrap(), b"concurrent");
+        fs::remove_file(made).unwrap();
+        let durable = fs::read_dir(&folder).unwrap().flatten().any(|e| {
+            fs::read(e.path().join(original.file_name().unwrap()))
+                .is_ok_and(|bytes| bytes == b"edited")
+        });
+        fs::remove_dir_all(root).unwrap();
+        assert!(durable, "only the work file survived");
+    }
 
     #[test]
     fn review_retouch_preview_belongs_to_its_open_document() {

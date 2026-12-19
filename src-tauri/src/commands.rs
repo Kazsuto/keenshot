@@ -944,7 +944,7 @@ pub fn history_list(app: AppHandle) -> Result<history::View, String> {
 /// The history entries, newest first, of `program` (`chrome`) when given, whose text holds every word of `query`.
 #[tauri::command(async)]
 pub fn history_search(app: AppHandle, query: String, program: Option<String>) -> Vec<history::Hit> {
-    history::search(&app, &query, program.as_deref(), false)
+    history::search(&app, &query, program.as_deref())
 }
 
 /// Runs an action on history entry `id`.

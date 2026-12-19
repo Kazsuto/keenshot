@@ -83,26 +83,84 @@ pub(crate) fn contains(folder: &Path, path: &Path) -> bool {
         && kind(path).is_some()
 }
 
-fn open_media(path: &Path) -> Result<(fs::File, String), String> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+fn local_file(attributes: u32, tag: u32) -> bool {
     use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
     };
-    let mut file = fs::File::options()
+    use windows::Win32::System::SystemServices::{IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_MASK};
+    let recall = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        || (attributes & recall.0 == 0 && tag & !IO_REPARSE_TAG_CLOUD_MASK == IO_REPARSE_TAG_CLOUD)
+}
+
+fn open_regular(path: &Path) -> Result<(fs::File, u64), String> {
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = fs::File::options()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
         .map_err(crate::text)?;
     let meta = file.metadata().map_err(crate::text)?;
-    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        // SAFETY: the open file owns this handle and info is an exact-size writable tag buffer.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileAttributeTagInfo,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        }
+        .map_err(crate::text)?;
+    }
+    if !meta.is_file() || !local_file(meta.file_attributes(), info.ReparseTag) {
         return Err("not a regular file".into());
     }
+    Ok((file, meta.len()))
+}
+
+fn compatible_mp4(header: &[u8]) -> bool {
+    if header.len() < 20 || &header[4..8] != b"ftyp" {
+        return false;
+    }
+    let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    size.is_multiple_of(4)
+        && header.get(16..size).is_some_and(|brands| {
+            brands
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|brand| matches!(brand, b"mp41" | b"mp42"))
+        })
+}
+
+fn open_media(path: &Path) -> Result<(fs::File, String), String> {
+    let (mut file, len) = open_regular(path)?;
     let mut header = [0; 8192];
-    let size = meta.len().min(header.len() as u64) as usize;
+    let size = len.min(header.len() as u64) as usize;
     file.read_exact(&mut header[..size]).map_err(crate::text)?;
     file.rewind().map_err(crate::text)?;
     // No extension fallback: a renamed document is not a preview.
-    let mime = tauri::utils::mime_type::MimeType::parse(&header[..size], "");
+    use tauri::utils::mime_type::MimeType;
+    let mut mime = MimeType::parse_with_fallback(&header[..size], "", MimeType::OctetStream);
+    if mime == "application/octet-stream"
+        && shell::has_extension(path, &["mp4"])
+        && compatible_mp4(&header[..size])
+    {
+        mime = "video/mp4".into();
+    }
     let valid = match kind(path) {
         Some(Kind::Video) if shell::has_extension(path, &["webm"]) => mime == "video/webm",
         Some(Kind::Video) => mime == "video/mp4" || mime == "video/x-m4v",
@@ -214,17 +272,26 @@ pub(crate) fn preview(
 
 /// The file `name` of the captures folder. A name that would leave the folder is refused.
 fn path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    checked_path(&settings::folder(app)?, name, None)
+}
+
+fn checked_path(folder: &Path, name: &str, action: Option<Action>) -> Result<PathBuf, String> {
     let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
-    let path = settings::folder(app)?.join(name);
-    if !plain || kind(&path).is_none() || open_media(&path).is_err() {
+    let path = folder.join(name);
+    if !plain || !contains(folder, &path) {
         return Err(format!("{name} is not in the captures folder"));
+    }
+    if matches!(action, Some(Action::Reveal | Action::Trash)) {
+        open_regular(&path)?;
+    } else {
+        open_media(&path)?;
     }
     Ok(path)
 }
 
 pub fn act(app: &AppHandle, action: Action, name: &str) -> Result<(), String> {
     crate::commands::trace(format_args!("library {action:?} {name}"));
-    let path = path(app, name)?;
+    let path = checked_path(&settings::folder(app)?, name, Some(action))?;
     match action {
         Action::Annotate => editor::open_path(app, path),
         Action::Pin => crate::pins::open(app, editor::Image::File(path), Default::default()),
@@ -395,6 +462,86 @@ fn convert_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tour_local_cloud_markers_do_not_authorize_redirects() {
+        use windows::Win32::Storage::FileSystem::*;
+        use windows::Win32::System::SystemServices::*;
+        let folder = Path::new("pictures");
+        let allowed = |path: &str, flags: u32, tag| {
+            contains(folder, Path::new(path))
+                && local_file(FILE_ATTRIBUTE_REPARSE_POINT.0 | flags, tag)
+        };
+        let file = "pictures/image.png";
+        assert!(!allowed("outside/image.png", 0, IO_REPARSE_TAG_CLOUD));
+        assert!(!allowed(
+            "pictures/../outside/image.png",
+            0,
+            IO_REPARSE_TAG_CLOUD
+        ));
+        for tag in [
+            IO_REPARSE_TAG_SYMLINK,
+            IO_REPARSE_TAG_MOUNT_POINT,
+            0,
+            0x90000001,
+        ] {
+            assert!(!allowed(file, 0, tag));
+        }
+        for flag in [
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        ] {
+            assert!(!allowed(file, flag.0, IO_REPARSE_TAG_CLOUD));
+        }
+        assert!(allowed(file, 0, IO_REPARSE_TAG_CLOUD));
+        assert!(allowed(file, 0, IO_REPARSE_TAG_CLOUD_1));
+    }
+
+    #[test]
+    fn tour_unrecognized_files_allow_only_reveal_and_trash() {
+        let root = std::env::temp_dir().join(format!("actions-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("empty.png"), b"").unwrap();
+        fs::write(root.join("note.png"), b"%PDF-1.7").unwrap();
+        let mut allowed = Vec::new();
+        for name in ["empty.png", "note.png"] {
+            for action in [Action::Reveal, Action::Trash] {
+                allowed.push(checked_path(&root, name, Some(action)).is_ok());
+                assert!(checked_path(&root, "../note.png", Some(action)).is_err());
+                assert!(checked_path(&root, "note.png:secret.png", Some(action)).is_err());
+            }
+            for action in [
+                None,
+                Some(Action::Pin),
+                Some(Action::Drag),
+                Some(Action::Annotate),
+            ] {
+                assert!(checked_path(&root, name, action).is_err());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(allowed, [true; 4]);
+    }
+
+    #[test]
+    fn tour_mp4_compatible_brand_must_be_inside_ftyp() {
+        let root = std::env::temp_dir().join(format!("brand-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("video.mp4");
+        for bad in [
+            b"\0\0\0\x10ftypiso8\0\0\0\0mp42",
+            b"\0\0\0\x18ftypiso8\0\0\0\0mp42",
+            b"\0\0\0\x14freeiso8\0\0\0\0mp42",
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(open_media(&path).is_err());
+        }
+        fs::write(&path, b"\0\0\0\x14ftypiso8\0\0\0\0mp42").unwrap();
+        let result = open_media(&path).map(|(_, mime)| mime);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, Ok("video/mp4".into()));
+    }
 
     #[test]
     fn review_library_only_serves_current_media() {
