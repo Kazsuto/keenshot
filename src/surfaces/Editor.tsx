@@ -1423,6 +1423,16 @@ export function Editor() {
       const project = await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current).finally(() => saving.current--);
       const sending = await editorFeedback(annotated, original, listed, project, feedback.current, clicked);
       feedback.current = sending.feedback;
+      if (sending.rev === 1) {
+        const detach = (list: Item[]) => list.map((item) =>
+          item.kind === "note" && (item.after || item.afterArea) ? { ...item, after: 0, afterArea: null } : item);
+        const detachSteps = (steps: Step[]) => steps.map((step) => ({ ...step, items: detach(step.items) }));
+        answered.current.clear();
+        clean.current.items = detach(clean.current.items);
+        setItems(detach);
+        setPast(detachSteps);
+        setFuture(detachSteps);
+      }
       const said = sending.agents > 1 ? "editor.sentToAgents" : sending.sent ? "editor.sentToAgent" : "editor.copiedForAgent";
       setStatus({ text: t(said).replace("{n}", String(sending.agents)) });
     } catch (error) {

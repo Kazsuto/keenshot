@@ -636,26 +636,19 @@ pub fn configured_folder(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Resolve junctions and case aliases even when the last directories do not exist yet.
 fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
-    // Only reuse a missing leaf's parent within this check. Every root may become a junction.
-    let mut last_parent = None::<(PathBuf, PathBuf)>;
-    let mut resolved = |path: &Path| -> Result<PathBuf, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
+    };
+
+    fn resolved(path: &Path) -> Result<PathBuf, String> {
         let absolute = std::path::absolute(path).map_err(crate::text)?;
         for parent in absolute.ancestors() {
-            let cached = last_parent
-                .as_ref()
-                .filter(|(seen, _)| parent != absolute && seen == parent);
-            let resolution = match cached {
-                Some((_, real)) => Ok(real.clone()),
-                None => {
-                    #[cfg(test)]
-                    tests::RESOLUTIONS.update(|n| n + 1);
-                    fs::canonicalize(parent)
-                }
-            };
-            match resolution {
+            #[cfg(test)]
+            tests::RESOLUTIONS.update(|n| n + 1);
+            match fs::canonicalize(parent) {
                 Ok(mut real) => {
                     if parent != absolute {
-                        last_parent = Some((parent.to_owned(), real.clone()));
                         real.push(absolute.strip_prefix(parent).map_err(crate::text)?);
                     }
                     return Ok(PathBuf::from(real.to_string_lossy().to_lowercase()));
@@ -665,17 +658,36 @@ fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
             }
         }
         Err("cannot resolve folder".into())
-    };
+    }
+
     let path = resolved(path)?;
-    for root in [
-        data.with_file_name("app.keenshot"),
-        data.with_file_name("app.keenshot.dev"),
-        temp.join("KeenShot"),
-        temp.join("app.keenshot"),
-        temp.join("app.keenshot.dev"),
+    let roaming = data.parent().ok_or("no data parent")?;
+    // Resolve each parent once. Recheck every leaf on each request so a newly
+    // created junction can never inherit a previous destination's permission.
+    for (parent, names) in [
+        (roaming, &["app.keenshot", "app.keenshot.dev"][..]),
+        (temp, &["KeenShot", "app.keenshot", "app.keenshot.dev"][..]),
     ] {
-        if path.starts_with(resolved(&root)?) {
-            return Err("reserved KeenShot folder".into());
+        let real = resolved(parent)?;
+        for name in names {
+            let root = parent.join(name);
+            let root_name = HSTRING::from(root.as_path());
+            // SAFETY: the UTF-16 path is terminated and lives through the call.
+            let attributes = unsafe { GetFileAttributesW(&root_name) };
+            let redirected = if attributes == INVALID_FILE_ATTRIBUTES {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(crate::text(error));
+                }
+                false
+            } else {
+                attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            };
+            if path.starts_with(real.join(name.to_ascii_lowercase()))
+                || (redirected && path.starts_with(resolved(&root)?))
+            {
+                return Err("reserved KeenShot folder".into());
+            }
         }
     }
     Ok(())
@@ -728,7 +740,8 @@ mod tests {
         let present = measure();
         assert!(destination(&temp.join("KeenShot"), &data, &temp).is_err());
         fs::remove_dir_all(root).unwrap();
-        assert_eq!((missing, present), (8000, 6000));
+        // A normal tree only needs the destination and two shared parents.
+        assert_eq!((missing, present), (3000, 3000));
     }
 
     #[test]

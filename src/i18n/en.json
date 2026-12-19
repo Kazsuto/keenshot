@@ -638,6 +638,7 @@
   "retouch.end": "End",
   "retouch.estimate": "Estimated size",
   "retouch.failed": "The video could not be retouched.",
+  "retouch.recovery": "Replacement failed. Your edited video is saved here: {path}",
   "retouch.format": "Format",
   "retouch.gifNoSound": "A GIF has no sound.",
   "retouch.high": "High",

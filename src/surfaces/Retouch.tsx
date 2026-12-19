@@ -39,7 +39,7 @@ export function Retouch() {
   const [volume, setVolume] = useState(100);
   const [estimate, setEstimate] = useState<number>();
   const [working, setWorking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<HTMLDivElement>(null);
 
@@ -141,11 +141,13 @@ export function Retouch() {
     video.current?.pause();
     setPlaying(false);
     setWorking(true);
-    setFailed(false);
+    setFailure(undefined);
     // The core closes the window once the result is in place.
     call("retouch_output", { request, place }).catch((reason) => {
       console.error(reason);
-      setFailed(true);
+      setFailure(typeof reason === "string" && reason.startsWith("recovery:")
+        ? t("retouch.recovery").replace("{path}", () => reason.slice("recovery:".length))
+        : t("retouch.failed"));
       setWorking(false);
     });
   };
@@ -292,8 +294,8 @@ export function Retouch() {
 
         <footer className="flex items-center gap-3 border-t border-gc-line px-4 py-3">
           <div className="min-w-0 flex-1 text-[12.5px]" aria-live="polite">
-            {failed ? (
-              <span className="text-gc-record">{t("retouch.failed")}</span>
+            {failure ? (
+              <span className="block max-h-24 select-text overflow-auto break-all text-gc-record">{failure}</span>
             ) : (
               <>
                 <span className="text-gc-muted">{t("retouch.estimate")} </span>

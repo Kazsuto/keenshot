@@ -218,7 +218,7 @@ pub fn send(
     thumbs::write(app, &annotated, &folder.join(ANNOTATED))?;
     thumbs::write(app, &original, &folder.join(ORIGINAL))?;
     let read = under(&original, &notes, settings.text_language.as_deref());
-    let sent = Feedback {
+    let mut sent = Feedback {
         feedback: id,
         rev,
         created: now(),
@@ -248,8 +248,12 @@ pub fn send(
             })
             .collect(),
     };
+    let linked = linked_project(&mut sent, project)?;
     let markdown = save(app, &folder, &sent)?;
-    keep_project(app, id, project)?;
+    let file = data(app)?
+        .join(PROJECTS)
+        .join(format!("{id}.{}", editor::PROJECT));
+    crate::write_whole(&file, &linked)?;
     drop(files);
     editor::link(label, id);
     // The agents sent to get the open notes; with none, the text to paste is copied.
@@ -746,16 +750,26 @@ fn end_waits(app: &AppHandle, which: impl Fn(&Waiter) -> bool, (code, why): (Cod
 }
 
 /// The editor's project, out of the folder the agent reads, naming its feedback: what reopens this feedback later.
-fn keep_project(app: &AppHandle, id: u64, project: &[u8]) -> Result<(), String> {
+fn linked_project(sent: &mut Feedback, project: &[u8]) -> Result<Vec<u8>, String> {
     let mut project: serde_json::Value = serde_json::from_slice(project).map_err(text)?;
     let fields = project
         .as_object_mut()
         .ok_or("the project is not a KeenShot project")?;
-    fields.insert("feedback".into(), id.into());
-    let file = data(app)?
-        .join(PROJECTS)
-        .join(format!("{id}.{}", editor::PROJECT));
-    crate::write_whole(&file, &serde_json::to_vec(&project).map_err(text)?)
+    fields.insert("feedback".into(), sent.feedback.into());
+    // Comparison images belong to one feedback folder and never follow a new identity.
+    if sent.rev == 1 {
+        for note in &mut sent.notes {
+            note.after = None;
+            note.after_area = None;
+        }
+        if let Some(items) = fields.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items.iter_mut().filter(|item| item["kind"] == "note") {
+                item["after"] = 0.into();
+                item["afterArea"] = Value::Null;
+            }
+        }
+    }
+    serde_json::to_vec(&project).map_err(text)
 }
 
 /// The text under each note, read on `image`: an area's lines, or the line at a point. Empty where nothing reads,
@@ -1108,6 +1122,23 @@ mod tests {
         );
         assert_eq!(line_at(&lines, 300.0, 15.0), None, "too far");
         assert_eq!(line_at(&[], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn new_feedback_drops_expired_comparisons_from_the_note_and_project() {
+        let project = br#"{"items":[{"kind":"note","after":42,"afterArea":{"x":1}}]}"#;
+        let mut feedback = sent();
+        let same = linked_project(&mut feedback, project).unwrap();
+        let saved: Value = serde_json::from_slice(&same).unwrap();
+        assert_eq!(saved["items"][0]["after"], 42);
+        assert!(feedback.notes[1].after.is_some());
+        feedback.rev = 1;
+        let new = linked_project(&mut feedback, project).unwrap();
+        let saved: Value = serde_json::from_slice(&new).unwrap();
+        assert_eq!(saved["items"][0]["after"], 0);
+        assert!(saved["items"][0]["afterArea"].is_null());
+        assert_eq!(feedback.notes[1].after, None);
+        assert_eq!(feedback.notes[1].after_area, None);
     }
 
     fn sent() -> Feedback {

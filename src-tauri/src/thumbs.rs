@@ -389,7 +389,8 @@ pub(crate) fn save_staged(
             Err(error) if replacing => {
                 // The original has already gone to the recycle bin. Keep the edit outside the session.
                 preserve = true;
-                break Err(format!("{}: {error}", file.display()));
+                eprintln!("retouch publication: {error}");
+                break Err(format!("recovery:{}", file.display()));
             }
             Err(error) => break Err(crate::text(error)),
         }
@@ -1262,6 +1263,7 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
         assert_eq!(copy.unwrap(), b"edited");
         assert!(error.contains(&*prepared.to_string_lossy()));
+        assert_eq!(error.strip_prefix("recovery:"), prepared.to_str());
     }
 
     fn session(root: &Path, debug: bool) -> std::io::Result<(PathBuf, fs::File)> {

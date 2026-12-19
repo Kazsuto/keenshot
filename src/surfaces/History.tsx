@@ -93,6 +93,7 @@ export function History() {
       .catch(console.error);
 
   const onKey = (event: KeyboardEvent) => {
+    if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if ((event.ctrlKey && event.key.toLowerCase() === "f") || (event.key === "/" && event.target !== field.current)) field.current!.focus();
     else if (event.key === "Escape") {

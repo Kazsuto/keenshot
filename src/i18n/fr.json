@@ -638,6 +638,7 @@
   "retouch.end": "Fin",
   "retouch.estimate": "Poids estimé",
   "retouch.failed": "La vidéo n'a pas pu être retouchée.",
+  "retouch.recovery": "Le remplacement a échoué. Tu peux récupérer la vidéo retouchée ici : {path}",
   "retouch.format": "Format",
   "retouch.gifNoSound": "Un GIF n'a pas de son.",
   "retouch.high": "Haute",

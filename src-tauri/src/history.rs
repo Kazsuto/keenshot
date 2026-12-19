@@ -152,8 +152,6 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 static CLEARS: AtomicU64 = AtomicU64::new(0);
 /// Copies may run together. A clear waits for publication and excludes new writes during inventory.
 static COPIES: RwLock<()> = RwLock::new(());
-/// Private files outside the index, retried on clear or swept at startup.
-static LEFTOVERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// The text read in each image of the index, by id, kept in `text.json`; an image not read yet has none. Taken after
 /// `INDEX` when both are.
 static TEXT: Mutex<BTreeMap<u64, Text>> = Mutex::new(BTreeMap::new());
@@ -204,6 +202,8 @@ fn with<T>(run: impl FnOnce(&mut Vec<Entry>) -> T) -> T {
 pub fn init(app: &AppHandle) {
     if let Err(error) = folder(app).and_then(|folder| prepare(&folder, Some(app))) {
         eprintln!("history: {error}");
+    } else {
+        prune(app);
     }
 }
 
@@ -273,7 +273,7 @@ fn sweep(folder: &Path) -> Result<(), String> {
         .iter()
         .flat_map(|entry| entry.files(folder))
         .collect();
-    // Rebuild the retry list after a restart without exposing unlisted copies in the history.
+    // Discover unlisted copies on disk without exposing them in the history.
     let mut leftovers = Vec::new();
     for (dir, project) in [(folder.to_owned(), false), (projects_of(folder), true)] {
         for file in inventory(&dir)? {
@@ -470,22 +470,41 @@ fn too_old(id: u64, days: u16, now: u64) -> bool {
 }
 
 /// Drops the copies the retention no longer keeps: all of them when the history is off.
-pub fn prune(app: &AppHandle) {
-    let days = settings::get(app).history_days;
-    let gone = with(|entries| expired(entries, days, now()));
-    if !gone.is_empty() {
-        if let Err(error) = remove(app, &gone) {
-            eprintln!("history prune: {error}");
-        }
+pub fn retention_changed(app: &AppHandle, days: u16) -> Result<(), String> {
+    let path = folder(app)?;
+    if days != 0 {
+        prepare(&path, Some(app))?;
     }
-    if let Err(error) = folder(app).and_then(|folder| discard_aside(&folder, days, now())) {
+    retention(&path, days, || changed(app))
+}
+
+fn prune(app: &AppHandle) {
+    let days = settings::get(app).history_days;
+    if let Err(error) = folder(app).and_then(|path| prune_in(&path, days, || changed(app))) {
         eprintln!("history prune: {error}");
     }
 }
 
+fn retention(folder: &Path, days: u16, notify: impl FnOnce()) -> Result<(), String> {
+    if days == 0 {
+        let cleared = clear_copies(folder, notify);
+        return cleared.and(discard_aside(folder, 0, now()));
+    }
+    prune_in(folder, days, notify)
+}
+
+fn prune_in(folder: &Path, days: u16, notify: impl FnOnce()) -> Result<(), String> {
+    let gone = with(|entries| expired(entries, days, now()));
+    let removed = if gone.is_empty() {
+        Ok(())
+    } else {
+        remove_notifying(folder, &gone, notify)
+    };
+    removed.and(discard_aside(folder, days, now()))
+}
+
 /// Removes the unreadable indexes `load` set aside next to `folder` that the retention no longer keeps: all of them
-/// when `days` is 0, as for a clear. One that will not go is not queued with the late copies: the next prune finds
-/// it again.
+/// when `days` is 0, as for a clear. The next prune rediscovers any locked files.
 fn discard_aside(folder: &Path, days: u16, now: u64) -> Result<(), String> {
     let Some(parent) = folder.parent() else {
         return Ok(());
@@ -591,17 +610,28 @@ pub fn record_agent(app: &AppHandle, id: u64, file: PathBuf, name: String, progr
     keep(app, entry, move |_, path| crate::link_or_copy(&file, path));
 }
 
+// Captures already waiting for one failed read must not each retry the same locked index.
+static FAILED_LOADS: AtomicU64 = AtomicU64::new(0);
+
 /// Retry startup once per failed inventory, before any new copy. A clear needs no OCR catch-up.
 fn prepare(folder: &Path, app: Option<&AppHandle>) -> Result<(), String> {
+    prepare_at(folder, app, FAILED_LOADS.load(Ordering::SeqCst))
+}
+
+fn prepare_at(folder: &Path, app: Option<&AppHandle>, attempt: u64) -> Result<(), String> {
     static LOADING: Mutex<()> = Mutex::new(());
     let _loading = LOADING.lock().unwrap();
     if INDEX.lock().unwrap().is_some() {
         return Ok(());
     }
+    if FAILED_LOADS.load(Ordering::SeqCst) != attempt {
+        return Err("history inventory unavailable".into());
+    }
     let agents = app.map(crate::agent::folder).transpose()?;
-    load(folder, agents.as_deref())?;
+    load(folder, agents.as_deref()).inspect_err(|_| {
+        FAILED_LOADS.fetch_add(1, Ordering::SeqCst);
+    })?;
     if let Some(app) = app {
-        prune(app);
         if let Err(error) = sweep(folder) {
             eprintln!("history cleanup: {error}");
         }
@@ -635,9 +665,13 @@ fn keep(
     }
     let (id, image) = (entry.id, entry.kind == Kind::Image);
     let app = app.clone();
+    let attempt = FAILED_LOADS.load(Ordering::SeqCst);
     dispatch(clears, move |copying| {
         let written = folder(&app).and_then(|folder| {
-            prepare(&folder, Some(&app))?;
+            prepare_at(&folder, Some(&app), attempt)?;
+            if CLEARS.load(Ordering::SeqCst) != clears {
+                return Err("history cleared".into());
+            }
             if with(|entries| entries.binary_search_by_key(&id, |other| other.id).is_ok()) {
                 return Err("history id already in use".into());
             }
@@ -747,18 +781,14 @@ fn remove_notifying(folder: &Path, ids: &[u64], notify: impl FnOnce()) -> Result
 
 /// Unlike a listed entry, a late copy has no use even when its project is locked. Try both files.
 fn discard_leftovers(files: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
-    let mut pending = LEFTOVERS.lock().unwrap_or_else(PoisonError::into_inner);
-    pending.extend(files);
-    pending.sort_unstable();
-    pending.dedup();
     let mut failed = None;
-    pending.retain(|file| match fs::remove_file(file) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            failed = Some(format!("{}: {error}", file.display()));
-            true
+    for file in files {
+        if let Err(error) = fs::remove_file(&file) {
+            if error.kind() != ErrorKind::NotFound {
+                failed = Some(format!("{}: {error}", file.display()));
+            }
         }
-        _ => false,
-    });
+    }
     failed.map_or(Ok(()), Err)
 }
 
@@ -781,10 +811,10 @@ pub fn clear(app: &AppHandle) -> Result<(), String> {
 }
 
 fn clear_copies(folder: &Path, notify: impl FnOnce()) -> Result<(), String> {
-    let _exclusive = COPIES.write().unwrap();
     CLEARS.fetch_add(1, Ordering::SeqCst);
+    let _exclusive = COPIES.write().unwrap();
     prepare(folder, None)?;
-    // Repeat both inventories even if startup could not finish building the retry list.
+    // Retry both inventories even if startup could not finish the sweep.
     let cleanup = sweep(folder);
     let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
     let removed = remove_notifying(folder, &all, notify);
@@ -1035,6 +1065,48 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_after_failed_startup_removes_copy_project_and_text() {
+        let _shared = shared();
+        let (root, folder) = named("disable-retry");
+        let project = projects_of(&folder).join("1.keenshot");
+        fs::write(&project, b"private").unwrap();
+        fs::write(
+            folder.join(TEXT_FILE),
+            br#"{"1":{"lines":["private"],"masked":[]}}"#,
+        )
+        .unwrap();
+        *INDEX.lock().unwrap() = None;
+        retention(&folder, 0, || {}).unwrap();
+        assert!(
+            !project.exists() && !folder.join("1.png").exists(),
+            "private copies survived"
+        );
+        assert_eq!(fs::read(folder.join(TEXT_FILE)).unwrap(), b"{}");
+        assert_eq!(restarted(&folder).0, Vec::<u64>::new());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn waiting_copies_share_the_failed_inventory() {
+        let _shared = shared();
+        let (root, folder) = named("shared-failure");
+        *INDEX.lock().unwrap() = None;
+        fs::remove_file(folder.join("index.json")).unwrap();
+        fs::write(folder.join("other.txt"), b"foreign").unwrap();
+        let attempt = FAILED_LOADS.load(Ordering::SeqCst);
+        FAIL_READ.set(folder.clone());
+        assert!(prepare_at(&folder, None, attempt).is_err());
+        FAIL_READ.set(PathBuf::new());
+        assert!(
+            prepare_at(&folder, None, attempt).is_err(),
+            "queued copy retried the inventory"
+        );
+        prepare(&folder, None).unwrap();
+        assert_eq!(with(|entries| entries.len()), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn tour_clear_retries_both_folders_after_partial_sweep() {
@@ -1292,7 +1364,7 @@ mod tests {
         assert_eq!(ids, [1, 2, 3]);
     }
 
-    /// Held by every test of the shared index, text and leftovers: Cargo runs tests in parallel.
+    /// Held by every test of the shared index and text: Cargo runs tests in parallel.
     static SHARED: Mutex<()> = Mutex::new(());
 
     fn shared() -> std::sync::MutexGuard<'static, ()> {
@@ -1345,7 +1417,6 @@ mod tests {
     fn restarted(folder: &Path) -> (Vec<u64>, Vec<String>) {
         *INDEX.lock().unwrap() = None;
         TEXT.lock().unwrap().clear();
-        LEFTOVERS.lock().unwrap().clear();
         load(folder, None).unwrap();
         let _ = sweep(folder);
         let ids = with(|entries| entries.iter().map(|entry| entry.id).collect());
@@ -1547,7 +1618,6 @@ mod tests {
     #[test]
     fn an_index_set_aside_that_will_not_go_is_not_queued_again_at_each_prune() {
         let _shared = shared();
-        LEFTOVERS.lock().unwrap().clear();
         let (root, folder) = named("aside-stuck");
         // A folder under that name: `remove_file` refuses it, as it would a held file.
         let stuck = root.join("history-index.json.1.bad");
@@ -1558,10 +1628,13 @@ mod tests {
                 "the failure was not told"
             );
         }
-        assert!(
-            LEFTOVERS.lock().unwrap().is_empty(),
-            "an index set aside was queued with the late copies"
-        );
+        // A later sweep must not retry a stale path outside its fresh inventory.
+        fs::remove_dir(&stuck).unwrap();
+        fs::write(&stuck, b"replacement").unwrap();
+        sweep(&folder).unwrap();
+        assert_eq!(fs::read(&stuck).unwrap(), b"replacement");
+        discard_aside(&folder, 0, DAY_MS).unwrap();
+        assert!(!stuck.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

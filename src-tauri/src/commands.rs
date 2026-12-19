@@ -639,31 +639,39 @@ pub fn settings_get(app: AppHandle) -> Settings {
     settings::get(&app)
 }
 
+// A later save must not re-enable history while disabling it still has copies to delete.
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn save_and_prune<T>(save: impl FnOnce() -> T) -> T {
+    let _guard = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    save()
+}
+
 /// Replaces the settings the preferences change. The folder, the counter, the shortcuts and the editor's letters
 /// stay as they are: only `folder_pick`, the captures, `shortcut_set` and `editor_key_set` change them. Every other page changes only the
 /// fields it shows; whatever else it sends is ignored.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_set(
     app: AppHandle,
     window: WebviewWindow,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let kept = settings::get(&app).history_days;
-    let saved = settings::update(&app, |current| accept(window.label(), current, settings))
-        .inspect_err(|_| not_saved(&app))?;
+    let saved = save_and_prune(|| {
+        let kept = settings::get(&app).history_days;
+        let saved = settings::update(&app, |current| accept(window.label(), current, settings))
+            .inspect_err(|_| not_saved(&app))?;
+        if saved.history_days != kept {
+            if let Err(error) = crate::history::retention_changed(&app, saved.history_days) {
+                eprintln!("history retention: {error}");
+                crate::surfaces::toast(&app, "historyDeleteFailed");
+            }
+            crate::feedback::prune(&app);
+            crate::agent::prune(&app);
+        }
+        Ok::<_, String>(saved)
+    })?;
     // Open thumbnails take the new corner and size at once.
     thumbs::refresh(&app);
-    // A shorter history, or none, lets its old copies go now rather than when the band next opens: the history's,
-    // the feedback's and the agents' files, each with its own rule. Any other change leaves them: reads check the
-    // retention themselves.
-    if saved.history_days != kept {
-        let pruned = app.clone();
-        std::thread::spawn(move || {
-            crate::history::prune(&pruned);
-            crate::feedback::prune(&pruned);
-            crate::agent::prune(&pruned);
-        });
-    }
     if let Some(tray) = app.tray_by_id(crate::TRAY) {
         tray.set_visible(saved.tray_icon).map_err(crate::text)?;
     }
@@ -1092,6 +1100,17 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactivating_history_waits_for_the_previous_cleanup() {
+        save_and_prune(|| {
+            let blocked = std::thread::spawn(|| {
+                matches!(SAVING.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            });
+            assert!(blocked.join().unwrap());
+        });
+        assert!(SAVING.try_lock().is_ok());
+    }
 
     #[test]
     fn files_picker_rejects_private_folder_before_creating_it() {
