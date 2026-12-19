@@ -236,12 +236,15 @@ pub fn init(app: &AppHandle) {
             .chain([folder.join("index.json"), folder.join(TEXT_FILE)])
             .collect()
     });
-    for dir in [folder.clone(), projects_of(&folder)] {
-        for file in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if !kept.contains(&file.path()) {
-                let _ = fs::remove_file(file.path());
-            }
-        }
+    // Rebuild the retry list after a restart without exposing unlisted copies in the history.
+    let leftovers = [folder.clone(), projects_of(&folder)]
+        .into_iter()
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|file| !file.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|file| file.path())
+        .filter(|path| !kept.contains(path));
+    if let Err(error) = discard_leftovers(leftovers) {
+        eprintln!("history cleanup: {error}");
     }
     let app = app.clone();
     thread::spawn(move || catch_up(&app, &folder));

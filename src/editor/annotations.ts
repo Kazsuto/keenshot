@@ -991,6 +991,13 @@ function shadowLayer(w: number, h: number) {
     layer.clearRect(0, 0, w, h);
     return layer;
   }
+  // Leave room for the visible part to grow as an annotation moves back onto the image.
+  const width = Math.ceil(w / 256) * 256;
+  const height = Math.ceil(h / 256) * 256;
+  if (width * height <= SHADOW_SIDE ** 2) {
+    w = width;
+    h = height;
+  }
   const kept = shadowLayers[0]?.canvas;
   const keep = kept && kept.width * kept.height + w * h <= SHADOW_SIDE ** 2 ? 1 : 0;
   for (const layer of shadowLayers.splice(keep)) layer.canvas.width = 0;

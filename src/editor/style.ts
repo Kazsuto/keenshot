@@ -588,15 +588,30 @@ export const SAVED = "keenshot.styles";
 export const NAME_LENGTH = 20;
 export const KEPT_GRADIENTS = 24;
 
-export function loadSaved(): Saved {
-  const saved = { presets: [], last: DEFAULT_ID, turn: 0, ...JSON.parse(localStorage.getItem(SAVED) ?? "{}") };
+function readSaved(): Saved | null {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(SAVED) ?? "{}");
+  } catch {
+    return null;
+  }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return null;
+  const presets = saved.presets ?? [];
+  if (!Array.isArray(presets) || !presets.every((p) => typeof p?.id === "string" && typeof p.name === "string")) return null;
   const gradients = (Array.isArray(saved.gradients) ? saved.gradients : []).map(fillOf).filter((fill: Fill): fill is CustomFill => fill.kind === "custom");
-  return { ...saved, gradients: gradients.slice(0, KEPT_GRADIENTS) };
+  const last = typeof saved.last === "string" ? saved.last : DEFAULT_ID;
+  const turn = Number.isSafeInteger(saved.turn) ? saved.turn : 0;
+  return { presets, last, turn, gradients: gradients.slice(0, KEPT_GRADIENTS) };
+}
+export function loadSaved(): Saved {
+  return readSaved() ?? { presets: [], last: DEFAULT_ID, turn: 0, gradients: [] };
 }
 /** Editors and the capture surface share one record. Read it inside the lock, including for preset changes. */
 export async function updateSaved(change: (saved: Saved) => void) {
   const write = () => {
-    const saved = loadSaved();
+    const saved = readSaved();
+    // Never replace an unreadable record with the display defaults.
+    if (!saved) throw new Error("Cannot read saved backgrounds");
     change(saved);
     localStorage.setItem(SAVED, JSON.stringify(saved));
     return saved;

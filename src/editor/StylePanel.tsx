@@ -65,13 +65,14 @@ type Props = {
   look: Style | null;
   presetId: string;
   onLook: (look: Style | null, presetId?: string) => boolean;
+  onSaveError: (error: unknown) => void;
   mine: string[];
   recent: string[];
   onAddMine: (color: string) => void;
 };
 
 /** The background panel: presets, the background, then margin, inset, corners, shadow, effect, position and format. */
-export function StylePanel({ look, presetId, onLook, mine, recent, onAddMine }: Props) {
+export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, onAddMine }: Props) {
   const [saved, setSaved] = useState(loadSaved);
   const [tab, setTab] = useState<Tab>(() => tabOf((look ?? DEFAULT_STYLE).fill));
   const [name, setName] = useState("");
@@ -88,7 +89,15 @@ export function StylePanel({ look, presetId, onLook, mine, recent, onAddMine }: 
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
   const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
-  const keep = (change: (now: typeof saved) => void) => updateSaved(change).then(setSaved);
+  const keep = async (change: (now: typeof saved) => void) => {
+    try {
+      setSaved(await updateSaved(change));
+      return true;
+    } catch (error) {
+      onSaveError(error);
+      return false;
+    }
+  };
   const presetName = (preset: Preset) => (preset.id === DEFAULT_ID ? t("style.default") : preset.name);
 
   useEffect(() => {
@@ -147,11 +156,12 @@ export function StylePanel({ look, presetId, onLook, mine, recent, onAddMine }: 
   };
   /** Gone at once. The look it gave goes back to the built-in one; every capture stops wearing it. */
   const remove = async (preset: Preset) => {
-    if (active.id === preset.id && look) onLook(DEFAULT_STYLE, DEFAULT_ID);
-    await keep((now) => {
+    const removed = await keep((now) => {
       now.presets = now.presets.filter((other) => other.id !== preset.id);
       if (now.last === preset.id) now.last = DEFAULT_ID;
     });
+    if (!removed) return;
+    if (active.id === preset.id && look) onLook(DEFAULT_STYLE, DEFAULT_ID);
     const settings = await call("settings_get");
     if (settings.stylePreset === preset.id) await call("settings_set", { settings: { ...settings, stylePreset: null } });
   };

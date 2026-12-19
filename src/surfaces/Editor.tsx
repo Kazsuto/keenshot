@@ -466,7 +466,7 @@ export function Editor() {
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
       clean.current = { items: project?.items ?? [], base: bitmap, look: worn };
       setLook(worn);
-      if (worn) setPresetId(project || info.style ? DEFAULT_ID : info.preset ?? DEFAULT_ID);
+      if (worn) setPresetId(info.preset ?? DEFAULT_ID);
       setLookScale(wornScale);
       original.current = { base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current };
       setScene(original.current);
@@ -2222,6 +2222,7 @@ export function Editor() {
         <div className="flex min-h-0 flex-1">
         {panel && (
           <StylePanel
+            onSaveError={fail("background")}
             look={look}
             presetId={presetId}
             onLook={(next, id) => {
