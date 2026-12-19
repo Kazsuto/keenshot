@@ -39,12 +39,16 @@ pub fn lines(image: &RgbaImage, language: Option<&str>) -> Result<Vec<String>, S
         .collect())
 }
 
-/// The box of each word of `image`, line by line, top to bottom: `[x, y, width, height]` in its pixels.
-pub fn words(image: &RgbaImage, language: Option<&str>) -> Result<Vec<Vec<[f32; 4]>>, String> {
+/// The box of each word of an image, line by line, top to bottom: `[x, y, width, height]` in its pixels; and the
+/// text of each word, line by line.
+pub type Words = (Vec<Vec<[f32; 4]>>, Vec<Vec<String>>);
+
+/// The words of `image`: see `Words`.
+pub fn words(image: &RgbaImage, language: Option<&str>) -> Result<Words, String> {
     Ok(read(image, language)?
         .into_iter()
-        .map(|line| line.words)
-        .collect())
+        .map(|line| (line.words, line.texts))
+        .unzip())
 }
 
 /// The lines of `image`. It is read twice as large, which screen text needs: Segoe UI at 7 pt reads as nothing
@@ -262,8 +266,15 @@ mod tests {
     #[test]
     fn finds_each_word_in_the_image() {
         let image = fixture();
-        let read = words(&image, None).unwrap();
+        let (read, texts) = words(&image, None).unwrap();
         assert_eq!(read.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(
+            texts,
+            [
+                vec!["Capture", "the", "text"],
+                vec!["of", "any", "screen", "2026"]
+            ]
+        );
         for line in &read {
             for &[x, y, w, h] in line {
                 assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0, "{line:?}");

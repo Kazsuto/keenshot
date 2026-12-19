@@ -1,10 +1,14 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { icons } from "../components/icon";
 import { t } from "../i18n";
 
 /** The fixed palette, in the order the style gives. */
 export const FIXED = ["#161618", "#ff3b30", "#ff9500", "#ffe14d", "#30d158", "#0d44e8", "#8b5cf6", "#ff4f8b", "#ffffff"];
 export const MINE = 10;
 export const RECENT = 6;
+
+/** The web view's eyedropper (Chromium), which TypeScript's DOM types do not know yet. */
+declare const EyeDropper: { new (): { open(): Promise<{ sRGBHex: string }> } };
 
 /** A colour is `#rrggbb`, followed by its opacity `aa` when it is not opaque. */
 export const rgbOf = (color: string) => color.slice(0, 7).toLowerCase();
@@ -65,6 +69,15 @@ export function ColorPicker({ value, mine, recent, onPick, onAddMine }: Props) {
   }, [rgb]);
 
   const pick = (next: string, final: boolean) => onPick(withAlpha(next, alpha), final);
+  /** The colour of any point of the screen, through the web view's own eyedropper; Escape gives up. */
+  const eyedrop = () =>
+    new EyeDropper().open().then(
+      ({ sRGBHex }) => {
+        const read = parseHex(sRGBHex);
+        if (read) pick(read, true);
+      },
+      () => undefined,
+    );
   const onArea = (event: PointerEvent, final: boolean) => {
     const box = area.current!.getBoundingClientRect();
     const s = Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1);
@@ -142,6 +155,16 @@ export function ColorPicker({ value, mine, recent, onPick, onAddMine }: Props) {
             }}
             className="h-7 min-w-0 flex-1 rounded-lg bg-gc-fill px-2 font-mono text-[12px] text-gc-ink uppercase shadow-[inset_0_0_0_1px_var(--gc-line)]"
           />
+          {"EyeDropper" in window && (
+            <button
+              aria-label={t("editor.eyedropper")}
+              title={t("editor.eyedropper")}
+              onClick={eyedrop}
+              className="grid size-7 shrink-0 place-items-center rounded-lg bg-gc-fill text-gc-ink-2 shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h hover:text-gc-ink"
+            >
+              {icons.picker}
+            </button>
+          )}
         </div>
         <label className="flex items-center gap-2 text-[12px] text-gc-muted">
           {t("editor.opacity")}

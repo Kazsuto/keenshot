@@ -133,6 +133,7 @@ pub fn open(app: &AppHandle, image: editor::Image, source: (String, String)) -> 
     let (image, file) = match image {
         editor::Image::Raw(image) => (Some(image), None),
         editor::Image::File(path) => (None, Some(path)),
+        editor::Image::Empty => return Err("nothing to pin".into()),
     };
     let is_file = u8::from(file.is_some());
     let id = with(|board| {

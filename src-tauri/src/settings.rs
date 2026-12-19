@@ -94,6 +94,9 @@ pub struct Settings {
     /// The shortcuts left the keys of version 0.1 (`shortcuts::upgrade`); a file without it predates that.
     #[serde(default)]
     pub shortcuts_upgraded: bool,
+    /// The letter of each editor tool (`EDITOR_KEYS`), one per tool and each its own. Changed only through
+    /// `editor_key_set`, which refuses a letter another tool has.
+    pub editor_keys: BTreeMap<String, char>,
     pub thumb_corner: Corner,
     /// 1 (smallest) to 5, 3 being the factory size.
     pub thumb_size: u8,
@@ -235,6 +238,64 @@ pub struct After {
 
 pub const TEMPLATE: &str = "KeenShot {year}-{month}-{day} {hour}.{minute}.{second}";
 
+/// The editor's tools, as `Editor.tsx` names them, and their factory letters (`TOOLS` in `Editor.tsx` keeps the same, `editor/keys.test.mjs` checks it).
+pub const EDITOR_KEYS: [(&str, char); 25] = [
+    ("select", 'V'),
+    ("rect", 'R'),
+    ("rectf", 'F'),
+    ("ell", 'O'),
+    ("ellf", 'E'),
+    ("line", 'L'),
+    ("path", 'N'),
+    ("arrow", 'A'),
+    ("measure", 'W'),
+    ("text", 'T'),
+    ("bubble", 'U'),
+    ("count", 'C'),
+    ("emoji", 'J'),
+    ("pencil", 'D'),
+    ("hl", 'M'),
+    ("textsel", 'Y'),
+    ("eraser", 'G'),
+    ("mask", 'P'),
+    ("spot", 'H'),
+    ("zoom", 'Z'),
+    ("note", 'Q'),
+    ("crop", 'K'),
+    ("cut", 'X'),
+    ("image", 'I'),
+    ("background", 'B'),
+];
+
+/// Every tool on its factory letter.
+pub fn editor_keys() -> BTreeMap<String, char> {
+    EDITOR_KEYS
+        .iter()
+        .map(|&(tool, key)| (tool.to_string(), key))
+        .collect()
+}
+
+/// `keys` as the editor reads them: every known tool once, on a letter of A to Z in capitals, no letter twice. A
+/// lower-case letter is raised, an unknown tool dropped, a missing one takes its factory letter; anything else (not a
+/// letter, a letter twice) gives back the factory letters, whole.
+fn sound_keys(keys: &BTreeMap<String, char>) -> BTreeMap<String, char> {
+    let kept: BTreeMap<String, char> = EDITOR_KEYS
+        .iter()
+        .map(|&(tool, key)| {
+            let set = keys.get(tool).map_or(key, char::to_ascii_uppercase);
+            (tool.to_string(), set)
+        })
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    match kept
+        .values()
+        .all(|key| key.is_ascii_uppercase() && seen.insert(*key))
+    {
+        true => kept,
+        false => editor_keys(),
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -276,6 +337,7 @@ impl Default for Settings {
             updates: true,
             shortcuts: shortcuts::defaults(),
             shortcuts_upgraded: true,
+            editor_keys: editor_keys(),
             thumb_corner: Corner::BottomRight,
             thumb_size: 3,
             thumb_auto_close: true,
@@ -459,6 +521,28 @@ impl Settings {
             .unwrap_or_else(|| shortcuts::defaults().remove(&action).unwrap_or_default())
     }
 
+    /// Puts editor tool `tool` on `key`, a letter of A to Z in either case. Fails with `conflict:<tool>` when another
+    /// tool has that letter, and on a tool or a key the editor does not know.
+    pub fn set_editor_key(&mut self, tool: &str, key: &str) -> Result<(), String> {
+        if !EDITOR_KEYS.iter().any(|&(known, _)| known == tool) {
+            return Err(format!("unknown tool {tool}"));
+        }
+        let mut chars = key.chars();
+        let key = match (chars.next(), chars.next()) {
+            (Some(key), None) if key.is_ascii_alphabetic() => key.to_ascii_uppercase(),
+            _ => return Err(format!("not a letter: {key}")),
+        };
+        if let Some((other, _)) = self
+            .editor_keys
+            .iter()
+            .find(|(other, held)| **held == key && other.as_str() != tool)
+        {
+            return Err(format!("conflict:{other}"));
+        }
+        self.editor_keys.insert(tool.to_string(), key);
+        Ok(())
+    }
+
     /// Whether the interface speaks French: the setting, or Windows' language.
     pub fn french(&self) -> bool {
         match self.language {
@@ -530,6 +614,7 @@ fn bound(settings: &mut Settings) {
     }
     settings.gif_fps = settings.gif_fps.clamp(5, 30);
     settings.gif_quality = settings.gif_quality.clamp(1, 100);
+    settings.editor_keys = sound_keys(&settings.editor_keys);
     settings.click_size = settings.click_size.min(100);
     settings.keys_size = settings.keys_size.min(100);
     let color = &settings.click_color;
@@ -567,6 +652,58 @@ pub fn usable(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_file_without_editor_keys_has_the_factory_letters() {
+        let (mut settings, error) = parse("{\"timer\": 3}");
+        assert!(error.is_none());
+        bound(&mut settings);
+        assert_eq!(settings.editor_keys, editor_keys());
+        assert_eq!(settings.editor_keys["measure"], 'W');
+        assert_eq!(settings.editor_keys["textsel"], 'Y');
+    }
+
+    #[test]
+    fn editor_keys_from_a_file_are_made_sound() {
+        let mut keys = editor_keys();
+        keys.insert("select".into(), 's');
+        keys.insert("ghost".into(), 'Q');
+        keys.remove("crop");
+        assert_eq!(sound_keys(&keys)["select"], 'S');
+        assert!(!sound_keys(&keys).contains_key("ghost"));
+        assert_eq!(sound_keys(&keys)["crop"], 'K');
+        // A letter twice, or not a letter, gives every tool its factory letter back.
+        keys.insert("rect".into(), 'S');
+        assert_eq!(sound_keys(&keys), editor_keys());
+        let mut digit = editor_keys();
+        digit.insert("rect".into(), '1');
+        assert_eq!(sound_keys(&digit), editor_keys());
+    }
+
+    #[test]
+    fn a_letter_another_tool_has_is_refused_with_its_name() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.set_editor_key("select", "r"),
+            Err("conflict:rect".into())
+        );
+        assert_eq!(settings.editor_keys["select"], 'V');
+        assert_eq!(settings.set_editor_key("select", "s"), Ok(()));
+        assert_eq!(settings.editor_keys["select"], 'S');
+        // Its own letter again, and the one it left, are free.
+        assert_eq!(settings.set_editor_key("select", "S"), Ok(()));
+        assert_eq!(settings.set_editor_key("rect", "v"), Ok(()));
+        for (tool, key) in [
+            ("ghost", "A"),
+            ("rect", "1"),
+            ("rect", "AB"),
+            ("rect", ""),
+            ("rect", "é"),
+        ] {
+            assert!(settings.set_editor_key(tool, key).is_err(), "{tool} {key}");
+        }
+        assert_eq!(sound_keys(&settings.editor_keys), settings.editor_keys);
+    }
 
     #[test]
     fn a_field_that_does_not_read_keeps_the_others() {

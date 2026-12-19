@@ -5,62 +5,108 @@ import { icons } from "../components/icon";
 import { type Key, t } from "../i18n";
 import { Seg } from "../surfaces/Preferences";
 import { ColorPicker } from "./ColorPicker";
+import type { Device } from "./devices";
+import { GradientEditor } from "./GradientEditor";
 import {
   COLORS,
   CORNERS,
+  type CustomFill,
   DEFAULT_ID,
   DEFAULT_STYLE,
   type Fill,
   FORMATS,
   type Format,
   GRADIENTS,
+  KEPT_GRADIENTS,
   NAME_LENGTH,
+  SAVED,
+  geometryOf,
   type Preset,
   type Style,
+  TILTS,
+  type Tilt,
   sanitizeStyle,
   gradientCss,
   loadSaved,
   pictures,
   presetStyle,
-  storeSaved,
+  updateSaved,
 } from "./style";
 
 const CHECKER = "repeating-conic-gradient(#c8c8cc 0 25%, #ffffff 0 50%) 0 0 / 10px 10px";
 const FORMAT_LABELS: Partial<Record<Format, Key>> = { auto: "style.formatAuto", "4:5": "style.formatPortrait", "9:16": "style.formatStory", "1.91:1": "style.formatLink" };
+/** The frames, in their groups of the list. */
+const DEVICE_GROUPS: [Key, [Device, Key][]][] = [
+  ["style.deviceGroupWindows", [["windows", "style.deviceWindow"], ["macos", "style.deviceDots"], ["browser", "style.deviceBrowser"]]],
+  ["style.deviceGroupComputers", [["laptop", "style.deviceLaptop"], ["monitor", "style.deviceMonitor"]]],
+  ["style.deviceGroupMobiles", [["phone", "style.devicePhone"], ["tablet", "style.deviceTablet"]]],
+];
+const TILT_LABELS: Record<Tilt, Key> = { none: "style.tiltNone", left: "style.tiltLeft", right: "style.tiltRight", back: "style.tiltBack", iso: "style.tiltIso" };
 const TABS = ["gradients", "images", "colors"] as const;
 type Tab = (typeof TABS)[number];
-const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
+const tabOf = (fill: Fill): Tab => (fill.kind === "gradient" || fill.kind === "custom" ? "gradients" : fill.kind === "wallpaper" || fill.kind === "picture" ? "images" : "colors");
 const same = (a: Fill, b: Fill) => JSON.stringify(a) === JSON.stringify(b);
+/** Where a new gradient starts: drawn as the default background is. */
+const FIRST_CUSTOM: CustomFill = { kind: "custom", shape: "diagonal", stops: [...GRADIENTS[0].stops] };
+/** The cross that takes a kept tile away, shown while the tile is hovered. */
+const removeCross = (label: string, onClick: () => void) => (
+  <button
+    aria-label={label}
+    title={label}
+    onClick={onClick}
+    className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
+  >
+    {icons.quit}
+  </button>
+);
 
 type Props = {
   /** The look in force; `null`: no background, the capture leaves as it is. */
   look: Style | null;
-  onLook: (look: Style | null) => void;
+  presetId: string;
+  onLook: (look: Style | null, presetId?: string) => boolean;
+  onSaveError: (error: unknown) => void;
   mine: string[];
   recent: string[];
   onAddMine: (color: string) => void;
 };
 
 /** The background panel: presets, the background, then margin, inset, corners, shadow, effect, position and format. */
-export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
+export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, onAddMine }: Props) {
   const [saved, setSaved] = useState(loadSaved);
   const [tab, setTab] = useState<Tab>(() => tabOf((look ?? DEFAULT_STYLE).fill));
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
+  /** The original colours and shape identify the entry even when another editor removes a tile. */
+  const [draft, setDraft] = useState<{ fill: CustomFill; original: CustomFill | null } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const gradientEditor = useRef<HTMLDivElement>(null);
 
-  const lastStyle = presetStyle(saved.last) ?? DEFAULT_STYLE;
+  const all: Preset[] = [{ id: DEFAULT_ID, name: "", style: DEFAULT_STYLE }, ...saved.presets];
+  const active = all.find((preset) => preset.id === presetId) ?? all[0];
+  const lastStyle = sanitizeStyle(active.style);
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
   const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
-  const keep = (next: typeof saved) => {
-    storeSaved(next);
-    setSaved(next);
+  const keep = async (change: (now: typeof saved) => void) => {
+    try {
+      setSaved(await updateSaved(change));
+      return true;
+    } catch (error) {
+      onSaveError(error);
+      return false;
+    }
   };
   const presetName = (preset: Preset) => (preset.id === DEFAULT_ID ? t("style.default") : preset.name);
-  const all: Preset[] = [{ id: DEFAULT_ID, name: "", style: DEFAULT_STYLE }, ...saved.presets];
-  const active = all.find((preset) => preset.id === saved.last) ?? all[0];
+
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key === SAVED) setSaved(loadSaved());
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
 
   useEffect(() => {
     let urls: string[] = [];
@@ -75,32 +121,47 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   }, []);
 
   const apply = (id: string) => {
-    keep({ ...saved, last: id });
-    onLook(presetStyle(id));
+    const style = presetStyle(id);
+    if (style && onLook(style, id)) keep((now) => { now.last = id; });
   };
   const create = () => {
     const named = name.trim().slice(0, NAME_LENGTH);
     if (!named) return;
     const preset = { id: `s${Date.now()}`, name: named, style: sanitizeStyle(current) };
-    keep({ ...saved, presets: [...saved.presets, preset], last: preset.id });
-    onLook(current);
+    const applied = onLook(current, preset.id);
+    keep((now) => {
+      now.presets.push(preset);
+      if (applied) now.last = preset.id;
+    });
     setName("");
   };
   const rename = () => {
     if (!renaming) return;
     const named = renaming.name.trim().slice(0, NAME_LENGTH);
-    if (named) keep({ ...saved, presets: saved.presets.map((preset) => (preset.id === renaming.id ? { ...preset, name: named } : preset)) });
+    if (named) keep((now) => {
+      const preset = now.presets.find((other) => other.id === renaming.id);
+      if (preset) preset.name = named;
+    });
     setRenaming(null);
   };
   const update = (preset: Preset) => {
     if (!confirm(t("style.updateConfirm").replace("{name}", preset.name))) return;
-    keep({ ...saved, presets: saved.presets.map((other) => (other.id === preset.id ? { ...other, style: sanitizeStyle(current) } : other)), last: preset.id });
+    const applied = onLook(look, preset.id);
+    keep((now) => {
+      const target = now.presets.find((other) => other.id === preset.id);
+      if (!target) return;
+      target.style = sanitizeStyle(current);
+      if (applied) now.last = preset.id;
+    });
   };
   /** Gone at once. The look it gave goes back to the built-in one; every capture stops wearing it. */
   const remove = async (preset: Preset) => {
-    const wasLast = saved.last === preset.id;
-    keep({ ...saved, presets: saved.presets.filter((other) => other.id !== preset.id), last: wasLast ? DEFAULT_ID : saved.last });
-    if (wasLast && look) onLook(DEFAULT_STYLE);
+    const removed = await keep((now) => {
+      now.presets = now.presets.filter((other) => other.id !== preset.id);
+      if (now.last === preset.id) now.last = DEFAULT_ID;
+    });
+    if (!removed) return;
+    if (active.id === preset.id && look) onLook(DEFAULT_STYLE, DEFAULT_ID);
     const settings = await call("settings_get");
     if (settings.stylePreset === preset.id) await call("settings_set", { settings: { ...settings, stylePreset: null } });
   };
@@ -122,27 +183,63 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
     if (current.fill.kind === "picture" && current.fill.id === id) set({ fill: DEFAULT_STYLE.fill });
   };
 
-  const tile = (fill: Fill, label: string, background: string, extra?: ReactNode) => (
-    <span key={JSON.stringify(fill)} className="group relative">
+  /** Opens the gradient editor on `fill`; every change shows at once on the capture. */
+  const compose = (fill: CustomFill, original: CustomFill | null) => {
+    setDraft({ fill, original });
+    set({ fill });
+    gradientEditor.current?.showPopover();
+  };
+  const edit = (fill: CustomFill) => {
+    setDraft((now) => now && { ...now, fill });
+    set({ fill });
+  };
+  const keepGradient = () => {
+    if (!draft) return;
+    const { original, fill } = draft;
+    keep(({ gradients }) => {
+      const index = original ? gradients.findIndex((other) => same(other, original)) : -1;
+      // An edit elsewhere leaves this draft available as a new gradient.
+      if (!gradients.some((other) => same(other, fill))) {
+        if (index >= 0) gradients[index] = fill;
+        else if (gradients.length < KEPT_GRADIENTS) gradients.push(fill);
+        else return;
+      }
+      setDraft((now) => now === draft ? { fill, original: fill } : now);
+    });
+  };
+  /** Only the list changes: a capture or preset wearing it keeps the whole gradient. */
+  const removeGradient = (fill: CustomFill) => {
+    keep(({ gradients }) => {
+      const index = gradients.findIndex((other) => same(other, fill));
+      if (index >= 0) gradients.splice(index, 1);
+    });
+    setDraft(null);
+  };
+  const keepState = draft && saved.gradients.some((other) => same(other, draft.fill)) ? "kept"
+    : saved.gradients.length >= KEPT_GRADIENTS && !saved.gradients.some((other) => draft?.original && same(other, draft.original)) ? "full" : "ready";
+
+  const tile = (fill: Fill, label: string, background: string, extra?: ReactNode, onOpen?: () => void) => (
+    <span key={label + JSON.stringify(fill)} className="group relative">
       <button
         aria-label={label}
         title={label}
         aria-pressed={!!look && same(look.fill, fill)}
         onClick={() => set({ fill })}
+        onDoubleClick={onOpen}
         className={`block aspect-square w-full rounded-[7px] bg-cover bg-center shadow-[inset_0_0_0_1px_var(--gc-line)] ${look && same(look.fill, fill) ? "outline-2 outline-offset-2 outline-(--gc-primary-h)" : "hover:brightness-110"}`}
         style={{ background }}
       />
       {extra}
     </span>
   );
-  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void) => (
-    <Seg small label={t(label)} options={options} value={value} onChange={pick} />
+  const seg = <V extends string | number>(label: Key, options: [V, string][], value: V | null, pick: (value: V) => void, disabled = false) => (
+    <Seg small label={t(label)} options={options} value={value} onChange={pick} disabled={disabled} />
   );
   /** A setting with its value in a field, typed or slid. */
   const slider = (label: Key, field: "padding" | "inset" | "radius" | "opacity" | "strength", min: number, max: number, aside?: ReactNode, disabled = false) => (
-    <div className={disabled ? "opacity-40" : ""}>
+    <div>
       <div className="flex h-7 items-center gap-2">
-        <span className="flex-1">{t(label)}</span>
+        <span className={`flex-1 ${disabled ? "opacity-40" : ""}`}>{t(label)}</span>
         {aside}
         <input
           type="number"
@@ -152,7 +249,7 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
           disabled={disabled}
           value={current[field]}
           onChange={(event) => event.target.value !== "" && set({ [field]: Number(event.target.value) })}
-          className="h-6 w-12 rounded-md bg-gc-fill px-1.5 text-right font-mono text-[12px] text-gc-primary-text tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)]"
+          className="h-6 w-12 rounded-md bg-gc-fill px-1.5 text-right font-mono text-[12px] text-gc-primary-text tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] disabled:opacity-40"
         />
       </div>
       <input
@@ -163,10 +260,12 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
         disabled={disabled}
         value={current[field]}
         onChange={(event) => set({ [field]: Number(event.target.value) })}
-        className="w-full accent-(--gc-primary-h)"
+        className="w-full accent-(--gc-primary-h) disabled:opacity-40"
       />
     </div>
   );
+  /** A frame has its own edges and corners: the inset width, the corners and the balance wait. */
+  const framed = current.device !== "none";
   const nearest = CORNERS.reduce((best, radius) => (Math.abs(radius - current.radius) < Math.abs(best - current.radius) ? radius : best));
 
   return (
@@ -210,14 +309,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
               ) : (
                 <button
                   role="menuitemradio"
-                  aria-checked={preset.id === saved.last}
+                  aria-checked={preset.id === active.id}
                   popoverTarget="style-presets"
                   popoverTargetAction="hide"
                   onClick={() => apply(preset.id)}
                   className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
                 >
                   <span className="truncate">{presetName(preset)}</span>
-                  {preset.id === saved.last && <span className="ml-auto">✓</span>}
+                  {preset.id === active.id && <span className="ml-auto">✓</span>}
                 </button>
               )}
               {preset.id !== DEFAULT_ID && (
@@ -269,23 +368,40 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
 
       {seg("style.background", TABS.map((name) => [name, t(`style.${name}`)]), tab, setTab)}
       <div className="grid grid-cols-5 gap-1.5">
-        {tab === "gradients" && GRADIENTS.map((gradient, index) => tile({ kind: "gradient", index }, `${t("style.gradients")} ${index + 1}`, gradientCss(gradient)))}
+        {tab === "gradients" && (
+          <>
+            {GRADIENTS.map((gradient, index) => tile({ kind: "gradient", index }, `${t("style.gradients")} ${index + 1}`, gradientCss(gradient)))}
+            {saved.gradients.length > 0 && <span className="col-span-5 mt-1 text-[12px] text-gc-muted">{t("style.myGradients")}</span>}
+            {saved.gradients.map((fill, index) =>
+              tile(
+                fill,
+                `${t("style.myGradient")} ${index + 1} · ${t("style.gradientEditHint")}`,
+                gradientCss(geometryOf(fill)),
+                removeCross(t("style.gradientRemove"), () => removeGradient(fill)),
+                () => compose(fill, fill),
+              ),
+            )}
+            <button
+              aria-label={t("style.gradientNew")}
+              title={t("style.gradientNew")}
+              onClick={() => compose(current.fill.kind === "custom" ? current.fill : FIRST_CUSTOM, null)}
+              style={{ anchorName: "--style-gradient" } as CSSProperties}
+              className="grid aspect-square place-items-center rounded-[7px] text-[18px] text-gc-muted shadow-[inset_0_0_0_1px_var(--gc-line-2)] hover:bg-gc-fill-h"
+            >
+              +
+            </button>
+          </>
+        )}
+        <div ref={gradientEditor} id="style-gradient" popover="auto" style={anchoredBelow("--style-gradient")} className={GLASS}>
+          {draft && <GradientEditor value={draft.fill} onChange={edit} keep={keepState} onKeep={keepGradient} mine={mine} recent={recent} onAddMine={onAddMine} />}
+        </div>
         {tab === "images" && (
           <>
             {tile({ kind: "wallpaper" }, t("style.wallpaper"), "linear-gradient(160deg, #1d2434, #46618a)", (
               <span className="pointer-events-none absolute inset-0 grid place-items-center text-white">{icons.fullscreen}</span>
             ))}
             {own.map((entry) =>
-              tile({ kind: "picture", id: entry.id }, t("style.picture"), `center / cover url(${entry.url})`, (
-                <button
-                  aria-label={t("style.removePicture")}
-                  title={t("style.removePicture")}
-                  onClick={() => removePicture(entry.id)}
-                  className="absolute -top-1.5 -right-1.5 hidden size-5 place-items-center rounded-full bg-gc-bg-2 text-gc-ink shadow-[0_0_0_1px_var(--gc-line)] group-hover:grid"
-                >
-                  {icons.quit}
-                </button>
-              )),
+              tile({ kind: "picture", id: entry.id }, t("style.picture"), `center / cover url(${entry.url})`, removeCross(t("style.removePicture"), () => removePicture(entry.id))),
             )}
             <button
               aria-label={t("style.addPictures")}
@@ -333,6 +449,56 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
         )}
       </div>
 
+      <div className="grid gap-1.5">
+        <div className="flex items-center gap-2">
+          <span className="flex-1">{t("style.device")}</span>
+          <select
+            aria-label={t("style.device")}
+            value={current.device}
+            onChange={(event) => set({ device: event.target.value as Device })}
+            className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
+          >
+            <option value="none" className="bg-gc-bg-2 text-gc-ink">
+              {t("style.deviceNone")}
+            </option>
+            {DEVICE_GROUPS.map(([group, devices]) => (
+              <optgroup key={group} label={t(group)} className="bg-gc-bg-2 text-gc-muted">
+                {devices.map(([device, label]) => (
+                  <option key={device} value={device} className="bg-gc-bg-2 text-gc-ink">
+                    {t(label)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        {framed && (
+          <>
+            <div className="flex justify-end">
+              {seg("style.deviceTheme", [["light", t("style.deviceLight")], ["dark", t("style.deviceDark")]], current.deviceTheme, (deviceTheme) => set({ deviceTheme }))}
+            </div>
+            <p className="text-[12px] font-normal text-gc-muted">{t("style.deviceHint")}</p>
+          </>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <span className="flex-1">{t("style.tilt")}</span>
+        <select
+          aria-label={t("style.tilt")}
+          title={t("style.tiltHint")}
+          value={current.tilt}
+          onChange={(event) => set({ tilt: event.target.value as Tilt })}
+          className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
+        >
+          {TILTS.map((tilt) => (
+            <option key={tilt} value={tilt} className="bg-gc-bg-2 text-gc-ink">
+              {t(TILT_LABELS[tilt])}
+            </option>
+          ))}
+        </select>
+      </div>
+
       {slider("style.padding", "padding", 0, 200)}
       {slider(
         "style.inset",
@@ -359,13 +525,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             <ColorPicker value={current.insetColor ?? "#ffffff"} mine={mine} recent={recent} onPick={(insetColor) => set({ insetColor })} onAddMine={onAddMine} />
           </div>
         </>,
+        framed,
       )}
       <div className="grid gap-1.5">
         <div className="flex items-center gap-2">
-          <span className="flex-1">{t("style.corners")}</span>
-          {seg("style.corners", CORNERS.map((radius, index) => [radius, t(`corner.${index}` as Key)]), nearest, (radius) => set({ radius }))}
+          <span className={`flex-1 ${framed ? "opacity-40" : ""}`}>{t("style.corners")}</span>
+          {seg("style.corners", CORNERS.map((radius, index) => [radius, t(`corner.${index}` as Key)]), nearest, (radius) => set({ radius }), framed)}
         </div>
-        {slider("style.radius", "radius", 0, 50)}
+        {slider("style.radius", "radius", 0, 50, undefined, framed)}
       </div>
       <div className="grid gap-1.5">
         <div className="flex items-center gap-2">
@@ -396,8 +563,8 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
             />
           ))}
         </div>
-        <label className="flex items-center gap-1.5" title={t("style.balanceHint")}>
-          <input type="checkbox" checked={current.balance} onChange={(event) => set({ balance: event.target.checked })} className="accent-(--gc-primary-h)" />
+        <label className={`flex items-center gap-1.5 ${framed ? "opacity-40" : ""}`} title={t(framed ? "style.deviceHint" : "style.balanceHint")}>
+          <input type="checkbox" checked={current.balance} disabled={framed} onChange={(event) => set({ balance: event.target.checked })} className="accent-(--gc-primary-h)" />
           {t("style.balance")}
         </label>
       </div>

@@ -24,7 +24,7 @@ import { FORMATS } from "../files";
 import { useOn } from "../hooks";
 import { appSettings } from "../settings";
 import { SHORTCUT_GROUPS, actionLabel, heldOf, keyNames, keysOf, reloadShortcuts } from "../shortcuts";
-import { FAMILIES, type Family, PINS, PREFS, type Prefs, TOOLS, type Tool, loadPrefs } from "./Editor";
+import { FAMILIES, type Family, PINS, PREFS, type Prefs, TOOLS, type Tool, keyOf, loadPrefs } from "./Editor";
 
 /** The `{token}`s of a file name template; `output::name` in the core replaces them. */
 const TOKENS = ["year", "month", "monthName", "day", "weekday", "hour", "minute", "second", "app", "title", "counter", "random"] as const;
@@ -54,6 +54,8 @@ const AFTER = [
   ["pin", "prefs.afterPin"],
   ["retouch", "prefs.afterRetouch"],
 ] as const;
+/** What a shortcut or a letter refused for being taken names: the action or the tool that has it. */
+const conflictOf = (error: unknown) => String(error).match(/^conflict:(\w+)$/)?.[1];
 /** Rows of one column only: the retouch is for videos, the editor and the pin for images. */
 const VIDEO_ONLY: string[] = ["retouch"];
 const IMAGE_ONLY: string[] = ["editor", "pin"];
@@ -303,7 +305,7 @@ function Shortcuts() {
       setView(await call("shortcut_set", { action, keys, on }));
       setRefusal(undefined);
     } catch (error) {
-      const other = String(error).match(/^conflict:(\w+)$/)?.[1] as Action | undefined;
+      const other = conflictOf(error) as Action | undefined;
       const text = other ? t("shortcuts.conflict").replace("{action}", actionLabel(other)) : t("shortcuts.invalid");
       setRefusal({ action, text });
     }
@@ -347,6 +349,7 @@ function Shortcuts() {
   const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
   const needle = fold(query.trim());
   const groups = SHORTCUT_GROUPS.map(([title, rows]) => [title, rows.filter((action) => fold(actionLabel(action)).includes(needle))] as const).filter(([, rows]) => rows.length);
+  const tools = TOOLS.filter((entry) => fold(t(entry.label)).includes(needle));
   const printScreen = view.rows.find((row) => row.keys.split("+").includes("PrintScreen") && row.on);
 
   return (
@@ -360,7 +363,7 @@ function Shortcuts() {
         className="mt-5 h-8 w-full rounded-[9px] bg-transparent px-2.5 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line-2)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
       />
       {printScreen && (view.printScreenReserved || printScreen.refused) && <PrintScreenHelp windows={view.printScreenReserved} onRetry={() => reloadShortcuts().then(setView)} />}
-      {groups.length === 0 && <p className="mt-5 text-[14px] text-gc-muted">{t("shortcuts.none")}</p>}
+      {groups.length === 0 && tools.length === 0 && <p className="mt-5 text-[14px] text-gc-muted">{t("shortcuts.none")}</p>}
       {groups.map(([title, rows]) => (
         <Group key={title} title={t(title)}>
           {rows.map((action) => {
@@ -386,7 +389,62 @@ function Shortcuts() {
           })}
         </Group>
       ))}
+      {tools.length > 0 && <EditorKeys tools={tools.map((entry) => entry.tool)} />}
     </>
+  );
+}
+
+/** The letter of each editor tool: a field that listens for one letter when clicked; one another tool has is refused,
+ * named. The editors follow at once. */
+function EditorKeys({ tools }: { tools: Tool[] }) {
+  const [listening, setListening] = useState<Tool>();
+  const [refusal, setRefusal] = useState<{ tool: Tool; text: string }>();
+  const label = (tool: Tool) => t(TOOLS.find((entry) => entry.tool === tool)!.label);
+
+  useEffect(() => {
+    if (!listening) return;
+    const tool = listening;
+    const down = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (["Control", "Alt", "Shift", "Meta", "AltGraph"].includes(event.key)) return;
+      setListening(undefined);
+      if (event.key === "Escape") return;
+      if (!/^[a-z]$/i.test(event.key) || event.ctrlKey || event.altKey || event.metaKey) return setRefusal({ tool, text: t("prefs.editorKeyLetter") });
+      call("editor_key_set", { tool, key: event.key }).then(
+        () => setRefusal(undefined),
+        (error) => {
+          const other = conflictOf(error) as Tool | undefined;
+          setRefusal({ tool, text: other ? t("prefs.editorKeyTaken").replace("{tool}", label(other)) : t("prefs.editorKeyLetter") });
+        },
+      );
+    };
+    const leave = () => setListening(undefined);
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("blur", leave);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("blur", leave);
+    };
+  }, [listening]);
+
+  return (
+    <Group title={t("prefs.pageEditor")}>
+      {tools.map((tool) => {
+        const problem = refusal?.tool === tool ? refusal.text : undefined;
+        return (
+          <Row key={tool} label={label(tool)} hint={problem && <span role="alert" className="text-gc-record">{problem}</span>}>
+            <KeyField
+              label={label(tool)}
+              keys={listening === tool ? "" : `Key${keyOf(tool)}`}
+              listening={listening === tool}
+              clash={!!problem}
+              onClick={() => setListening(listening === tool ? undefined : tool)}
+            />
+          </Row>
+        );
+      })}
+    </Group>
   );
 }
 

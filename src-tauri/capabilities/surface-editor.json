@@ -15,6 +15,7 @@
     "allow-editor-feedback-image",
     "allow-editor-feedback-mark",
     "allow-editor-feedback-state",
+    "allow-editor-fill",
     "allow-editor-image",
     "allow-editor-info",
     "allow-editor-output",

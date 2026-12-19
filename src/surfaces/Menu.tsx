@@ -115,6 +115,7 @@ export function Menu() {
           { icon: icons.fullscreen, label: t("menu.recordScreen"), keys: keysOf("recordScreen"), run: () => call("record_screen") },
         ],
     [
+      { icon: icons.annotate, label: t("menu.newEditor"), run: () => call("editor_open", { from: "empty" }) },
       { icon: icons.image, label: t("menu.openFile"), run: () => call("editor_open", { from: "file" }) },
       { icon: icons.paste, label: t("menu.openClipboard"), run: () => call("editor_open", { from: "clipboard" }) },
       { icon: icons.pin, label: t("menu.pinFile"), run: () => call("pin_open") },

@@ -9,6 +9,7 @@ import {
   type Align,
   type Box,
   COLORED,
+  FONTS,
   type HandleKey,
   type Item,
   type Kind,
@@ -19,6 +20,8 @@ import {
   STEPS,
   type Scene,
   type Settings,
+  SPOT_SHAPES,
+  type Stack,
   TEXT_STYLES,
   type Words,
   highlightBand,
@@ -30,16 +33,26 @@ import {
   drawn,
   flatten,
   font,
+  fontOf,
   frame,
   handlesOf,
   hits,
   inside,
+  isMono,
   isPoint,
   make,
   moved,
   passage,
+  type Run,
+  everything,
+  runs,
+  bands,
+  textOf,
+  unmasked,
   render,
+  restacked,
   setSmoothPencil,
+  shadowable,
   textLayout,
   tiny,
 } from "../editor/annotations";
@@ -48,14 +61,13 @@ import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
 import { decode, encode } from "../editor/project";
 import { ResizeDialog } from "../editor/ResizeDialog";
-import { type Style, balanced, layout, paintCapture, paintUnder, pictureOf, presetStyle } from "../editor/style";
+import { DEFAULT_ID, type Style, balanced, layout, loadSaved, paintFront, paintUnder, pictureOf, presetStyle } from "../editor/style";
 import { StylePanel } from "../editor/StylePanel";
 import {
   type Band,
   MIN,
   type Reshaped,
   type Side,
-  aligned,
   borderColor,
   cropped,
   cssColor,
@@ -67,17 +79,18 @@ import {
   reframed,
   resized,
   sideOf,
-  snapTo,
   spanned,
   turnedLeft,
 } from "../editor/transform";
+import { aligned, guideLines, measureEnd, snappedHandle, snapTo } from "../editor/guides";
 import { rawBitmap, rawPixels } from "../files";
 import { useAfter } from "../hooks";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
 import { Seg } from "./Preferences";
 
-export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background";
+/** `textsel` selects the words the OCR reads, to copy them: nothing of it goes out with the image. */
+export type Tool = Kind | "select" | "eraser" | "crop" | "cut" | "background" | "textsel";
 type Gesture =
   | { kind: "pan"; x: number; y: number; left: number; top: number }
   | { kind: "marquee"; from: Point; add: boolean; base: number[] }
@@ -87,9 +100,10 @@ type Gesture =
   | { kind: "move"; ids: number[]; from: Point; starts: Item[]; before: Item[]; moved: boolean; copy: boolean }
   | { kind: "handle"; id: number; key: HandleKey; from: Point; start: Item; before: Item[]; moved: boolean }
   | { kind: "crop"; key: string; from: Point; start: Box }
-  | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band };
-/** One state of the undo history: the annotations and the image under them. */
-type Step = { items: Item[]; scene: Scene };
+  | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band }
+  | { kind: "words"; from: Point };
+/** One state of the undo history: the annotations and the image under them; the look too, for a revert to the original. */
+type Step = { items: Item[]; scene: Scene; look?: Style | null; presetId?: string };
 
 /** The pixels of earlier images the undo history keeps, the image shown left out: each crop, cut, turn or
  * resize keeps a whole copy, and a few turns of a long scrolling capture would fill the page's memory. */
@@ -103,40 +117,46 @@ function bounded(past: Step[], shown: Scene): Step[] {
   let kept = past;
   while (kept.length && weight(kept) > KEPT_PIXELS) {
     const next = kept.findIndex((step) => step.scene !== kept[0].scene);
-    kept = next < 0 ? [] : kept.slice(next);
+    // Even a single oversized image must be recoverable after a revert or reshape.
+    if (next < 0) return kept.slice(-1);
+    kept = kept.slice(next);
   }
   return kept;
 }
 
-/** The 23 tools and their keys. */
-export const TOOLS: { tool: Tool; key: string; label: Key; icon: ReactNode }[] = [
-  { tool: "select", key: "V", label: "editor.select", icon: icons.select },
-  { tool: "rect", key: "R", label: "editor.rect", icon: icons.rect },
-  { tool: "rectf", key: "F", label: "editor.rectf", icon: icons.rectf },
-  { tool: "ell", key: "O", label: "editor.ell", icon: icons.ell },
-  { tool: "ellf", key: "E", label: "editor.ellf", icon: icons.ellf },
-  { tool: "line", key: "L", label: "editor.line", icon: icons.line },
-  { tool: "path", key: "N", label: "editor.path", icon: icons.path },
-  { tool: "arrow", key: "A", label: "editor.arrow", icon: icons.arrow },
-  { tool: "text", key: "T", label: "editor.text", icon: icons.text },
-  { tool: "bubble", key: "U", label: "editor.bubble", icon: icons.bubble },
-  { tool: "count", key: "C", label: "editor.count", icon: icons.count },
-  { tool: "emoji", key: "J", label: "editor.emoji", icon: icons.emoji },
-  { tool: "pencil", key: "D", label: "editor.pencil", icon: icons.pencil },
-  { tool: "hl", key: "M", label: "editor.hl", icon: icons.hl },
-  { tool: "eraser", key: "G", label: "editor.eraser", icon: icons.eraser },
-  { tool: "mask", key: "P", label: "editor.mask", icon: icons.mask },
-  { tool: "spot", key: "H", label: "editor.spot", icon: icons.spot },
-  { tool: "zoom", key: "Z", label: "editor.loupe", icon: icons.loupe },
-  { tool: "note", key: "Q", label: "editor.note", icon: icons.note },
-  { tool: "crop", key: "K", label: "editor.crop", icon: icons.crop },
-  { tool: "cut", key: "X", label: "editor.cut", icon: icons.cut },
-  { tool: "image", key: "I", label: "editor.image", icon: icons.image },
-  { tool: "background", key: "B", label: "editor.background", icon: icons.background },
+/** The 25 tools; `keyOf` gives each one's letter (`editorKeys`, Preferences › Shortcuts; factory ones in `settings.rs`). */
+export const TOOLS: { tool: Tool; label: Key; icon: ReactNode }[] = [
+  { tool: "select", label: "editor.select", icon: icons.select },
+  { tool: "rect", label: "editor.rect", icon: icons.rect },
+  { tool: "rectf", label: "editor.rectf", icon: icons.rectf },
+  { tool: "ell", label: "editor.ell", icon: icons.ell },
+  { tool: "ellf", label: "editor.ellf", icon: icons.ellf },
+  { tool: "line", label: "editor.line", icon: icons.line },
+  { tool: "path", label: "editor.path", icon: icons.path },
+  { tool: "arrow", label: "editor.arrow", icon: icons.arrow },
+  { tool: "measure", label: "editor.measure", icon: icons.measure },
+  { tool: "text", label: "editor.text", icon: icons.text },
+  { tool: "bubble", label: "editor.bubble", icon: icons.bubble },
+  { tool: "count", label: "editor.count", icon: icons.count },
+  { tool: "emoji", label: "editor.emoji", icon: icons.emoji },
+  { tool: "pencil", label: "editor.pencil", icon: icons.pencil },
+  { tool: "hl", label: "editor.hl", icon: icons.hl },
+  { tool: "textsel", label: "editor.textSelect", icon: icons.ocr },
+  { tool: "eraser", label: "editor.eraser", icon: icons.eraser },
+  { tool: "mask", label: "editor.mask", icon: icons.mask },
+  { tool: "spot", label: "editor.spot", icon: icons.spot },
+  { tool: "zoom", label: "editor.loupe", icon: icons.loupe },
+  { tool: "note", label: "editor.note", icon: icons.note },
+  { tool: "crop", label: "editor.crop", icon: icons.crop },
+  { tool: "cut", label: "editor.cut", icon: icons.cut },
+  { tool: "image", label: "editor.image", icon: icons.image },
+  { tool: "background", label: "editor.background", icon: icons.background },
 ];
 const entryOf = (tool: Tool) => TOOLS.find((entry) => entry.tool === tool)!;
+/** The letter that picks `tool`. */
+export const keyOf = (tool: Tool) => appSettings().editorKeys[tool];
 /** Tools that share one button, which shows the last one chosen. */
-export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line"] } satisfies Record<string, Tool[]>;
+export const FAMILIES = { shapes: ["rect", "rectf", "ell", "ellf", "path"], lines: ["arrow", "line", "measure"] } satisfies Record<string, Tool[]>;
 export type Family = keyof typeof FAMILIES;
 const familyOf = (tool: Tool) => (Object.keys(FAMILIES) as Family[]).find((family) => (FAMILIES[family] as Tool[]).includes(tool));
 export const PINS = 4;
@@ -206,7 +226,7 @@ export function loadPrefs(): Prefs {
   };
 }
 
-const isKind = (tool: Tool): tool is Kind => !["select", "eraser", "crop", "cut", "background"].includes(tool);
+const isKind = (tool: Tool): tool is Kind => !["select", "textsel", "eraser", "crop", "cut", "background"].includes(tool);
 /** The marks of a text, the look of their button and their key with Ctrl while typing. */
 const MARKS: { field: "bold" | "italic" | "underline" | "strike"; look: CSSProperties; keys?: string }[] = [
   { field: "bold", look: { fontWeight: 700 }, keys: "B" },
@@ -239,6 +259,9 @@ const hexOf = (pixels: ImageData, x: number, y: number) => {
 export function Editor() {
   const [scene, setScene] = useState<Scene>();
   const [failed, setFailed] = useState(false);
+  /** No image: the empty editor, and whether a file is dragged over it. */
+  const [empty, setEmpty] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [past, setPast] = useState<Step[]>([]);
   const [future, setFuture] = useState<Step[]>([]);
@@ -248,22 +271,34 @@ export function Editor() {
   const [zoom, setZoom] = useState(1);
   const [prefs, setPrefs] = useState(loadPrefs);
   const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
-  /** The words of the image, read once the highlighter is picked: what it snaps to. Empty while they are read. */
-  const words = useRef<{ pixels: ImageData; words: Words } | null>(null);
+  /** The words of the image and their text, read once the highlighter or the text selection is picked: what the
+   * highlighter snaps to and the selection takes. Empty while they are read. */
+  const words = useRef<{ pixels: ImageData; words: Words; texts: string[][] } | null>(null);
+  /** The words the text selection holds, line by line. */
+  const [taken, setTaken] = useState<{ runs: Run[]; pixels: ImageData; maskKey: string } | null>(null);
   /** Logs what failed and says so in the status line. */
   const fail = (what: string, key: Key = "editor.failed") => (error: unknown) => {
     console.error(`editor ${what}:`, error);
     setStatus({ text: t(key), error: true });
   };
   useEffect(() => {
-    if (tool !== "hl" || !scene || words.current?.pixels === scene.pixels) return;
+    if ((tool !== "hl" && tool !== "textsel") || !scene || words.current?.pixels === scene.pixels) return;
     // A crop, a cut, a turn or a resize gives other pixels: they are read again.
     const pixels = scene.pixels;
-    words.current = { pixels, words: [] };
+    words.current = { pixels, words: [], texts: [] };
     editorWords(pixels)
-      .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, words: read })))
+      .then((read) => void (words.current?.pixels === pixels && (words.current = { pixels, ...read })))
       .catch((error) => (error === "no OCR language" ? setStatus({ text: t("toast.noOcrLanguage") }) : console.error("editor words:", error)));
   }, [tool, scene]);
+  /** The words the text selection may take: none a mask touches, so what the user hid is never copied. A mask that
+   * comes or goes changes the words, so it lets go of what was taken. */
+  const masks = items.filter((item) => item.kind === "mask");
+  const maskKey = JSON.stringify(masks);
+  const chosenText = taken && taken.pixels === scene?.pixels && taken.maskKey === maskKey ? taken.runs : null;
+  if (taken && !chosenText) setTaken(null);
+  const setChosenText = (runs: Run[] | null) => setTaken(runs?.length && scene ? { runs, pixels: scene.pixels, maskKey } : null);
+  const readable = () =>
+    unmasked(words.current?.words ?? [], words.current?.texts ?? [], masks.map((item) => bounds(item, scale)));
   const [printed, setPrinted] = useState<string>();
   const [space, setSpace] = useState(false);
   const [active, setActive] = useState(false);
@@ -272,9 +307,9 @@ export function Editor() {
   /** The eraser: the annotation under the pointer, and those Shift-clicked to go together. */
   const [hover, setHover] = useState<number | null>(null);
   const [marked, setMarked] = useState<number[]>([]);
-  /** The colour picker: on, and the pixel it aims at. */
+  /** The colour picker: on, and the pixel it aims at, of the image or, `shown`, of the canvas as shown (tilted). */
   const [pipette, setPipette] = useState(false);
-  const [aim, setAimState] = useState<{ cx: number; cy: number; x: number; y: number; hex: string } | null>(null);
+  const [aim, setAimState] = useState<{ cx: number; cy: number; x: number; y: number; hex: string; shown?: boolean } | null>(null);
   /** The aimed pixel as of the last pointer move, for a Tab pressed before the next render. */
   const aimRef = useRef(aim);
   const setAim = (next: typeof aim) => {
@@ -289,6 +324,8 @@ export function Editor() {
   const [band, setBand] = useState<Band | null>(null);
   /** The look around the capture, `null` for none; the background panel, open or not; the image of a wallpaper or picture background. */
   const [look, setLook] = useState<Style | null>(null);
+  // Shared presets seed a new editor. Its selection survives closing the panel and changes in other windows.
+  const [presetId, setPresetId] = useState(() => loadSaved().last);
   const [panel, setPanel] = useState(() => prefs.reopenPanel && prefs.panelOpen);
   const [picture, setPicture] = useState<ImageBitmap | null>(null);
   /** The side an image being dragged over the canvas would join; the lines a moved image lines up with. */
@@ -300,6 +337,8 @@ export function Editor() {
   const stage = useRef<HTMLDivElement>(null);
   /** The annotated capture, drawn there first when a look surrounds it. */
   const layer = useRef<OffscreenCanvasRenderingContext2D>(undefined);
+  /** What `layer` was last painted from, and the version that names its pixels for `paintFront`. */
+  const layerFrom = useRef<{ inputs: unknown[]; version: object }>({ inputs: [], version: {} });
   const view = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const emojiMenu = useRef<HTMLDivElement>(null);
@@ -324,6 +363,7 @@ export function Editor() {
   const clean = useRef<{ items: Item[]; base?: Scene["base"]; look?: Style | null }>({ items: [] });
   /** Whether closing would lose changes: worked out only when asked, not at every render. */
   const dirty = useRef<() => boolean>(() => false);
+  const screen = useRef<HTMLDivElement>(null);
   /** The text being typed, read synchronously: the field's blur and a click both end the typing. */
   const typingRef = useRef<{ id: number; before: Item[] } | null>(null);
   /** What the files last said of each sent note (the agent's reply, the user's mark), by note id: a state put back by
@@ -344,6 +384,8 @@ export function Editor() {
   /** The scale of the capture's screen, which sizes the look as it is on the capture; this screen's when unknown. */
   const [lookScale, setLookScale] = useState(scale);
   const resizeMenu = useRef<HTMLDivElement>(null);
+  /** The image the editor opened, which a revert to the original puts back. */
+  const original = useRef<Scene>(undefined);
 
   const base = scene?.base;
   const trimming = tool === "crop" || tool === "cut";
@@ -354,22 +396,31 @@ export function Editor() {
     return portrait ? h / w : w / h;
   };
   const kept = ratioOf(ratio);
-  // The lines a crop edge snaps to and the colour a crop past the image takes, read once per image.
-  const lines = useMemo(() => (trimming && scene ? edgeLines(scene.pixels) : null), [trimming, scene]);
+  // The lines a crop edge or a measure's end snaps to and the colour a crop past the image takes, read once per image.
+  const snapsToLines = trimming || tool === "measure" || items.some((item) => item.kind === "measure");
+  const lines = useMemo(() => (snapsToLines && scene ? edgeLines(scene.pixels) : null), [snapsToLines, scene]);
   const found = useMemo(() => (scene ? borderColor(scene.pixels) : 0), [scene]);
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
   // The look: where everything goes, and what lies under the capture, drawn once per change of the look.
-  const trimBox = useMemo(() => (look?.balance && scene ? balanced(scene.pixels) : undefined), [look?.balance, scene]);
+  const trimBox = look?.balance && scene ? balanced(scene.pixels) : undefined;
   const at = useMemo(() => (look && base ? layout(base.width, base.height, look, lookScale, trimBox) : null), [look, base, lookScale, trimBox]);
-  const backdrop = useMemo(() => {
-    if (!at || !look) return null;
-    const ctx = new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-    paintUnder(ctx, at, look, lookScale, look.insetColor ?? cssColor(found), picture);
-    return ctx.canvas;
-  }, [at, look, lookScale, found, picture]);
+  // A saved look can also stop fitting after a resize. Keep it in the project for when it fits again.
+  useEffect(() => {
+    if (base && look && !at) setStatus({ text: t("editor.lookTooLarge"), error: true });
+  }, [base, look, at]);
   /** The look shows, except while cropping or cutting: those change the capture alone. */
   const dressed = trimming ? null : at;
+  // One annotates flat: the tilt shows while the background panel is open, and every image that leaves has it.
+  const tilted = !!dressed && panel && !!look && look.tilt !== "none";
+  const shownLook = useMemo(() => (look && look.tilt !== "none" && !tilted ? { ...look, tilt: "none" as const } : look), [look, tilted]);
+  const insetColor = look?.insetColor ?? cssColor(found);
+  const underOf = (style: Style, around: NonNullable<typeof at>) => {
+    const ctx = new OffscreenCanvas(around.w, around.h).getContext("2d")!;
+    paintUnder(ctx, around, style, lookScale, insetColor, picture);
+    return ctx.canvas;
+  };
+  const backdrop = useMemo(() => (at && shownLook ? underOf(shownLook, at) : null), [at, shownLook, lookScale, found, picture]); // what `underOf` reads
   const [outerW, outerH] = dressed ? [dressed.w, dressed.h] : base ? [base.width, base.height] : [0, 0];
   const [ox, oy] = dressed ? [dressed.content.x - dressed.trim.x, dressed.content.y - dressed.trim.y] : [0, 0];
   dirty.current = () =>
@@ -381,7 +432,9 @@ export function Editor() {
 
   useEffect(() => {
     (async () => {
-      const [info, bytes] = await Promise.all([call("editor_info"), call("editor_image")]);
+      const info = await call("editor_info");
+      if (info.empty) return setEmpty(true);
+      const bytes = await call("editor_image");
       let bitmap: ImageBitmap;
       // A project: its image, its annotations and its look, as they were saved.
       const project = info.project ? await decode(bytes) : null;
@@ -406,30 +459,37 @@ export function Editor() {
       // The look the capture already wore, or the one of the preset that dresses every capture.
       const worn: Style | null = project ? project.look : info.style ? JSON.parse(info.style) : info.preset ? presetStyle(info.preset) : null;
       const wornScale = project?.lookScale ?? info.scale ?? scaleRef.current;
-      const outer = worn ? layout(bitmap.width, bitmap.height, worn, wornScale, worn.balance ? balanced(pixels) : undefined) : { w: bitmap.width, h: bitmap.height };
+      const outer = (worn && layout(bitmap.width, bitmap.height, worn, wornScale, worn.balance ? balanced(pixels) : undefined)) ?? { w: bitmap.width, h: bitmap.height };
       const box = view.current!.getBoundingClientRect();
       const fit = Math.min((box.width - 2 * PAD) / outer.w, (box.height - 2 * PAD) / outer.h) * devicePixelRatio;
       // At 100 %, an image pixel is a screen pixel; a larger image opens whole.
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
       clean.current = { items: project?.items ?? [], base: bitmap, look: worn };
       setLook(worn);
+      if (worn) setPresetId(info.preset ?? DEFAULT_ID);
       setLookScale(wornScale);
-      setScene({ base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current });
+      original.current = { base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current };
+      setScene(original.current);
     })().catch((error) => {
       console.error("editor image:", error);
       setFailed(true);
     });
   }, []);
 
-  /** Draws the canvas: the annotated capture, inside its look when it has one. */
-  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed) => {
-    if (!around || !backdrop) return render(ctx, shown, items, typed);
+  /** Draws the canvas: the annotated capture, inside its look (`worn`, over `under`) when it has one. */
+  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, shown: Scene, typed?: number, around = dressed, worn = shownLook, under = backdrop) => {
+    if (!around || !under || !worn) return render(ctx, shown, items, typed);
     const { width, height } = shown.base;
-    if (layer.current?.canvas.width !== width || layer.current.canvas.height !== height) layer.current = new OffscreenCanvas(width, height).getContext("2d")!;
-    render(layer.current, shown, items, typed);
+    // Painted again only when what it shows changed: a tilted look then keeps its front from one draw to the next.
+    const inputs = [shown, items, typed, prefs.smooth];
+    if (layer.current?.canvas.width !== width || layer.current.canvas.height !== height || inputs.some((input, i) => input !== layerFrom.current.inputs[i])) {
+      if (layer.current?.canvas.width !== width || layer.current.canvas.height !== height) layer.current = new OffscreenCanvas(width, height).getContext("2d")!;
+      render(layer.current, shown, items, typed);
+      layerFrom.current = { inputs, version: {} };
+    }
     ctx.clearRect(0, 0, around.w, around.h);
-    ctx.drawImage(backdrop, 0, 0);
-    paintCapture(ctx, around, layer.current.canvas);
+    ctx.drawImage(under, 0, 0);
+    paintFront(ctx, around, worn, lookScale, insetColor, layer.current.canvas, layerFrom.current.version);
   };
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
@@ -466,11 +526,12 @@ export function Editor() {
   // The picker's loupe: the image's pixels around the aimed one, enlarged.
   useLayoutEffect(() => {
     const ctx = loupe.current?.getContext("2d");
-    if (!ctx || !aim || !base) return;
+    const source = aim?.shown ? canvas.current : base;
+    if (!ctx || !aim || !source) return;
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, 112, 112);
-    ctx.drawImage(base, aim.x - 7, aim.y - 7, 15, 15, 0, 0, 112, 112);
+    ctx.drawImage(source, aim.x - 7, aim.y - 7, 15, 15, 0, 0, 112, 112);
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 1.5;
     ctx.strokeRect(52.3, 52.3, 7.4, 7.4);
@@ -479,7 +540,7 @@ export function Editor() {
   useEffect(() => {
     const current = getCurrentWindow();
     const offClose = current.onCloseRequested((event) => {
-      if (dirty.current() && !confirm(t("editor.discard"))) event.preventDefault();
+      if (screen.current?.inert || (dirty.current() && !confirm(t("editor.discard")))) event.preventDefault();
     });
     const offResize = current.onResized(() => current.isMaximized().then(setMaximized));
     // A link or file dropped where nothing takes it would load in this window and lose the unsaved work.
@@ -582,21 +643,44 @@ export function Editor() {
     setSelection([]);
     if (next.removed) setStatus({ text: t(next.removed > 1 ? "editor.removedMany" : "editor.removedOne").replace("{n}", String(next.removed)) });
   };
+  /** Whether there is anything to take away to get back to the image the editor opened. */
+  const revertible = !!original.current && (items.length > 0 || !!look || scene !== original.current);
+  /** Takes every annotation and the look away and puts back the image the editor opened: one undo step. */
+  const revert = () => {
+    if (!revertible) return;
+    // A path being drawn goes, as with Escape; a text being typed stays, unless empty. Undo brings back the rest.
+    const typed = typingRef.current;
+    const kept = draft.current ? current(draft.current.before) : items.filter((item) => item.id !== typed?.id || item.text.trim() !== "");
+    draft.current = null;
+    setSnap(false);
+    typingRef.current = null;
+    setTyping(null);
+    setPast(bounded([...past, { items: kept, scene: scene!, look, presetId }], original.current!));
+    setFuture([]);
+    setScene(original.current);
+    setItems([]);
+    setLook(null);
+    setSelection([]);
+  };
   /** Puts back an earlier or a later state; the selection keeps the annotations it still finds. */
   const restore = (step: Step) => {
     setItems(current(step.items));
     setScene(step.scene);
+    if (step.look !== undefined) setLook(step.look);
+    if (step.presetId !== undefined) setPresetId(step.presetId);
     setSelection(selection.filter((id) => step.items.some((item) => item.id === id)));
   };
+  /** The state shown, as the undo history keeps it to come back from `step`: with the look when `step` carries one. */
+  const shownFor = (step: Step): Step => ({ items, scene: scene!, ...(step.look !== undefined ? { look, presetId } : {}) });
   const undo = () => {
     if (!past.length) return;
-    setFuture([{ items, scene: scene! }, ...future]);
+    setFuture([shownFor(past[past.length - 1]), ...future]);
     restore(past[past.length - 1]);
     setPast(past.slice(0, -1));
   };
   const redo = () => {
     if (!future.length) return;
-    setPast([...past, { items, scene: scene! }]);
+    setPast([...past, shownFor(future[0])]);
     restore(future[0]);
     setFuture(future.slice(1));
   };
@@ -623,6 +707,10 @@ export function Editor() {
   /** Snaps a crop edge or a strip edge to the image's lines, unless Alt says otherwise. */
   const snapper = (alt: boolean) => (v: number, vertical: boolean) =>
     prefs.magnet !== alt && lines ? snapTo(v, vertical ? lines.cols : lines.rows, MAGNET / k) : v;
+  /** Where a measure's end pointed at `p` lands, its other end at `o`: held level or upright with Shift, on the image's
+   * lines unless Alt says otherwise. */
+  const measureAt = (o: Point, p: Point, event: { shiftKey: boolean; altKey: boolean }) =>
+    measureEnd(o, p, event.shiftKey, prefs.magnet !== event.altKey ? lines : null, MAGNET / k);
   /** A crop reaches at most one image past each side. */
   const limited = (box: Box): Box => {
     if (!base) return box;
@@ -700,6 +788,7 @@ export function Editor() {
     commit(next, typed.before);
   };
   const startTyping = (id: number, before: Item[]) => {
+    if (tilted) setPanel(false);
     typingRef.current = { id, before };
     setSelection([id]);
     setTyping(id);
@@ -735,6 +824,10 @@ export function Editor() {
     updatePrefs((now) => ({ ...now, color: hex.toLowerCase() }));
   };
 
+  /** Copies the text of the words taken, a line of text per line read. */
+  const copyText = (taken: Run[]) =>
+    navigator.clipboard.writeText(textOf(readable().texts, taken)).then(() => setStatus({ text: t("thumb.copied") }), fail("text"));
+
   const onDown = (event: PointerEvent) => {
     if (!scene) return;
     const area = view.current!;
@@ -754,6 +847,8 @@ export function Editor() {
       endTyping();
       return;
     }
+    // The tilted canvas is a preview: no pointer is worked out through the perspective.
+    if (tilted) return setStatus({ text: t("editor.tiltFlat") });
     const p = point(event);
     if (trimming) {
       if (!base) return;
@@ -778,6 +873,11 @@ export function Editor() {
       return;
     }
     area.setPointerCapture(event.pointerId);
+    if (tool === "textsel") {
+      // A click on a word takes it, elsewhere nothing; a drag from anywhere takes the words it goes over.
+      gesture.current = { kind: "words", from: p };
+      return setChosenText(runs(readable().words, p, p));
+    }
     const found = under(p);
     if (tool === "eraser") {
       // The eraser takes annotations off, never the image: a click takes one, with those Shift-clicked before.
@@ -816,7 +916,7 @@ export function Editor() {
       return;
     }
     if (!isKind(tool) || tool === "emoji" || tool === "image") return;
-    const item = make(tool, nextId.current++, prefs.color, settingsFor(tool), p);
+    const item = make(tool, nextId.current++, prefs.color, settingsFor(tool), tool === "measure" ? measureAt(p, p, { shiftKey: false, altKey: event.altKey }) : p);
     if (tool === "text") {
       event.preventDefault(); // the focus goes to the new text field
       setItems([...items, item]);
@@ -862,6 +962,15 @@ export function Editor() {
   const onMove = (event: PointerEvent) => {
     const now = gesture.current;
     if (pipette && scene) {
+      // Tilted, the image is not where the flat one would be: the colour is the one shown under the pointer.
+      if (tilted && canvas.current) {
+        const box = canvas.current.getBoundingClientRect();
+        const [x, y] = [Math.floor(((event.clientX - box.left) * canvas.current.width) / box.width), Math.floor(((event.clientY - box.top) * canvas.current.height) / box.height)];
+        const inside = x >= 0 && y >= 0 && x < canvas.current.width && y < canvas.current.height;
+        const hex = inside ? hexOf(canvas.current.getContext("2d")!.getImageData(x, y, 1, 1), 0, 0) : "#000000";
+        setAim({ cx: event.clientX, cy: event.clientY, x, y, hex, shown: true });
+        return;
+      }
       const p = point(event);
       const [x, y] = [Math.floor(p.x), Math.floor(p.y)];
       setAim({ cx: event.clientX, cy: event.clientY, x, y, hex: hexOf(scene.pixels, x, y) });
@@ -920,6 +1029,7 @@ export function Editor() {
       setMarquee({ x: Math.min(now.from.x, p.x), y: Math.min(now.from.y, p.y), w: Math.abs(p.x - now.from.x), h: Math.abs(p.y - now.from.y) });
       return;
     }
+    if (now.kind === "words") return setChosenText(runs(readable().words, now.from, p, true));
     if (now.kind === "highlight") {
       setActive(true);
       setItems([...current(now.before), ...highlighted(now, p)]);
@@ -937,32 +1047,50 @@ export function Editor() {
       }
       let [dx, dy] = [p.x - now.from.x, p.y - now.from.y];
       if (event.shiftKey) [dx, dy] = Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]; // one axis
-      // Images line up with the canvas's edges and middle, and with the other images: guides show the lines they meet.
-      if (base && now.starts.some((item) => item.kind === "image")) {
+      // The moved annotations line up with the canvas's edges and middle, and with the other annotations: guides show
+      // the lines they meet. Alt moves them freely.
+      if (base && !event.altKey) {
         const boxes = now.starts.map((item) => bounds(item, scale));
         const [l, t, r, b] = [Math.min(...boxes.map((f) => f.x)), Math.min(...boxes.map((f) => f.y)), Math.max(...boxes.map((f) => f.x + f.w)), Math.max(...boxes.map((f) => f.y + f.h))];
-        const others = items.filter((item) => item.kind === "image" && !now.ids.includes(item.id)).map((item) => bounds(item, scale));
-        const across = (start: number, size: number) => [start, start + size / 2, start + size];
-        const lines = {
-          xs: event.shiftKey && !dx ? [] : [...across(0, base.width), ...others.flatMap((f) => across(f.x, f.w))],
-          ys: event.shiftKey && !dy ? [] : [...across(0, base.height), ...others.flatMap((f) => across(f.y, f.h))],
-        };
+        const all = guideLines(base.width, base.height, items.filter((item) => !now.ids.includes(item.id)).map((item) => bounds(item, scale)));
+        const lines = { xs: event.shiftKey && !dx ? [] : all.xs, ys: event.shiftKey && !dy ? [] : all.ys };
         const fit = aligned({ x: l, y: t, w: r - l, h: b - t }, { x: dx, y: dy }, lines, MAGNET / k);
         [dx, dy] = [fit.d.x, fit.d.y];
         setGuides(fit.xs.length || fit.ys.length ? fit : null);
-      }
+      } else setGuides(null);
       const starts = new Map(now.starts.map((item) => [item.id, item]));
       next = next.map((item) => (starts.has(item.id) ? moved(starts.get(item.id)!, dx, dy) : item));
     } else {
       next = items.map((item) => {
         if (item.id !== now.id) return item;
-        if (now.kind === "handle") return dragged(now.start, now.key, now.from, p, event.shiftKey, scale);
+        if (now.kind === "handle" && now.start.kind === "measure" && (now.key === "a" || now.key === "b")) {
+          const other = now.key === "a" ? { x: now.start.x2, y: now.start.y2 } : { x: now.start.x1, y: now.start.y1 };
+          return dragged(now.start, now.key, now.from, measureAt(other, p, event), false, scale);
+        }
+        if (now.kind === "handle") {
+          // A side, a corner or a line's end lines up as a move does, unless Alt, Shift or a turn says otherwise.
+          let q = p;
+          if (base && !event.altKey && !event.shiftKey && !now.start.rot) {
+            const lines = guideLines(base.width, base.height, items.filter((other) => other.id !== item.id).map((other) => bounds(other, scale)));
+            // The stroke's half, so that the outer edge meets the line, as when moving.
+            const [f, out] = [frame(now.start, scale), bounds(now.start, scale)];
+            const pad = Math.min(f.x - out.x, f.y - out.y, out.x + out.w - f.x - f.w, out.y + out.h - f.y - f.h);
+            const fit = snappedHandle(p, now.key, lines, MAGNET / k, pad);
+            q = fit.p;
+            setGuides(fit.xs.length || fit.ys.length ? fit : null);
+          } else setGuides(null);
+          return dragged(now.start, now.key, now.from, q, event.shiftKey, scale);
+        }
         if (item.kind === "pencil") {
           const last = item.points[item.points.length - 1];
           return Math.hypot(p.x - last.x, p.y - last.y) < 1 ? item : { ...item, points: [...item.points, p] };
         }
         // A bubble is placed where the pointer goes, its tail on the point pressed.
-        if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y };
+        if (item.kind === "bubble") return { ...item, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+        if (item.kind === "measure") {
+          const end = measureAt({ x: now.start.x1, y: now.start.y1 }, p, event);
+          return { ...now.start, x2: end.x, y2: end.y };
+        }
         return drawn(now.start, now.from, p, event.shiftKey);
       });
     }
@@ -976,7 +1104,7 @@ export function Editor() {
     gesture.current = undefined;
     setActive(false);
     setGuides(null);
-    if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band") return;
+    if (!now || now.kind === "pan" || now.kind === "crop" || now.kind === "band" || now.kind === "words") return;
     if (now.kind === "marquee") {
       setMarquee(null);
       const p = point(event);
@@ -1066,6 +1194,8 @@ export function Editor() {
     commit([...items, ...copies]);
     setSelection(copies.map((item) => item.id));
   };
+  /** Ctrl+] and Ctrl+[: one step up or down within the annotation's layer; with Shift, to its top or bottom. */
+  const restack = (how: Stack) => selection.length && commit(restacked(items, selection, how));
   /** Copies the selected annotations for Ctrl+V in any editor, in the core's memory only; `cut` removes them too. */
   const copyItems = async (cut: boolean) => {
     copiedSrcs.current = new Set(chosen.flatMap((item) => (item.kind === "image" ? [item.src] : [])));
@@ -1167,7 +1297,7 @@ export function Editor() {
     endTyping();
     finishPath(false);
     const src = nextSrc();
-    const next = joined(scene, items, side, picture.width, picture.height, nextId.current, src);
+    const next = joined(scene, items, side, picture.width, picture.height, nextId.current, src, settingsFor("image"));
     if (!next) return setStatus({ text: t("editor.tooLarge"), error: true });
     nextId.current++;
     pictures.current.set(src, picture);
@@ -1187,6 +1317,19 @@ export function Editor() {
     );
     return () => void off.then((stop) => stop());
   }, []);
+  // The empty editor: Windows gives the core the files dropped on it; the page shows the drag and a refusal.
+  useEffect(() => {
+    if (!empty) return;
+    const stops = [
+      getCurrentWindow().listen<boolean>("editor:hover", ({ payload }) => setHovered(payload)),
+      getCurrentWindow().listen("editor:refused", () => setStatus({ text: t("editor.dropRefused"), error: true })),
+    ];
+    return () => stops.forEach((off) => void off.then((stop) => stop()));
+  }, [empty]);
+  const fill = (from: "file" | "clipboard") => {
+    setStatus(null);
+    call("editor_fill", { from }).catch(fail("open"));
+  };
   // An agent's replies, and agents starting or stopping to wait.
   useEffect(() => {
     const stops = [
@@ -1212,13 +1355,15 @@ export function Editor() {
   const onDragOver = (event: DragEvent) => {
     if (!dragsFile(event)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setDropSide(sideOf(point(event), base!.width, base!.height));
+    // The tilted canvas is a preview: no side is worked out through the perspective.
+    event.dataTransfer.dropEffect = tilted ? "none" : "copy";
+    setDropSide(tilted ? null : sideOf(point(event), base!.width, base!.height));
   };
   const onDrop = (event: DragEvent) => {
     setDropSide(null);
     if (!dragsFile(event)) return;
     event.preventDefault();
+    if (tilted) return setStatus({ text: t("editor.tiltFlat") });
     const side = sideOf(point(event), base!.width, base!.height);
     const file = event.dataTransfer.files[0];
     if (!file) return;
@@ -1305,7 +1450,7 @@ export function Editor() {
       const fit = Math.min(1, (base.width * 0.6) / picture.width, (base.height * 0.6) / picture.height);
       const [w, h] = [picture.width * fit, picture.height * fit];
       const c = { x: base.width / 2, y: base.height / 2 };
-      const item = { ...make("image", nextId.current++, prefs.color, {}, c), src, x1: c.x - w / 2, y1: c.y - h / 2, x2: c.x + w / 2, y2: c.y + h / 2 };
+      const item = { ...make("image", nextId.current++, prefs.color, settingsFor("image"), c), src, x1: c.x - w / 2, y1: c.y - h / 2, x2: c.x + w / 2, y2: c.y + h / 2 };
       commit([...items, item]);
       setSelection([item.id]);
       setTool("select");
@@ -1316,22 +1461,34 @@ export function Editor() {
 
   /**
    * The image that leaves: the canvas itself, drawn again without the text being typed, so the file is the
-   * canvas. While cropping, the look is drawn apart, as it will be once the mode ends.
+   * canvas. While cropping, the look is drawn apart, as it will be once the mode ends; a tilt the canvas does not
+   * show (the panel closed) too.
    */
   const flat = (shown: Scene) => {
-    if (!at) return flatten(shown, items).getImageData(0, 0, shown.base.width, shown.base.height);
-    const ctx = dressed ? canvas.current!.getContext("2d")! : new OffscreenCanvas(at.w, at.h).getContext("2d")!;
-    draw(ctx, shown, undefined, at);
+    if (!at || !look) return flatten(shown, items).getImageData(0, 0, shown.base.width, shown.base.height);
+    const shownAsIs = !!dressed && shownLook === look;
+    const ctx = shownAsIs ? canvas.current!.getContext("2d")! : new OffscreenCanvas(at.w, at.h).getContext("2d")!;
+    draw(ctx, shown, undefined, at, look, shownLook === look ? backdrop : underOf(look, at));
     return ctx.getImageData(0, 0, at.w, at.h);
   };
 
-  /** Sends the flat image out; marks the annotations and the look as kept once it left. */
+  /**
+   * Sends the flat image out; marks the annotations and the look as kept once it left. Done sends the project too, when
+   * there is something to edit again and history is enabled. Rust destroys the window after a successful Done.
+   */
   const out = async (action: EditorOutput) => {
-    if (!scene) return;
-    const image = flat(scene);
-    if (action === "done") clean.current = { items, base: scene.base, look };
+    const root = screen.current;
+    if (!scene || !root || root.inert) return;
+    if (action === "done") root.inert = true;
+    saving.current++;
     try {
-      const file = await editorOutput(action, image);
+      const image = flat(scene);
+      const project =
+        action === "done" && appSettings().historyDays > 0 && (items.length > 0 || look)
+          ? await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current)
+          : undefined;
+      const file = await editorOutput(action, image, project);
+      if (action === "done") return;
       if (action === "copy") {
         setStatus({ text: t("thumb.copied") });
         if (appSettings().editorHideAfterCopy) getCurrentWindow().minimize();
@@ -1342,7 +1499,10 @@ export function Editor() {
       }
       clean.current = { items, base: scene.base, look };
     } catch (error) {
+      if (action === "done") root.inert = false;
       fail(action)(error);
+    } finally {
+      saving.current--;
     }
   };
 
@@ -1367,6 +1527,7 @@ export function Editor() {
     setPipette(false);
     setMarked([]);
     setHover(null);
+    setChosenText(null);
     // The emoji and the image tools ask what to place, then leave the selection tool on.
     if (next === "emoji") return emojiMenu.current?.showPopover();
     if (next === "image") return fileInput.current?.click();
@@ -1394,6 +1555,7 @@ export function Editor() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (screen.current?.inert) return;
       if (typingRef.current) return; // the text field takes every key
       const target = event.target as Element;
       if (target.closest("dialog")) return; // a dialog over the editor keeps its keys, Escape closing it
@@ -1413,10 +1575,10 @@ export function Editor() {
         const action: Record<string, () => unknown> = {
           z: event.shiftKey ? redo : undo,
           y: redo,
-          a: () => setSelection(items.map((item) => item.id)),
+          a: () => (tool === "textsel" ? setChosenText(everything(readable().words)) : setSelection(items.map((item) => item.id))),
           d: duplicate,
-          // With a selection, the annotations; without, the image.
-          c: () => (selection.length ? copyItems(false) : out("copy")),
+          // With a selection, the text or the annotations; without, the image.
+          c: () => (chosenText?.length ? copyText(chosenText) : selection.length ? copyItems(false) : out("copy")),
           x: () => selection.length && copyItems(true),
           v: paste,
           s: () => (event.altKey ? saveProject() : out(event.shiftKey ? "save_as" : "save")),
@@ -1424,6 +1586,10 @@ export function Editor() {
           r: () => event.shiftKey && !event.repeat && maskSensitive(),
           enter: () => out("done"),
         };
+        // By the key's place as well as its character: Shift turns "]" into "}", and AZERTY types it with AltGr.
+        const up = event.code === "BracketRight" || key === "]" || key === "}";
+        const down = event.code === "BracketLeft" || key === "[" || key === "{";
+        if (up || down) action[key] = () => restack(event.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
         const run = zoomKey !== null ? () => zoomTo(zoomKey ? zoom + zoomKey * ZOOM.step : 1) : action[key];
         if (!run) return;
         event.preventDefault();
@@ -1449,6 +1615,7 @@ export function Editor() {
           return setSnap(false);
         }
         setMarked([]);
+        setChosenText(null);
         return setSelection([]);
       }
       if (key === "enter") return finishPath(false);
@@ -1462,7 +1629,7 @@ export function Editor() {
       const digit = /^(Digit|Numpad)([1-6])$/.exec(event.code);
       if (digit) return step(Number(digit[2]) - 1);
       if (event.altKey) return;
-      const picked = TOOLS.find((entry) => entry.key.toLowerCase() === key);
+      const picked = TOOLS.find((entry) => keyOf(entry.tool).toLowerCase() === key);
       if (picked) choose(picked.tool);
     };
     window.addEventListener("keydown", onKey);
@@ -1493,7 +1660,7 @@ export function Editor() {
   const cursor = pipette ? "crosshair"
     : gesture.current?.kind === "pan" ? "grabbing"
     : space ? "grab"
-    : tool === "text" ? "text"
+    : tool === "text" || tool === "textsel" ? "text"
     : tool === "select" || tool === "eraser" ? "default"
     : "crosshair";
   const capsule = "inline-flex items-center gap-0.5 rounded-full bg-gc-fill p-[3px]";
@@ -1512,7 +1679,7 @@ export function Editor() {
         key={pick}
         aria-pressed={pick === "background" ? panel : tool === pick}
         aria-label={t(entry.label)}
-        title={`${t(entry.label)} · ${entry.key}`}
+        title={`${t(entry.label)} · ${keyOf(pick)}`}
         onClick={() => choose(pick)}
         style={pick === "emoji" ? ({ anchorName: "--emoji" } as CSSProperties) : undefined}
         className={(pick === "background" ? panel : tool === pick) ? on : plain}
@@ -1542,7 +1709,7 @@ export function Editor() {
               <button role="menuitem" popoverTarget={`family-${family}`} popoverTargetAction="hide" onClick={() => choose(member)} className={row}>
                 {entry.icon}
                 {t(entry.label)}
-                <span className="ml-auto text-[12px] opacity-70">{entry.key}</span>
+                <span className="ml-auto text-[12px] opacity-70">{keyOf(member)}</span>
               </button>
               <button
                 aria-pressed={pinned}
@@ -1621,6 +1788,8 @@ export function Editor() {
         ))}
       </span>,
       select("editor.align", ALIGNS.map((align, i) => ({ value: align, label: t(`style.align${3 + i}` as Key) })), item.align, (align) => restyle({ align: align as Align })),
+      // The mono styles keep their own typeface.
+      ...(isMono(item) ? [] : [select("editor.font", FONTS.map((name) => ({ value: name, label: name })), fontOf(item), (name) => restyle({ font: name }))]),
     ];
     const sizes = (label: Key) =>
       select(label, TEXT_SIZES.map((size) => ({ value: size, label: String(size) })), item.size, (size) => restyle({ size: Number(size) }));
@@ -1664,6 +1833,7 @@ export function Editor() {
         break;
       case "ell":
       case "line":
+      case "measure":
       case "pencil":
         parts.push(slider("editor.thickness", "size", 1, 20));
         break;
@@ -1721,12 +1891,16 @@ export function Editor() {
         );
         break;
       case "spot":
-        parts.push(slider("editor.darkness", "value", 10, 90, 5));
+        parts.push(
+          <Seg small label={t("editor.spotShape")} options={SPOT_SHAPES.map((shape) => [shape as string, t(shape === "rect" ? "editor.rect" : "editor.ell")])} value={item.style === "ellipse" ? "ellipse" : "rect"} onChange={(style) => restyle({ style })} />,
+          slider("editor.darkness", "value", 10, 90, 5),
+        );
         break;
       case "zoom":
         parts.push(slider("editor.magnify", "value", 1.5, 5, 0.5));
         break;
     }
+    if (shadowable(item)) parts.push(toggle("editor.shadow", item.shadow, () => restyle({ shadow: !item.shadow })));
     return parts.map((part, index) => (
       <span key={index} className="contents">
         {part}
@@ -1743,9 +1917,11 @@ export function Editor() {
       left,
       top,
       minWidth: item.size * scale * k * 0.34,
+      // Given a width, the field wraps its lines as the canvas does: at the spaces, or inside a word too long.
+      ...(layout.wrap ? { width: layout.wrap * k, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
       color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
       caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      font: font(layout.size * k, layout.mono, item.bold, item.italic),
+      font: font(layout.size * k, layout.mono, item.bold, item.italic, layout.family),
       textAlign: item.align,
       textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
       lineHeight: LINE,
@@ -1762,6 +1938,9 @@ export function Editor() {
       <button aria-label={t("editor.redo")} title={`${t("editor.redo")} · Ctrl ${shift} Z`} disabled={!future.length} onClick={redo} className={plain}>
         {icons.redo}
       </button>
+      <button aria-label={t("editor.revert")} title={t("editor.revert")} disabled={!revertible} onClick={revert} className={plain}>
+        {icons.previous}
+      </button>
     </div>
   );
   const numberField = "h-7 w-[60px] rounded-full bg-transparent px-2 font-mono text-[12px] text-gc-ink tabular-nums hover:bg-gc-fill-h";
@@ -1773,7 +1952,7 @@ export function Editor() {
           <button
             key={mode}
             aria-pressed={tool === mode}
-            title={`${t(entryOf(mode).label)} · ${entryOf(mode).key}`}
+            title={`${t(entryOf(mode).label)} · ${keyOf(mode)}`}
             onClick={() => choose(mode)}
             className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-[550] ${tool === mode ? "bg-gc-primary text-white" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
           >
@@ -1870,12 +2049,12 @@ export function Editor() {
   );
 
   // No frame around an annotation being drawn: it shows once the pointer is released.
-  const outlined = active && gesture.current?.kind === "draw" ? [] : chosen.filter((item) => !(one && ["line", "arrow", "path"].includes(item.kind)));
+  const outlined = active && gesture.current?.kind === "draw" ? [] : chosen.filter((item) => !(one && ["line", "arrow", "measure", "path"].includes(item.kind)));
   const flagged = items.filter((item) => item.id === hover || marked.includes(item.id));
 
   return (
     <Glass thickness="thick" className="h-full">
-      <div className="gc-screen flex h-full flex-col">
+      <div ref={screen} className="gc-screen flex h-full flex-col">
         <header data-tauri-drag-region className="flex items-start gap-2 border-b border-gc-line px-[11px] py-[9px]">
           {/* The tools go to a second line when the window is narrow; the actions stay on the first one. */}
           <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -1896,7 +2075,7 @@ export function Editor() {
               {sep}
               {(["text", "bubble", "count", "emoji"] as Tool[]).map(toolButton)}
               {sep}
-              {(["pencil", "hl", "eraser"] as Tool[]).map(toolButton)}
+              {(["pencil", "hl", "textsel", "eraser"] as Tool[]).map(toolButton)}
               {sep}
               <span className="inline-flex items-center">
                 {toolButton("mask")}
@@ -2043,8 +2222,18 @@ export function Editor() {
         <div className="flex min-h-0 flex-1">
         {panel && (
           <StylePanel
+            onSaveError={fail("background")}
             look={look}
-            onLook={setLook}
+            presetId={presetId}
+            onLook={(next, id) => {
+              if (next && scene && !layout(scene.base.width, scene.base.height, next, lookScale, next.balance ? balanced(scene.pixels) : undefined)) {
+                setStatus({ text: t("editor.lookTooLarge"), error: true });
+                return false;
+              }
+              setLook(next);
+              if (id !== undefined) setPresetId(id);
+              return true;
+            }}
             mine={prefs.mine}
             recent={prefs.recent}
             onAddMine={addMine}
@@ -2063,12 +2252,39 @@ export function Editor() {
           onDragLeave={(event) => !view.current!.contains(event.relatedTarget as Node) && setDropSide(null)}
           onDrop={onDrop}
           onDoubleClick={(event) => {
+            if (!stage.current || tilted) return;
             if (draft.current) return finishPath(false);
             const target = under(point(event)).find((item) => item.kind === "text" || item.kind === "bubble" || item.kind === "note");
             if (target && tool !== "eraser") startTyping(target.id, items);
           }}
         >
           {failed && <p className="grid h-full place-items-center text-[14px] text-gc-muted">{t("editor.unreadable")}</p>}
+          {empty && (
+            <div className="grid h-full place-items-center p-9">
+              <div
+                data-drop-zone
+                className={`flex size-full max-h-[420px] max-w-[640px] flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed text-center transition-colors ${hovered ? "border-gc-primary bg-gc-primary/10" : "border-gc-line"}`}
+              >
+                <span className="text-gc-ink-2 [&_svg]:size-8">{icons.image}</span>
+                <p className="text-[16px] font-[600] text-gc-ink">{t("editor.dropHere")}</p>
+                <p className="text-[13px] text-gc-muted">{t("editor.dropHint")}</p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    onClick={() => fill("file")}
+                    className="h-8 rounded-full bg-gc-primary px-4 text-[13px] font-[550] text-white shadow-[0_2px_6px_-1px_rgba(4,24,85,.28),inset_0_6px_14px_0_var(--gc-glow)] hover:bg-(--gc-primary-h)"
+                  >
+                    {t("editor.openFile")}
+                  </button>
+                  <button
+                    onClick={() => fill("clipboard")}
+                    className="h-8 rounded-full bg-gc-fill px-4 text-[13px] font-[550] text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
+                  >
+                    {t("editor.paste")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {base && (
             <div className="grid min-h-full w-max min-w-full place-items-center" style={{ padding: pad }}>
               <div
@@ -2085,7 +2301,7 @@ export function Editor() {
                 )}
                 <canvas ref={canvas} width={outerW} height={outerH} className="relative block size-full" />
                 {/* The capture's place, inside its look: what follows is drawn in the capture's coordinates. */}
-                <div ref={stage} className="absolute" style={{ left: ox * k, top: oy * k, width: base.width * k, height: cssHeight }}>
+                <div ref={stage} className={`absolute ${tilted ? "invisible" : ""}`} style={{ left: ox * k, top: oy * k, width: base.width * k, height: cssHeight }}>
                 {crop && (
                   <>
                     <div
@@ -2178,6 +2394,17 @@ export function Editor() {
                     <span className="rounded-full bg-gc-primary px-2.5 py-1 text-[12.5px] font-[550] whitespace-nowrap text-white">{t(`editor.join.${dropSide}` as Key)}</span>
                   </div>
                 )}
+                {/* The text selection: over the image, never in it. */}
+                {chosenText &&
+                  words.current &&
+                  bands(readable().words, chosenText, 0.1).map((box, i) => (
+                    <div
+                      key={i}
+                      data-text-selection
+                      className="pointer-events-none absolute rounded-[2px] bg-gc-primary/35"
+                      style={{ left: box.x * k, top: box.y * k, width: box.w * k, height: box.h * k }}
+                    />
+                  ))}
                 {marquee && (
                   <div
                     className="pointer-events-none absolute border border-dashed border-(--gc-primary-h) bg-(--gc-primary-h)/10"
@@ -2277,6 +2504,24 @@ export function Editor() {
                     <button aria-label={t("editor.duplicate")} title={`${t("editor.duplicate")} · Ctrl D`} onClick={duplicate} className={plain}>
                       {icons.duplicate}
                     </button>
+                    {(
+                      [
+                        ["forward", "Ctrl ]"],
+                        ["backward", "Ctrl ["],
+                        ["front", `Ctrl ${shift} ]`],
+                        ["back", `Ctrl ${shift} [`],
+                      ] as const
+                    ).map(([how, keys]) => (
+                      <button
+                        key={how}
+                        aria-label={t(`editor.${how}`)}
+                        title={`${t(`editor.${how}`)} · ${keys}\n${t("editor.stackHint")}`}
+                        onClick={() => restack(how)}
+                        className={plain}
+                      >
+                        {icons[how]}
+                      </button>
+                    ))}
                     <button aria-label={t("editor.delete")} title={`${t("editor.delete")} · ${t("key.delete")}`} onClick={remove} className={plain}>
                       {icons.trash}
                     </button>
@@ -2436,6 +2681,12 @@ export function Editor() {
           </button>
           )}
           <div className="flex items-center justify-end gap-1.5">
+            {dressed && look && look.tilt !== "none" && isKind(tool) && (
+              // One draws flat: the tilt is put on the image as it leaves.
+              <span className="mr-1 flex h-6 items-center rounded-full bg-gc-fill px-2.5 text-[12px] font-[550] whitespace-nowrap text-gc-ink-2 shadow-[inset_0_0_0_1px_var(--gc-line)]">
+                {t("editor.tiltBadge")}
+              </span>
+            )}
             {status && (
               <span role="status" className={`mr-1 text-[12.5px] ${status.error ? "text-gc-record" : "text-gc-muted"}`}>
                 {status.text}

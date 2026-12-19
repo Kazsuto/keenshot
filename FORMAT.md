@@ -26,14 +26,15 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image` or `note` (a numbered feedback note). |
+| `kind` | string | `rect`, `rectf` (filled rectangle), `ell`, `ellf` (filled ellipse), `line`, `arrow`, `path`, `pencil`, `hl` (highlighter), `text`, `bubble` (callout), `count` (counter), `emoji`, `mask` (redaction), `spot` (spotlight), `zoom` (magnifier), `image`, `note` (a numbered feedback note) or `measure` (a line labelled with its length in pixels of the image). |
 | `id` | number | Unique in the project. |
 | `color` | string | CSS colour, `#rrggbb` or `#rrggbbaa`. |
-| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line or an arrow. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. |
+| `x1`, `y1`, `x2`, `y2` | number | Two corners of a box, or the two ends of a line, an arrow or a measure. The top-left of a text; the centre of a callout or a counter. A note marks a point when both corners are equal, an area otherwise. A text whose `x2` is greater than `x1` has a block `x2 - x1` pixels wide, its lines wrapping at the spaces, or inside a word too long for it; with `x2` equal to `x1` (the default) the block hugs the lines typed. |
+| `bubbleWidth` | number | Optional callout width in image pixels, including padding. A missing or nonpositive width fits the text automatically. Legacy callouts keep their original fit regardless of `x2` and `y2`. |
 | `rot` | number | Turn about the centre, in radians: rectangles, ellipses, texts, emojis and images. |
 | `size` | number | Stroke width or font size, in logical pixels (see `scale`). The side of an emoji or a magnifier; the diameter of a note's numbered disc. |
 | `value` | number | Strength of a redaction (1 to 10), darkness of a spotlight (10 to 90), magnification of a magnifier, border of a callout, first number of a counter. |
-| `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`) or redaction mode (`pixels`, `blur`, `safe`, `black`). |
+| `style` | string | Arrow style (`straight`, `curved`, `double`, `thin`), text style (`standard`, `mono`, `outline`, `box`, `pill`, `monobox`, `fill`), redaction mode (`pixels`, `blur`, `safe`, `black`) or spotlight shape (`rect`, the default, or `ellipse`; any other value reads as `rect`). |
 | `corner` | number | Corners of a rectangle or a callout: `0` sharp, `1` rounded, `2` round. |
 | `bend` | number | How far the middle of an arrow is pushed sideways, in pixels. |
 | `tx`, `ty` | number | Where a callout points. |
@@ -45,14 +46,18 @@ Each entry of `items` has every field below. A field a kind does not use keeps i
 | `src` | number | The picture of an `image` annotation: a key of `pictures`. |
 | `bold`, `italic`, `underline`, `strike` | boolean | How a text or a callout is written, the whole block. `bold` defaults to `true`, the others to `false`. |
 | `align` | string | Where the lines of a text or a callout sit in its block: `left` (the default), `center` or `right`. |
+| `font` | string | The typeface of a text or a callout: `Segoe UI` (the default), `Arial`, `Georgia`, `Times New Roman`, `Consolas`, `Segoe Print`, `Ink Free`, `Comic Sans MS` or `Impact`; any other name reads as `Segoe UI`. The `mono` and `monobox` text styles keep their own monospaced typeface. |
+| `shadow` | boolean | A drop shadow under the annotation, `false` by default. Ignored by `mask`, `spot` and `zoom` items and by a text in the `monobox` style, which keep their own look. |
 | `state` | string | A note is `open` (the default) or `done`. |
 | `reply` | string | The reply an agent gave to a note, `""` (the default) for none. |
 | `after` | number | The capture an agent took after fixing a note, `0` (the default) for none. |
 | `afterArea` | object | Where the fix shows in that capture, `{ "x", "y", "width", "height" }` in its pixels; `null` (the default) when the agent did not say. |
 
-Spotlights share one darkness, and counters one first number and one numbering: the editor applies the change of one to all of them.
+Spotlights share one darkness, each keeping its own shape, and counters one first number and one numbering: the editor applies the change of one to all of them.
 
 A note's number is not stored: it is the note's rank among the notes of `items`, from 1, so the numbering stays continuous when a note is deleted. KeenShot 0.2.3 and earlier leave notes out, like any unknown `kind`.
+
+A measure's label is not stored: it is the distance between its ends, rounded to the pixel. KeenShot 0.3.1 and earlier leave measures out.
 
 ## Look
 
@@ -60,7 +65,7 @@ A note's number is not stored: it is the note's rank among the notes of `items`,
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "color", "color": "#rrggbb" }` (or `#rrggbbaa` with its opacity), `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
+| `fill` | object | `{ "kind": "gradient", "index": n }` (one of the built-in gradients), `{ "kind": "custom", "shape": "…", "stops": ["#rrggbb", …] }` (a gradient of 2 to 5 colours, see below), `{ "kind": "color", "color": "#rrggbb" }` (or `#rrggbbaa` with its opacity), `{ "kind": "transparent" }`, `{ "kind": "wallpaper" }` (the Windows wallpaper of the PC that opens the project) or `{ "kind": "picture", "id": "…" }` (a picture added on the PC that saved the project; elsewhere the background stays empty). |
 | `padding` | number | Room between the edge of the image and the capture, 0 to 200. |
 | `inset` | number | A plain band around the capture, 0 to 200. |
 | `insetColor` | string or `null` | Its colour; `null` takes the colour found on the capture's edges. |
@@ -72,8 +77,26 @@ A note's number is not stored: it is the note's rank among the notes of `items`,
 | `align` | number | Where the capture sits when the format leaves room: 0 to 8, row by row, 4 in the middle. |
 | `balance` | boolean | Trims the capture's own plain border to the same width on every side. |
 | `format` | string | Width to height of the result: `auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` or `1.91:1`. |
+| `device` | string | A frame around the capture: `none` (the default), `windows`, `macos`, `browser` (windows with a title bar), `laptop`, `monitor`, `phone` or `tablet`. With a frame, `inset`, `radius` and `balance` are ignored and the shadow follows the frame's outline. |
+| `deviceTheme` | string | The frame's finish: `light` (the default) or `dark`. |
+| `tilt` | string | The frame and the capture turned in 3D: `none` (the default), `left` or `right` (that side goes back by 18° about the vertical middle), `back` (the top goes back by 20° about the horizontal middle) or `iso` (laid flat at the isometric angles, the top edge rising to the right). |
 
 Lengths are logical pixels, multiplied by `lookScale`.
+
+A `custom` gradient's `shape` places its colours; it has no other setting. `stops` holds 2 to 5 colours, `#rrggbb` or `#rrggbbaa`. A shape not in this list, or a wrong count or colour, gives the default background, as does an older KeenShot that does not know `custom`.
+
+| `shape` | Drawing |
+| --- | --- |
+| `vertical` | Linear, top to bottom. |
+| `diagonal` | Linear, top left to bottom right (135°). |
+| `radial` | Circle from the centre to the farthest corner. |
+| `corner` | Circle from (20 %, 15 %) of the image to the farthest corner. |
+| `conic` | Around the centre, from 200°, the first colour repeated at the end so there is no seam. |
+| `mesh` | The first colour fills the image; each next one is a spot at (15 %, 20 %), (85 %, 25 %), (70 %, 90 %) and (20 %, 85 %), fading to the same colour at alpha 0 over 55 % of the distance to the farthest corner. |
+
+A window frame's screen is the capture itself, under its title bar, its bottom corners rounded with the frame's. The other frames have a screen of fixed proportions, the smallest that holds the whole capture: 16:10 for `laptop`, 16:9 for `monitor`, 9:19.5 for `phone` and 3:4 for `tablet`, the last two lying down when the capture is wider than tall. The capture sits in the middle of that screen, never cropped except by the rounded corners of a phone's or a tablet's screen, and the rest of the screen takes the colour of `insetColor`, or the colour found on the capture's edges. A phone's camera island is drawn over the top of the screen. An older KeenShot ignores `device` and `deviceTheme`, and shows the capture without its frame.
+
+A tilt is drawn on the whole front, the frame, the capture and its annotations, painted flat, then laid tilted in the place the flat frame had, as large as fits: `left`, `right` and `back` in perspective, the eye 1.6 times the frame's longer side away and the near edge keeping its size; `iso` scaled to fit. The shadow is cast by the tilted outline. An older KeenShot ignores `tilt` and shows the capture flat.
 
 ## Example
 

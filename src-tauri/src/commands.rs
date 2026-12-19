@@ -304,14 +304,21 @@ pub fn overlay_windows(window: WebviewWindow) -> Result<Vec<pick::Aim>, String> 
     Ok(pick::rects(screen))
 }
 
-/// Opens the editor on an image file the user picks, or on the clipboard's image.
+/// Opens the editor on an image file the user picks, on the clipboard's image, or empty, to drop a file on.
 #[tauri::command(async)]
 pub fn editor_open(app: AppHandle, from: String) -> Result<(), String> {
     match from.as_str() {
         "file" => editor::open_file_dialog(&app),
         "clipboard" => editor::open_clipboard(&app),
+        "empty" => editor::open_empty(&app),
         _ => Err(format!("cannot open the editor from {from}")),
     }
+}
+
+/// The empty editor opens an image file the user picks, or the clipboard's image, in its place.
+#[tauri::command(async)]
+pub fn editor_fill(app: AppHandle, window: WebviewWindow, from: String) -> Result<(), String> {
+    editor::fill(&app, &window, &from)
 }
 
 #[tauri::command]
@@ -326,24 +333,32 @@ pub fn editor_image(window: WebviewWindow) -> Result<Response, String> {
 }
 
 /// The calling editor's flat image, as raw RGBA in the body, goes where the `action` header says;
-/// the `width` header gives its width. Returns the file written, if any.
+/// the `width` header gives its width. The editor's project may follow the pixels, as many bytes as the `project`
+/// header says, for the history. Returns the file written, if any.
 #[tauri::command(async)]
 pub fn editor_output(
     app: AppHandle,
     window: WebviewWindow,
     request: Request,
 ) -> Result<Option<PathBuf>, String> {
-    let InvokeBody::Raw(rgba) = request.body() else {
+    let InvokeBody::Raw(body) = request.body() else {
         return Err("the image is missing".into());
     };
     let output = serde_json::from_value(header(&request, "action").into()).map_err(crate::text)?;
-    editor::output(&app, &window, output, pixels(&request, rgba)?)
+    let project = header(&request, "project").parse::<usize>().unwrap_or(0);
+    let at = body
+        .len()
+        .checked_sub(project)
+        .ok_or("the project is missing")?;
+    let (rgba, project) = body.split_at(at);
+    let project = (!project.is_empty()).then(|| project.to_vec());
+    editor::output(&app, &window, output, pixels(&request, rgba)?, project)
 }
 
-/// The box of each word of the editor's image, raw RGBA in the body with its `width` header, line by line, in the
-/// OCR language of the settings: what the highlighter snaps to.
+/// The box and the text of each word of the editor's image, raw RGBA in the body with its `width` header, line by
+/// line, in the OCR language of the settings: what the highlighter snaps to and the text selection copies.
 #[tauri::command(async)]
-pub fn editor_words(app: AppHandle, request: Request) -> Result<Vec<Vec<[f32; 4]>>, String> {
+pub fn editor_words(app: AppHandle, request: Request) -> Result<crate::ocr::Words, String> {
     let InvokeBody::Raw(rgba) = request.body() else {
         return Err("the image is missing".into());
     };
@@ -624,8 +639,8 @@ pub fn settings_get(app: AppHandle) -> Settings {
     settings::get(&app)
 }
 
-/// Replaces the settings the preferences change. The folder, the counter and the shortcuts stay as they
-/// are: only `folder_pick`, the captures and `shortcut_set` change them. Every other page changes only the
+/// Replaces the settings the preferences change. The folder, the counter, the shortcuts and the editor's letters
+/// stay as they are: only `folder_pick`, the captures, `shortcut_set` and `editor_key_set` change them. Every other page changes only the
 /// fields it shows; whatever else it sends is ignored.
 #[tauri::command]
 pub fn settings_set(
@@ -663,7 +678,7 @@ fn not_saved(app: &AppHandle) {
 }
 
 /// Takes from `sent` what page `label` may change: the preferences everything but the folder, the counter, the
-/// shortcuts and the start at sign-in; any other page only the fields it shows.
+/// shortcuts, the editor's letters and the start at sign-in; any other page only the fields it shows.
 fn accept(label: &str, current: &mut Settings, sent: Settings) {
     match label {
         "preferences" => {
@@ -671,6 +686,7 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
                 folder: current.folder.clone(),
                 counter: current.counter,
                 shortcuts: current.shortcuts.clone(),
+                editor_keys: current.editor_keys.clone(),
                 autostart: current.autostart,
                 ..sent
             }
@@ -711,6 +727,16 @@ pub fn shortcut_set(
 ) -> Result<shortcuts::View, String> {
     shortcuts::set(&app, action, shortcuts::Binding { keys, on })?;
     Ok(shortcuts::view(&app))
+}
+
+/// Puts editor tool `tool` on letter `key`; a letter another tool has comes back as `conflict:<tool>`.
+#[tauri::command(async)]
+pub fn editor_key_set(app: AppHandle, tool: String, key: String) -> Result<Settings, String> {
+    let mut outcome = Ok(());
+    let saved = settings::update(&app, |settings| {
+        outcome = settings.set_editor_key(&tool, &key)
+    })?;
+    outcome.map(|()| saved)
 }
 
 /// Gives every shortcut back while a field of the preferences listens for keys (`on`), then takes them again.

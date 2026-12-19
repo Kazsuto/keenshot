@@ -93,7 +93,7 @@ pub fn dress(
         shuffle: settings.style_shuffle,
     };
     let start = std::time::Instant::now();
-    let result = match app.emit_to("thumbs", "style:job", request) {
+    let result = match app.emit_to("thumbs", "style:job", &request) {
         Ok(()) => answer.recv_timeout(WAIT).unwrap_or_else(|error| {
             eprintln!("style: {error}");
             None
@@ -114,7 +114,7 @@ pub fn dress(
             image,
             plain,
             look: Look {
-                preset: None,
+                preset: Some(request.preset),
                 style: Some(style),
                 scale: Some(scale),
             },

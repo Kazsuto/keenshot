@@ -111,6 +111,8 @@ export type Settings = {
   /** Changed through `shortcut_set` only. */
   shortcuts: Record<Action, Binding>;
   shortcutsUpgraded: boolean;
+  /** The letter of each editor tool, by its name in `Editor.tsx`; changed only through `editor_key_set`. */
+  editorKeys: Record<string, string>;
   thumbCorner: Corner;
   /** 1 (smallest) to 5, 3 being the factory size. */
   thumbSize: number;
@@ -305,12 +307,15 @@ type Commands = {
   record_recover: (request: { keep: boolean }) => void;
   /** The windows of the calling overlay's screen, front to back: handle, then x, y, width, height in physical pixels. */
   overlay_windows: () => [number, number, number, number, number][];
-  /** Opens the editor on an image file the user picks, or on the clipboard's image. */
-  editor_open: (request: { from: "file" | "clipboard" }) => void;
+  /** Opens the editor on an image file the user picks, on the clipboard's image, or empty, to drop a file on. */
+  editor_open: (request: { from: "file" | "clipboard" | "empty" }) => void;
+  /** The calling empty editor opens the file the user picks, or the clipboard's image, in an editor of its own and
+   * closes; it stays when the user cancels or the clipboard holds no image (a message says so). */
+  editor_fill: (request: { from: "file" | "clipboard" }) => void;
   /** Whether the calling editor's image comes as a file to decode, and from a thumbnail; the look it opens
    * with: a preset's, by its id, or one the capture already wore (a `Style` as JSON); the scale of the
-   * capture's screen, which sizes that look. */
-  editor_info: () => { file: boolean; project: boolean; thumb: boolean; preset: string | null; style: string | null; scale: number | null };
+   * capture's screen, which sizes that look. `empty`: no image yet, a file dropped on it opens in its place. */
+  editor_info: () => { file: boolean; project: boolean; thumb: boolean; empty: boolean; preset: string | null; style: string | null; scale: number | null };
   /** The calling editor's image: width and height as little-endian u32 then RGBA pixels, or the bytes of its file. */
   editor_image: () => ArrayBuffer;
   /** Hides the calling editor and starts a selection; its capture comes back with the `editor:capture` event. */
@@ -395,6 +400,8 @@ type Commands = {
   shortcuts_get: () => ShortcutsView;
   /** Keys another action has are refused with `conflict:<action>`. */
   shortcut_set: (request: { action: Action } & Binding) => ShortcutsView;
+  /** Puts editor tool `tool` on letter `key`; a letter another tool has fails with `conflict:<tool>`. */
+  editor_key_set: (request: { tool: string; key: string }) => Settings;
   /** Gives every shortcut back while a field listens for keys (`on`), then takes them again. */
   shortcuts_suspend: (request: { on: boolean }) => void;
   /** KeenShot starts when the user signs in to Windows. */
@@ -437,17 +444,27 @@ export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Comm
  * and closes the editor; `drag` drags it out as a file until the mouse button is released. */
 export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
 
-/** Sends the editor's flat image, raw RGBA, where `action` says; resolves to the file written, if any. */
-export const editorOutput = (action: EditorOutput, image: ImageData) =>
-  invoke<string | null>("editor_output", new Uint8Array(image.data.buffer), {
-    headers: { action, width: String(image.width) },
+/** Sends the editor's flat image, raw RGBA, where `action` says, followed by its `project` (FORMAT.md), which the
+ * history keeps with the image `done` makes; resolves to the file written, if any. */
+export const editorOutput = (action: EditorOutput, image: ImageData, project = new Uint8Array()) => {
+  // Without a project the pixels go as they are, never copied: Copy, Save and Drag send a 4K image often.
+  let body = new Uint8Array(image.data.buffer);
+  if (project.length) {
+    body = new Uint8Array(image.data.length + project.length);
+    body.set(image.data);
+    body.set(project, image.data.length);
+  }
+  return invoke<string | null>("editor_output", body, {
+    headers: { action, width: String(image.width), project: String(project.length) },
   });
+};
 
-/** The box of each word of the editor's image, `[x, y, width, height]`, line by line, as the OCR reads them. */
+/** The words of the editor's image, line by line, as the OCR reads them: the box of each, `[x, y, width, height]`,
+ * and its text. */
 export const editorWords = (image: ImageData) =>
-  invoke<[number, number, number, number][][]>("editor_words", new Uint8Array(image.data.buffer), {
+  invoke<[[number, number, number, number][][], string[][]]>("editor_words", new Uint8Array(image.data.buffer), {
     headers: { width: String(image.width) },
-  });
+  }).then(([words, texts]) => ({ words, texts }));
 
 /** The box to mask over each sensitive value of the editor's image, of the kinds the settings check. */
 export const editorSensitive = (image: ImageData) =>

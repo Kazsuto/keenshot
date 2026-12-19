@@ -2,7 +2,7 @@
 // annotations that follow it; those the change cuts through are dropped and counted.
 // Pixels are moved word by word, so a crop, a cut, a turn or a flip keeps every pixel exactly.
 
-import { type Box, type Item, type Point, type Scene, bounds, centre, clamp, flatten, frame, make, moved } from "./annotations";
+import { type Box, type Item, type Point, type Scene, type Settings, bounds, centre, clamp, flatten, frame, make, moved } from "./annotations";
 
 /** Rows (`h`) or columns (`v`) from `a` up to `b` to take out. */
 export type Band = { dir: "h" | "v"; a: number; b: number };
@@ -83,15 +83,6 @@ export function edgeLines(pixels: ImageData): { cols: number[]; rows: number[] }
     return found;
   };
   return { cols: peaks(cols, h), rows: peaks(rows, w) };
-}
-
-/** The nearest line within `reach`, or `v` itself. */
-export function snapTo(v: number, lines: number[], reach: number) {
-  let [best, gap] = [v, reach];
-  for (const line of lines) {
-    if (Math.abs(line - v) <= gap) [best, gap] = [line, Math.abs(line - v)];
-  }
-  return best;
 }
 
 /**
@@ -196,6 +187,11 @@ function reoriented(item: Item, map: (p: Point) => Point, mirror: boolean, scale
     const to = map(c);
     return { ...moved(item, to.x - c.x, to.y - c.y), rot: mirror ? -item.rot : item.rot - Math.PI / 2 };
   }
+  if (item.kind === "bubble") {
+    // A bubble stays level: its centre and its tail are carried, its width kept.
+    const [a, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.tx, y: item.ty })];
+    return { ...item, x1: a.x, y1: a.y, x2: a.x + item.x2 - item.x1, y2: a.y + item.y2 - item.y1, tx: tail.x, ty: tail.y };
+  }
   const [a, b, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.x2, y: item.y2 }), map({ x: item.tx, y: item.ty })];
   // A turned box keeps its turn (its sides swap); a mirrored one turns the other way, and so bends an arrow.
   return {
@@ -240,7 +236,8 @@ export function resized(scene: Scene, items: Item[], width: number, height: numb
   const map = (p: Point) => ({ x: p.x * fx, y: p.y * fy });
   const scaled = (item: Item): Item => {
     const [a, b, tail] = [map({ x: item.x1, y: item.y1 }), map({ x: item.x2, y: item.y2 }), map({ x: item.tx, y: item.ty })];
-    return { ...item, x1: a.x, y1: a.y, x2: b.x, y2: b.y, tx: tail.x, ty: tail.y, points: item.points.map(map), size: item.size * f, bend: item.bend * f };
+    const bubbleWidth = item.bubbleWidth && item.bubbleWidth * fx;
+    return { ...item, x1: a.x, y1: a.y, x2: b.x, y2: b.y, tx: tail.x, ty: tail.y, points: item.points.map(map), size: item.size * f, bend: item.bend * f, bubbleWidth };
   };
   return { scene: { ...scene, base, pixels: ctx.getImageData(0, 0, w, h) }, items: flat ? [] : items.map(scaled), removed: 0 };
 }
@@ -256,10 +253,11 @@ export function sideOf(p: Point, w: number, h: number): Side {
 
 /**
  * Another image joined on `side`: the canvas grows by its size on that side, transparent where neither image lies,
- * and the picture `src` (`width` × `height`) becomes an image item `id` there, aligned on the top or left edge.
+ * and the picture `src` (`width` × `height`) becomes an image item `id` there, aligned on the top or left edge, with
+ * the image tool's `settings`.
  * `null` when the canvas would pass `MAX_SIDE`.
  */
-export function joined(scene: Scene, items: Item[], side: Side, width: number, height: number, id: number, src: number): (Reshaped & { added: Item }) | null {
+export function joined(scene: Scene, items: Item[], side: Side, width: number, height: number, id: number, src: number, settings: Settings): (Reshaped & { added: Item }) | null {
   const { width: w, height: h } = scene.pixels;
   const across = side === "left" || side === "right";
   const [cw, ch] = across ? [w + width, Math.max(h, height)] : [Math.max(w, width), h + height];
@@ -268,21 +266,6 @@ export function joined(scene: Scene, items: Item[], side: Side, width: number, h
   const [dx, dy] = [side === "left" ? width : 0, side === "top" ? height : 0];
   const grown = cropped(scene, items, { x: -dx, y: -dy, w: cw, h: ch }, null);
   const [x, y] = [side === "right" ? w : 0, side === "bottom" ? h : 0];
-  const added = { ...make("image", id, "#000000", {}, { x, y }), src, x2: x + width, y2: y + height };
+  const added = { ...make("image", id, "#000000", settings, { x, y }), src, x2: x + width, y2: y + height };
   return { ...grown, items: [...grown.items, added], added };
-}
-
-/** How far a box moved by `d` shifts to bring one of its edges or its middle onto a line within `reach`, per axis,
- * and the lines it then lies on. */
-export function aligned(box: Box, d: Point, lines: { xs: number[]; ys: number[] }, reach: number) {
-  const snap = (start: number, size: number, all: number[]) => {
-    let [best, gap] = [0, reach];
-    for (const edge of [start, start + size / 2, start + size]) {
-      for (const line of all) if (Math.abs(line - edge) < gap) [best, gap] = [line - edge, Math.abs(line - edge)];
-    }
-    const at = [start, start + size / 2, start + size].map((edge) => edge + best);
-    return { by: gap < reach ? best : 0, on: gap < reach ? [...new Set(all.filter((line) => at.some((edge) => Math.abs(line - edge) < 0.5)))] : [] };
-  };
-  const [x, y] = [snap(box.x + d.x, box.w, lines.xs), snap(box.y + d.y, box.h, lines.ys)];
-  return { d: { x: d.x + x.by, y: d.y + y.by }, xs: x.on, ys: y.on };
 }

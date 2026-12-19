@@ -32,9 +32,9 @@ use crate::{modes, settings};
 const MARGIN: f64 = 60.0;
 
 /// Width of a menu in logical pixels, without its margin, and height of the tray menu:
-/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 8 × 28 + 11 + 2 × 28 + 11 + 3 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 3 × 28 + 5.
+/// that of the rows of `Menu.tsx`, 5 + 28 + 11 (separator) + 8 × 28 + 11 + 2 × 28 + 11 + 4 × 28 + 11 + 2 × 28 + 11 + 28 + 11 + 3 × 28 + 5.
 const MENU_WIDTH: f64 = 268.0;
-pub const TRAY_MENU: f64 = 636.0;
+pub const TRAY_MENU: f64 = 664.0;
 /// The recording's control bar, its glass in logical pixels, and its distance to the recorded area.
 const RECORD_BAR: (f64, f64) = (196.0, 40.0);
 const RECORD_BAR_GAP: f64 = 12.0;
@@ -365,14 +365,14 @@ pub fn pointer_monitor(app: &AppHandle) -> tauri::Result<tauri::Monitor> {
 
 /// Opens a plain window, with the system's shadow and rounded corners, which the user moves, resizes and
 /// maximizes, centred on the screen under the pointer. `size` gets that screen's scale and nine tenths of
-/// its work area, and gives the window's, all in logical pixels. With `html_drops`, files dropped on the
-/// page reach it as HTML drops, with their contents. `closed` runs when the window is destroyed.
+/// its work area, and gives the window's, all in logical pixels. Install the empty editor's file target
+/// before showing it. Other editors receive HTML drops. `closed` runs when the window is destroyed.
 pub fn open_plain(
     app: &AppHandle,
     label: &str,
     route: &str,
     smallest: (f64, f64),
-    html_drops: bool,
+    file_target: bool,
     size: impl FnOnce(f64, (f64, f64)) -> (f64, f64),
     closed: fn(&AppHandle, &str),
 ) -> tauri::Result<()> {
@@ -387,16 +387,21 @@ pub fn open_plain(
     );
     let x = area.position.x as f64 + (area.size.width as f64 - size.0 * scale) / 2.0;
     let y = area.position.y as f64 + (area.size.height as f64 - size.1 * scale) / 2.0;
-    let mut window = surface(app, label, route)
+    let window = surface(app, label, route)
+        // Neither the window nor the webview may grant asset access to dropped paths.
+        .drag_and_drop(false)
+        .disable_drag_drop_handler()
         .transparent(false)
         .shadow(true)
         .resizable(true)
         .min_inner_size(smallest.0, smallest.1)
-        .visible(false);
-    if html_drops {
-        window = window.disable_drag_drop_handler();
+        .visible(false)
+        .build()?;
+    if file_target {
+        crate::editor::file_drop::install(&window).inspect_err(|_| {
+            let _ = window.destroy();
+        })?;
     }
-    let window = window.build()?;
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;
     window.set_size(LogicalSize::new(size.0, size.1))?;
