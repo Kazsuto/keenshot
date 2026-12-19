@@ -360,12 +360,24 @@ pub(crate) fn spawn(app: &AppHandle, action: Action, id: Option<u64>) {
 /// The file name of a new capture taken from `source` (application and window title), which uses up
 /// the counter when the template has one.
 pub(crate) fn next_name(app: &AppHandle, source: (String, String)) -> String {
-    let settings = settings::get(app);
+    counted(
+        settings::get(app),
+        |change| settings::update(app, change),
+        source,
+    )
+}
+
+/// `next_name` from the `settings` read and the `update` of the settings' store.
+fn counted(
+    settings: settings::Settings,
+    update: impl FnOnce(fn(&mut settings::Settings)) -> Result<settings::Settings, String>,
+    source: (String, String),
+) -> String {
     if !settings.template.contains("{counter}") {
         return output::name_for(&settings, source);
     }
     // From what `update` wrote, under the settings' lock: two captures at once never share a value.
-    match settings::update(app, |settings| settings.counter += 1) {
+    match update(|settings| settings.counter += 1) {
         Ok(next) => output::name_for(
             &settings::Settings {
                 counter: next.counter - 1,
@@ -1107,6 +1119,47 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_captures_at_once_never_share_a_counter_and_one_alone_keeps_its_value() {
+        let store = Mutex::new(settings::Settings {
+            template: "shot-{counter}".into(),
+            counter: 5,
+            ..Default::default()
+        });
+        // As `settings::update` does: the change is made and read back under the store's lock.
+        let update = |change: fn(&mut settings::Settings)| {
+            let mut settings = store.lock().unwrap();
+            change(&mut settings);
+            Ok(settings.clone())
+        };
+        let source = || (String::new(), String::new());
+
+        // Both captures read the settings before either takes a number.
+        let ready = std::sync::Barrier::new(2);
+        let names = thread::scope(|scope| {
+            let take = || {
+                let read = store.lock().unwrap().clone();
+                ready.wait();
+                counted(read, update, source())
+            };
+            let (a, b) = (scope.spawn(take), scope.spawn(take));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_ne!(
+            names[0], names[1],
+            "two captures at once share a {{counter}}"
+        );
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["shot-5.png", "shot-6.png"]);
+        assert_eq!(store.lock().unwrap().counter, 7);
+
+        // Alone, a capture is named from the counter as it was, which then moves on by one.
+        let read = store.lock().unwrap().clone();
+        assert_eq!(counted(read, update, source()), "shot-7.png");
+        assert_eq!(store.lock().unwrap().counter, 8);
+    }
 
     fn thumb(id: u64) -> Thumb {
         Thumb {

@@ -330,13 +330,18 @@ pub fn save_project(
     let Some(path) = shell::save_file_dialog(&name.to_string_lossy(), PROJECT) else {
         return Ok(None);
     };
-    crate::write_whole(&path, project).map_err(|error| format!("{}: {error}", path.display()))?;
+    write_project(&path, project)?;
     crate::commands::trace(format_args!(
         "editor_project {} {} bytes",
         window.label(),
         project.len()
     ));
     Ok(Some(path))
+}
+
+/// Writes project `project` to `path` whole or not at all: a save that fails leaves the file there as it was.
+fn write_project(path: &Path, project: &[u8]) -> Result<(), String> {
+    crate::write_whole(path, project).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The capture of an area, straight into an editor, wearing the preset of every capture unless Shift was
@@ -526,8 +531,62 @@ fn drag(app: &AppHandle, label: &str, image: RgbaImage) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_arg, opens};
+    use super::{file_arg, opens, write_project};
     use std::path::Path;
+
+    #[test]
+    fn a_project_save_that_fails_leaves_the_old_project_whole() {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            LockFileEx, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
+            LOCKFILE_FAIL_IMMEDIATELY,
+        };
+        use windows::Win32::System::IO::OVERLAPPED;
+
+        let folder =
+            std::env::temp_dir().join(format!("keenshot-editor-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.keenshot");
+        let old = vec![7u8; 4096];
+        std::fs::write(&path, &old).unwrap();
+        // Another program holds the project: it lets it be written but not replaced, and locks its bytes from
+        // 64 KiB on, so a longer save fails before its end.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .open(&path)
+            .unwrap();
+        let mut overlapped = OVERLAPPED::default();
+        overlapped.Anonymous.Anonymous.Offset = 64 * 1024;
+        // SAFETY: `held` is an open file and `overlapped` lives through the call.
+        unsafe {
+            LockFileEx(
+                HANDLE(held.as_raw_handle()),
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                None,
+                64 * 1024,
+                0,
+                &mut overlapped,
+            )
+        }
+        .unwrap();
+
+        let saved = write_project(&path, &vec![9u8; 256 * 1024]);
+        drop(held);
+        let after = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+
+        assert!(saved.is_err(), "the save went through a held file");
+        assert!(
+            after == old,
+            "a failed save left {} bytes in place of the old project ({} bytes): it was cut, not kept",
+            after.len(),
+            old.len()
+        );
+    }
 
     #[test]
     fn the_empty_editor_opens_images_projects_and_videos_only() {

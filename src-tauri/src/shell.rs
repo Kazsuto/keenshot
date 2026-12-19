@@ -1080,6 +1080,53 @@ pub fn print_screen_reserved() -> bool {
 mod tests {
     use super::*;
 
+    /// The busy blocks of the process heap, where global memory is allocated, that are `size` bytes long.
+    fn heap_blocks(size: usize) -> usize {
+        use windows::Win32::System::Memory::{
+            GetProcessHeap, HeapLock, HeapUnlock, HeapWalk, PROCESS_HEAP_ENTRY,
+        };
+        use windows::Win32::System::SystemServices::PROCESS_HEAP_ENTRY_BUSY;
+        // SAFETY: the heap is locked for the whole walk, and `entry` starts zeroed as `HeapWalk` asks.
+        unsafe {
+            let heap = GetProcessHeap().unwrap();
+            HeapLock(heap).unwrap();
+            let mut entry = PROCESS_HEAP_ENTRY::default();
+            let mut found = 0;
+            while HeapWalk(heap, &mut entry).is_ok() {
+                if entry.wFlags & PROCESS_HEAP_ENTRY_BUSY as u16 != 0
+                    && entry.cbData as usize == size
+                {
+                    found += 1;
+                }
+            }
+            let _ = HeapUnlock(heap);
+            found
+        }
+    }
+
+    #[test]
+    fn the_clipboard_blocks_already_allocated_are_freed_when_one_fails() {
+        // An odd size no other test allocates; an empty block cannot be locked, so `global` fails on it.
+        const SIZE: usize = 3_000_017;
+        let bitmap = vec![1u8; SIZE];
+        let before = heap_blocks(SIZE);
+        let result = globals(vec![
+            (CF_DIB, &bitmap[..]),
+            (CLIPBOARD_FORMAT(0xC000), &[][..]),
+        ]);
+        assert!(result.is_err(), "an empty block was allocated");
+        assert_eq!(
+            heap_blocks(SIZE),
+            before,
+            "the bitmap block allocated before the failure is still held"
+        );
+        // The count does see a block that is held.
+        let held = global(&bitmap).unwrap();
+        assert_eq!(heap_blocks(SIZE), before + 1);
+        // SAFETY: allocated just above and given to no one.
+        let _ = unsafe { GlobalFree(Some(held)) };
+    }
+
     #[test]
     fn a_startup_task_turned_off_by_the_user_or_a_policy_reads_as_off() {
         assert!(startup_on(StartupTaskState::Enabled));
