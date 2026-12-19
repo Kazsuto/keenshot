@@ -202,11 +202,22 @@ pub fn init(app: &AppHandle) {
     let Ok(folder) = folder(app) else {
         return;
     };
+    load(&folder, || {
+        rebuilt(&folder, crate::agent::folder(app).ok().as_deref())
+    });
+    prune(app);
+    sweep(&folder);
+    let app = app.clone();
+    thread::spawn(move || catch_up(&app, &folder));
+}
+
+/// The part of `init` that reads only `folder`: the index, or `rebuild` when it will not read, and the text.
+fn load(folder: &Path, rebuild: impl FnOnce() -> Vec<Entry>) {
     let read: Vec<Entry> = match fs::read_to_string(folder.join("index.json")) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
             // Read back from the copies rather than lose them all to an index that will not read.
             eprintln!("history index: {error}");
-            rebuilt(app, &folder)
+            rebuild()
         }),
         // Missing, locked or unreadable, the index may still have had copies: read them back rather than clean them
         // all away. A folder without copies gives none.
@@ -214,7 +225,7 @@ pub fn init(app: &AppHandle) {
             if error.kind() != ErrorKind::NotFound {
                 eprintln!("history index: {error}");
             }
-            rebuilt(app, &folder)
+            rebuild()
         }
     };
     // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
@@ -222,22 +233,25 @@ pub fn init(app: &AppHandle) {
     read.sort_by_key(|entry| entry.id);
     // From the projects there: an older KeenShot rewrites the index without them.
     for entry in &mut read {
-        entry.project = entry.kind == Kind::Image && entry.project_path(&folder).is_file();
+        entry.project = entry.kind == Kind::Image && entry.project_path(folder).is_file();
     }
     LAST.store(read.last().map_or(0, |entry| entry.id), Ordering::SeqCst);
     *INDEX.lock().unwrap() = Some(read);
     // Before `prune`, which writes the text of the entries it keeps.
-    load_text(&folder);
-    prune(app);
+    load_text(folder);
+}
+
+/// Drops the files in `folder` and its projects that no entry names, after `prune`.
+fn sweep(folder: &Path) {
     let kept: HashSet<PathBuf> = with(|entries| {
         entries
             .iter()
-            .flat_map(|entry| entry.files(&folder))
+            .flat_map(|entry| entry.files(folder))
             .chain([folder.join("index.json"), folder.join(TEXT_FILE)])
             .collect()
     });
     // Rebuild the retry list after a restart without exposing unlisted copies in the history.
-    let leftovers = [folder.clone(), projects_of(&folder)]
+    let leftovers = [folder.to_path_buf(), projects_of(folder)]
         .into_iter()
         .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
         .filter(|file| !file.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -246,8 +260,6 @@ pub fn init(app: &AppHandle) {
     if let Err(error) = discard_leftovers(leftovers) {
         eprintln!("history cleanup: {error}");
     }
-    let app = app.clone();
-    thread::spawn(move || catch_up(&app, &folder));
 }
 
 /// Reads `text.json` in `folder`, keeping only the text of the entries the index lists: one whose copy went while the
@@ -345,8 +357,7 @@ fn catch_up(app: &AppHandle, folder: &Path) {
 
 /// The entries the copies in `folder` stand for, oldest first, named after their copy: what is left when the index is lost.
 /// An image whose agent's file is still there was an agent's; any other may have been. `init` finds their projects.
-fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
-    let agents = crate::agent::folder(app).ok();
+fn rebuilt(folder: &Path, agents: Option<&Path>) -> Vec<Entry> {
     let mut entries: Vec<Entry> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -362,9 +373,7 @@ fn rebuilt(app: &AppHandle, folder: &Path) -> Vec<Entry> {
             };
             let mut bytes = file.metadata().map_or(0, |meta| meta.len());
             let name = file.file_name().to_string_lossy().into_owned();
-            let agent = agents
-                .as_ref()
-                .is_some_and(|agents| agents.join(&name).is_file());
+            let agent = agents.is_some_and(|agents| agents.join(&name).is_file());
             let entry = Entry {
                 id,
                 name,
@@ -895,9 +904,16 @@ mod tests {
         assert_eq!(ids, [1, 2, 3]);
     }
 
-    // The only test of the shared index and text: no other touches them.
+    /// Held by every test of the shared index, text and leftovers: Cargo runs tests in parallel.
+    static SHARED: Mutex<()> = Mutex::new(());
+
+    fn shared() -> std::sync::MutexGuard<'static, ()> {
+        SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn the_text_and_the_project_of_an_entry_gone_are_dropped() {
+        let _shared = shared();
         let root = std::env::temp_dir().join(format!("keenshot-history-{}", std::process::id()));
         let folder = root.join("history");
         fs::create_dir_all(&folder).unwrap();
@@ -933,6 +949,98 @@ mod tests {
         let saved: BTreeMap<u64, Text> =
             serde_json::from_slice(&fs::read(folder.join(TEXT_FILE)).unwrap()).unwrap();
         assert_eq!(saved, BTreeMap::from([(2, text("two"))]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Loads the history in `folder` as `init` does after a restart, with nothing kept in memory (no agent's files,
+    /// no retention): the ids it lists and the files left beside the index and the text, by name.
+    fn restarted(folder: &Path) -> (Vec<u64>, Vec<String>) {
+        *INDEX.lock().unwrap() = None;
+        TEXT.lock().unwrap().clear();
+        LEFTOVERS.lock().unwrap().clear();
+        load(folder, || rebuilt(folder, None));
+        sweep(folder);
+        let ids = with(|entries| entries.iter().map(|entry| entry.id).collect());
+        let mut files: Vec<String> = [folder.to_path_buf(), projects_of(folder)]
+            .iter()
+            .flat_map(|dir| fs::read_dir(dir).unwrap().flatten())
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "index.json" && name != TEXT_FILE)
+            .collect();
+        files.sort();
+        (ids, files)
+    }
+
+    #[test]
+    fn a_cleared_history_stays_empty_after_a_restart() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _shared = shared();
+        let root =
+            std::env::temp_dir().join(format!("keenshot-history-restart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("history");
+        for dir in [&folder, &projects_of(&folder)] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // An annotated image with its project and its text, and a video.
+        let annotated = Entry {
+            project: true,
+            ..entry(1)
+        };
+        let video = Entry {
+            kind: Kind::Video,
+            ..entry(2)
+        };
+        for file in annotated.files(&folder).chain(video.files(&folder)) {
+            fs::write(file, b"copy").unwrap();
+        }
+        *INDEX.lock().unwrap() = Some(vec![annotated, video]);
+        let one = Text {
+            lines: vec!["one".into()],
+            masked: vec!["one".into()],
+        };
+        *TEXT.lock().unwrap() = BTreeMap::from([(1, one)]);
+        save(&folder).unwrap();
+        save_text(&folder);
+
+        // Cleared as `clear` does while copy 3 and its project are written: `keep` sees the clear and discards them,
+        // but the copy is held open and will not go.
+        CLEARS.fetch_add(1, Ordering::SeqCst);
+        let late = Entry {
+            project: true,
+            ..entry(3)
+        };
+        let late_files: Vec<PathBuf> = late.files(&folder).collect();
+        for file in &late_files {
+            fs::write(file, b"late").unwrap();
+        }
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.join(late.file()))
+            .unwrap();
+        remove_from(&folder, &[1, 2]).unwrap();
+        assert!(discard_leftovers(late_files).is_err(), "the held copy went");
+
+        // Restarted while the late copy is still held: never listed, left for the next sweep.
+        let (ids, files) = restarted(&folder);
+        assert_eq!(ids, Vec::<u64>::new(), "entries back after a restart");
+        assert_eq!(files, ["3.png"], "files left after a restart");
+
+        drop(held);
+        let (ids, files) = restarted(&folder);
+        assert_eq!(ids, Vec::<u64>::new(), "entries back after a restart");
+        assert_eq!(files, Vec::<String>::new(), "files left after a restart");
+        let index: Vec<Entry> =
+            serde_json::from_slice(&fs::read(folder.join("index.json")).unwrap()).unwrap();
+        assert!(index.is_empty(), "entries in the index on disk: {index:?}");
+        assert!(TEXT.lock().unwrap().is_empty(), "text kept after a restart");
+
+        // An index that will not read is rebuilt from the copies, all gone.
+        fs::write(folder.join("index.json"), b"{").unwrap();
+        let (ids, files) = restarted(&folder);
+        assert_eq!(ids, Vec::<u64>::new(), "entries rebuilt from erased copies");
+        assert_eq!(files, Vec::<String>::new(), "files left after a restart");
         let _ = fs::remove_dir_all(&root);
     }
 
