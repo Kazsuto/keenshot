@@ -150,6 +150,8 @@ static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 static LAST: AtomicU64 = AtomicU64::new(0);
 /// How many times the history was cleared: a copy still being written when it is cleared is not added after.
 static CLEARS: AtomicU64 = AtomicU64::new(0);
+/// Leftovers of writes overtaken by a clear. Never indexed, retried on clear or swept at startup.
+static LEFTOVERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// The text read in each image of the index, by id, kept in `text.json`; an image not read yet has none. Taken after
 /// `INDEX` when both are.
 static TEXT: Mutex<BTreeMap<u64, Text>> = Mutex::new(BTreeMap::new());
@@ -494,10 +496,10 @@ fn keep(
     entry: Entry,
     write: impl FnOnce(&AppHandle, &Path) -> Result<(), String> + Send + 'static,
 ) {
+    let clears = CLEARS.load(Ordering::SeqCst);
     if settings::get(app).history_days == 0 {
         return;
     }
-    let clears = CLEARS.load(Ordering::SeqCst);
     let (id, image) = (entry.id, entry.kind == Kind::Image);
     let app = app.clone();
     thread::spawn(move || {
@@ -511,8 +513,9 @@ fn keep(
             Ok((path, project)) => {
                 let size = |file: &Path| fs::metadata(file).map(|meta| meta.len()).ok();
                 // A project that would not write is not one to open; one that did weighs in the history's size.
-                let project_bytes = size(&project).filter(|_| entry.project);
-                let mut entry = Entry {
+                let project = entry.project.then_some(project);
+                let project_bytes = project.as_deref().and_then(size);
+                let entry = Entry {
                     bytes: size(&path).unwrap_or(0) + project_bytes.unwrap_or(0),
                     project: project_bytes.is_some(),
                     ..entry
@@ -521,20 +524,14 @@ fn keep(
                 let added = with(|entries| {
                     let added = CLEARS.load(Ordering::SeqCst) == clears;
                     if added {
-                        insert(entries, entry.clone());
+                        insert(entries, entry);
                     }
                     added
                 });
                 if !added {
-                    if let Some(folder) = path.parent() {
-                        if let Err(error) = entry.remove_files(folder) {
-                            eprintln!("history copy after clearing: {error}");
-                            with(|entries| insert(entries, entry));
-                            if let Err(error) = save(folder) {
-                                eprintln!("history index: {error}");
-                            }
-                            changed(&app);
-                        }
+                    if let Err(error) = discard_leftovers(project.into_iter().chain([path])) {
+                        eprintln!("history copy after clearing: {error}");
+                        surfaces::toast(&app, "historyDeleteFailed");
                     }
                     return;
                 }
@@ -608,6 +605,21 @@ fn remove_from(folder: &Path, ids: &[u64]) -> Result<(), String> {
     failed.map_or(Ok(()), Err)
 }
 
+/// Unlike a listed entry, a late copy has no use even when its project is locked. Try both files.
+fn discard_leftovers(files: impl IntoIterator<Item = PathBuf>) -> Result<(), String> {
+    let mut pending = LEFTOVERS.lock().unwrap_or_else(PoisonError::into_inner);
+    pending.extend(files);
+    let mut failed = None;
+    pending.retain(|file| match fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            failed = Some(format!("{}: {error}", file.display()));
+            true
+        }
+        _ => false,
+    });
+    failed.map_or(Ok(()), Err)
+}
+
 /// Empties the history, and the agents' captures and the feedback sent to agents with it. What will not go stays,
 /// for another try, and the errors come back.
 pub fn clear(app: &AppHandle) -> Result<(), String> {
@@ -615,6 +627,7 @@ pub fn clear(app: &AppHandle) -> Result<(), String> {
     let all = with(|entries| entries.iter().map(|entry| entry.id).collect::<Vec<_>>());
     let failed: Vec<String> = [
         remove(app, &all),
+        discard_leftovers([]),
         crate::feedback::clear(app),
         crate::agent::clear(app),
     ]

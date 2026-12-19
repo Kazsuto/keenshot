@@ -226,12 +226,16 @@ export function layout(width: number, height: number, style: Style, scale: numbe
 
 /** How far a pixel may differ from the border colour, per channel, and still be border. */
 const NEAR = 8;
+// Image edits replace the pixels. Validation, preview and undo can share a scan without retaining the image.
+const trims = new WeakMap<ImageData, Box>();
 
 /**
  * Balance: the capture's plain border, the colour most found on its edges, trimmed to the narrowest of its
  * four sides, so the content has the same room all around. A capture without a plain border stays whole.
  */
 export function balanced(pixels: ImageData): Box {
+  const cached = trims.get(pixels);
+  if (cached) return cached;
   const { width: w, height: h } = pixels;
   const all = words(pixels);
   const bg = borderColor(pixels);
@@ -251,9 +255,10 @@ export function balanced(pixels: ImageData): Box {
       if (y > bottom) bottom = y;
     }
   }
-  if (right < 0) return { x: 0, y: 0, w, h };
   const gap = Math.min(left, top, w - 1 - right, h - 1 - bottom);
-  return { x: left - gap, y: top - gap, w: right - left + 1 + 2 * gap, h: bottom - top + 1 + 2 * gap };
+  const trim = right < 0 ? { x: 0, y: 0, w, h } : { x: left - gap, y: top - gap, w: right - left + 1 + 2 * gap, h: bottom - top + 1 + 2 * gap };
+  trims.set(pixels, trim);
+  return trim;
 }
 
 /** The colour of the inset band: the one chosen, or the one found on the capture's edges. */

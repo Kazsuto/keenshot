@@ -61,7 +61,7 @@ import { ColorPicker, FIXED, MINE, RECENT, rgbOf } from "../editor/ColorPicker";
 import { EmojiPicker } from "../editor/EmojiPicker";
 import { decode, encode } from "../editor/project";
 import { ResizeDialog } from "../editor/ResizeDialog";
-import { type Style, balanced, layout, paintFront, paintUnder, pictureOf, presetStyle } from "../editor/style";
+import { DEFAULT_ID, type Style, balanced, layout, loadSaved, paintFront, paintUnder, pictureOf, presetStyle } from "../editor/style";
 import { StylePanel } from "../editor/StylePanel";
 import {
   type Band,
@@ -103,7 +103,7 @@ type Gesture =
   | { kind: "band"; key: "move" | "a" | "b" | "new"; from: Point; start: Band }
   | { kind: "words"; from: Point };
 /** One state of the undo history: the annotations and the image under them; the look too, for a revert to the original. */
-type Step = { items: Item[]; scene: Scene; look?: Style | null };
+type Step = { items: Item[]; scene: Scene; look?: Style | null; presetId?: string };
 
 /** The pixels of earlier images the undo history keeps, the image shown left out: each crop, cut, turn or
  * resize keeps a whole copy, and a few turns of a long scrolling capture would fill the page's memory. */
@@ -324,6 +324,8 @@ export function Editor() {
   const [band, setBand] = useState<Band | null>(null);
   /** The look around the capture, `null` for none; the background panel, open or not; the image of a wallpaper or picture background. */
   const [look, setLook] = useState<Style | null>(null);
+  // Shared presets seed a new editor. Its selection survives closing the panel and changes in other windows.
+  const [presetId, setPresetId] = useState(() => loadSaved().last);
   const [panel, setPanel] = useState(() => prefs.reopenPanel && prefs.panelOpen);
   const [picture, setPicture] = useState<ImageBitmap | null>(null);
   /** The side an image being dragged over the canvas would join; the lines a moved image lines up with. */
@@ -401,7 +403,7 @@ export function Editor() {
   /** CSS pixels per image pixel. */
   const k = zoom / devicePixelRatio;
   // The look: where everything goes, and what lies under the capture, drawn once per change of the look.
-  const trimBox = useMemo(() => (look?.balance && scene ? balanced(scene.pixels) : undefined), [look?.balance, scene]);
+  const trimBox = look?.balance && scene ? balanced(scene.pixels) : undefined;
   const at = useMemo(() => (look && base ? layout(base.width, base.height, look, lookScale, trimBox) : null), [look, base, lookScale, trimBox]);
   // A saved look can also stop fitting after a resize. Keep it in the project for when it fits again.
   useEffect(() => {
@@ -464,6 +466,7 @@ export function Editor() {
       setZoom(clamp(Math.min(1, Math.floor(fit * 100) / 100), ZOOM.min, ZOOM.max));
       clean.current = { items: project?.items ?? [], base: bitmap, look: worn };
       setLook(worn);
+      if (worn) setPresetId(project || info.style ? DEFAULT_ID : info.preset ?? DEFAULT_ID);
       setLookScale(wornScale);
       original.current = { base: bitmap, pixels, scale: scaleRef.current, pictures: pictures.current };
       setScene(original.current);
@@ -652,7 +655,7 @@ export function Editor() {
     setSnap(false);
     typingRef.current = null;
     setTyping(null);
-    setPast(bounded([...past, { items: kept, scene: scene!, look }], original.current!));
+    setPast(bounded([...past, { items: kept, scene: scene!, look, presetId }], original.current!));
     setFuture([]);
     setScene(original.current);
     setItems([]);
@@ -664,10 +667,11 @@ export function Editor() {
     setItems(current(step.items));
     setScene(step.scene);
     if (step.look !== undefined) setLook(step.look);
+    if (step.presetId !== undefined) setPresetId(step.presetId);
     setSelection(selection.filter((id) => step.items.some((item) => item.id === id)));
   };
   /** The state shown, as the undo history keeps it to come back from `step`: with the look when `step` carries one. */
-  const shownFor = (step: Step): Step => ({ items, scene: scene!, ...(step.look !== undefined ? { look } : {}) });
+  const shownFor = (step: Step): Step => ({ items, scene: scene!, ...(step.look !== undefined ? { look, presetId } : {}) });
   const undo = () => {
     if (!past.length) return;
     setFuture([shownFor(past[past.length - 1]), ...future]);
@@ -2219,10 +2223,15 @@ export function Editor() {
         {panel && (
           <StylePanel
             look={look}
-            onLook={(next) => {
-              if (next && base && !layout(base.width, base.height, next, lookScale, next.balance ? trimBox ?? balanced(scene!.pixels) : undefined))
-                return setStatus({ text: t("editor.lookTooLarge"), error: true });
+            presetId={presetId}
+            onLook={(next, id) => {
+              if (next && scene && !layout(scene.base.width, scene.base.height, next, lookScale, next.balance ? balanced(scene.pixels) : undefined)) {
+                setStatus({ text: t("editor.lookTooLarge"), error: true });
+                return false;
+              }
               setLook(next);
+              if (id !== undefined) setPresetId(id);
+              return true;
             }}
             mine={prefs.mine}
             recent={prefs.recent}

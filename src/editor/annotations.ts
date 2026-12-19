@@ -978,8 +978,26 @@ function disc(ctx: Context, c: Point, r: number, label: string, scale: number) {
   ctx.fillText(label, c.x, c.y + 2 * r * 0.03);
 }
 
-/** The layer `paint` draws a shadowed annotation on, kept from one to the next. */
-let shadowLayer: OffscreenCanvasRenderingContext2D | undefined;
+/** Keep two shapes (e.g. wide and tall), most recently used first, within 64 MiB of RGBA. */
+const SHADOW_SIDE = 4096;
+const shadowLayers: OffscreenCanvasRenderingContext2D[] = [];
+
+function shadowLayer(w: number, h: number) {
+  const index = shadowLayers.findIndex(({ canvas }) => canvas.width >= w && canvas.height >= h);
+  if (index >= 0) {
+    if (index === 1) shadowLayers.reverse();
+    const layer = shadowLayers[0];
+    layer.setTransform(1, 0, 0, 1, 0, 0);
+    layer.clearRect(0, 0, w, h);
+    return layer;
+  }
+  const kept = shadowLayers[0]?.canvas;
+  const keep = kept && kept.width * kept.height + w * h <= SHADOW_SIDE ** 2 ? 1 : 0;
+  for (const layer of shadowLayers.splice(keep)) layer.canvas.width = 0;
+  const layer = new OffscreenCanvas(w, h).getContext("2d")!;
+  shadowLayers.unshift(layer);
+  return layer;
+}
 
 /** Draws one annotation; `glyphs` false leaves out the letters of a text being typed. */
 function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = "") {
@@ -989,21 +1007,44 @@ function paint(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label = 
   const scale = scene.scale;
   const pad = (item.size + 16) * scale;
   const b = bounds(item, scale);
-  const [x, y] = [Math.floor(b.x - pad), Math.floor(b.y - pad)];
-  const [w, h] = [Math.max(1, Math.ceil(b.w + 2 * pad)), Math.max(1, Math.ceil(b.h + 2 * pad))];
-  const kept = shadowLayer?.canvas;
-  if (!kept || kept.width < w || kept.height < h) shadowLayer = new OffscreenCanvas(w, h).getContext("2d")!;
-  const layer = shadowLayer!;
-  layer.setTransform(1, 0, 0, 1, 0, 0);
-  layer.clearRect(0, 0, w, h);
-  layer.translate(-x, -y);
-  paintItem(layer, item, scene, glyphs, label);
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, .35)";
-  ctx.shadowBlur = 8 * scale;
-  ctx.shadowOffsetY = 3 * scale;
-  ctx.drawImage(layer.canvas, 0, 0, w, h, x, y, w, h);
-  ctx.restore();
+  // Only ink close enough to cast a shadow onto the image matters. Large images use overlapping
+  // tiles: draw the blur from both sides of each seam, but composite each output pixel only once.
+  // Bound the overlap even for a hand-written project with an extreme scale.
+  const bleed = Math.min(256, Math.ceil(24 * scale));
+  const left = Math.floor(b.x - pad);
+  const top = Math.floor(b.y - pad);
+  const right = left + Math.ceil(b.w + 2 * pad);
+  const bottom = top + Math.ceil(b.h + 2 * pad);
+  if (!(right > left && bottom > top)) return;
+  const x0 = Math.max(0, left - bleed);
+  const y0 = Math.max(0, top - bleed);
+  const x1 = Math.min(scene.base.width, right + bleed);
+  const y1 = Math.min(scene.base.height, bottom + bleed);
+  if (x1 <= x0 || y1 <= y0) return;
+  const tiled = (x1 - x0 + 2 * bleed) * (y1 - y0 + 2 * bleed) > SHADOW_SIDE ** 2;
+  const step = tiled ? SHADOW_SIDE - 2 * bleed : Infinity;
+  for (let row = y0; row < y1; row += step) {
+    for (let col = x0; col < x1; col += step) {
+      const x = Math.max(left, col - bleed);
+      const y = Math.max(top, row - bleed);
+      const w = Math.min(right, col + step + bleed, x1 + bleed) - x;
+      const h = Math.min(bottom, row + step + bleed, y1 + bleed) - y;
+      const layer = shadowLayer(w, h);
+      layer.translate(-x, -y);
+      paintItem(layer, item, scene, glyphs, label);
+      ctx.save();
+      if (tiled) {
+        ctx.beginPath();
+        ctx.rect(col, row, step, step);
+        ctx.clip();
+      }
+      ctx.shadowColor = "rgba(0, 0, 0, .35)";
+      ctx.shadowBlur = 8 * scale;
+      ctx.shadowOffsetY = 3 * scale;
+      ctx.drawImage(layer.canvas, 0, 0, w, h, x, y, w, h);
+      ctx.restore();
+    }
+  }
 }
 
 function paintItem(ctx: Context, item: Item, scene: Scene, glyphs: boolean, label: string) {

@@ -63,14 +63,15 @@ const removeCross = (label: string, onClick: () => void) => (
 type Props = {
   /** The look in force; `null`: no background, the capture leaves as it is. */
   look: Style | null;
-  onLook: (look: Style | null) => void;
+  presetId: string;
+  onLook: (look: Style | null, presetId?: string) => boolean;
   mine: string[];
   recent: string[];
   onAddMine: (color: string) => void;
 };
 
 /** The background panel: presets, the background, then margin, inset, corners, shadow, effect, position and format. */
-export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
+export function StylePanel({ look, presetId, onLook, mine, recent, onAddMine }: Props) {
   const [saved, setSaved] = useState(loadSaved);
   const [tab, setTab] = useState<Tab>(() => tabOf((look ?? DEFAULT_STYLE).fill));
   const [name, setName] = useState("");
@@ -81,14 +82,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const gradientEditor = useRef<HTMLDivElement>(null);
 
-  const lastStyle = presetStyle(saved.last) ?? DEFAULT_STYLE;
+  const all: Preset[] = [{ id: DEFAULT_ID, name: "", style: DEFAULT_STYLE }, ...saved.presets];
+  const active = all.find((preset) => preset.id === presetId) ?? all[0];
+  const lastStyle = sanitizeStyle(active.style);
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
   const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
   const keep = (change: (now: typeof saved) => void) => updateSaved(change).then(setSaved);
   const presetName = (preset: Preset) => (preset.id === DEFAULT_ID ? t("style.default") : preset.name);
-  const all: Preset[] = [{ id: DEFAULT_ID, name: "", style: DEFAULT_STYLE }, ...saved.presets];
-  const active = all.find((preset) => preset.id === saved.last) ?? all[0];
 
   useEffect(() => {
     const refresh = (event: StorageEvent) => {
@@ -111,18 +112,18 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   }, []);
 
   const apply = (id: string) => {
-    keep((now) => { now.last = id; });
-    onLook(presetStyle(id));
+    const style = presetStyle(id);
+    if (style && onLook(style, id)) keep((now) => { now.last = id; });
   };
   const create = () => {
     const named = name.trim().slice(0, NAME_LENGTH);
     if (!named) return;
     const preset = { id: `s${Date.now()}`, name: named, style: sanitizeStyle(current) };
+    const applied = onLook(current, preset.id);
     keep((now) => {
       now.presets.push(preset);
-      now.last = preset.id;
+      if (applied) now.last = preset.id;
     });
-    onLook(current);
     setName("");
   };
   const rename = () => {
@@ -136,21 +137,21 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
   };
   const update = (preset: Preset) => {
     if (!confirm(t("style.updateConfirm").replace("{name}", preset.name))) return;
+    const applied = onLook(look, preset.id);
     keep((now) => {
       const target = now.presets.find((other) => other.id === preset.id);
       if (!target) return;
       target.style = sanitizeStyle(current);
-      now.last = preset.id;
+      if (applied) now.last = preset.id;
     });
   };
   /** Gone at once. The look it gave goes back to the built-in one; every capture stops wearing it. */
   const remove = async (preset: Preset) => {
-    const wasLast = saved.last === preset.id;
+    if (active.id === preset.id && look) onLook(DEFAULT_STYLE, DEFAULT_ID);
     await keep((now) => {
       now.presets = now.presets.filter((other) => other.id !== preset.id);
       if (now.last === preset.id) now.last = DEFAULT_ID;
     });
-    if (wasLast && look) onLook(DEFAULT_STYLE);
     const settings = await call("settings_get");
     if (settings.stylePreset === preset.id) await call("settings_set", { settings: { ...settings, stylePreset: null } });
   };
@@ -298,14 +299,14 @@ export function StylePanel({ look, onLook, mine, recent, onAddMine }: Props) {
               ) : (
                 <button
                   role="menuitemradio"
-                  aria-checked={preset.id === saved.last}
+                  aria-checked={preset.id === active.id}
                   popoverTarget="style-presets"
                   popoverTargetAction="hide"
                   onClick={() => apply(preset.id)}
                   className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
                 >
                   <span className="truncate">{presetName(preset)}</span>
-                  {preset.id === saved.last && <span className="ml-auto">✓</span>}
+                  {preset.id === active.id && <span className="ml-auto">✓</span>}
                 </button>
               )}
               {preset.id !== DEFAULT_ID && (
