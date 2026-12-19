@@ -1,19 +1,20 @@
-// Checks what a commit would make public: no file under `docs/`, no path of this machine (the home folder, the
-// workspace root), no private term, and authors and committers on GitHub `noreply` addresses only, except the
-// commits listed in `public-check-exempt.txt` beside this script, already public and kept out of the identity check.
+// Checks what a set of commits would make public, each commit and not only the last: no file under `docs/`, no path
+// of this machine (the home folder, the workspace root) and no private term in a file, a file name or a commit
+// message, and authors and committers on GitHub `noreply` addresses only, except the commits listed in
+// `public-check-exempt.txt` beside this script, already public and kept out of the identity check.
 // Private terms (a name, a personal email) live one per line in `.git/info/private-terms`, which Git never pushes.
-// Usage: `node scripts/public-check.mjs [revision]` (default HEAD). Run by the CI and by the local pre-push hook.
+// Usage: `node scripts/public-check.mjs [revisions...]`, any `git rev-list` arguments (default HEAD, the whole
+// history, as the CI runs it). The local pre-push hook passes `<sha> --not --remotes=<remote>`: the new commits only.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-const rev = process.argv[2] ?? "HEAD";
-const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
+const range = process.argv.length > 2 ? process.argv.slice(2) : ["HEAD"];
+const rev = range.join(" ");
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30 });
 const problems = [];
-
-const docs = git("ls-tree", "-r", "--name-only", rev, "--", "docs").trim();
-if (docs) problems.push(`docs/ is tracked: ${docs.split("\n").length} file(s)`);
+const commits = git("rev-list", ...range).split("\n").filter(Boolean);
 
 // The same path is written with `/`, `\`, an escaped `\\`, or `/c/...` in Git Bash, depending on the file.
 const variants = (path) => {
@@ -28,18 +29,46 @@ const parts = resolve(git("rev-parse", "--show-toplevel").trim()).split(/[\\/]/)
 const workspace = parts.slice(0, parts[0] ? 2 : 3).join("/");
 const roots = home.toLowerCase().startsWith(workspace.toLowerCase()) ? [home] : [home, workspace];
 const termsFile = git("rev-parse", "--git-path", "info/private-terms").trim();
-const terms = existsSync(termsFile) ? readFileSync(termsFile, "utf8").split(/\r?\n/).map((t) => t.trim()).filter(Boolean) : [];
+// Three characters or less would match too much: `hub` is in every noreply address.
+const terms = existsSync(termsFile)
+  ? readFileSync(termsFile, "utf8").split(/\r?\n/).map((t) => t.trim()).filter((t) => t.length > 3)
+  : [];
 const needles = [...new Set([...roots.flatMap(variants), ...terms])].filter((n) => n.length > 3);
+const lowered = needles.map((n) => n.toLowerCase());
+const leaks = (text) => lowered.some((n) => text.toLowerCase().includes(n));
 
-const found = spawnSync("git", ["grep", "-I", "-n", "-i", "-F", ...needles.flatMap((n) => ["-e", n]), rev, "--"], { encoding: "utf8" });
-if (found.status > 1) throw new Error(found.stderr);
 // Only the place is printed, never the matched text: the output can end up in a log or a transcript.
-for (const line of found.stdout.split("\n").filter(Boolean)) {
-  const [, file, number] = line.split(":");
-  problems.push(`private path or term in ${file}:${number}`);
+// Every path each commit adds or changes, with `docs/` and private terms looked for in the names.
+const docs = new Set();
+for (const block of git("-c", "core.quotePath=false", "log", "--no-renames", "--diff-filter=d", "--name-only", "--format=%x00%h", ...range).split("\0")) {
+  const [hash, ...paths] = block.split("\n").filter(Boolean);
+  for (const path of paths) if (path.startsWith("docs/")) docs.add(path);
+  if (paths.some(leaks)) problems.push(`commit ${hash}: private path or term in a file name`);
+}
+if (docs.size) problems.push(`docs/ is tracked: ${docs.size} file(s)`);
+
+// Every commit's tree, binary files included, a hundred at a time to stay under the Windows command line limit.
+// A line still there in later commits is named once, at the newest commit that has it.
+const places = new Map();
+for (let i = 0; i < commits.length; i += 100) {
+  const grep = ["grep", "-n", "-o", "-i", "-F", ...needles.flatMap((n) => ["-e", n]), ...commits.slice(i, i + 100), "--"];
+  const found = spawnSync("git", grep, { encoding: "utf8", maxBuffer: 1 << 30 });
+  if (found.status !== 0 && found.status !== 1) throw new Error(found.error?.message ?? found.stderr);
+  for (const line of found.stdout.split("\n").filter(Boolean)) {
+    // `<commit>:<file>:<line>:<match>`, or `Binary file <commit>:<file> matches`.
+    const binary = line.match(/^Binary file ([0-9a-f]+):(.+) matches$/);
+    const [hash, file, number] = binary ? [binary[1], binary[2]] : line.split(":");
+    const place = number ? `${file}:${number}` : `${file} (binary)`;
+    if (!places.has(place)) places.set(place, hash.slice(0, 7));
+  }
+}
+for (const [place, hash] of places) problems.push(`private path or term in ${place} at commit ${hash}`);
+
+for (const block of git("log", "--format=%h%x00%B%x01", ...range).split("\x01")) {
+  const [hash, message] = block.trim().split("\0");
+  if (message && leaks(message)) problems.push(`commit ${hash}: private path or term in the message`);
 }
 
-const lowered = terms.map((t) => t.toLowerCase());
 // Full hashes, one per line, `#` for a comment.
 const exempt = new Set(
   readFileSync(join(import.meta.dirname, "public-check-exempt.txt"), "utf8")
@@ -47,14 +76,14 @@ const exempt = new Set(
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#")),
 );
-for (const line of git("log", "--format=%H%x09%an%x09%ae%x09%cn%x09%ce", rev).split("\n").filter(Boolean)) {
+for (const line of git("log", "--format=%H%x09%an%x09%ae%x09%cn%x09%ce", ...range).split("\n").filter(Boolean)) {
   const [full, an, ae, cn, ce] = line.split("\t");
   if (exempt.has(full)) continue;
   const hash = full.slice(0, 7);
   for (const [name, email] of [[an, ae], [cn, ce]]) {
     const handle = email.match(/^\d+\+(.+)@users\.noreply\.github\.com$/)?.[1];
     const github = email === "noreply@github.com" && name === "GitHub";
-    if ((handle !== name && !github) || lowered.some((t) => `${name} ${email}`.toLowerCase().includes(t)))
+    if ((handle !== name && !github) || terms.some((t) => `${name} ${email}`.toLowerCase().includes(t.toLowerCase())))
       problems.push(`commit ${hash}: author or committer is not a GitHub noreply handle`);
   }
 }

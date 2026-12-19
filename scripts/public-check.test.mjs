@@ -22,14 +22,15 @@ const temp = (t) => {
   return dir;
 };
 
-const commit = (dir, files, who = good) => {
-  for (const [name, text] of Object.entries(files)) {
+const commit = (dir, files, who = good, message = "test") => {
+  for (const [name, text] of Object.entries(files).filter(([, text]) => text !== null)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), text);
   }
+  for (const name of Object.keys(files).filter((name) => files[name] === null)) rmSync(join(dir, name));
   git(dir, ["add", "-A"]);
   const id = { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email };
-  git(dir, ["commit", "-q", "-m", "test"], id);
+  git(dir, ["commit", "-q", "-m", message], id);
   return git(dir, ["rev-parse", "HEAD"]).trim();
 };
 
@@ -41,8 +42,8 @@ const repo = (t, files, { who, terms } = {}) => {
   return dir;
 };
 
-const run = (dir, path = script) => {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [path], { cwd: dir, env: env(dir), encoding: "utf8" });
+const run = (dir, path = script, args = []) => {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [path, ...args], { cwd: dir, env: env(dir), encoding: "utf8" });
   return { code: status, out: stdout + stderr };
 };
 
@@ -114,4 +115,93 @@ test("a short hash exempts nothing", (t) => {
   const dir = repo(t, { "readme.txt": "hello\n" }, { who: bad });
   const { code, out } = run(dir, withExempt(t, [git(dir, ["rev-parse", "--short=7", "HEAD"]).trim()]));
   assert.equal(code, 1, out);
+});
+
+// The output never repeats what it found: no part of the made-up home or of the private term.
+const quiet = (out) => {
+  assert.ok(!out.toLowerCase().includes("faketester"), `the output repeats the home folder:\n${out}`);
+  assert.ok(!out.toLowerCase().includes(term.toLowerCase()), `the output repeats the private term:\n${out}`);
+};
+const slashed = home.replace(/\\/g, "/");
+
+test("a leak added by one commit and removed by the next still fails: the history is public, not only the tip", (t) => {
+  const dir = repo(t, { "notes.txt": `first line\n${slashed}/notes\n` });
+  const leak = git(dir, ["rev-parse", "HEAD"]).trim();
+  commit(dir, { "notes.txt": "first line\n" });
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `a leak removed by a later commit passed the check:\n${out}`);
+  assert.match(out, /notes\.txt:2/);
+  assert.match(out, new RegExp(`commit ${leak.slice(0, 7)}`));
+  quiet(out);
+});
+
+test("a docs/ file added then removed fails", (t) => {
+  const dir = repo(t, { "readme.txt": "hello\n", "docs/notes.md": "private\n" });
+  commit(dir, { "docs/notes.md": null });
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `a docs/ file removed by a later commit passed the check:\n${out}`);
+  assert.match(out, /docs\/ is tracked/);
+});
+
+test("a clean history of several commits passes", (t) => {
+  const dir = repo(t, { "readme.txt": "hello\n" }, { terms: `${term}\n` });
+  commit(dir, { "more.txt": "more\n" });
+  commit(dir, { "readme.txt": null });
+  const { code, out } = run(dir);
+  assert.equal(code, 0, out);
+});
+
+test("the pre-push form checks only the commits the remote does not have", (t) => {
+  // The first commit stands for history already public: its identity would fail, but it is on the remote.
+  const dir = repo(t, { "readme.txt": "hello\n" }, { who: bad });
+  git(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const prepush = ["HEAD", "--not", "--remotes=origin"];
+  const fresh = commit(dir, { "more.txt": "more\n" });
+  const passed = run(dir, script, prepush);
+  assert.equal(passed.code, 0, `a new clean commit failed on the history the remote already has:\n${passed.out}`);
+  assert.equal(run(dir).code, 1, "the whole history, as the CI checks it, should still fail on the first commit");
+
+  commit(dir, { "notes.txt": `${slashed}/notes\n` });
+  commit(dir, { "notes.txt": null });
+  const failed = run(dir, script, prepush);
+  assert.equal(failed.code, 1, `a leak in a new commit, removed before the push, passed the pre-push form:\n${failed.out}`);
+  assert.match(failed.out, /notes\.txt:1/);
+  assert.ok(!failed.out.includes(fresh.slice(0, 7)), failed.out);
+  quiet(failed.out);
+});
+
+for (const [what, message] of [
+  ["the home folder", `moved ${slashed}/notes`],
+  ["a private term", `thanks ${term}`],
+]) {
+  test(`${what} in a commit message fails, naming the commit but not the match`, (t) => {
+    const dir = repo(t, { "readme.txt": "hello\n" }, { terms: `${term}\n` });
+    const hash = commit(dir, { "more.txt": "more\n" }, good, message);
+    const { code, out } = run(dir);
+    assert.equal(code, 1, `a commit message with ${what} passed the check:\n${out}`);
+    assert.match(out, new RegExp(`commit ${hash.slice(0, 7)}: private path or term in the message`));
+    quiet(out);
+  });
+}
+
+test("a private term of three characters or less is ignored in identities too", (t) => {
+  // "hub" is part of every users.noreply.github.com address.
+  const { code, out } = run(repo(t, { "readme.txt": "hello\n" }, { terms: `hub\n${term}\n` }));
+  assert.equal(code, 0, `a three-character term failed a valid noreply identity:\n${out}`);
+});
+
+test("a private path in a binary file fails, naming the file only", (t) => {
+  const { code, out } = run(repo(t, { "img.bin": `${slashed}/x\0bin` }));
+  assert.equal(code, 1, `a binary file with a private path passed the check:\n${out}`);
+  assert.match(out, /img\.bin/);
+  quiet(out);
+});
+
+test("a private term in a tracked file name fails, naming the commit only", (t) => {
+  const dir = repo(t, { "readme.txt": "hello\n" }, { terms: `${term}\n` });
+  const hash = commit(dir, { [`${term}-notes.txt`]: "hello\n" });
+  const { code, out } = run(dir);
+  assert.equal(code, 1, `a file name with a private term passed the check:\n${out}`);
+  assert.match(out, new RegExp(`commit ${hash.slice(0, 7)}: private path or term in a file name`));
+  quiet(out);
 });

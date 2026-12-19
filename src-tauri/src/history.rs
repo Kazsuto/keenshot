@@ -202,22 +202,21 @@ pub fn init(app: &AppHandle) {
     let Ok(folder) = folder(app) else {
         return;
     };
-    load(&folder, || {
-        rebuilt(&folder, crate::agent::folder(app).ok().as_deref())
-    });
+    load(&folder, crate::agent::folder(app).ok().as_deref());
     prune(app);
     sweep(&folder);
     let app = app.clone();
     thread::spawn(move || catch_up(&app, &folder));
 }
 
-/// The part of `init` that reads only `folder`: the index, or `rebuild` when it will not read, and the text.
-fn load(folder: &Path, rebuild: impl FnOnce() -> Vec<Entry>) {
+/// The part of `init` that reads only `folder`: the index, or the copies read back with the files of `agents`
+/// when it will not read, and the text.
+fn load(folder: &Path, agents: Option<&Path>) {
     let read: Vec<Entry> = match fs::read_to_string(folder.join("index.json")) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
             // Read back from the copies rather than lose them all to an index that will not read.
             eprintln!("history index: {error}");
-            rebuild()
+            rebuilt(folder, agents)
         }),
         // Missing, locked or unreadable, the index may still have had copies: read them back rather than clean them
         // all away. A folder without copies gives none.
@@ -225,7 +224,7 @@ fn load(folder: &Path, rebuild: impl FnOnce() -> Vec<Entry>) {
             if error.kind() != ErrorKind::NotFound {
                 eprintln!("history index: {error}");
             }
-            rebuild()
+            rebuilt(folder, agents)
         }
     };
     // In the order of the ids, as `insert` keeps it: an index written by 0.3.1 may not be.
@@ -958,7 +957,7 @@ mod tests {
         *INDEX.lock().unwrap() = None;
         TEXT.lock().unwrap().clear();
         LEFTOVERS.lock().unwrap().clear();
-        load(folder, || rebuilt(folder, None));
+        load(folder, None);
         sweep(folder);
         let ids = with(|entries| entries.iter().map(|entry| entry.id).collect());
         let mut files: Vec<String> = [folder.to_path_buf(), projects_of(folder)]
