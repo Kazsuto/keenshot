@@ -194,11 +194,18 @@ pub fn convert(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or("the file has no name")?;
-    let target = thumbs::free_path(
-        &settings::folder(app)?,
-        &format!("{stem}.{}", format.extension()),
-    );
-    thumbs::write(app, image, &target)?;
+    convert_in(&settings::folder(app)?, stem, format, |target| {
+        thumbs::write(app, image, target)
+    })
+}
+
+fn convert_in(
+    folder: &Path,
+    stem: &str,
+    format: Format,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<String, String> {
+    let target = thumbs::save_named(folder, &format!("{stem}.{}", format.extension()), write)?;
     Ok(target
         .file_name()
         .and_then(|name| name.to_str())
@@ -209,6 +216,22 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_conversion_keeps_a_file_created_during_encoding() {
+        let folder = std::env::temp_dir().join(format!("convert-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let other = folder.join("a.png");
+        let name = convert_in(&folder, "a", Format::Png, |path| {
+            fs::write(&other, b"earlier").unwrap();
+            crate::write_whole(path, b"converted")
+        })
+        .unwrap();
+        assert_eq!(fs::read(other).unwrap(), b"earlier");
+        assert_eq!(name, "a (2).png");
+        assert_eq!(fs::read(folder.join(name)).unwrap(), b"converted");
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn the_library_lists_images_gifs_and_recordings() {

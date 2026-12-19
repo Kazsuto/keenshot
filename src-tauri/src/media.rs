@@ -911,12 +911,40 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
     if let Some(last) = pending {
         write(last, step.round() as u16, &mut drawn)?;
     }
-    Ok(())
+    finish_gif(encoder)
+}
+
+fn finish_gif<W: std::io::Write>(encoder: gif::Encoder<W>) -> Result<(), String> {
+    encoder.into_inner().map_err(text)?.flush().map_err(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_gif_reports_trailer_and_buffer_failures() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("last block refused"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut bytes = Vec::new();
+        finish_gif(gif::Encoder::new(&mut bytes, 1, 1, &[]).unwrap()).unwrap();
+        assert_eq!(bytes.last(), Some(&0x3b));
+        let header = bytes.len() - 1;
+        for capacity in [header, header + 16] {
+            let buffer = BufWriter::with_capacity(capacity, Full);
+            let encoder = gif::Encoder::new(buffer, 1, 1, &[]).unwrap();
+            assert!(finish_gif(encoder)
+                .unwrap_err()
+                .contains("last block refused"));
+        }
+    }
 
     /// A 2 s test video: a white square crossing a dark frame, and a 440 Hz tone.
     fn record(path: &Path, size: (u32, u32), finish: bool) {

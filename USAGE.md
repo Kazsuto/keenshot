@@ -73,7 +73,7 @@ By default each capture is shown in a thumbnail, saved to `Pictures\KeenShot`, a
 The preferences choose:
 
 - which of these happen, and whether to also open the editor or pin the capture;
-- the folder and the file name (text and tokens such as date, application or window title, with a live preview); a name never overwrites a file, a taken one gets ` (2)`;
+- the folder and the file name (text and tokens such as date, application or window title, with a live preview); a name never overwrites a file, a taken one gets ` (2)`. KeenShot's private data and temporary folders are reserved. If you previously chose one, choose another folder in Files and history before saving;
 - the format: PNG, JPEG, WebP or AVIF, with a quality for the last three;
 - scaling a capture from a 150 % or 200 % screen back to 100 %, and a 1 px border.
 

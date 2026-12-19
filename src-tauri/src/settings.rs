@@ -618,6 +618,12 @@ fn bound(settings: &mut Settings) {
 
 /// Where captures are saved.
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+    let path = configured_folder(app)?;
+    destination(&path, &crate::data_dir(app)?, &std::env::temp_dir())?;
+    Ok(path)
+}
+
+pub fn configured_folder(app: &AppHandle) -> Result<PathBuf, String> {
     match get(app).folder {
         Some(folder) => Ok(folder),
         None => Ok(app
@@ -628,8 +634,42 @@ pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+/// Resolve junctions and case aliases even when the last directories do not exist yet.
+fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
+    fn resolved(path: &Path) -> Result<PathBuf, String> {
+        let absolute = std::path::absolute(path).map_err(crate::text)?;
+        for parent in absolute.ancestors() {
+            match fs::canonicalize(parent) {
+                Ok(mut real) => {
+                    if parent != absolute {
+                        real.push(absolute.strip_prefix(parent).map_err(crate::text)?);
+                    }
+                    return Ok(PathBuf::from(real.to_string_lossy().to_lowercase()));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(crate::text(error)),
+            }
+        }
+        Err("cannot resolve folder".into())
+    }
+    let path = resolved(path)?;
+    for root in [
+        data.with_file_name("app.keenshot"),
+        data.with_file_name("app.keenshot.dev"),
+        temp.join("KeenShot"),
+        temp.join("app.keenshot"),
+        temp.join("app.keenshot.dev"),
+    ] {
+        if path.starts_with(resolved(&root)?) {
+            return Err("reserved KeenShot folder".into());
+        }
+    }
+    Ok(())
+}
+
 /// Fails unless KeenShot can create a file in `folder`, which it creates if needed.
-pub fn usable(folder: &Path) -> Result<(), String> {
+pub fn usable(folder: &Path, data: &Path, temp: &Path) -> Result<(), String> {
+    destination(folder, data, temp)?;
     fs::create_dir_all(folder).map_err(crate::text)?;
     let probe = folder.join(format!(".keenshot-{}", std::process::id()));
     fs::File::create_new(&probe).map_err(crate::text)?;
@@ -639,6 +679,31 @@ pub fn usable(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_configured_saves_cannot_target_managed_folders() {
+        let root = std::env::temp_dir().join(format!("dest-{}", std::process::id()));
+        let data = root.join("app.keenshot");
+        let temp = root.join("tmp");
+        fs::create_dir_all(data.join("history")).unwrap();
+        destination(&root.join("pictures/KeenShot"), &data, &temp).unwrap();
+        destination(&root.join("app.keenshot-copy"), &data, &temp).unwrap();
+        for path in [
+            data.join("HISTORY"),
+            data.join("history/../agent"),
+            data.join("feedback/1"),
+            data.join("history-projects"),
+            root.join("app.keenshot.dev/recording"),
+            temp.join("KeenShot"),
+            temp.join("app.keenshot.dev/session-1"),
+        ] {
+            assert!(
+                destination(&path, &data, &temp).is_err(),
+                "accepted {path:?}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn an_old_file_without_editor_keys_has_the_factory_letters() {

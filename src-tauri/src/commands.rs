@@ -831,31 +831,33 @@ pub struct Folder {
 /// The captures folder, and whether KeenShot can write to it.
 #[tauri::command(async)]
 pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
-    let path = settings::folder(&app)?;
-    let usable = settings::usable(&path)
+    Ok(folder_status(
+        settings::configured_folder(&app)?,
+        &crate::data_dir(&app)?,
+    ))
+}
+
+fn folder_status(path: PathBuf, data: &std::path::Path) -> Folder {
+    let usable = settings::usable(&path, data, &std::env::temp_dir())
         .inspect_err(|error| eprintln!("folder {path:?}: {error}"))
         .is_ok();
-    Ok(Folder { path, usable })
+    Folder { path, usable }
 }
 
 /// Asks for a new captures folder. A folder KeenShot cannot write to is refused and returned unusable;
 /// the captures keep going to the previous one. `None` when the user cancels.
 #[tauri::command(async)]
 pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folder>, String> {
-    let start = settings::folder(&app)?;
+    let start = settings::configured_folder(&app)?;
     let owner = window.hwnd().map_err(crate::text)?.0 as isize;
     let Some(path) = crate::shell::pick_folder(owner, start)? else {
         return Ok(None);
     };
-    if let Err(error) = settings::usable(&path) {
-        eprintln!("folder {path:?}: {error}");
-        return Ok(Some(Folder {
-            path,
-            usable: false,
-        }));
+    let picked = folder_status(path, &crate::data_dir(&app)?);
+    if picked.usable {
+        settings::update(&app, |settings| settings.folder = Some(picked.path.clone()))?;
     }
-    settings::update(&app, |settings| settings.folder = Some(path.clone()))?;
-    Ok(Some(Folder { path, usable: true }))
+    Ok(Some(picked))
 }
 
 /// Pins an image file the user picks.
@@ -1090,6 +1092,20 @@ pub fn glass_backdrop(window: WebviewWindow) -> Result<Response, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_picker_rejects_private_folder_before_creating_it() {
+        let root = std::env::temp_dir().join(format!("pick-{}", std::process::id()));
+        let data = root.join("app.keenshot.dev");
+        std::fs::create_dir(&root).unwrap();
+        assert!(folder_status(root.join("pictures"), &data).usable);
+        let picked = folder_status(data.join("history"), &data);
+        assert!(
+            !picked.usable && !picked.path.exists(),
+            "internal destination accepted"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_page_changes_only_the_settings_it_shows() {

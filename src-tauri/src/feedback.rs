@@ -155,7 +155,10 @@ fn folder_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
 }
 
 /// The `feedback.json` of `folder`, if it reads.
-fn load(folder: &Path) -> Option<Feedback> {
+fn load(folder: &Path, days: u16) -> Option<Feedback> {
+    if !kept(folder, days) {
+        return None;
+    }
     let bytes = fs::read(folder.join(JSON)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -199,7 +202,7 @@ pub fn send(
     };
     let folder = folder_of(app, id)?;
     let files = FILES.lock().unwrap();
-    let rev = load(&folder).map_or(1, |previous| previous.rev + 1);
+    let rev = load(&folder, settings.history_days).map_or(1, |previous| previous.rev + 1);
     thumbs::write(app, &annotated, &folder.join(ANNOTATED))?;
     thumbs::write(app, &original, &folder.join(ORIGINAL))?;
     let read = under(&original, &notes, settings.text_language.as_deref());
@@ -393,11 +396,12 @@ pub fn list(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             .collect(),
     };
     let _files = FILES.lock().unwrap();
+    let days = settings::get(app).history_days;
     let mut found: Vec<(PathBuf, Feedback)> = ids
         .into_iter()
         .filter_map(|id| {
             let folder = root.join(id.to_string());
-            let feedback = load(&folder)?;
+            let feedback = load(&folder, days)?;
             let kept = asked.feedback.is_some()
                 || feedback
                     .notes
@@ -455,8 +459,9 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     }
     let folder = folder_of(app, asked.feedback).map_err(failed)?;
     let files = FILES.lock().unwrap();
+    let days = settings::get(app).history_days;
     let mut feedback =
-        load(&folder).ok_or((Code::NotFound, format!("no feedback {}", asked.feedback)))?;
+        load(&folder, days).ok_or((Code::NotFound, format!("no feedback {}", asked.feedback)))?;
     if feedback.rev != asked.rev {
         return Err(invalid(format!(
             "the feedback was sent again (rev {}): read it again (list_feedback, or keenshot-cli feedback list)",
@@ -479,7 +484,7 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
             let capture = agent::folder(app)
                 .map_err(failed)?
                 .join(format!("{after}.png"));
-            if !capture.is_file() {
+            if !available(&capture, after, days) {
                 return Err((
                     Code::NotFound,
                     format!("no agent capture {after}: take one with capture_window, capture_area or capture_screen"),
@@ -508,6 +513,11 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     )
 }
 
+/// With history off, agent captures last until exit.
+fn available(capture: &Path, id: u64, days: u16) -> bool {
+    (days == 0 || !history::expired_now(id, days)) && capture.is_file()
+}
+
 /// Whether `area` is a part of a capture of `size`, in its pixels.
 fn inside(area: Area, (width, height): (u32, u32)) -> Result<(), String> {
     match fits(area.x, area.width, width) && fits(area.y, area.height, height) {
@@ -526,7 +536,11 @@ fn after_file(after: u64) -> String {
 
 /// The PNG of capture `after` that an agent joined to a note of feedback `id`, for the editor.
 pub fn after_image(app: &AppHandle, id: u64, after: u64) -> Result<Vec<u8>, String> {
-    fs::read(folder_of(app, id)?.join(after_file(after))).map_err(text)
+    let folder = folder_of(app, id)?;
+    if !kept(&folder, settings::get(app).history_days) {
+        return Err("this feedback is no longer kept".into());
+    }
+    fs::read(folder.join(after_file(after))).map_err(text)
 }
 
 fn changes(feedback: &Feedback) -> Vec<Change> {
@@ -565,7 +579,7 @@ pub fn reopen(app: &AppHandle) -> Result<(), String> {
     let file = data(app)?
         .join(PROJECTS)
         .join(format!("{id}.{}", editor::PROJECT));
-    if !file.is_file() {
+    if !kept(&folder_of(app, id)?, settings::get(app).history_days) || !file.is_file() {
         return Err(format!("feedback {id} is no longer kept"));
     }
     let app = app.clone();
@@ -584,7 +598,7 @@ pub fn state(app: &AppHandle, label: &str, id: u64) -> Result<Option<Vec<Change>
     let folder = folder_of(app, id)?;
     let feedback = {
         let _files = FILES.lock().unwrap();
-        load(&folder)
+        load(&folder, settings::get(app).history_days)
     };
     let Some(feedback) = feedback else {
         return Ok(None);
@@ -598,7 +612,8 @@ pub fn state(app: &AppHandle, label: &str, id: u64) -> Result<Option<Vec<Change>
 pub fn mark(app: &AppHandle, id: u64, note: u64, state: State) -> Result<(), String> {
     let folder = folder_of(app, id)?;
     let _files = FILES.lock().unwrap();
-    let mut feedback = load(&folder).ok_or("this feedback is no longer kept")?;
+    let mut feedback =
+        load(&folder, settings::get(app).history_days).ok_or("this feedback is no longer kept")?;
     if let Some(sent) = feedback.notes.iter_mut().find(|sent| sent.id == note) {
         sent.state = state;
         save(app, &folder, &feedback)?;
@@ -877,12 +892,21 @@ pub fn prune(app: &AppHandle) {
     let Ok(data) = data(app) else {
         return;
     };
-    let days = settings::get(app).history_days.max(KEPT_DAYS) as u64;
-    let Some(oldest) = SystemTime::now().checked_sub(Duration::from_secs(days * 24 * 60 * 60))
-    else {
-        return;
-    };
-    prune_in(&data, oldest);
+    let _files = FILES.lock().unwrap();
+    prune_in(&data, cutoff(settings::get(app).history_days));
+}
+
+fn cutoff(days: u16) -> SystemTime {
+    let days = days.max(KEPT_DAYS) as u64;
+    SystemTime::now()
+        .checked_sub(Duration::from_secs(days * 86400))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn kept(folder: &Path, days: u16) -> bool {
+    fs::metadata(folder.join(JSON))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified >= cutoff(days))
 }
 
 /// The part of `prune` that reads only `data`: drops what changed last before `oldest`.
@@ -916,7 +940,11 @@ fn prune_in(data: &Path, oldest: SystemTime) {
 
 /// Removes every feedback, with the history.
 pub fn clear(app: &AppHandle) -> Result<(), String> {
-    let data = data(app)?;
+    clear_in(&data(app)?)
+}
+
+fn clear_in(data: &Path) -> Result<(), String> {
+    let _files = FILES.lock().unwrap();
     let (feedback, projects) = (remove(&data.join(FOLDER)), remove(&data.join(PROJECTS)));
     feedback.and(projects)
 }
@@ -937,6 +965,69 @@ fn remove(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_clear_waits_for_notes_and_private_project() {
+        let data = std::env::temp_dir().join(format!("clear-notes-{}", std::process::id()));
+        fs::create_dir(&data).unwrap();
+        let folder = data.join(FOLDER).join("1");
+        let project = data.join(PROJECTS).join("1.keenshot");
+        let (ready, start) = mpsc::channel();
+        let (done, cleared) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let files = FILES.lock().unwrap();
+            crate::write_whole(&folder.join(ORIGINAL), b"image").unwrap();
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                done.send(clear_in(&data)).unwrap();
+            });
+            start.recv().unwrap();
+            // Pause where the sender reads the text while still holding FILES.
+            let early = cleared.recv_timeout(Duration::from_millis(200)).ok();
+            crate::write_whole(&folder.join(JSON), b"notes").unwrap();
+            crate::write_whole(&project, b"private").unwrap();
+            drop(files);
+            early.unwrap_or_else(|| cleared.recv().unwrap()).unwrap();
+        });
+        assert!(
+            !folder.exists() && !project.exists(),
+            "feedback recreated after clear"
+        );
+        fs::remove_dir(data).unwrap();
+    }
+
+    #[test]
+    fn files_expired_feedback_cannot_be_loaded_for_reply() {
+        let folder = std::env::temp_dir().join(format!("old-note-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let json = folder.join(JSON);
+        fs::write(&json, serde_json::to_vec(&sent()).unwrap()).unwrap();
+        let age = SystemTime::now() - Duration::from_secs(8 * 86400);
+        fs::File::options()
+            .write(true)
+            .open(&json)
+            .unwrap()
+            .set_modified(age)
+            .unwrap();
+        assert!(load(&folder, 30).is_some());
+        assert!(
+            load(&folder, 1).is_none(),
+            "expired revision still readable"
+        );
+        assert!(load(&folder, 0).is_none());
+        assert!(json.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn files_expired_agent_image_is_not_an_attachment() {
+        let file = std::env::temp_dir().join(format!("old-after-{}.png", std::process::id()));
+        fs::File::create_new(&file).unwrap();
+        assert!(available(&file, 1, 0));
+        assert!(available(&file, history::now_id(), 1));
+        assert!(!available(&file, 1, 1), "expired image accepted");
+        fs::remove_file(file).unwrap();
+    }
 
     fn line(text: &str, words: &[[f32; 4]]) -> ocr::Line {
         ocr::Line {

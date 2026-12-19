@@ -287,14 +287,11 @@ pub fn output(
         (None, place) => {
             let target = match place {
                 Place::Replace => replace(&file, &made)?,
-                Place::Beside => {
-                    let target = thumbs::free_path(
-                        file.parent().ok_or("no folder")?,
-                        &made.file_name().unwrap_or_default().to_string_lossy(),
-                    );
-                    move_file(&made, &target)?;
-                    target
-                }
+                Place::Beside => thumbs::save_named(
+                    file.parent().ok_or("no folder")?,
+                    &made.file_name().unwrap_or_default().to_string_lossy(),
+                    |path| move_file(&made, path),
+                )?,
             };
             let id = thumbs::add_recording(app, target.clone(), None, poster, duration, false);
             thumbs::set_saved(app, id, &target);
@@ -302,7 +299,7 @@ pub fn output(
         }
     };
     // The result may stay in `work`, which the next launch empties.
-    let _ = fs::remove_file(work.join("part.mp4"));
+    cleanup(&work, request.gif);
     crate::commands::trace(format_args!(
         "retouch_done {} {} bytes",
         delivered.display(),
@@ -312,28 +309,27 @@ pub fn output(
     Ok(delivered)
 }
 
+fn cleanup(work: &Path, gif: bool) {
+    if gif {
+        let _ = fs::remove_file(work.join("part.mp4"));
+    }
+}
+
 /// Puts `made` in place of `original`, which goes to the recycle bin: under the original's name, with the
 /// extension of `made` when the format changed. The result reaches the folder first, so a failure loses nothing.
 fn replace(original: &Path, made: &Path) -> Result<PathBuf, String> {
     let folder = original.parent().ok_or("no folder")?;
     let name = original.with_extension(made.extension().unwrap_or_default());
-    let target = match name == original || !name.exists() {
-        true => name,
-        false => thumbs::free_path(
-            folder,
-            &name.file_name().unwrap_or_default().to_string_lossy(),
-        ),
-    };
-    let part = folder.join(format!(
-        ".{}.part",
-        target.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    move_file(made, &part)?;
-    if let Err(error) = shell::recycle(original) {
-        let _ = fs::remove_file(&part);
-        return Err(error);
-    }
-    fs::rename(&part, &target).map_err(text)?;
+    let target = thumbs::save_named(
+        folder,
+        &name.file_name().unwrap_or_default().to_string_lossy(),
+        |part| {
+            // Keep the result in the work folder until publication succeeds too.
+            crate::link_or_copy(made, part)?;
+            shell::recycle(original)
+        },
+    )?;
+    let _ = fs::remove_file(made);
     Ok(target)
 }
 
@@ -350,6 +346,22 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_only_gif_cleanup_removes_the_intermediate() {
+        let work = std::env::temp_dir().join(format!("retouch-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let mp4 = work.join("part.mp4");
+        let gif = work.join("part.gif");
+        fs::write(&mp4, b"video").unwrap();
+        cleanup(&work, false);
+        assert_eq!(fs::read(&mp4).unwrap(), b"video");
+        fs::write(&gif, b"animation").unwrap();
+        cleanup(&work, true);
+        assert!(!mp4.exists());
+        assert_eq!(fs::read(&gif).unwrap(), b"animation");
+        fs::remove_dir_all(work).unwrap();
+    }
 
     #[test]
     fn the_result_is_even_and_never_larger() {

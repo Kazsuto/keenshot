@@ -642,8 +642,7 @@ fn record(
         let ended = take(app, &request, mic, settings, &work, &orders, &mut marks);
         match ended {
             Ok(order @ (Action::Restart | Action::Abandon)) => {
-                let _ = fs::remove_file(&work);
-                let _ = fs::remove_file(&note);
+                abandon_take(&work);
                 if matches!(order, Action::Abandon) {
                     break Ok(None);
                 }
@@ -652,9 +651,10 @@ fn record(
             Err(error) => {
                 // An agent's take is no recording of the user's: without its note, the next launch would offer it.
                 if meta.agent {
-                    let _ = fs::remove_file(&work);
+                    abandon_take(&work);
+                } else {
+                    let _ = fs::remove_file(&note);
                 }
-                let _ = fs::remove_file(&note);
                 break Err(error);
             }
         }
@@ -943,7 +943,7 @@ fn finish(
             return Ok(None);
         }
     } else {
-        let raw = (meta.gif && settings.gif_keep_mp4).then_some(mp4);
+        let raw = raw_for_thumb(mp4, meta.gif, settings.gif_keep_mp4);
         thumbs::add_recording(app, file.clone(), raw, poster, duration, true);
     }
     let extension = if meta.gif { "gif" } else { "mp4" };
@@ -953,13 +953,39 @@ fn finish(
     Ok(Some((file, duration)))
 }
 
+fn raw_for_thumb(mp4: PathBuf, gif: bool, keep: bool) -> Option<PathBuf> {
+    if gif && !keep {
+        if let Err(error) = fs::remove_file(&mp4) {
+            eprintln!("discard {}: {error}", mp4.display());
+        }
+    }
+    (gif && keep).then_some(mp4)
+}
+
+/// Keep both provenance and the discard decision until deletion succeeds.
+fn abandon_take(work: &Path) {
+    let marker = work.with_extension("discard");
+    if let Err(error) = fs::remove_file(work) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            if let Err(mark) = fs::File::create_new(marker) {
+                if mark.kind() != std::io::ErrorKind::AlreadyExists {
+                    eprintln!("discard {}: {error}, marker: {mark}", work.display());
+                }
+            }
+            return;
+        }
+    }
+    let _ = fs::remove_file(work.with_extension("json"));
+    let _ = fs::remove_file(marker);
+}
+
 /// The note written next to a recording, if it can be read.
 fn meta_of(work: &Path) -> Option<Meta> {
     let bytes = fs::read(work.with_extension("json")).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Recordings a crash left behind, oldest first: the user's, then the agents'.
+/// Leftovers, oldest first: recoverable recordings, then agents' and discarded takes.
 fn leftovers(app: &AppHandle) -> (Vec<PathBuf>, Vec<PathBuf>) {
     work_folder(app)
         .map(|folder| leftovers_in(&folder))
@@ -975,9 +1001,9 @@ fn leftovers_in(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         .filter(|path| path.extension().is_some_and(|extension| extension == "mp4"))
         .collect();
     found.sort();
-    found
-        .into_iter()
-        .partition(|work| !meta_of(work).is_some_and(|meta| meta.agent))
+    found.into_iter().partition(|work| {
+        !work.with_extension("discard").exists() && !meta_of(work).is_some_and(|meta| meta.agent)
+    })
 }
 
 /// Puts an interrupted recording in the recycle bin, its note deleted.
@@ -990,14 +1016,9 @@ fn discard(work: &Path) -> Result<(), String> {
 /// At launch: a recording that a crash interrupted is offered for recovery. An agent's is deleted unasked, not put
 /// in the recycle bin: it is no recording of the user's, and no agent's file outlives the history.
 pub fn init(app: &AppHandle) {
-    let (mine, agents) = leftovers(app);
-    for work in agents {
-        match fs::remove_file(&work) {
-            Ok(()) => {
-                let _ = fs::remove_file(work.with_extension("json"));
-            }
-            Err(error) => eprintln!("discard {}: {error}", work.display()),
-        }
+    let (mine, discarded) = leftovers(app);
+    for work in discarded {
+        abandon_take(&work);
     }
     if !mine.is_empty() {
         surfaces::toast(app, "recovery");
@@ -1058,6 +1079,50 @@ pub fn level() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_locked_abandoned_takes_skip_recovery_until_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("discard-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mine = dir.join("3.mp4");
+        fs::write(&mine, b"recover").unwrap();
+        for agent in [true, false] {
+            let work = dir.join(if agent { "1.mp4" } else { "2.mp4" });
+            let note = work.with_extension("json");
+            fs::write(&work, b"discard").unwrap();
+            fs::write(
+                &note,
+                format!(r#"{{"name":"take","gif":false,"agent":{agent}}}"#),
+            )
+            .unwrap();
+            let held = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&work)
+                .unwrap();
+            abandon_take(&work);
+            assert_eq!(leftovers_in(&dir), (vec![mine.clone()], vec![work.clone()]));
+            assert_eq!(meta_of(&work).unwrap().agent, agent);
+            drop(held);
+            abandon_take(&work);
+            assert!(!work.exists() && !note.exists());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_only_requested_raw_video_survives_gif_delivery() {
+        let mp4 = std::env::temp_dir().join(format!("raw-{}.mp4", std::process::id()));
+        fs::File::create_new(&mp4).unwrap();
+        assert_eq!(raw_for_thumb(mp4.clone(), false, false), None);
+        assert!(mp4.is_file());
+        assert_eq!(raw_for_thumb(mp4.clone(), true, true), Some(mp4.clone()));
+        assert!(mp4.is_file());
+        assert_eq!(raw_for_thumb(mp4.clone(), true, false), None);
+        assert!(!mp4.exists(), "unwanted raw MP4 still present");
+    }
 
     #[test]
     fn the_output_size_follows_the_settings() {

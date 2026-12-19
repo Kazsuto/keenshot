@@ -245,8 +245,65 @@ pub enum Action {
     Reopen,
 }
 
+static SESSION: std::sync::LazyLock<PathBuf> =
+    std::sync::LazyLock::new(|| session_path(&std::env::temp_dir(), cfg!(debug_assertions)));
+
 pub(crate) fn temp() -> PathBuf {
-    std::env::temp_dir().join("KeenShot")
+    SESSION.join("files")
+}
+
+fn session_path(root: &Path, debug: bool) -> PathBuf {
+    let profile = if debug {
+        "app.keenshot.dev"
+    } else {
+        "app.keenshot"
+    };
+    root.join(profile).join(format!(
+        "session-{}-{}",
+        std::process::id(),
+        crate::history::now_id()
+    ))
+}
+
+/// Only a session whose owner file can be opened exclusively is ours to clean.
+/// Leave the old shared KeenShot folder alone: another build may still be using it.
+fn start_session(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(root)?;
+    fs::create_dir(path)?;
+    let live = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(path.join("owner"))?;
+    let Ok(sessions) = fs::read_dir(root) else {
+        return Ok(live);
+    };
+    for entry in sessions.flatten() {
+        let old = entry.path();
+        if old == path
+            || !entry.file_name().to_string_lossy().starts_with("session-")
+            || !entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+        {
+            continue;
+        }
+        let owner = old.join("owner");
+        let Ok(unused) = fs::File::options().read(true).share_mode(0).open(&owner) else {
+            continue;
+        };
+        if let Err(error) = fs::remove_dir_all(old.join("files")) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                continue;
+            }
+        }
+        drop(unused);
+        let _ = fs::remove_file(owner);
+        let _ = fs::remove_dir(old);
+    }
+    Ok(live)
 }
 
 fn with<T>(app: &AppHandle, run: impl FnOnce(&mut Stack) -> T) -> T {
@@ -283,13 +340,59 @@ pub(crate) fn save_new(
     image: &RgbaImage,
     source: (String, String),
 ) -> Result<PathBuf, String> {
-    let path = free_path(&settings::folder(app)?, &next_name(app, source));
-    write(app, image, &path).map(|_| path)
+    save_named(&settings::folder(app)?, &next_name(app, source), |path| {
+        write(app, image, path)
+    })
+}
+
+/// Encode or copy in a private directory on the destination volume. Publish the
+/// finished file without replacement, retrying just the name on a collision.
+pub(crate) fn save_named(
+    folder: &Path,
+    name: &str,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']) {
+        return Err("invalid file name".into());
+    }
+    fs::create_dir_all(folder).map_err(crate::text)?;
+    let staging = folder.join(format!(
+        ".keenshot-{}-{}",
+        std::process::id(),
+        crate::history::now_id()
+    ));
+    fs::create_dir(&staging).map_err(crate::text)?;
+    let file = staging.join(name);
+    let saved = write(&file).and_then(|()| loop {
+        let target = free_path(folder, name);
+        // SAFETY: both paths are live, nul-terminated strings. MoveFileW never replaces a target.
+        match unsafe {
+            MoveFileW(
+                &HSTRING::from(file.as_path()),
+                &HSTRING::from(target.as_path()),
+            )
+        } {
+            Ok(()) => break Ok(target),
+            Err(_) if target.exists() => continue,
+            Err(error) => break Err(crate::text(error)),
+        }
+    });
+    if saved.is_err() {
+        let _ = fs::remove_file(file);
+    }
+    let _ = fs::remove_dir(staging);
+    saved
 }
 
 /// Writes the temporary file of an image unless it is there already. One writer at a time: a drag started
 /// while the file of a fresh capture is still being written waits for it instead of reading half of it.
 fn ensure(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String> {
+    ensure_with(file, || write(app, image, file))
+}
+
+fn ensure_with(file: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     static WRITING: Mutex<()> = Mutex::new(());
     // A file is there only once whole (`write_whole` renames it in): no need to wait for another image's encoding.
     if file.exists() {
@@ -299,11 +402,11 @@ fn ensure(app: &AppHandle, image: &RgbaImage, file: &Path) -> Result<(), String>
     if file.exists() {
         return Ok(());
     }
-    write(app, image, file)
+    write()
 }
 
 /// `name` in `folder`, or `name (2)`, `name (3)`... when it is taken: saving never overwrites.
-pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
+fn free_path(folder: &Path, name: &str) -> PathBuf {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, "png"));
     (1..)
         .map(|count| match count {
@@ -335,8 +438,7 @@ fn pointer(app: &AppHandle) -> (f64, f64) {
 
 /// Creates the hidden window of the stack.
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
-    // Files of the previous session, in a folder only KeenShot writes to.
-    let _ = fs::remove_dir_all(temp());
+    app.manage(start_session(&SESSION)?);
     // Never focusable: a thumbnail must not take the keyboard from the application in use.
     surfaces::surface(app, "thumbs", "thumbs")
         .skip_taskbar(true)
@@ -762,15 +864,13 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
         return Ok(path);
     }
     let folder = settings::folder(app)?;
-    fs::create_dir_all(&folder).map_err(crate::text)?;
     ensure(app, &image, &file)?;
-    let path = free_path(&folder, &name);
     // A recording is linked, as it takes gigabytes. An image is copied: an image editor may rewrite the saved
     // file in place, which would change the history's copy too.
-    match is_recording(app, id) {
-        true => crate::link_or_copy(&file, &path)?,
-        false => crate::copy_whole(&file, &path)?,
-    }
+    let path = save_named(&folder, &name, |path| match is_recording(app, id) {
+        true => crate::link_or_copy(&file, path),
+        false => crate::copy_whole(&file, path),
+    })?;
     // The MP4 a GIF was made from goes next to it, under the same name.
     if let Some(raw) = with(app, |stack| {
         stack
@@ -782,7 +882,9 @@ fn save(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        crate::link_or_copy(&raw, &free_path(&folder, &format!("{stem}.mp4")))?;
+        save_named(&folder, &format!("{stem}.mp4"), |path| {
+            crate::link_or_copy(&raw, path)
+        })?;
     }
     set_saved(app, id, &path);
     Ok(path)
@@ -1119,6 +1221,91 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session(root: &Path, debug: bool) -> std::io::Result<(PathBuf, fs::File)> {
+        let path = session_path(root, debug);
+        Ok((path.join("files"), start_session(&path)?))
+    }
+
+    #[test]
+    fn files_simultaneous_saves_preserve_both_contents() {
+        let folder = std::env::temp_dir().join(format!("parallel-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let save = |bytes: &[u8]| {
+            save_named(&folder, "a.png", |path| {
+                ready.wait();
+                crate::write_whole(path, bytes)
+            })
+        };
+        let (first, second) = thread::scope(|scope| {
+            let a = scope.spawn(|| save(b"first"));
+            let b = scope.spawn(|| save(b"second"));
+            (a.join().unwrap().unwrap(), b.join().unwrap().unwrap())
+        });
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), b"first");
+        assert_eq!(fs::read(second).unwrap(), b"second");
+        assert!(folder.join("a.png").exists() && folder.join("a (2).png").exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn files_launch_preserves_other_build_and_legacy_work() {
+        let root = std::env::temp_dir().join(format!("builds-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let legacy = root.join("KeenShot/retouch-1/part.mp4");
+        crate::write_whole(&legacy, b"legacy").unwrap();
+        let (release, live) = session(&root, false).unwrap();
+        let work = release.join("retouch-2/part.mp4");
+        crate::write_whole(&work, b"release").unwrap();
+        let (debug, dev) = session(&root, true).unwrap();
+        assert!(work.is_file(), "debug launch deleted release work");
+        assert_ne!(debug.parent(), release.parent());
+        assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+        let (another, guard) = session(&root, false).unwrap();
+        assert_ne!(release, another);
+        assert_eq!(fs::read(&work).unwrap(), b"release");
+        drop(live);
+        drop(session(&root, false).unwrap());
+        assert!(!work.exists());
+        drop((guard, dev));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn files_failed_cleanup_never_reuses_old_pixels() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("pixels-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let (old, guard) = session(&root, true).unwrap();
+        let stale = old.join("1-0/a.png");
+        let image = |color| RgbaImage::from_pixel(1, 1, image::Rgba([color, 0, 0, 255]));
+        let png = |color| output::encode(&image(color), Format::Png, 100).unwrap();
+        crate::write_whole(&stale, &png(1)).unwrap();
+        drop(guard);
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&stale)
+            .unwrap();
+        let (current, live) = session(&root, true).unwrap();
+        let file = current.join("1-0/a.png");
+        ensure_with(&file, || crate::write_whole(&file, &png(2))).unwrap();
+        let saved = root.join("saved.png");
+        let copy = root.join("history.png");
+        crate::copy_whole(&file, &saved).unwrap();
+        crate::link_or_copy(&file, &copy).unwrap();
+        let pixels = |path| image::open(path).unwrap().to_rgba8();
+        assert_eq!(pixels(&stale), image(1));
+        assert_eq!(
+            [pixels(&file), pixels(&saved), pixels(&copy)],
+            [image(2), image(2), image(2)]
+        );
+        drop((live, held));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn two_captures_at_once_never_share_a_counter_and_one_alone_keeps_its_value() {
