@@ -434,12 +434,14 @@ pub fn prune(app: &AppHandle) {
 }
 
 /// Removes the unreadable indexes `load` set aside next to `folder` that the retention no longer keeps: all of them
-/// when `days` is 0, as for a clear.
+/// when `days` is 0, as for a clear. One that will not go is not queued with the late copies: the next prune finds
+/// it again.
 fn discard_aside(folder: &Path, days: u16, now: u64) -> Result<(), String> {
     let Some(parent) = folder.parent() else {
         return Ok(());
     };
-    let aside = fs::read_dir(parent)
+    let mut failed = None;
+    for path in fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
@@ -450,8 +452,16 @@ fn discard_aside(folder: &Path, days: u16, now: u64) -> Result<(), String> {
                 .and_then(|rest| rest.strip_suffix(".bad"))
                 .and_then(|seconds| seconds.parse::<u64>().ok())
                 .is_some_and(|seconds| too_old(seconds.saturating_mul(1000), days, now))
-        });
-    discard_leftovers(aside)
+        })
+    {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                failed = Some(format!("{}: {error}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// Writes the index next to the copies, under the index's lock: two captures kept at once would
@@ -1186,6 +1196,27 @@ mod tests {
             left(),
             [format!("settings.json.{old}.bad")],
             "an index set aside outlived a cleared history"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_index_set_aside_that_will_not_go_is_not_queued_again_at_each_prune() {
+        let _shared = shared();
+        LEFTOVERS.lock().unwrap().clear();
+        let (root, folder) = named("aside-stuck");
+        // A folder under that name: `remove_file` refuses it, as it would a held file.
+        let stuck = root.join("history-index.json.1.bad");
+        fs::create_dir_all(&stuck).unwrap();
+        for _ in 0..2 {
+            assert!(
+                discard_aside(&folder, 0, DAY_MS).is_err(),
+                "the failure was not told"
+            );
+        }
+        assert!(
+            LEFTOVERS.lock().unwrap().is_empty(),
+            "an index set aside was queued with the late copies"
         );
         let _ = fs::remove_dir_all(&root);
     }
