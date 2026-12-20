@@ -181,9 +181,13 @@ impl Writer {
                     },
                 )
                 .map_err(text)?;
-            attributes
-                .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
-                .map_err(text)?;
+            // Opening a hardware encoder per reduced project portion costs
+            // more than encoding the short preview in software.
+            if !preserve_timing || source == size {
+                attributes
+                    .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+                    .map_err(text)?;
+            }
             // Converting to the nominal frame rate can move an excluded
             // frame across a cut. Preserve timestamps on both paths.
             if preserve_timing {
@@ -1008,15 +1012,18 @@ impl ProjectSound {
 
 #[cfg(test)]
 #[derive(Default)]
-struct ProjectTrial {
+pub(crate) struct ProjectTrial {
     // All protection times use the original, uncut source clock.
-    masks: Vec<(std::ops::Range<i64>, [f64; 4])>,
-    silence: Vec<std::ops::Range<i64>>,
+    pub masks: Vec<(std::ops::Range<i64>, [f64; 4])>,
+    pub silence: Vec<std::ops::Range<i64>>,
     // Stream id and signed milliseconds, applied before cuts.
-    shifts: Vec<(u32, i32)>,
+    pub shifts: Vec<(u32, i32)>,
     // Source crop and output dimensions.
-    zoom: Option<([u32; 4], (u32, u32))>,
-    trace: Option<std::path::PathBuf>,
+    pub zoom: Option<([u32; 4], (u32, u32))>,
+    pub trace: Option<std::path::PathBuf>,
+    // Clip on the edited clock, independently of the source file's origin.
+    pub portion: Option<std::ops::Range<i64>>,
+    pub preview: bool,
 }
 
 #[cfg(test)]
@@ -1130,7 +1137,7 @@ fn render_project_from(
 }
 
 #[cfg(test)]
-fn render_trial(
+pub(crate) fn render_trial(
     from: &Path,
     to: &Path,
     timeline: &crate::timeline::Timeline,
@@ -1138,17 +1145,40 @@ fn render_trial(
     origin: i64,
     trial: &ProjectTrial,
 ) -> Result<(), String> {
+    render_portion(from, to, timeline, levels, origin, trial, || false)
+}
+
+#[cfg(test)]
+pub(crate) fn render_portion(
+    from: &Path,
+    to: &Path,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    origin: i64,
+    trial: &ProjectTrial,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
     let mut frames = Frames::decode(from, None, true)?;
     let source = (frames.width, frames.height);
     let input = trial.zoom.map_or(source, |(_, size)| size);
-    let size = ((input.0 & !1).max(2), (input.1 & !1).max(2));
+    // Let the writer scale only after the source masks are applied.
+    let scale = if trial.preview { 2 } else { 1 };
+    let size = (
+        ((input.0 / scale) & !1).max(2),
+        ((input.1 / scale) & !1).max(2),
+    );
     let fps = (frames.fps.round() as u32).clamp(1, 120);
     let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
-    let offset = if origin == 0 {
+    let base = if origin == 0 {
         0
     } else {
         timeline.output_at(origin).ok_or("excluded start")?
     };
+    let portion = trial.portion.clone().unwrap_or(base..timeline.duration());
+    if portion.is_empty() || portion.start < base || portion.end > timeline.duration() {
+        return Err("invalid preview range".into());
+    }
+    let offset = portion.start;
     let mut writer = Writer::open(to, input, size, fps, tracks, SCREEN_BPP, true)?;
     let mut sound = ProjectSound::new(offset);
     let mut video_trace = None;
@@ -1167,18 +1197,22 @@ fn render_trial(
         );
     }
     for segment in timeline.segments() {
-        let end = segment.source.end - origin;
-        if end <= 0 {
+        let first = segment.output.start.max(offset);
+        let last = segment.output.end.min(portion.end);
+        if first >= last {
             continue;
         }
-        let start = (segment.source.start - origin).max(0);
+        let start = segment.source.start - origin + (first - segment.output.start);
+        let end = start + (last - first);
         let mut mix = trial.mix(from, levels, start, end, origin)?;
         if let Some(mix) = &mut mix {
             // Subtract rounded endpoints, not separately rounded lengths.
-            mix.length = sample_at(segment.output.end) - sound.written;
+            mix.length = sample_at(last) - sound.written;
         }
         if start > 0 {
-            frames.seek(start)?;
+            // Seeking exactly to a fragment boundary can skip its first
+            // key frame. Decode from before it, keeping the strict cutoff.
+            frames.seek(start - 1)?;
         }
         // A seek can land on an earlier key frame. Decode through the
         // excluded frames and open the join with the first eligible image.
@@ -1186,9 +1220,11 @@ fn render_trial(
         else {
             return Err("no frame in a kept interval".into());
         };
-        let first = segment.output.start.max(offset);
         let mut at = first;
         let mut emit = |pixels, at, until, source_end| -> Result<(), String> {
+            if cancelled() {
+                return Err("preview superseded".into());
+            }
             let source_start = origin + start + (at - first);
             let pixels = trial.picture(pixels, source, source_start..source_end)?;
             if let Some(trace) = &mut video_trace {
@@ -1216,7 +1252,7 @@ fn render_trial(
             emit(pixels, at, until, origin + next)?;
             (time, pixels, at) = (next, image, until);
         }
-        emit(pixels, at, segment.output.end, source_end)?;
+        emit(pixels, at, last, source_end)?;
     }
     if let Some(trace) = &mut sound.trace {
         use std::io::Write;
@@ -1426,6 +1462,7 @@ mod tests {
                 shifts: vec![(levels[0].stream, 40), (levels[1].stream, -40)],
                 zoom: Some(([256, 136, 384, 224], (192, 112))),
                 trace: Some(dir.clone()),
+                ..Default::default()
             };
             (edit, trial)
         };
@@ -1617,8 +1654,11 @@ mod tests {
     }
 
     fn marker_clip(path: &Path, fps: u32, second: i64, before: i64) {
+        write_marker_clip(path, fps, second, before, before == 2);
+    }
+
+    fn write_marker_clip(path: &Path, fps: u32, second: i64, before: i64, project: bool) {
         let size = (320, 180);
-        let project = before == 2;
         let mut writer = Writer::open(path, size, size, fps, &[1, 1], SCREEN_BPP, project).unwrap();
         let fps = i64::from(fps);
         let origin = (second - before) * SECOND;
@@ -1658,6 +1698,86 @@ mod tests {
             }
         }
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn preview_portion_crosses_a_join_on_the_global_clock() {
+        let dir = std::env::temp_dir().join(format!("preview-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("source.mp4");
+        let output = dir.join("preview.mp4");
+        marker_clip(&input, 30, 7201, 2);
+        let origin = 7199 * SECOND;
+        let join = 7200 * SECOND;
+        let cut = join..join + SECOND;
+        let edit = Timeline::from_cuts(join + 2 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let trial = ProjectTrial {
+            portion: Some(join - SECOND / 5..join + SECOND / 5),
+            preview: true,
+            ..Default::default()
+        };
+        let levels = crate::retouch::project_levels(&input).unwrap();
+        render_trial(&input, &output, &edit, &levels, origin, &trial).unwrap();
+        {
+            let mut reader = Frames::decode(&output, None, true).unwrap();
+            assert_eq!((reader.width, reader.height), (160, 90));
+            let mut ids = Vec::new();
+            while let Some((time, image)) = reader.next().unwrap() {
+                if image.get_pixel(80, 45)[0] > 200 {
+                    ids.push(time);
+                }
+            }
+            assert_eq!(ids, [SECOND / 5]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a new local reference directory"]
+    fn preview_black_control() {
+        let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        for fps in [30, 60] {
+            for (w, h) in [(320, 180), (1920, 1080)] {
+                let path = dir.join(format!("{w}-{fps}.mp4"));
+                let mut writer =
+                    Writer::open(&path, (w, h), (w / 2, h / 2), fps, &[2], SCREEN_BPP, true)
+                        .unwrap();
+                // No input reader or masks. Compare with the decoded output
+                // of a fully redacted seek, including codec rounding.
+                let black = [0, 0, 0, 255].repeat((w * h) as usize);
+                let rate = i64::from(fps);
+                for n in 0..rate / 5 {
+                    let at = n * SECOND / rate;
+                    let until = (n + 1) * SECOND / rate;
+                    writer.video_for(&black, at, until - at).unwrap();
+                    writer
+                        .audio(0, &vec![0; 2 * (sample_at(until) - sample_at(at))], at)
+                        .unwrap();
+                }
+                writer.finish().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a new local preview fixture directory"]
+    fn preview_sources() {
+        let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        for fps in [30, 60] {
+            for second in [1, 900, 1799, 3600, 7201] {
+                // Finalize even the first portion, whose origin is zero.
+                // A fragmented source shifts the click by one track tick.
+                write_marker_clip(
+                    &dir.join(format!("{second}-{fps}.mp4")),
+                    fps,
+                    second,
+                    if second == 1 { 1 } else { 2 },
+                    true,
+                );
+            }
+        }
     }
 
     fn tone_strength(stereo: &[i16], hz: f64) -> f64 {

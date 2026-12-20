@@ -368,6 +368,9 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod preview;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -8,6 +8,7 @@ import { weight } from "../files";
 import { t } from "../i18n";
 import { Choice, Range, Seg } from "./Preferences";
 import { clock } from "./RecordBar";
+import { ProjectPreview } from "./ProjectPreview";
 
 /** The shortest part a retouch keeps, in milliseconds. */
 const SHORTEST = 100;
@@ -26,6 +27,13 @@ const label = "text-[12px] font-semibold text-gc-muted";
  * GIF, with its weight estimated before it is made. The result replaces the video or goes next to it.
  */
 export function Retouch() {
+  if (import.meta.env.MODE === "preview-trial" && new URLSearchParams(location.search).has("trial")) {
+    return <ProjectPreview />;
+  }
+  return <QuickRetouch />;
+}
+
+function QuickRetouch() {
   const [info, setInfo] = useState<RetouchInfo>();
   const [unreadable, setUnreadable] = useState(false);
   const [range, setRange] = useState<[number, number]>([0, 0]);
