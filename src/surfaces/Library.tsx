@@ -60,7 +60,14 @@ export function Library() {
   const files = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number; name: string }>(undefined);
 
-  const load = () => call("library_list").then(setListing).catch(console.error);
+  const [unavailable, setUnavailable] = useState(false);
+  const load = () => call("library_list").then((next) => {
+    setListing(next);
+    setUnavailable(false);
+  }).catch(() => {
+    setListing(undefined);
+    setUnavailable(true);
+  });
   useEffect(() => {
     load();
     // The folder changes behind the library's back: read it again whenever the window comes forward.
@@ -195,8 +202,8 @@ export function Library() {
                 </div>
               </div>
 
-              {listing && all.length === 0 ? (
-                <Empty text={t("library.empty")}>
+              {unavailable || (listing && all.length === 0) ? (
+                <Empty text={t(unavailable ? "prefs.folderUnusable" : "library.empty")}>
                   <button
                     className={button}
                     onClick={run(async () => {

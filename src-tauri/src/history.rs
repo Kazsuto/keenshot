@@ -58,6 +58,13 @@ pub struct Entry {
     /// from the copies, whose path an agent gets, and never leaves for an agent.
     #[serde(default)]
     pub project: bool,
+    /// Opaque shelf id only. History owns neither the draft nor the saved project.
+    #[serde(
+        default,
+        rename = "videoProject",
+        skip_serializing_if = "Option::is_none"
+    )]
+    video_project: Option<String>,
 }
 
 impl Entry {
@@ -73,6 +80,7 @@ impl Entry {
             recovered: false,
             app,
             project: false,
+            video_project: None,
         }
     }
 
@@ -438,6 +446,7 @@ fn rebuilt(folder: &Path, agents: Option<&Path>) -> Result<Vec<Entry>, String> {
                 recovered: !agent,
                 app: String::new(),
                 project: false,
+                video_project: None,
             };
             bytes += fs::metadata(entry.project_path(folder)).map_or(0, |meta| meta.len());
             Some(Entry { bytes, ..entry })
@@ -595,7 +604,15 @@ pub fn record_file(
             agent,
             ..Entry::new(kind, name, Some(duration_ms), program)
         },
-        move |_, path| crate::link_or_copy(&file, path),
+        move |_, path| {
+            // Studio refuses multiply linked imports, even in history.
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            if kind == Kind::Video {
+                let source = fs::File::open(&file).map_err(crate::text)?;
+                return crate::video_project::storage::copy_media(&source, path, |_| {}).map(drop);
+            }
+            crate::link_or_copy(&file, path)
+        },
     );
 }
 
@@ -1005,6 +1022,32 @@ pub fn copy_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     find(app, id).map(|(path, _)| path)
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn video(app: &AppHandle, id: u64) -> Result<(PathBuf, Option<String>), String> {
+    let (path, entry) = find(app, id)?;
+    if entry.kind != Kind::Video || outlived(app, id) {
+        return Err("unavailable recording".into());
+    }
+    Ok((path, entry.video_project))
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn associate(app: &AppHandle, id: u64, draft: u128) -> Result<(), String> {
+    let _guard = COPIES.read().map_err(crate::text)?;
+    let linked = with(|entries| {
+        let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        entry.video_project = Some(draft.to_string());
+        true
+    });
+    if linked {
+        save(&folder(app)?)?;
+        changed(app);
+    }
+    Ok(())
+}
+
 pub(crate) fn decode(path: &PathBuf) -> Result<RgbaImage, String> {
     Ok(image::open(path)
         .map_err(|error| format!("{}: {error}", path.display()))?
@@ -1327,6 +1370,7 @@ pub(crate) mod tests {
             recovered: false,
             app: String::new(),
             project: false,
+            video_project: None,
         }
     }
 

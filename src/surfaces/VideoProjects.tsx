@@ -37,7 +37,7 @@ export function ProjectShelf() {
   return (
     <div data-projects>
       <button className={button} onClick={() => { panel.current?.showModal(); void load(); }}>{t("project.shelf")}</button>
-      <dialog ref={panel} aria-labelledby="projects-title" className={modal + " w-[680px]"}>
+      <dialog ref={panel} aria-labelledby="projects-title" className={modal + " w-[680px] max-h-[calc(100vh-2*var(--gc-margin))]"}>
         <div className="flex items-center gap-2">
           <h2 id="projects-title" className="mr-auto text-lg font-semibold">{t("project.shelf")}</h2>
           <button disabled={busy} className={primary} onClick={() => load("pick")}>{t("project.openFile")}</button>
@@ -139,7 +139,7 @@ export function ProjectDocument() {
         <button className={button} onClick={close}>{t("window.close")}</button>
       </header>
       <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-gc-bg-2 p-6">
-        {view?.readOnly && <p role="status">{t("project.readOnly")}</p>}
+        {view?.readOnly && !view.saved && <p role="status">{t("project.readOnly")}</p>}
         {view?.recovered && <p role="status">{t("project.recovered")}</p>}
         {view?.preview && <Poster key={view.preview} token={view.preview} />}
         {view && !view.preview && !busy && <p role="alert">{t("project.blocked")}</p>}
@@ -150,20 +150,29 @@ export function ProjectDocument() {
         <p className="text-gc-ink-2 tabular-nums">{view.size.join(" × ")} · {clock(view.durationMs, true)} · {t("project.tracks")} {view.tracks}</p>
         {!view.readOnly && <button className={button} disabled={busy} onClick={() => run("reconnect")}>{t("project.reconnect")}</button>}
       </footer>}
-      <dialog ref={panel} aria-labelledby="close-project" className={modal + " w-[460px]"} onCancel={(event) => busy && event.preventDefault()}>
-        <h2 id="close-project" className="mb-3 text-base font-semibold">{t(view?.readOnly ? "project.readOnly" : discard ? "project.confirm" : "project.closeAsk")}</h2>
+      <dialog ref={panel} aria-labelledby="close-project" className={modal + " w-[460px]"} onCancel={(event) => (busy || view?.saved) && event.preventDefault()}>
+        <h2 id="close-project" className="mb-3 text-base font-semibold">{t(view?.saved ? "project.saved" : view?.readOnly ? "project.readOnly" : discard ? "project.confirm" : "project.closeAsk")}</h2>
         <div className="grid gap-2">
           {view?.readOnly ? (
-            <button disabled={busy} className={primary} onClick={() => run("keep")}>{t("window.close")}</button>
+            <>
+              {view.saved && <p role="alert">{t("project.notIndexed")}
+                <code className="mt-2 block select-text break-all rounded-lg bg-gc-fill p-2 text-gc-ink-2">{view.saved}</code>
+              </p>}
+              <button disabled={busy} className={primary} onClick={() => run("keep")}>{t("window.close")}</button>
+            </>
           ) : discard ? (
             <button disabled={busy} className={button + " text-gc-record"} onClick={() => run("discard")}>{t("project.remove")}</button>
           ) : <>
             <p className="text-gc-ink-2">{t("project.saveHint")}</p>
-            <button disabled={busy || !view?.preview} className={primary} onClick={() => run("save")}>{t("project.save")}</button>
+            {view?.destination && <>
+              <p className="break-all text-gc-ink-2">{view.destination}</p>
+              <button disabled={busy || !view.preview} className={primary} onClick={() => run("save")}>{t("project.saveHere")}</button>
+            </>}
+            <button disabled={busy || !view?.preview} className={view?.destination ? button : primary} onClick={() => run("saveAs")}>{t(view?.destination ? "project.saveElsewhere" : "project.save")}</button>
             <button disabled={busy} className={button} onClick={() => run("keep")}>{t("project.keep")}</button>
             <button disabled={busy} className={button + " text-gc-record"} onClick={() => setDiscard(true)}>{t("project.discard")}</button>
           </>}
-          <button disabled={busy} className={button} onClick={() => panel.current?.close()}>{t("project.cancel")}</button>
+          {!view?.saved && <button disabled={busy} className={button} onClick={() => panel.current?.close()}>{t("project.cancel")}</button>}
           {error && <p role="alert">{t("project.closingFailed")}</p>}
         </div>
       </dialog>

@@ -5,6 +5,7 @@ import {
   type Corner,
   type Crosshair,
   type Folder,
+  type Destination,
   type Method,
   type Mics,
   type Ran,
@@ -826,6 +827,10 @@ function Files({ settings, change }: PageProps) {
     <>
       <Group title={t("prefs.folder")}>
         <FolderRow />
+        {studio && <>
+          <FolderRow destination="projects" />
+          <FolderRow destination="exports" />
+        </>}
       </Group>
       <Group title={t("prefs.names")}>
         <div className="grid gap-2.5 py-3">
@@ -1106,25 +1111,25 @@ function Clients() {
   );
 }
 
-/** The captures folder, with a button to choose another. */
-export function FolderRow() {
-  const [folder, setFolder] = useState<Folder>();
+export function FolderRow({ destination }: { destination?: Destination }) {
+  const [folder, setFolder] = useState<Folder | null>();
+  const label = t(destination === "projects" ? "project.projectsFolder" : destination === "exports" ? "project.exportsFolder" : "prefs.folderLabel");
   /** A folder just picked that KeenShot cannot write to. */
   const [refused, setRefused] = useState(false);
-  useEffect(() => void call("folder_info").then(setFolder).catch(console.error), []);
+  useEffect(() => void call("folder_info", { destination }).then(setFolder).catch(() => setRefused(true)), [destination]);
   const pick = async () => {
-    const picked = await call("folder_pick").catch(console.error);
+    const picked = await call("folder_pick", { destination }).catch(() => setRefused(true));
     if (!picked) return;
     setRefused(!picked.usable);
     if (picked.usable) setFolder(picked);
   };
   return (
     <Row
-      label={t("prefs.folderLabel")}
+      label={label}
       hint={
         <>
           <span className="block truncate font-mono text-gc-ink-2" title={folder?.path}>
-            {folder?.path}
+            {folder === null ? t("project.askFolder") : folder?.path}
           </span>
           {(refused || folder?.usable === false) && (
             <span role="alert" className="block text-gc-record">
@@ -1134,7 +1139,7 @@ export function FolderRow() {
         </>
       }
     >
-      <button onClick={pick} className={SECONDARY}>
+      <button onClick={pick} aria-label={destination ? t("prefs.choose") + " " + label : undefined} className={SECONDARY}>
         {t("prefs.choose")}
       </button>
     </Row>

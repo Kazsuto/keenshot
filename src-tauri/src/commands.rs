@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::modes::{self, Mode};
 use crate::record::studio;
@@ -747,6 +747,8 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
         "preferences" => {
             *current = Settings {
                 folder: current.folder.clone(),
+                project_folder: current.project_folder.clone(),
+                export_folder: current.export_folder.clone(),
                 counter: current.counter,
                 shortcuts: current.shortcuts.clone(),
                 editor_keys: current.editor_keys.clone(),
@@ -899,34 +901,80 @@ pub struct Folder {
     usable: bool,
 }
 
-/// The captures folder, and whether KeenShot can write to it.
-#[tauri::command(async)]
-pub fn folder_info(app: AppHandle) -> Result<Folder, String> {
-    Ok(folder_status(
-        settings::configured_folder(&app)?,
-        &crate::data_dir(&app)?,
-    ))
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum Destination {
+    Projects,
+    Exports,
 }
 
-fn folder_status(path: PathBuf, data: &std::path::Path) -> Folder {
-    let usable = settings::usable(&path, data, &std::env::temp_dir())
+fn configured(
+    window: &WebviewWindow,
+    destination: Option<Destination>,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    let app = window.app_handle();
+    let Some(destination) = destination else {
+        return settings::captures(app).map(Some);
+    };
+    if window.label() != "preferences"
+        || !cfg!(any(test, all(debug_assertions, feature = "studio")))
+    {
+        return Err("unavailable".into());
+    }
+    let settings = settings::get(app);
+    Ok(match destination {
+        Destination::Projects => settings.project_folder,
+        Destination::Exports => settings.export_folder,
+    }
+    .map(|path| (path, false)))
+}
+
+/// A configured destination and whether KeenShot can write to it.
+#[tauri::command(async)]
+pub fn folder_info(
+    window: WebviewWindow,
+    destination: Option<Destination>,
+) -> Result<Option<Folder>, String> {
+    let roots = settings::roots(window.app_handle())?;
+    Ok(configured(&window, destination)?
+        .map(|(path, default)| folder_status(path, &roots, default)))
+}
+
+fn folder_status(path: PathBuf, (data, temp): &(PathBuf, PathBuf), default: bool) -> Folder {
+    let usable = settings::check_folder(&path, data, temp, default)
+        .and_then(|_guard| settings::probe(&path))
         .inspect_err(|error| eprintln!("folder {path:?}: {error}"))
         .is_ok();
     Folder { path, usable }
 }
 
-/// Asks for a new captures folder. A folder KeenShot cannot write to is refused and returned unusable;
-/// the captures keep going to the previous one. `None` when the user cancels.
+/// Only a native choice can replace a destination. Cancellation and refusal keep the previous one.
 #[tauri::command(async)]
-pub fn folder_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<Folder>, String> {
-    let start = settings::configured_folder(&app)?;
-    let owner = window.hwnd().map_err(crate::text)?.0 as isize;
-    let Some(path) = crate::shell::pick_folder(owner, start)? else {
+pub fn folder_pick(
+    app: AppHandle,
+    window: WebviewWindow,
+    destination: Option<Destination>,
+) -> Result<Option<Folder>, String> {
+    let roots = settings::roots(&app)?;
+    let start = configured(&window, destination)?
+        .filter(|(path, _)| settings::check_folder(path, &roots.0, &roots.1, false).is_ok())
+        .map_or_else(
+            || app.path().video_dir().map_err(crate::text),
+            |(path, _)| Ok(path),
+        )?;
+    let Some(path) = crate::shell::pick_folder(&window, start)? else {
         return Ok(None);
     };
-    let picked = folder_status(path, &crate::data_dir(&app)?);
+    let picked = folder_status(path, &roots, false);
     if picked.usable {
-        settings::update(&app, |settings| settings.folder = Some(picked.path.clone()))?;
+        settings::update(&app, |settings| {
+            let slot = match destination {
+                None => &mut settings.folder,
+                Some(Destination::Projects) => &mut settings.project_folder,
+                Some(Destination::Exports) => &mut settings.export_folder,
+            };
+            *slot = Some(picked.path.clone());
+        })?;
     }
     Ok(Some(picked))
 }
@@ -1180,8 +1228,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pick-{}", std::process::id()));
         let data = root.join("app.keenshot.dev");
         std::fs::create_dir(&root).unwrap();
-        assert!(folder_status(root.join("pictures"), &data).usable);
-        let picked = folder_status(data.join("history"), &data);
+        let roots = (data.clone(), root.join("temp"));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&roots.1).unwrap();
+        assert!(folder_status(root.join("pictures"), &roots, true).usable);
+        let picked = folder_status(data.join("history"), &roots, true);
         assert!(
             !picked.usable && !picked.path.exists(),
             "internal destination accepted"
@@ -1195,6 +1246,8 @@ mod tests {
         // Every field the test reads differs from what is there.
         let sent = Settings {
             history_days: before.history_days + 1,
+            project_folder: Some("forged".into()),
+            export_folder: Some("forged".into()),
             links: !before.links,
             agents: !before.agents,
             window_shadow: !before.window_shadow,
@@ -1230,6 +1283,8 @@ mod tests {
             (sent.history_days, sent.links, sent.agents)
         );
         assert_eq!(current.counter, before.counter);
+        assert_eq!(current.project_folder, before.project_folder);
+        assert_eq!(current.export_folder, before.export_folder);
     }
 
     #[test]

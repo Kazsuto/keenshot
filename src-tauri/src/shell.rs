@@ -731,8 +731,37 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
 
 /// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
 /// cancels.
-pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
-    pick(owner, Some(start), false, false)
+#[cfg(not(test))]
+pub fn pick_folder(
+    owner: &tauri::WebviewWindow,
+    start: PathBuf,
+) -> Result<Option<PathBuf>, String> {
+    pick(
+        owner.hwnd().map_err(text)?.0 as isize,
+        Some(start),
+        false,
+        false,
+    )
+}
+
+#[cfg(test)]
+pub fn pick_folder(owner: &tauri::WebviewWindow, _: PathBuf) -> Result<Option<PathBuf>, String> {
+    trial_selection(owner, "save.txt")
+}
+
+#[cfg(test)]
+pub(crate) fn trial_selection(
+    window: &tauri::WebviewWindow,
+    name: &str,
+) -> Result<Option<PathBuf>, String> {
+    use tauri::Manager;
+    Ok(
+        std::fs::read_to_string(window.state::<PathBuf>().join(name))
+            .map_err(text)?
+            .lines()
+            .next()
+            .map(PathBuf::from),
+    )
 }
 
 /// Asks for an image file to open, or a video and a KeenShot project too when `videos`. `None` when the user cancels.
@@ -789,6 +818,8 @@ fn pick(
         // The editor's opener (the one that takes videos) takes projects too.
         let projects: &[&str] = if videos.is_empty() {
             &[]
+        } else if cfg!(all(debug_assertions, feature = "studio")) {
+            &[crate::editor::PROJECT, "json"]
         } else {
             &[crate::editor::PROJECT]
         };

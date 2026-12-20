@@ -41,7 +41,14 @@ const RECORD_BAR_GAP: f64 = 12.0;
 /// The scrolling capture's control bar, its glass in logical pixels.
 const SCROLL_BAR: (f64, f64) = (420.0, 40.0);
 /// The history band's glass, in logical pixels, and its distance to the top of the work area.
-const HISTORY: (f64, f64) = (968.0, 206.0);
+const HISTORY: (f64, f64) = (
+    968.0,
+    if cfg!(all(debug_assertions, feature = "studio")) {
+        248.0
+    } else {
+        206.0
+    },
+);
 const HISTORY_TOP: f64 = 12.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
@@ -1040,11 +1047,18 @@ pub fn open_history(app: &AppHandle) -> tauri::Result<()> {
     let x =
         area.position.x as f64 + (area.size.width as f64 - (width + 2.0 * MARGIN) * scale) / 2.0;
     let y = area.position.y as f64 + (HISTORY_TOP - MARGIN) * scale;
-    let window = surface(app, "history", "history")
+    let builder = surface(app, "history", "history");
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    let builder = builder.drag_and_drop(false).disable_drag_drop_handler();
+    let window = builder
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
         .build()?;
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    crate::editor::file_drop::install(&window).inspect_err(|_| {
+        let _ = window.destroy();
+    })?;
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(x, y))?;

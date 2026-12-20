@@ -193,6 +193,49 @@ fn inject(app: &AppHandle, event: &str) {
                 .unwrap();
             eprintln!("hidden library {}", window.hwnd().unwrap().0 as isize);
         }
+        "history" => {
+            let root = app.state::<PathBuf>();
+            let source = root.join("captures/example.mp4");
+            let folder = crate::data_dir(app).unwrap().join("history");
+            fs::create_dir(&folder).unwrap();
+            let old = crate::history::now_id() - 2 * 86_400_000;
+            fs::copy(&source, folder.join(format!("{old}.mp4"))).unwrap();
+            crate::history::init(app);
+            crate::history::record_file(
+                app,
+                source,
+                "example.mp4".into(),
+                300,
+                false,
+                String::new(),
+            );
+            let url = tauri::WebviewUrl::App("index.html?surface=history&studio=1".into());
+            let window = tauri::WebviewWindowBuilder::new(app, "history", url)
+                .visible(false)
+                .focused(false)
+                .focusable(false)
+                .skip_taskbar(true)
+                .decorations(false)
+                .resizable(false)
+                .drag_and_drop(false)
+                .disable_drag_drop_handler()
+                .data_directory(root.join("profile"))
+                .inner_size(1088., 368.)
+                .build()
+                .unwrap();
+            crate::editor::file_drop::install(&window).unwrap();
+            eprintln!("hidden history {}", window.hwnd().unwrap().0 as isize);
+        }
+        "drop-video" | "drop-project" | "drop-invalid" => {
+            let window = app.get_webview_window("history").unwrap();
+            let path = app.state::<PathBuf>().join(match event {
+                "drop-video" => r"captures\example.mp4",
+                "drop-project" => r"received\project.json",
+                _ => r"invalid\truncated\project.json",
+            });
+            app.run_on_main_thread(move || crate::editor::file_drop::trial_drop(window, path))
+                .unwrap();
+        }
         "private" => {
             assert!(!settings(app).updates);
             assert_eq!(
@@ -265,6 +308,10 @@ fn studio_trial() {
         commands::project_list,
         commands::project_document,
         commands::library_list,
+        commands::history_list,
+        commands::history_clear,
+        commands::folder_info,
+        commands::folder_pick,
         commands::settings_get,
         commands::settings_set,
         commands::preferences_open,
@@ -278,6 +325,16 @@ fn studio_trial() {
         .manage(settings::trial_store(initial()))
         .manage(crate::thumbs::Thumbs::default())
         .register_uri_scheme_protocol("asset",|context, request|crate::library::project_preview(context.webview_label(),&request))
+        .register_asynchronous_uri_scheme_protocol("tile", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let label = context.webview_label().to_owned();
+            thread::spawn(move || {
+                let result = crate::library::tile(&app, &label, &request.uri().to_string());
+                let status = if result.is_ok() { 200 } else { 404 };
+                let (body, kind) = result.unwrap_or_default();
+                responder.respond(tauri::http::Response::builder().status(status).header("Content-Type", kind).body(body).unwrap());
+            });
+        })
         .invoke_handler(move |invoke|{
             let command=invoke.message.command();
             let reply=match command {

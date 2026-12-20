@@ -11,6 +11,8 @@
     "allow-history-list",
     "allow-history-search",
     "allow-ocr-languages",
+    "allow-project-list",
+    "allow-project-open",
     "allow-preferences-open"
   ]
 }

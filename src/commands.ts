@@ -56,6 +56,8 @@ export type Mode = "fullscreen" | "previous" | "window" | "timer" | "icons";
 export type Settings = {
   /** `null` is the Pictures\KeenShot folder. Changed through `folder_pick` only. */
   folder: string | null;
+  projectFolder: string | null;
+  exportFolder: string | null;
   /** File name template: text and `{token}`s. */
   template: string;
   /** The next value of `{counter}`. */
@@ -217,7 +219,7 @@ export type ShortcutsView = {
 
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
-export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean; app?: string };
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean; app?: string; videoProject?: string };
 /** An entry the history search found: the line read in it where the first word is, and that word's place in the line,
  * in characters ([start, end)). Both are left out (empty line, no bold) when only the program was asked for. */
 export type HistoryHit = { id: number; line: string; bold?: [number, number] | null };
@@ -242,6 +244,7 @@ export type Listed = { id: number; title: string };
 
 /** The captures folder, and whether KeenShot can write to it. */
 export type Folder = { path: string; usable: boolean };
+export type Destination = "projects" | "exports";
 /** An AI agent KeenShot can connect itself to: found on this PC or not, whether its command can say if it is connected
  *  (`checkable`), and connected or not (`null`: it cannot say, or was not asked). */
 export type AgentClient = { id: "claude" | "codex" | "opencode"; found: boolean; checkable: boolean; connected: boolean | null; add: string; remove: string | null };
@@ -274,7 +277,7 @@ export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "u
 export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null; store: boolean };
 
 export type ProjectEntry = { id: string; folder: string; bytes: number | null; interrupted: boolean };
-export type ProjectOpen = "pick" | { library: string } | { draft: string } | { recent: string } | { locate: string } | { forget: string };
+export type ProjectOpen = "pick" | { library: string } | { history: number } | { draft: string } | { recent: string } | { locate: string } | { forget: string };
 export type ProjectView = {
   name: string;
   size: [number, number];
@@ -283,8 +286,10 @@ export type ProjectView = {
   recovered: boolean;
   readOnly: boolean;
   preview: string | null;
+  destination: string | null;
+  saved: string | null;
 };
-export type ProjectAction = "info" | "save" | "keep" | "discard" | "reconnect";
+export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect";
 
 type Commands = {
   quit: () => void;
@@ -454,9 +459,9 @@ type Commands = {
   settings_set: (request: { settings: Settings }) => Settings;
   /** The file name the template would give a capture taken now. */
   name_preview: (request: { template: string }) => string;
-  folder_info: () => Folder;
+  folder_info: (args?: { destination?: Destination }) => Folder | null;
   /** Asks for a new captures folder; an unusable one comes back refused. `null` when cancelled. */
-  folder_pick: () => Folder | null;
+  folder_pick: (args?: { destination?: Destination }) => Folder | null;
   /** The capture the core asks to dress: width and height as little-endian u32, then RGBA pixels. */
   style_source: (job: { id: number }) => ArrayBuffer;
   /** The desktop's wallpaper: width and height as little-endian u32, then RGBA pixels. */
@@ -579,6 +584,8 @@ export type Events = {
   "pin:state": { locked: boolean };
   /** An entry entered or left the history. */
   "history:changed": null;
+  "history:drop": boolean;
+  "editor:hover": boolean;
   /** A link asks the open preferences for one of their pages. */
   "preferences:page": string;
   /** The settings changed; every surface follows. */

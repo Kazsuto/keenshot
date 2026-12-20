@@ -10,6 +10,7 @@ use windows::core::GUID;
 pub enum Open {
     Pick,
     Library(String),
+    History(u64),
     Draft(String),
     Recent(String),
     Locate(String),
@@ -21,6 +22,7 @@ pub enum Open {
 pub enum Action {
     Info,
     Save,
+    SaveAs,
     Keep,
     Discard,
     Reconnect,
@@ -36,6 +38,8 @@ pub struct View {
     recovered: bool,
     read_only: bool,
     preview: Option<String>,
+    destination: Option<PathBuf>,
+    saved: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -57,7 +61,7 @@ fn profile(
     app: &AppHandle,
     run: impl FnOnce(Storage<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let (data, temp) = paths(app)?;
+    let (data, temp) = settings::roots(app)?;
     let _operation = OPERATIONS.lock().map_err(text)?;
     run(Storage {
         data: &data,
@@ -65,36 +69,17 @@ fn profile(
     })
 }
 
-#[cfg(not(test))]
-fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    let data = crate::data_dir(app)?;
-    fs::create_dir_all(&data).map_err(text)?;
-    Ok((data, std::env::temp_dir()))
-}
-#[cfg(test)]
-fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    let root = app.state::<PathBuf>();
-    Ok((root.join("drafts"), root.join("cache")))
-}
-
-#[cfg(not(test))]
 fn choose(window: &WebviewWindow, save: bool) -> Result<Option<PathBuf>, String> {
-    let owner = window.hwnd().map_err(text)?.0 as isize;
     if save {
-        shell::pick_folder(owner, window.app_handle().path().video_dir().map_err(text)?)
-    } else {
-        shell::pick_video_project(owner)
+        return shell::pick_folder(
+            window,
+            window.app_handle().path().video_dir().map_err(text)?,
+        );
     }
-}
-#[cfg(test)]
-fn choose(window: &WebviewWindow, save: bool) -> Result<Option<PathBuf>, String> {
-    let root = window.state::<PathBuf>();
-    let name = if save { "save.txt" } else { "pick.txt" };
-    Ok(fs::read_to_string(root.join(name))
-        .map_err(text)?
-        .lines()
-        .next()
-        .map(PathBuf::from))
+    #[cfg(not(test))]
+    return shell::pick_video_project(window.hwnd().map_err(text)?.0 as isize);
+    #[cfg(test)]
+    shell::trial_selection(window, "pick.txt")
 }
 
 pub fn descriptor(path: &Path) -> bool {
@@ -109,7 +94,7 @@ fn folder(path: &Path) -> Result<&Path, String> {
 }
 
 pub fn list(app: &AppHandle) -> Result<Vec<Entry>, String> {
-    let (data, temp) = paths(app)?;
+    let (data, temp) = settings::roots(app)?;
     let _operation = OPERATIONS.lock().map_err(text)?;
     Storage {
         data: &data,
@@ -126,13 +111,38 @@ pub fn open(window: &WebviewWindow, request: Open) -> Result<(), String> {
                 open_file(app, path)?
             }
         }
-        Open::Library(name) => {
+        Open::Library(name) if window.label() == "library" => {
             if name.contains(['/', '\\', ':']) || !shell::has_extension(Path::new(&name), &["mp4"])
             {
                 return Err("invalid library video".into());
             }
             open_file(app, settings::folder(app)?.join(name))?;
         }
+        Open::Library(_) => return Err("library only".into()),
+        Open::History(id) if window.label() == "history" => {
+            if crate::record::busy() {
+                return Err("recording".into());
+            }
+            profile(app, |store| {
+                let (path, linked) = crate::history::video(app, id)?;
+                if let Some(linked) = linked {
+                    if let Some(entry) = store.entries()?.into_iter().find(|row| row.id == linked) {
+                        if entry.bytes.is_some() {
+                            return resume(app, &store, linked.parse().map_err(text)?);
+                        }
+                        let (source, _lock) = store.recent(&linked, None)?;
+                        return receive(app, &store, &source, Some(&linked));
+                    }
+                }
+                let draft = store.import(
+                    path.parent().ok_or("missing history")?,
+                    &format!("{id}.mp4"),
+                )?;
+                crate::history::associate(app, id, draft)?;
+                present(app, store.resume(draft)?, None, format!("{id}.mp4"))
+            })?;
+        }
+        Open::History(_) => return Err("history only".into()),
         Open::Draft(id) => {
             if crate::record::busy() {
                 return Err("recording".into());
@@ -189,7 +199,11 @@ fn receive(
         return show(app, session);
     }
     let (id, copy) = store.receive(source)?;
-    store.remember(source, &copy.project, previous)?;
+    // Opening a checked descriptor is also the recovery path when the
+    // recent index is unavailable. The private copy is already durable.
+    if let Err(error) = store.remember(source, &copy.project, previous, None) {
+        eprintln!("video recent update failed: {error}");
+    }
     let name = source
         .file_name()
         .ok_or("invalid folder")?
@@ -208,12 +222,14 @@ fn receive(
 }
 
 pub fn take(app: &AppHandle, id: u128) -> Result<(), String> {
-    profile(app, |store| {
-        if let Some(session) = existing(|s| s.draft == id)? {
-            return show(app, session);
-        }
-        present(app, store.resume(id)?, None, id.to_string())
-    })
+    profile(app, |store| resume(app, &store, id))
+}
+
+fn resume(app: &AppHandle, store: &Storage<'_>, id: u128) -> Result<(), String> {
+    if let Some(session) = existing(|s| s.draft == id)? {
+        return show(app, session);
+    }
+    present(app, store.resume(id)?, None, id.to_string())
 }
 
 fn existing(matches: impl Fn(&Session) -> bool) -> Result<Option<Session>, String> {
@@ -278,6 +294,9 @@ fn present(
         recovered: draft.recovered,
         read_only: false,
         preview: None,
+        // Changing preferences must never redirect an open document.
+        destination: settings::get(app).project_folder,
+        saved: None,
     };
     show(
         app,
@@ -377,6 +396,23 @@ fn with_session<T>(label: &str, run: impl FnOnce(&mut Session) -> T) -> Result<T
     Ok(run(session))
 }
 
+fn save(
+    store: &Storage<'_>,
+    id: u128,
+    project: &Project,
+    parent: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let name = format!("KeenShot-{id}");
+    store.save_current(id, project, parent, &name)?;
+    // Publishing the folder commits the save. The private shelf is only
+    // a convenience: if it fails, give the owner the durable entry point.
+    let saved = parent.join(name);
+    Ok(store
+        .remember(&saved, project, None, Some(id))
+        .err()
+        .map(|_| saved.join("project.json")))
+}
+
 pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, String> {
     let label = window.label();
     let app = window.app_handle();
@@ -387,12 +423,19 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         return Err("read only".into());
     }
     let path = match action {
-        Action::Save | Action::Reconnect => match choose(window, action == Action::Save)? {
-            Some(path) => Some(path),
-            None => return with_session(label, |s| Some(s.view.clone())),
-        },
+        Action::Save => with_session(label, |s| s.view.destination.clone())?,
         _ => None,
     };
+    let path =
+        if path.is_none() && matches!(action, Action::Save | Action::SaveAs | Action::Reconnect) {
+            match choose(window, action != Action::Reconnect)? {
+                Some(path) => Some(path),
+                None => return with_session(label, |s| Some(s.view.clone())),
+            }
+        } else {
+            path
+        };
+    let mut report_save = false;
     profile(app, |store| {
         let session = with_session(label, |s| {
             if action == Action::Reconnect {
@@ -401,16 +444,23 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             }
             s.clone()
         })?;
+        if action != Action::Keep && session.view.read_only {
+            return Err("read only".into());
+        }
         let id = session.draft;
         match action {
-            Action::Save => {
+            Action::Save | Action::SaveAs => {
                 if session.view.preview.is_none() {
                     return Err("review protections".into());
                 }
                 let parent = path.as_deref().ok_or("missing destination")?;
-                let name = format!("KeenShot-{id}");
-                store.save_current(id, &session.project, parent, &name)?;
-                store.remember(&parent.join(name), &session.project, None)?;
+                if let Some(saved) = save(&store, id, &session.project, parent)? {
+                    report_save = true;
+                    return with_session(label, |s| {
+                        s.view.saved = Some(saved);
+                        s.view.read_only = true;
+                    });
+                }
             }
             Action::Discard => store.abandon(id)?,
             Action::Reconnect => {
@@ -422,7 +472,7 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
                 let project = draft.copy.verify_location(source)?;
                 let png = first(&draft.copy)?;
                 let next = token()?;
-                store.remember(source, &project, None)?;
+                store.remember(source, &project, None, None)?;
                 return with_session(label, |s| {
                     s.view.preview = Some(next);
                     s.png = Arc::new(png);
@@ -435,7 +485,7 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         closed(app, label);
         Ok(())
     })?;
-    if action == Action::Reconnect {
+    if report_save || action == Action::Reconnect {
         return with_session(label, |s| Some(s.view.clone()));
     }
     window.destroy().map_err(text)?;
@@ -446,6 +496,29 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+    use crate::video_project::Slot;
+
+    #[test]
+    fn saved_descriptor_survives_a_failed_recent_update() {
+        let root = scratch("missing-recent");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, draft) = store.begin(0).unwrap();
+        let project = fixture(&draft);
+        Slot::Recovery.save(&draft, &project).unwrap();
+        let index = store.data.join("video-recent.json");
+        fs::create_dir(&index).unwrap();
+        let result = save(&store, id, &project, &root);
+        let saved = root.join(format!("KeenShot-{id}"));
+        assert!(!draft.exists() && index.is_dir());
+        assert_eq!(Slot::Saved.open(&saved).unwrap(), project);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(result, Ok(Some(saved.join("project.json"))));
+    }
 
     #[test]
     fn preview_masks_the_whole_frame_across_a_cut_and_refuses_a_mismatched_address() {

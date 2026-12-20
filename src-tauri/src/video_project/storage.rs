@@ -45,7 +45,7 @@ fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
 }
 
 // Even process termination during a long copy should leave no partial MP4.
-pub(super) fn copy_media(
+pub(crate) fn copy_media(
     input: &File,
     target: &Path,
     progress: impl FnMut(u64),
@@ -332,10 +332,9 @@ impl Storage<'_> {
         })
     }
 
-    fn destination(&self, parent: &Path, name: &str) -> Result<File, String> {
-        if !plain(name) {
-            return Err("invalid project name".into());
-        }
+    // Validate the entire local path before canonicalizing or probing it.
+    // Used for Quick captures and export destinations as well as projects.
+    pub fn output_folder(&self, parent: &Path) -> Result<File, String> {
         let lock = directory(parent)?;
         let path = resolved(parent)?;
         if path.starts_with(resolved(self.data)?) || path.starts_with(resolved(self.temp)?) {
@@ -348,10 +347,19 @@ impl Storage<'_> {
                 }
             }
         }
+        crate::settings::destination(parent, self.data, self.temp)?;
+        Ok(lock)
+    }
+
+    fn destination(&self, parent: &Path, name: &str) -> Result<File, String> {
+        if !plain(name) {
+            return Err("invalid project name".into());
+        }
+        let lock = self.output_folder(parent)?;
         if occupied(&parent.join(name))? {
             return Err("destination in use".into());
         }
-        crate::settings::usable(parent, self.data, self.temp)?;
+        crate::settings::probe(parent)?;
         Ok(lock)
     }
 

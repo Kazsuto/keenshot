@@ -259,6 +259,12 @@ Open MP4, M4V, MOV, WMV, AVI, MKV or WebM. MP4 export offers three quality level
 
 Double-click an image to edit it. If you used **Done** with annotations or a background and history was enabled, **Annotate** reopens the editable project when available. **Restore** gives you the finished image.
 
+### Resume a video project (Studio development builds only)
+
+In **History**, select a recording and choose **Edit** to make a private working copy. Choose **Resume** to return to it. You can also drop one local MP4 or `project.json` onto History, or choose **Open MP4 or project.json…**. Use **Video projects** in History or Library to locate a moved project or reopen a draft.
+
+**Drafts and video projects contain the original video.** They stay available when copies expire or you clear or turn off history. Removing a recent project only removes its shortcut.
+
 ### Manage saved files
 
 Open **Library** from the tray menu to sort, search, convert or drag out files. It only lists the top level of your captures folder.
@@ -276,7 +282,7 @@ If Windows can't recycle a file, it asks before deleting it permanently.
 
 Open **Preferences › Files and history**. The default is one week. Choose a day to a month, turn history off or select **Clear history**.
 
-**Shortening retention removes older copies immediately.** Clearing history also removes associated projects, agent captures and feedback. Files you saved separately stay in place.
+**Shortening retention removes older copies immediately.** Clearing history also removes associated image projects, agent captures and feedback. Files you saved separately stay in place.
 
 <details>
 <summary>What history stores and how to retry a cleanup</summary>
@@ -306,6 +312,8 @@ Right-click the tray icon and choose **Preferences**. Changes apply immediately.
 | Agent access and sensitive information | **AI agents** |
 
 Choose PNG, JPEG, WebP or AVIF. Preview filenames with dates, app names or window titles. If a name is taken, KeenShot adds a number such as ` (2)`. Choose a folder outside KeenShot's private and temporary folders.
+
+In Studio development builds, choose **Captures folder**, **Saved projects** and **Video exports** separately under **Files and history**. Choose local folders outside existing projects. Changes leave files and open projects in place. If a folder disappears, choose another or cancel. If a saved project is missing from recent projects, reopen the `project.json` shown after saving.
 
 ### Updates
 

@@ -120,6 +120,10 @@ fn whole(
 /// the folder is then always named by its real path (`packaged_data`). Found once per launch: the choice between
 /// the two folders must not change while KeenShot runs.
 pub fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<std::path::PathBuf>() {
+        return Ok(root.join("drafts"));
+    }
     static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     if let Some(found) = FOUND.get() {
         return Ok(found.clone());

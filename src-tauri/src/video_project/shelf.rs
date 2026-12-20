@@ -76,6 +76,7 @@ impl Storage<'_> {
         folder: &Path,
         project: &Project,
         moved: Option<&str>,
+        published: Option<u128>,
     ) -> Result<(), String> {
         let mut rows = self.recents()?;
         let hash = fingerprint(project)?;
@@ -87,7 +88,8 @@ impl Storage<'_> {
         rows.insert(
             0,
             Recent {
-                id: match id {
+                // Keep a history link valid when a draft becomes a saved project.
+                id: match id.or_else(|| published.map(|id| id.to_string())) {
                     Some(id) => id,
                     None => format!("{:?}", windows::core::GUID::new().map_err(text)?),
                 },
@@ -258,7 +260,9 @@ mod tests {
         assert!(!root.join("stale").exists());
         let project = next;
         store.save_current(id, &project, &root, "saved").unwrap();
-        store.remember(&root.join("saved"), &project, None).unwrap();
+        store
+            .remember(&root.join("saved"), &project, None, None)
+            .unwrap();
         let store = Storage {
             data: store.data,
             temp: store.temp,
@@ -269,8 +273,10 @@ mod tests {
         fs::rename(&row.folder, &moved).unwrap();
         assert!(store.recent(&row.id, None).is_err());
         assert!(store.recent(&row.id, Some(&moved)).is_ok());
-        store.remember(&moved, &project, Some(&row.id)).unwrap();
-        store.remember(&moved, &project, None).unwrap();
+        store
+            .remember(&moved, &project, Some(&row.id), None)
+            .unwrap();
+        store.remember(&moved, &project, None, None).unwrap();
         assert_eq!(store.recent(&row.id, None).unwrap().0, moved);
         store.forget(&row.id).unwrap();
         assert!(store.entries().unwrap().is_empty());

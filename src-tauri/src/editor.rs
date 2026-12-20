@@ -123,12 +123,22 @@ pub fn open_empty(app: &AppHandle) -> Result<(), String> {
 
 /// What the empty editor opens, by its extension: an image, a project or a video.
 fn opens(path: &Path) -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if crate::retouch::studio::descriptor(path) {
+        return true;
+    }
     shell::is_image(path) || is_project(path) || crate::retouch::is_video(path)
 }
 
 /// A file dropped on empty editor `label` opens in an editor of its own, which takes its place. One on a network
 /// share is refused unread, as on the command line; a file KeenShot does not open is refused in the page.
 fn dropped(app: &AppHandle, label: &str, path: Option<PathBuf>) {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if label == "history" {
+        let opened = path.is_some_and(|path| crate::retouch::studio::open_file(app, path).is_ok());
+        let _ = app.emit_to(label, "history:drop", opened);
+        return;
+    }
     let Some(path) = path else {
         let _ = app.emit_to(label, "editor:refused", ());
         return;

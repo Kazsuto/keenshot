@@ -1,5 +1,7 @@
 {
   "folder": "D:\\Captures",
+  "projectFolder": "Studio\\Projects",
+  "exportFolder": "Studio\\Exports",
   "template": "Shot {counter}",
   "counter": 42,
   "format": "webp",

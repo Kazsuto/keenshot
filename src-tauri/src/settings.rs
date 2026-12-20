@@ -20,6 +20,9 @@ use crate::shortcuts::{self, Action, Binding};
 pub struct Settings {
     /// The captures folder; `None` is `Pictures\KeenShot`. Changed only through `pick_folder`.
     pub folder: Option<PathBuf>,
+    /// An unset studio destination asks at save time.
+    pub project_folder: Option<PathBuf>,
+    pub export_folder: Option<PathBuf>,
     /// File name template: text and `{token}`s, listed in `output::name` and offered by `Preferences.tsx`.
     pub template: String,
     /// The next value of `{counter}`.
@@ -304,6 +307,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             folder: None,
+            project_folder: None,
+            export_folder: None,
             template: TEMPLATE.into(),
             counter: 1,
             format: Format::Png,
@@ -633,26 +638,72 @@ fn bound(settings: &mut Settings) {
     }
 }
 
-/// Where captures are saved.
+/// The same private and temporary roots apply to all destinations.
+pub fn roots(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    let data = crate::data_dir(app)?;
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<PathBuf>() {
+        return Ok((data, root.join("cache")));
+    }
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    fs::create_dir_all(&data).map_err(crate::text)?;
+    Ok((data, std::env::temp_dir()))
+}
+
+pub fn captures(app: &AppHandle) -> Result<(PathBuf, bool), String> {
+    match get(app).folder {
+        Some(folder) => Ok((folder, false)),
+        None => Ok((
+            app.path()
+                .picture_dir()
+                .map_err(crate::text)?
+                .join("KeenShot"),
+            true,
+        )),
+    }
+}
+
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let path = configured_folder(app)?;
-    destination(&path, &crate::data_dir(app)?, &std::env::temp_dir())?;
+    let (path, default) = captures(app)?;
+    let (data, temp) = roots(app)?;
+    check_folder(&path, &data, &temp, default)?;
     Ok(path)
 }
 
-pub fn configured_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    match get(app).folder {
-        Some(folder) => Ok(folder),
-        None => Ok(app
-            .path()
-            .picture_dir()
-            .map_err(crate::text)?
-            .join("KeenShot")),
+// Only the factory Pictures subfolder may be created automatically.
+// Never recreate a user's vanished destination or silently switch folders.
+pub fn check_folder(
+    path: &Path,
+    data: &Path,
+    temp: &Path,
+    default: bool,
+) -> Result<Option<fs::File>, String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    {
+        let storage = crate::video_project::storage::Storage { data, temp };
+        if default {
+            let _guard = storage.output_folder(path.parent().ok_or("missing pictures")?)?;
+            match fs::create_dir(path) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(crate::text(e)),
+                _ => (),
+            }
+        }
+        storage.output_folder(path).map(Some)
+    }
+    #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+    {
+        destination(path, data, temp)?;
+        if default {
+            fs::create_dir_all(path).map_err(crate::text)?;
+        } else if !path.is_dir() {
+            return Err("missing destination".into());
+        }
+        Ok(None)
     }
 }
 
 /// Resolve junctions and case aliases even when the last directories do not exist yet.
-fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
+pub fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::{
         GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
@@ -708,13 +759,24 @@ fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails unless KeenShot can create a file in `folder`, which it creates if needed.
-pub fn usable(folder: &Path, data: &Path, temp: &Path) -> Result<(), String> {
-    destination(folder, data, temp)?;
-    fs::create_dir_all(folder).map_err(crate::text)?;
-    let probe = folder.join(format!(".keenshot-{}", std::process::id()));
-    fs::File::create_new(&probe).map_err(crate::text)?;
-    fs::remove_file(probe).map_err(crate::text)
+/// Probe with a real write, even on a volume where an empty file still fits.
+pub fn probe(folder: &Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    let probe = folder.join(format!(
+        ".keenshot-{:?}",
+        windows::core::GUID::new().map_err(crate::text)?
+    ));
+    let mut file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(probe)
+        .map_err(crate::text)?;
+    file.write_all(&[0])
+        .and_then(|_| file.sync_all())
+        .map_err(crate::text)
 }
 
 #[cfg(test)]
