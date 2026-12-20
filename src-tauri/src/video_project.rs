@@ -19,6 +19,7 @@ pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod recovery;
 pub(crate) mod storage;
+mod trial;
 pub use admission::WorkingCopy;
 
 pub(crate) const SOURCE: &str = "source.mp4";

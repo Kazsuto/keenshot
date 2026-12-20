@@ -70,12 +70,16 @@ pub(super) struct Sound {
     // Frame zero is the first sample the writer has not committed yet.
     pub samples: VecDeque<[i16; CHANNELS]>,
     previous: Option<(u64, i64)>,
+    phase_error: i64,
+    measured: i64,
 }
 
 impl Sound {
     pub fn pause(&mut self, remaining: i64) {
         self.samples.truncate(remaining.max(0) as usize);
         self.previous = None;
+        self.phase_error = 0;
+        self.measured = 0;
     }
 
     pub fn put(&mut self, clock: &ActiveTime, written: i64, packet: Packet) {
@@ -92,26 +96,50 @@ impl Sound {
             if first >= last {
                 continue;
             }
-            // Re-anchor every packet to the shared clock, never to the number
-            // of samples received. A hole in device positions stays silent.
+            // Compare each packet to the shared clock. A hole in device
+            // positions stays silent.
             let origin = nearest(span.base, RATE);
             let start = nearest(span.base + (packet.at - span.start), RATE);
             let mut from = (start + first as i64).max(origin);
             let mut to = start + last as i64;
-            if let Some(end) = span.end {
-                to = to.min(nearest(span.base + (end - span.start), RATE));
+            let active_end = span
+                .end
+                .map(|end| nearest(span.base + (end - span.start), RATE));
+            if let Some(end) = active_end {
+                to = to.min(end);
             }
-            // Reconcile single-sample drift only on consecutive device data.
-            // Stretch or shorten the current packet without moving its end.
-            if let Some((position, edge)) = self.previous {
-                if !packet.discontinuity
+            // A continuous device counter is sample accurate. Re-anchoring
+            // every packet to a noisy timestamp tears the waveform. Smooth
+            // small clock errors over 100 ms and slew at most one sample.
+            // A gap, an explicit discontinuity or a clock jump starts anew.
+            let contiguous = self.previous.filter(|&(position, edge)| {
+                !packet.discontinuity
                     && position == packet.position
                     && first == 0
-                    && edge >= origin
-                    && edge.abs_diff(from) == 1
-                {
-                    from = edge;
+                    && edge >= origin.max(written)
+                    && edge.abs_diff(from) <= u64::from(RATE / 200)
+            });
+            if let Some((_, edge)) = contiguous {
+                let error = from - edge;
+                let count = to - from;
+                from = edge;
+                // Retain single-sample drift correction on a steady clock.
+                if error.abs() != 1 || self.measured != 0 {
+                    self.phase_error += error * count;
+                    self.measured += count;
+                    to = edge + count;
+                    if self.measured >= i64::from(RATE / 10) {
+                        to += (self.phase_error / self.measured).signum();
+                        self.phase_error = 0;
+                        self.measured = 0;
+                    }
+                    if let Some(end) = active_end {
+                        to = to.min(end);
+                    }
                 }
+            } else {
+                self.phase_error = 0;
+                self.measured = 0;
             }
             self.previous = Some((packet.position.saturating_add(last as u64), to));
             if to <= written || to <= from || to - written > i64::from(RATE) {
@@ -210,6 +238,56 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    #[test]
+    fn project_recording_late_jitter_cannot_cross_the_active_pause_boundary() {
+        let mut clock = ActiveTime::default();
+        clock.start(SECOND).unwrap();
+        clock.pause(SECOND + 190_000).unwrap();
+        clock.start(4 * SECOND).unwrap();
+        let mut sound = Sound::default();
+        // Contiguous late packets with 1 ms timestamp jitter. Only the
+        // first 19 ms of the active timeline belong to the previous run.
+        sound.put(&clock, 0, packet(SECOND, 0, 3));
+        sound.put(&clock, 0, packet(SECOND + 90_000, 480, 5));
+        let pcm = sound.take(960);
+        assert!(pcm[..960].iter().all(|&s| s == 3));
+        assert!(pcm[960..1824].iter().all(|&s| s == 5));
+        assert!(pcm[1824..].iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn project_recording_keeps_a_continuous_tone_through_timestamp_jitter() {
+        let mut clock = ActiveTime::default();
+        clock.start(0).unwrap();
+        let mut sound = Sound::default();
+        let mut expected = Vec::new();
+        // The device delivered every sample in order. Only its correlation
+        // to the performance counter wobbles, by up to one millisecond.
+        for (i, jitter) in [0, 9, -18, 30, -40, 48, -22, 12, -9, 15]
+            .into_iter()
+            .enumerate()
+        {
+            let first = i * 480;
+            let mut p = packet(boundary(first as i64 + jitter, RATE), first as u64, 0);
+            for (j, pair) in p
+                .stereo
+                .as_chunks_mut::<CHANNELS>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let phase = (first + j) as f64 * 1800. * std::f64::consts::TAU / f64::from(RATE);
+                pair.fill((1500. * phase.sin()) as i16);
+            }
+            expected.extend_from_slice(&p.stereo);
+            sound.put(&clock, 0, p);
+        }
+        let actual = sound.take(4800);
+        let amplitude = crate::media::tests::tone_strength(&actual, 1800.) / (2400. * 32768.);
+        assert!(amplitude > 0.03, "1800 Hz amplitude {amplitude}");
+        assert_eq!(actual, expected);
     }
 
     #[test]

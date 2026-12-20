@@ -1,5 +1,6 @@
 //! Private recording trial. The caller supplies frames and Windows dates,
 //! and decides whether to proceed if a requested input failed to open.
+mod chart;
 pub(crate) mod pointer;
 mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
@@ -188,8 +189,11 @@ impl<'a> Take<'a> {
         // A new picture uses its acquisition date. Tick with the same Latest
         // on a static screen so audio and video continue to advance together.
         let slot = nearest(self.active_at(at).ok_or("invalid frame time")?, self.fps);
-        let due = nearest(active, self.fps);
-        while self.next <= due {
+        // A timer tick can beat the capture callback even at the nominal
+        // frame date. Keep the nearest slot open until the clock advances
+        // to the next slot. Pause and finish flush the last picture.
+        let open = nearest(active, self.fps);
+        while self.next < open {
             let start = boundary(self.next, self.fps);
             let frame = if self.next < slot {
                 self.previous.as_deref().unwrap_or(&pixels)
@@ -262,7 +266,7 @@ impl<'a> Take<'a> {
     }
 
     pub fn finish(mut self, until: i64, lost: impl FnMut(Role)) -> Result<u128, String> {
-        if self.next == 0 {
+        if self.next == 0 && self.previous.is_none() {
             return Err("no valid video frame".into());
         }
         if self.armed {
@@ -339,6 +343,73 @@ mod tests {
         assert_eq!(take.err().as_deref(), Some("missing"));
         assert!(!root.join("video-drafts").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_recording_waits_for_the_picture_before_repeating_the_previous_slot() {
+        let root = std::env::temp_dir().join(format!("late-pictures-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let mut errors = Vec::new();
+        for fps in [30u8, 60] {
+            let mut requested = request();
+            requested.mic = false;
+            requested.system = false;
+            let settings = Settings {
+                video_fps: fps,
+                ..Settings::default()
+            };
+            let mut take = Take::begin(
+                &storage,
+                &requested,
+                &settings,
+                0,
+                |_, _| panic!(),
+                |_, _| panic!(),
+            )
+            .unwrap();
+            let latest = Latest::default();
+            let rate = u32::from(fps);
+            for n in 0..i64::from(fps) {
+                let at = boundary(n, rate);
+                if n > 0 {
+                    // A periodic wake-up after the midpoint, before the next
+                    // capture arrives. The new image still belongs to slot n.
+                    take.frame(&latest, at - SECOND / (4 * i64::from(fps)), |_| panic!())
+                        .unwrap();
+                    // The callback can also arrive after the nominal date.
+                    take.frame(&latest, at, |_| panic!()).unwrap();
+                    take.frame(&latest, at + 1, |_| panic!()).unwrap();
+                }
+                *latest.lock().unwrap() = (
+                    n as u64 + 1,
+                    vec![if n % 2 == 0 { 48 } else { 200 }; 320 * 180 * 4],
+                    Some(at),
+                );
+                take.frame(&latest, at + SECOND / (8 * i64::from(fps)), |_| panic!())
+                    .unwrap();
+            }
+            let id = take.finish(SECOND, |_| panic!()).unwrap();
+            let path = storage.draft(id).join(SOURCE);
+            let mut video = media::Frames::open(&path, None).unwrap();
+            let mut missed = 0;
+            for n in 0..i64::from(fps) {
+                let (time, pixels) = video.next().unwrap().unwrap();
+                assert!(time.abs_diff(boundary(n, rate)) < 1000);
+                let expected = if n % 2 == 0 { 48 } else { 200 };
+                if pixels.get_pixel(160, 90)[0].abs_diff(expected) >= 10 {
+                    missed += 1;
+                }
+            }
+            assert!(video.next().unwrap().is_none());
+            errors.push((fps, missed));
+        }
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(errors, [(30, 0), (60, 0)]);
     }
 
     #[test]
