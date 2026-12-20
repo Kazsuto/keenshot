@@ -1213,6 +1213,10 @@ impl ProjectTrial {
             unsafe {
                 let kind = mix.reader.GetCurrentMediaType(stream).map_err(text)?;
                 mix.reader.SetStreamSelection(stream, false).map_err(text)?;
+                if mix.formats[index].2 == Some(0.) {
+                    mix.ended[index] = true;
+                    continue;
+                }
                 let duration = mix
                     .reader
                     .GetPresentationAttribute(
@@ -1599,6 +1603,53 @@ pub(crate) mod tests {
         assert_eq!(extended, 11000);
         assert_eq!(kept, 1000);
         assert_eq!(control, kept);
+    }
+
+    #[test]
+    fn project_review_second_pass_skips_muted_shifted_reader_and_keeps_solo() {
+        let dir = crate::video_project::tests::scratch("muted-shift");
+        let path = dir.join("source.mp4");
+        video_trial_clip(&path, 30, 1);
+        let mut levels = crate::retouch::project_levels(&path).unwrap();
+        let stream = levels[0].stream;
+        let trial = ProjectTrial {
+            shifts: vec![(stream, 40)],
+            ..Default::default()
+        };
+        let open = |levels: &[TrackLevel]| {
+            trial
+                .mix(&path, levels, SECOND, SECOND + SECOND / 5, 0)
+                .unwrap()
+                .unwrap()
+        };
+        let mut audible = open(&levels);
+        assert!(audible.shifted[0].is_some());
+        let both = audible.take(9600).unwrap();
+        drop(audible);
+
+        levels[0].percent = 0;
+        let reference = Mix::project(&path, SECOND, SECOND + SECOND / 5, &levels)
+            .unwrap()
+            .unwrap()
+            .take(9600)
+            .unwrap();
+        let mut solo = open(&levels);
+        // SAFETY: the live mix owns the reader and its stream on this thread.
+        let selected = unsafe { solo.reader.GetStreamSelection(stream) }.unwrap();
+        let dedicated = solo.shifted[0].is_some();
+        let ended = solo.ended[0];
+        let signal = solo.take(9600).unwrap();
+        let decoded = solo.next[0].is_some();
+        drop(solo);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!selected.as_bool());
+        assert!(signal.iter().any(|s| s.unsigned_abs() > 1000));
+        assert!(signal != both);
+        assert!(signal == reference);
+        println!("muted stream: dedicated={dedicated}, ended={ended}, decoded={decoded}");
+        assert!(!dedicated);
+        assert!(ended);
+        assert!(!decoded);
     }
 
     #[test]

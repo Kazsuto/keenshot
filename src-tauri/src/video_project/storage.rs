@@ -524,10 +524,26 @@ impl Snapshot {
             }
             return Err(error);
         }
-        Ok((directory(target)?, self.verify(target)?))
+        // After the rename we cannot safely remove a target we cannot verify.
+        directory(target)
+            .and_then(|lock| self.verify(target).map(|copy| (lock, copy)))
+            .map_err(|error| {
+                let contents = if self.track.is_some() {
+                    "original and gestures"
+                } else {
+                    "original"
+                };
+                format!(
+                    "copy created at {} ({contents}), draft retained, verification failed: {error}",
+                    target.display()
+                )
+            })
     }
 
     fn verify(&self, folder: &Path) -> Result<Self, String> {
+        if tests::FAIL_VERIFY.with(|path| path.borrow().as_path() == folder) {
+            return Err("injected final read failure".into());
+        }
         let checked = Self::read(folder)?;
         if checked.saved != self.saved || checked.recovery != self.recovery {
             return Err("saved project mismatch".into());
@@ -570,6 +586,44 @@ impl Snapshot {
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+
+    thread_local! {
+        pub(super) static FAIL_VERIFY: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+    }
+
+    #[test]
+    fn project_review_second_pass_reports_copy_when_final_read_fails() {
+        let root = scratch("published-copy");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let (id, folder) = store.begin(0).unwrap();
+        let mut project = fixture(&folder);
+        let journal = folder.join(gestures::NAME);
+        fs::write(&journal, b"[1,[1,1,\"Arrow\",\"Move\"]]\n").unwrap();
+        project.gestures = Some(admission::digest(&File::open(&journal).unwrap()).unwrap());
+        Slot::Saved.save(&folder, &project).unwrap();
+        let torn = folder.join(Slot::Recovery.name());
+        fs::write(&torn, b"{").unwrap();
+
+        let target = root.join("rescued");
+        FAIL_VERIFY.set(target.clone());
+        let error = store.save_as(id, &root, "rescued", |_| {}).unwrap_err();
+        FAIL_VERIFY.set(PathBuf::new());
+        assert_eq!(Slot::Saved.open(&folder).unwrap(), project);
+        assert_eq!(fs::read(torn).unwrap(), b"{");
+        for slot in [Slot::Saved, Slot::Recovery] {
+            assert_eq!(slot.open(&target).unwrap(), project);
+        }
+        println!("save error: {error}");
+        fs::remove_dir_all(root).unwrap();
+        assert!(error.contains("injected final read failure"));
+        assert!(error.contains(&format!("copy created at {}", target.display())));
+        assert!(error.contains("gestures"));
+        assert!(error.contains("verification failed"));
+    }
 
     #[test]
     #[ignore = "requires a second local volume"]
