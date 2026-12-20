@@ -12,8 +12,9 @@ Screen capture, annotation and recording app for Windows 11. Source available un
 
 Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `cargo test` in `src-tauri/`). What differs:
 
-- `pnpm check` runs `cargo fmt --check`, `cargo clippy` and `tsc --noEmit`, then `cargo test`: run it before calling any change done.
-- A Rust change is done only when `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass in `src-tauri/`; a `Cargo.lock` change also needs `cargo audit` with no vulnerability.
+- Per task, run the affected tests or a warm `pnpm check` (target under 15 seconds for the default Rust suite). Read the local Verify rule first for any desktop check. Reuse evidence only for identical inputs.
+- Name automated codec tests `media_e2e_*` and mark them `#[ignore = "run with pnpm check:media"]`. The dedicated command selects this prefix only. Never run all ignored tests together. Some require manual input or private fixtures.
+- At milestones and in CI run `pnpm check` (Rust formatting, clippy on all targets with warnings denied, TypeScript, default Rust and Node tests), `pnpm build` and `pnpm check:media` (real codecs, exports and privacy). Run affected heavy checks earlier when their contracts change. Interactive fixtures stay separate. A `Cargo.lock` change also needs a clean `cargo audit`.
 - From Git Bash, `pnpm tauri dev` may not start the UI server. Run `pnpm dev` and, in `src-tauri/`, `cargo run` separately.
 - Built UI under the production CSP, debug traces kept: `pnpm build`, then `cargo run --features tauri/custom-protocol` in `src-tauri/`.
 - `pnpm pack:msix` builds the release exes, without the installer, and packs the Microsoft Store package into `src-tauri/target/msix/`. Steps in `.agents/rules/release.md`.
@@ -35,11 +36,11 @@ Standard pnpm and cargo invocations (`pnpm tauri dev`, `pnpm tauri build`, `carg
 
 ## Change → required check
 
-A change is done only when every row it touches has passed. `pnpm check` runs in the CI's `lint` and `test` jobs on every pull request; "PC only" means no CI job replays it, so the result is reported with its evidence. "The dev app" is a debug build launched and driven as the local verify rule says.
+The table lists mandatory evidence by milestone. During each task check the affected contracts and record any outstanding milestone checks. `pnpm check` runs in the CI's `lint` and `test` jobs on every pull request; "PC only" means no CI job replays it, so the result is reported with its evidence. "The dev app" is a debug build launched and driven as the local verify rule says.
 
 | Change | Required check | Scope | Where |
 | --- | --- | --- | --- |
-| Rust core (`src-tauri/src/`) | `pnpm check`; a test in the changed file's `tests` module for the fixed or added behaviour | Whole crate; the test targets the behaviour | CI |
+| Rust core (`src-tauri/src/`) | `pnpm check`; exercise changed behaviour at its owning boundary, applying the gate below | Whole crate; the test targets the behaviour | CI |
 | `#[tauri::command]` or capability | `pnpm check`; the command listed in `build.rs`; the capability no wider than the surface needs; the command called from the dev app | Command and the surfaces that call it | CI, the dev app PC only |
 | UI and user-facing strings (`src/`) | `pnpm check`, `pnpm build`; the string in `en.json` and `fr.json`; `USAGE.md` for changed tasks or shortcuts; the surface seen in the dev app | Changed surfaces | CI, the dev app PC only |
 | `.keenshot` format | `FORMAT.md` in the same commit; a test that reads a file written before the change | Format reader and writer | CI |
@@ -49,8 +50,10 @@ A change is done only when every row it touches has passed. `pnpm check` runs in
 | CI and checks (`.github/workflows/`, `pnpm check` scripts) | A push to a `ci/**` branch before `main`; the check shown failing on a planted defect | Changed jobs | CI |
 | Dependency | Licence in the allowed list; `cargo audit` with no vulnerability for a `Cargo.lock` change | Added or updated packages | `cargo audit` PC only; `cargo-deny`, `pnpm audit`, `pnpm licenses:check` CI |
 
-- Regression tests: Rust in the `tests` module of the fixed file; JavaScript in `src/**/*.test.mjs` beside the module; scripts in `scripts/*.test.mjs`. Each one fails on the code before the fix.
-- **NEVER** weaken a check: remove, disable or narrow a test or assertion, copy the expected value from the actual result, widen a tolerance, timeout or retry count, or remove a CI step. Only a change to that behaviour may do it, with an expectation at least as strict.
+- Apply the `audit-test` gate before adding or changing any permanent test. Name the observable contract, a credible regression, why the strongest existing owner misses it and how to exercise it without test-only production code. Extend the single owner first. Another layer needs a distinct failure mode. Use disposable measurements for internal optimizations.
+- Keep approved regressions beside their owner (Rust `tests` module, `src/**/*.test.mjs` or `scripts/*.test.mjs`). Demonstrate failure for the intended reason before the fix and success after it.
+- **Never weaken a contract.** No disabled or narrower assertions, copied results, wider tolerances, timeouts or retries, or lost CI coverage. Consolidate duplicates or replace proven weak checks only with at least as strong coverage. Record the original failure mode, remaining owner and proof.
+- Fix intermittent tests at the cause. If inherently unreliable, document the evidence and replacement coverage before removal. Never mask a failure with sleeps, reruns or `RUST_TEST_THREADS`.
 - A build that carries the installed identifier (`app.keenshot`: release exes, the installer, the `.msix`) is never launched without an isolated profile. Only a debug build, which keeps its own data folder, is launched to check a change.
 
 ## Rules
@@ -59,5 +62,5 @@ Detailed rules live in `.agents/rules/` (local, not published); read the relevan
 
 - **Tauri** - [.agents/rules/tauri.md](.agents/rules/tauri.md) - Official doc page to check before auditing or changing the Tauri layer, plus its security constraints
 - **Rust** - [.agents/rules/rust.md](.agents/rules/rust.md) - Panics in commands, panic strategy, Win32 resource ownership and WebView input in `src-tauri/`
-- **Verify** - [.agents/rules/verify.md](.agents/rules/verify.md) - Launch, drive and restore the app when checking a change in it
+- **Verify** - [.agents/rules/verify.md](.agents/rules/verify.md) - Local safety rules, debug launch and index of on-demand domain guides
 - **Release** - [.agents/rules/release.md](.agents/rules/release.md) - Where the version number lives, patch or minor, how a release is prepared, and which site pages to bring up to date

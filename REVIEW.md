@@ -13,7 +13,13 @@ What a reviewer of this repository looks for, and what it leaves alone. Every fi
 - A leak into this public repository: an absolute local path, a personal name or email, content from `docs/`.
 - Code that contradicts the brief or proposal in scope, or a feature half wired: a user-facing string missing from `en.json` or `fr.json`, a changed task or shortcut missing from `USAGE.md`, or a changed link, CLI or MCP command missing from `AUTOMATION.md`.
 - For guide changes, follow [keenshot-docs](.agents/skills/keenshot-docs/SKILL.md). Flag duplicate steps, obsolete advice, misplaced release notes or command reference, and hidden safety warnings. Cite what a reader would miss.
-- A weakened check: a test or assertion removed, disabled or narrowed, an expected value copied from the actual result, a tolerance, timeout or retry count widened, a CI step removed, without a behaviour change that sets an expectation at least as strict (`AGENTS.md`, "Change → required check").
+- A weakened contract. Inspect the test and CI diff separately against the base. For a consolidation, identify the stronger surviving assertion and the failure it still catches. Reject hidden skips, widened limits, copied expectations or lost coverage.
+
+## Test debt
+
+- Apply the `audit-test` gate in AGENTS.md. Flag duplicate proof, tests of private fields or allocation addresses (`as_ptr()`), wording checks unrelated to a public contract, and false positives from an earlier guard.
+- Trace each test-only hook or intrusive `#[cfg(test)]` branch to its callers. Flag production behaviour altered solely for a test. An assertion-free `#[ignore]` generator needs a named external verifier and a retirement condition. Check that heavy regressions actually run in CI.
+
 - Extra code: a duplicate of an existing helper, an abstraction with a single use, dead code, a new dependency for what a few lines do.
 
 ## Skip
