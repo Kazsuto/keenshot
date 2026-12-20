@@ -37,7 +37,9 @@ Press `Ctrl+Shift+5`, drag around the content, then adjust the handles or enter 
 <details>
 <summary>Window backgrounds, precise selections and extra shortcuts</summary>
 
-- Press `1` through `6` to switch modes. In **Window** or **Screen**, click the highlighted target. You can also lock the selection's aspect ratio.
+- Press `1` through `6` to switch modes. **Area** (`1`) and **Video** (`6`) share the same selection. In **Window** or **Screen**, click the highlighted target.
+- Open **Sizes and aspect ratios** beside the dimensions. Choose **720p**, **1080p**, **Square** or **Portrait** to set a size and lock its proportions. If it won't fit, KeenShot shows the smaller area available. Choose **Free** to adjust each side independently.
+- Drag a handle with `Shift` to keep the starting proportions or `Ctrl` for 10-pixel steps. Hold both to step one side and scale the other. Release to resume normal resizing. Press `Enter` in a size field to finish typing.
 - Window captures can include wallpaper, a margin and a shadow. Hold `Shift` when you click for transparency without a preset, `Alt` to skip the shadow or `Ctrl` to copy only.
 - In **Preferences › Captures**, enable the crosshair and magnifier to check coordinates and colours. Use arrow keys for one-pixel adjustments. Freeze the screen to keep a menu or hover effect visible.
 - In **Preferences › Shortcuts**, assign keys to **Previous area**, **Timer** (5 seconds by default), **Scrolling capture**, or an area capture that only copies, saves or pins. Clear a shortcut to disable it. KeenShot flags conflicts.
@@ -202,8 +204,10 @@ Images and masks stay below other annotations. Counters and notes stay above the
 
 ## Recording
 
-1. Press `Ctrl+Alt+R` and drag over an area or click a window.
-2. Choose **MP4** for video with optional sound, or **GIF** for a silent animation.
+**A window selects a fixed area.** Moving or covering it can reveal the desktop or another app in the recording.
+
+1. Press `Ctrl+Alt+R` and drag over an area, click a window or choose **Whole screen**. You can also [choose an exact size](#use-the-capture-bar).
+2. Choose **MP4** for video with optional sound, or **GIF** for a silent animation. Check the area and file dimensions above the bar. The frame drops the last row or column if the size is odd. Recording preferences can reduce the output further.
 3. For MP4, turn on your microphone, PC audio or both. Right-click the microphone to choose a device.
 4. Choose **Record** or press `Enter`. Press `Ctrl+Alt+P` to pause or resume.
 5. Press `Ctrl+Alt+R` again to stop and save.

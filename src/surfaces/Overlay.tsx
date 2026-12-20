@@ -7,9 +7,8 @@ import { clamp } from "../editor/annotations";
 import { rawPixels } from "../files";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
+import { type Area, fitArea, handleDrag, outputSize, recordingFrame } from "./selection";
 
-/** A rectangle in physical pixels of the screen, which are the pixels of the captured image. */
-type Area = { x: number; y: number; width: number; height: number };
 const areaOf = ([x, y, width, height]: number[]): Area => ({ x, y, width, height });
 /** A window a click can aim at: its handle, then x, y, width, height in physical pixels of the screen. */
 type Aimed = [number, number, number, number, number];
@@ -23,7 +22,7 @@ type Role = "trace" | "bar" | "scroll" | "inert" | "recording" | "scrolling";
  * A drag on the overlay, from the area `from`. A side stays where `fx` or `fy` says; a dimension without
  * one keeps its span. `move` drags the whole area from that point; `before` is the area a click restores.
  */
-type Grip = { from: Area; fx?: number; fy?: number; move?: { x: number; y: number }; before?: Area };
+type Grip = { from: Area; fx?: number; fy?: number; move?: { x: number; y: number }; before?: Area; resize?: ReturnType<typeof handleDrag> };
 
 /** Cells across the loupe; the middle one is the pixel under the pointer. */
 const CELLS = 11;
@@ -34,6 +33,10 @@ const RATIOS: [string, number][] = [
   ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
   ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
 ];
+const PRESETS: [Key, number, number][] = [
+  ["bar.720p", 1280, 720], ["bar.1080p", 1920, 1080], ["bar.square", 1080, 1080], ["bar.portrait", 1080, 1920],
+];
+const dimensions = ({ width, height }: { width: number; height: number }) => `${width} × ${height}`;
 /** Modes of the bar, keys 1 to 6 in this order. Scrolling starts on the bar's area; OCR copies the text of the area
  * instead of the image; video, last, opens the recording's settings beside it, on the same area. */
 const MODES: { label: Key; icon: ReactNode; mode: Mode | "area" | "scroll" | "record" | "ocr"; hint: Key }[] = [
@@ -53,11 +56,15 @@ const HANDLES: [string, string][] = [
 ];
 
 /** The screen's size in physical pixels. */
-const screenSize = () => [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)];
+function screenSize() {
+  // innerWidth loses a fraction of a CSS pixel at scales such as 150%.
+  const { width, height } = document.documentElement.getBoundingClientRect();
+  return { width: Math.round(width * devicePixelRatio), height: Math.round(height * devicePixelRatio) };
+}
 
 /** The area a grip gives with the pointer at (px, py), in physical pixels, inside the screen, held to `ratio` when set. */
 function stretch({ from, fx, fy }: Grip, px: number, py: number, ratio: number | null): Area {
-  const [width, height] = screenSize();
+  const { width, height } = screenSize();
   [px, py] = [clamp(px, 0, width), clamp(py, 0, height)];
   let [left, right] = fx === undefined ? [from.x, from.x + from.width] : [Math.min(fx, px), Math.max(fx, px)];
   let [top, bottom] = fy === undefined ? [from.y, from.y + from.height] : [Math.min(fy, py), Math.max(fy, py)];
@@ -76,33 +83,21 @@ function stretch({ from, fx, fy }: Grip, px: number, py: number, ratio: number |
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** Half of the screen, in its middle. */
-function half(): Area {
-  const [width, height] = screenSize();
-  return { x: Math.round(width / 4), y: Math.round(height / 4), width: Math.round(width / 2), height: Math.round(height / 2) };
-}
-
-/** The area at a typed width or height, its top left corner kept unless the screen's edge pushes it. Without an
- * area yet, a new one opens in the middle of the screen. */
-function resized(area: Area | undefined, ratio: number | null, side: "width" | "height", value: number): Area {
-  if (!area) {
-    const made = resized(half(), ratio, side, value);
-    const [width, height] = screenSize();
-    return { ...made, x: Math.max(Math.round((width - made.width) / 2), 0), y: Math.max(Math.round((height - made.height) / 2), 0) };
-  }
-  const [width, height] = screenSize();
-  if (side === "width") {
-    const x = Math.min(area.x, Math.max(width - value, 0));
-    return stretch({ from: { ...area, x }, fx: x }, x + value, 0, ratio);
-  }
-  const y = Math.min(area.y, Math.max(height - value, 0));
-  return stretch({ from: { ...area, y }, fy: y }, 0, y + value, ratio);
+/** A typed size moves the area away from either edge before limiting the entry. */
+function resized(area: Area | undefined, ratio: number | null, side: "width" | "height", value: number) {
+  const screen = screenSize();
+  const width = side === "width" ? value : ratio ? value * ratio : area?.width ?? screen.width / 2;
+  const height = side === "height" ? value : ratio ? value / ratio : area?.height ?? screen.height / 2;
+  return fitArea(screen, area, width, height, !!ratio);
 }
 
 /** Full-screen selection overlay, one per monitor. Kept hidden and empty between captures. */
 export function Overlay() {
   const [role, setRole] = useState<Role>();
-  const [area, setArea] = useState<Area>();
+  const [selection, setArea] = useState<Area>();
+  const [fixed, setFixed] = useState(false);
+  const [limited, setLimited] = useState(false);
+  const ratioButton = useRef<HTMLButtonElement>(null);
   const aim = appSettings();
   /** The pointer, in CSS pixels. */
   const [pointer, setPointer] = useState<{ x: number; y: number }>();
@@ -114,6 +109,11 @@ export function Overlay() {
   const [grip, setGrip] = useState<Grip>();
   /** The bar: its mode (index in `MODES`), its aspect ratio, and the size fields being typed. */
   const [mode, setMode] = useState(0);
+  const video = role === "bar" && mode === VIDEO;
+  // Switching back to a photo restores even the last odd row or column.
+  const area = video && selection ? recordingFrame(selection) : selection;
+  const recordable = area && area.width >= 2 && area.height >= 2;
+  const output = video && recordable ? outputSize(area, devicePixelRatio, aim) : undefined;
   const [ratio, setRatio] = useState<number | null>(null);
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
   /** The list of aspect ratios, or of delays, is open. */
@@ -162,6 +162,8 @@ export function Overlay() {
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
+        setFixed(false);
+        setLimited(false);
         setFollowed(undefined);
         setSession((count) => count + 1);
         if (role === "bar") setMode(start === "record" ? VIDEO : 0);
@@ -270,7 +272,26 @@ export function Overlay() {
   };
 
 
+  const changeMode = (next: number) => {
+    setListing(undefined);
+    setMode(next);
+  };
+  const closeRatios = () => {
+    setListing(undefined);
+    ratioButton.current?.focus();
+  };
   keys.current = (event) => {
+    if (listing === "ratio" && event.type === "keydown") {
+      if (event.key === "Escape") return closeRatios();
+      if (ARROWS[event.key]) {
+        event.preventDefault();
+        const items = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-ratios] button"));
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const [dx, dy] = ARROWS[event.key];
+        items[(index + dx + dy + items.length) % items.length]?.focus();
+        return;
+      }
+    }
     // Escape closes the list of ratios or delays first, then the selection.
     // On the press only: the release would then find the list closed and close the selection too.
     if (event.key === "Escape" && event.type === "keydown") listing ? setListing(undefined) : call("overlay_dismiss");
@@ -293,7 +314,7 @@ export function Overlay() {
     if (role === "bar") {
       // The physical key first: on an AZERTY keyboard, the digit row gives "&", "é"... without Shift.
       const digit = Number(/^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1] ?? event.key) - 1;
-      if (!typing && MODES[digit]) setMode(digit);
+      if (!typing && MODES[digit]) changeMode(digit);
       if (typing) return;
     }
     const by = ARROWS[event.key];
@@ -315,7 +336,6 @@ export function Overlay() {
     call("record_start", { ...area, gif: recGif, mic: recMic, system: recSystem, delay }).catch(console.error);
   };
 
-  const video = role === "bar" && mode === VIDEO;
   const sounds = useSounds(video);
 
   if (!role) return null;
@@ -336,8 +356,12 @@ export function Overlay() {
     event.currentTarget.setPointerCapture(event.pointerId);
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     const edges = framed && area ? (event.target as HTMLElement).dataset.grip : undefined;
+    setLimited(false);
+    setListing(undefined);
     if (area && edges === "move") setGrip({ from: area, move: { x: px, y: py } });
-    else if (area && edges) {
+    else if (role === "bar" && area && edges && area.width && area.height) {
+      setGrip({ from: area, resize: handleDrag({ from: area, edges, x: px, y: py }, ratio, screenSize(), video) });
+    } else if (area && edges) {
       const [right, bottom] = [area.x + area.width, area.y + area.height];
       const fx = edges.includes("w") ? right : edges.includes("e") ? area.x : undefined;
       const fy = edges.includes("n") ? bottom : edges.includes("s") ? area.y : undefined;
@@ -349,9 +373,10 @@ export function Overlay() {
     setAway(false);
     if (!grip) return;
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
-    if (!grip.move) setArea(stretch(grip, px, py, framed ? ratio : null));
+    if (grip.resize) setArea(grip.resize(px, py, event.shiftKey, event.ctrlKey));
+    else if (!grip.move) setArea(stretch(grip, px, py, framed ? ratio : null));
     else {
-      const [width, height] = screenSize();
+      const { width, height } = screenSize();
       const { from, move } = grip;
       // Whole pixels: at a scale of 125 or 150 %, the pointer's physical position has a fraction the core refuses.
       setArea({ ...from, x: Math.round(clamp(from.x + px - move.x, 0, width - from.width)), y: Math.round(clamp(from.y + py - move.y, 0, height - from.height)) });
@@ -364,17 +389,24 @@ export function Overlay() {
     }
     if (!grip) return;
     setGrip(undefined);
-    const empty = !area || area.width === 0 || area.height === 0;
+    const empty = !selection || selection.width === 0 || selection.height === 0;
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     // Released where it was pressed, off the handles: a click, whether a move was reported in between or not.
     const click = grip.from.width === 0 && grip.from.height === 0 && Math.hypot(px - grip.from.x, py - grip.from.y) < 4;
     // In Video mode, a click takes the window under it; otherwise it gives back the area there was.
-    if (video && (click || empty)) {
+    if (video && (click || empty) && !grip.resize) {
       const hit = aimedAt(px, py);
-      setArea(hit ? areaOf(hit.slice(1)) : (grip.before ?? grip.from));
-    } else if (framed) empty && setArea(grip.before);
+      if (hit) {
+        setFixed(true);
+        setRatio(null);
+        setArea(areaOf(hit.slice(1)));
+      } else setArea(grip.before);
+    } else if (framed) {
+      if (empty) setArea(grip.before);
+      else if (!grip.move && !grip.resize) setFixed(false);
+    }
     // Alone, a release captures; a click without a drag captures nothing and leaves the selection open.
-    else if (!empty) call("selection_capture", { ...area, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
+    else if (!empty) call("selection_capture", { ...selection, copy: event.ctrlKey, plain: event.shiftKey }).catch(console.error);
     else setArea(undefined);
   };
 
@@ -394,7 +426,11 @@ export function Overlay() {
         onChange={(event) => {
           const text = event.target.value.replace(/\D/g, "").slice(0, 5);
           setTyped({ [side]: text });
-          if (Number(text) > 0) setArea(resized(area, ratio, side, Number(text)));
+          if (Number(text) > 0) {
+            const next = resized(selection, ratio, side, Number(text));
+            setArea(next);
+            setLimited(next[side] !== Number(text));
+          }
         }}
         onBlur={() => setTyped({})}
         className={`h-7 w-14 rounded-lg bg-gc-fill text-center font-mono text-[13px] font-medium text-gc-ink tabular-nums shadow-[inset_0_0_0_1px_var(--gc-line)] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)] focus-visible:opacity-100 disabled:opacity-40 ${area ? "" : "opacity-40"}`}
@@ -455,15 +491,27 @@ export function Overlay() {
       )}
       {role === "bar" && (
         // ponytail: always at the bottom of the screen, even over the area; move it aside if that gets in the way.
-        <div className="absolute bottom-12 left-1/2 -translate-x-1/2 cursor-default" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="absolute bottom-16 left-1/2 w-max max-w-[calc(100vw-16px)] -translate-x-1/2 cursor-default" onPointerDown={(event) => event.stopPropagation()}>
+          {area && !picking && (video || limited) && !listing && (
+            <div role="status" className="pointer-events-none absolute bottom-full left-1/2 mb-2 w-max max-w-full -translate-x-1/2 rounded-lg bg-[rgba(13,13,17,.86)] px-3 py-1 text-center text-[12px] leading-5 font-medium text-white tabular-nums">
+              {limited && <span className="text-gc-warn">{t("bar.limit")} · </span>}
+              {video && !recordable ? t("record.minimum") : (
+                <>
+                  {video && fixed ? <strong>{t("record.fixed")}</strong> : t("bar.area")} {dimensions(area)}
+                  {output && <> · {t(aim.recGif ? "record.gifFormat" : "record.mp4")} {dimensions(output)}</>}
+                </>
+              )}
+              {video && fixed && <p>{t("record.fixedWarning")}</p>}
+            </div>
+          )}
           <Glass thickness="standard" className="rounded-[17px]">
-            <div className="flex items-center gap-1 p-[7px]">
+            <div className="flex flex-wrap items-center justify-center gap-1 p-[7px]">
               {MODES.map((entry, index) => {
                 const button = (
                   <button
                     aria-pressed={index === mode}
                     title={`${t(entry.label)} · ${index + 1}`}
-                    onClick={() => setMode(index)}
+                    onClick={() => changeMode(index)}
                     className={`flex h-12 w-14 flex-col items-center justify-center gap-[3px] rounded-[10px] text-[11px] leading-[14px] font-semibold ${index === mode ? "bg-gc-fill-h text-gc-ink" : "text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"}`}
                   >
                     {entry.icon}
@@ -501,56 +549,63 @@ export function Overlay() {
                 );
               })}
               <span className="mx-1 h-[18px] w-px bg-gc-line" />
-              {field("width")}
-              <span className="text-gc-muted">×</span>
-              {field("height")}
-              {video ? (
+              <div className="flex items-center gap-1">
+                {field("width")}
+                <span className="text-gc-muted">×</span>
+                {field("height")}
+                {video && (
+                  <button
+                    title={t("record.whole")}
+                    aria-label={t("record.whole")}
+                    onClick={() => {
+                      setArea({ x: 0, y: 0, ...screenSize() });
+                      setRatio(null);
+                      setFixed(false);
+                      setLimited(false);
+                      setListing(undefined);
+                    }}
+                    className="grid size-8 place-items-center rounded-lg text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
+                  >
+                    {icons.expand}
+                  </button>
+                )}
                 <button
-                  title={t("record.whole")}
-                  aria-label={t("record.whole")}
-                  onClick={() => {
-                    const [width, height] = screenSize();
-                    setArea({ x: 0, y: 0, width, height });
-                  }}
-                  className="grid size-8 place-items-center rounded-lg text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
+                  ref={ratioButton}
+                  title={t("bar.sizes")}
+                  aria-label={t("bar.sizes")}
+                  aria-haspopup="menu"
+                  aria-expanded={listing === "ratio"}
+                  disabled={!sizing}
+                  onClick={() => setListing(listing === "ratio" ? undefined : "ratio")}
+                  className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-gc-ink-2 enabled:hover:bg-gc-fill-h disabled:opacity-40"
                 >
-                  {icons.expand}
+                  {icons.lock}
+                  {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
                 </button>
-              ) : (
-              <button
-                aria-label={t("bar.ratio")}
-                aria-expanded={listing === "ratio"}
-                disabled={!sizing || !area}
-                onClick={() => setListing(listing === "ratio" ? undefined : "ratio")}
-                className="flex h-7 items-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-gc-ink-2 enabled:hover:bg-gc-fill-h disabled:opacity-40"
-              >
-                {icons.lock}
-                {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
-              </button>
-              )}
-              {video ? (
-                // The only filled button of the bar, red: it records.
+                {video ? (
+                  // The only filled button of the bar, red: it records.
+                  <button
+                    disabled={!recordable}
+                    onClick={record}
+                    className="ml-1 flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-record px-3.5 text-[13px] font-semibold text-white enabled:hover:brightness-110 disabled:opacity-40"
+                  >
+                    <span className="size-2.5 rounded-full bg-white" />
+                    {t("record.start")}
+                  </button>
+                ) : (
                 <button
-                  disabled={!area}
-                  onClick={record}
-                  className="ml-1 flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-record px-3.5 text-[13px] font-semibold text-white enabled:hover:brightness-110 disabled:opacity-40"
+                  disabled={sizing && !area}
+                  onClick={(event) => start(event.ctrlKey, event.shiftKey)}
+                  className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
                 >
-                  <span className="size-2.5 rounded-full bg-white" />
-                  {t("record.start")}
+                  {t(MODES[mode].mode === "scroll" ? "scroll.start" : "bar.capture")}
                 </button>
-              ) : (
-              <button
-                disabled={sizing && !area}
-                onClick={(event) => start(event.ctrlKey, event.shiftKey)}
-                className="ml-1 h-[34px] rounded-[11px] bg-gc-primary px-3.5 text-[13px] font-semibold text-white enabled:hover:bg-(--gc-primary-h) disabled:opacity-40"
-              >
-                {t(MODES[mode].mode === "scroll" ? "scroll.start" : "bar.capture")}
-              </button>
-              )}
+                )}
+              </div>
             </div>
           </Glass>
           <p data-hint className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-white">
-            {t(MODES[mode].hint)}
+            {area && sizing ? t("bar.handles") : t(MODES[mode].hint)}
           </p>
           {video && sounds.warning && (
             <p role="alert" className="absolute top-full left-1/2 mt-9 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-gc-warn">
@@ -584,26 +639,51 @@ export function Overlay() {
           )}
           {listing === "ratio" && (
             // In a box of its own: the glass is always positioned relative.
-            <div className="absolute right-24 bottom-full mb-2 w-[132px]">
+            <div className="absolute right-0 bottom-full mb-2 w-[364px]">
               <Glass thickness="standard" className="rounded-xl">
-                <div role="menu" className="p-[5px]">
-                  {[["", null] as const, ...RATIOS].map(([name, value]) => (
-                    <button
-                      key={name}
-                      role="menuitemradio"
-                      aria-checked={value === ratio}
-                      autoFocus={value === ratio}
-                      onClick={() => {
-                        setRatio(value);
-                        setListing(undefined);
-                        if (value && area) setArea(stretch({ from: area, fx: area.x }, area.x + area.width, 0, value));
-                      }}
-                      className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
-                    >
-                      <span className="w-3">{value === ratio && "✓"}</span>
-                      {name || t("bar.free")}
-                    </button>
-                  ))}
+                <div role="menu" data-ratios aria-label={t("bar.sizes")} className="max-h-[50vh] overflow-y-auto p-[5px]">
+                  <div className="grid grid-cols-2 border-b border-gc-line pb-1">
+                    {PRESETS.map(([label, width, height]) => (
+                      <button
+                        key={label}
+                        role="menuitem"
+                        onClick={() => {
+                          const next = fitArea(screenSize(), area, width, height);
+                          setArea(next);
+                          setRatio(width / height);
+                          setLimited(next.width !== width || next.height !== height);
+                          setFixed(false);
+                          closeRatios();
+                        }}
+                        className="flex h-8 items-center justify-between rounded-[7px] px-2 font-semibold hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                      >
+                        {t(label)} <span className="text-[11px] font-medium tabular-nums">{dimensions({ width, height })}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div role="group" aria-label={t("bar.ratio")} className="grid grid-cols-3 pt-1">
+                    {[["", null] as const, ...RATIOS].map(([name, value]) => (
+                      <button
+                        key={name}
+                        role="menuitemradio"
+                        aria-checked={value === ratio}
+                        autoFocus={value === ratio}
+                        onClick={() => {
+                          setRatio(value);
+                          if (value && area) {
+                            const next = resized(area, value, "width", area.width);
+                            setArea(next);
+                            setLimited(next.width < area.width);
+                          } else setLimited(false);
+                          closeRatios();
+                        }}
+                        className="flex h-7 w-full items-center gap-2 rounded-[7px] px-[9px] text-left font-medium tabular-nums outline-none hover:bg-gc-primary hover:text-white focus-visible:bg-gc-primary focus-visible:text-white"
+                      >
+                        <span className="w-3">{value === ratio && "✓"}</span>
+                        {name || t("bar.free")}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </Glass>
             </div>
