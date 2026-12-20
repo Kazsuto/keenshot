@@ -150,6 +150,18 @@ impl Writer {
         tracks: &[u32],
         bpp: f64,
     ) -> Result<Writer, String> {
+        Self::open(path, source, size, fps, tracks, bpp, false)
+    }
+
+    fn open(
+        path: &Path,
+        source: (u32, u32),
+        size: (u32, u32),
+        fps: u32,
+        tracks: &[u32],
+        bpp: f64,
+        preserve_timing: bool,
+    ) -> Result<Writer, String> {
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; `attributes` is written by MFCreateAttributes before use.
         unsafe {
@@ -165,6 +177,11 @@ impl Writer {
             attributes
                 .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
                 .map_err(text)?;
+            // Converting to the nominal frame rate can move an excluded
+            // frame across a cut. Preserve timestamps on both paths.
+            if preserve_timing {
+                attributes.SetUINT32(&MF_XVP_DISABLE_FRC, 1).map_err(text)?;
+            }
             let sink =
                 MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
                     .map_err(text)?;
@@ -205,9 +222,13 @@ impl Writer {
 
     /// A frame shown from `time` (100 ns units since the start) for one frame's duration.
     pub fn video(&mut self, bgra: &[u8], time: i64) -> Result<(), String> {
+        self.video_for(bgra, time, SECOND / self.fps as i64)
+    }
+
+    fn video_for(&mut self, bgra: &[u8], time: i64, duration: i64) -> Result<(), String> {
         // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
-            let sample = sample(bgra, time, SECOND / self.fps as i64).map_err(text)?;
+            let sample = sample(bgra, time, duration).map_err(text)?;
             self.sink.WriteSample(self.video, &sample).map_err(text)
         }
     }
@@ -236,7 +257,7 @@ impl Writer {
 
 /// # Safety
 /// Media Foundation is started on the calling thread (`init_thread`).
-unsafe fn reader(path: &Path) -> windows::core::Result<IMFSourceReader> {
+unsafe fn reader(path: &Path, preserve_timing: bool) -> windows::core::Result<IMFSourceReader> {
     // SAFETY: Media Foundation is started on this thread (caller); `attributes` is written before use.
     unsafe {
         let mut attributes = None;
@@ -244,6 +265,11 @@ unsafe fn reader(path: &Path) -> windows::core::Result<IMFSourceReader> {
         let attributes = attributes.ok_or_else(windows::core::Error::empty)?;
         // Color conversion and resizing by Windows, on the graphics card when it can.
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        // Even a full-size RGB conversion may otherwise repeat a private
+        // image with a new presentation time inside a kept interval.
+        if preserve_timing {
+            attributes.SetUINT32(&MF_XVP_DISABLE_FRC, 1)?;
+        }
         MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes)
     }
 }
@@ -264,10 +290,14 @@ impl Frames {
     /// The frames at the video's size, or `width` pixels wide (never wider than the video), the height following,
     /// made even as H.264 needs.
     pub fn open(path: &Path, width: Option<u32>) -> Result<Frames, String> {
+        Self::decode(path, width, false)
+    }
+
+    fn decode(path: &Path, width: Option<u32>, preserve_timing: bool) -> Result<Frames, String> {
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread.
         unsafe {
-            let reader = reader(path).map_err(text)?;
+            let reader = reader(path, preserve_timing).map_err(text)?;
             reader
                 .SetStreamSelection(ALL_STREAMS, false)
                 .map_err(text)?;
@@ -799,6 +829,51 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     writer.finish()
 }
 
+/// Render a project into a fresh work file. Only the local prototype calls
+/// this until the editor is connected. Keep one writer across all joins.
+#[cfg(test)]
+pub fn render_project(
+    from: &Path,
+    to: &Path,
+    timeline: &crate::timeline::Timeline,
+) -> Result<(), String> {
+    let mut frames = Frames::decode(from, None, true)?;
+    let source = (frames.width, frames.height);
+    let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
+    let fps = (frames.fps.round() as u32).clamp(1, 120);
+    let mut writer = Writer::open(to, source, size, fps, &[], SCREEN_BPP, true)?;
+    for segment in timeline.segments() {
+        let start = segment.source.start;
+        if start > 0 {
+            frames.seek(start)?;
+        }
+        // A seek can land on an earlier key frame. Decode through the
+        // excluded frames and open the join with the first eligible image.
+        let Some((mut time, mut pixels)) = frames
+            .next_bgra(start)?
+            .filter(|(time, _)| *time < segment.source.end)
+        else {
+            return Err("no frame in a kept interval".into());
+        };
+        let mut at = segment.output.start;
+        // Hold one frame until its successor gives its true display duration.
+        // Clip the last frame exactly at the join, even at variable rates.
+        while let Some((next, image)) = frames.next_bgra(i64::MIN)? {
+            if next >= segment.source.end {
+                break;
+            }
+            if next <= time {
+                return Err("video timestamps are out of order".into());
+            }
+            let until = segment.output.start + (next - start);
+            writer.video_for(&pixels, at, until - at)?;
+            (time, pixels, at) = (next, image, until);
+        }
+        writer.video_for(&pixels, at, segment.output.end - at)?;
+    }
+    writer.finish()
+}
+
 /// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms made `channels` at
 /// `volume`; returns the frames written.
 fn feed(
@@ -940,6 +1015,135 @@ pub(crate) fn assert_com_released() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::Timeline;
+
+    fn trial_edit() -> Timeline {
+        Timeline::from_cuts(
+            30 * SECOND,
+            &[5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND],
+        )
+        .unwrap()
+    }
+
+    // Each image has its own binary number and a separate private stripe.
+    // At variable rate the final picture before each cut lasts just 10 ms,
+    // and a private picture spans the join until 20 ms after the boundary.
+    fn numbered_clip(path: &Path, fps: i64, variable: bool) {
+        let size = (192, 96);
+        let mut writer = Writer::open(path, size, size, fps as u32, &[], SCREEN_BPP, true).unwrap();
+        let stamp = |n: i64| {
+            let mut at = n * SECOND / fps;
+            if variable {
+                if [5 * fps - 1, 16 * fps - 1].contains(&n) {
+                    at = (n + 1) * SECOND / fps - 100_000;
+                }
+                if [7 * fps, 19 * fps].contains(&n) {
+                    at += 200_000;
+                }
+            }
+            at
+        };
+        let mut bgra = vec![0; (size.0 * size.1 * 4) as usize];
+        for n in 0..30 * fps {
+            let private = matches!(n / fps, 5..7 | 16..19);
+            let code = n | (i64::from(private) << 11);
+            for (i, stripe) in bgra.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                stripe.fill(if code & (1 << (i % 12)) == 0 { 16 } else { 240 });
+            }
+            writer
+                .video_for(&bgra, stamp(n), stamp(n + 1) - stamp(n))
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn number(pixels: &[u8]) -> i64 {
+        (0..12).fold(0, |code, bit| {
+            let level = pixels[4 * (192 * 48 + bit * 16 + 8)];
+            code | (i64::from(level > 128) << bit)
+        })
+    }
+
+    #[test]
+    fn project_video_decodes_only_kept_frames_across_both_joins() {
+        let dir = std::env::temp_dir().join(format!("video-joins-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (fps, variable) in [(30, true), (30, false), (60, false)] {
+            let input = dir.join(format!("input-{fps}-{variable}.mp4"));
+            let output = dir.join(format!("output-{fps}-{variable}.mp4"));
+            numbered_clip(&input, fps, variable);
+            let mut source = Frames::decode(&input, None, true).unwrap();
+            for join in [7, 19] {
+                source.seek(join * SECOND).unwrap();
+                let (at, _) = source.next_bgra(0).unwrap().unwrap();
+                println!("{fps} fps, variable {variable}: seek {join}s landed at {at}");
+                assert!(at < join * SECOND);
+                let (at, pixels) = source.next_bgra(join * SECOND).unwrap().unwrap();
+                assert_eq!(number(&pixels), join * fps);
+                if variable {
+                    assert!((at - join * SECOND - 200_000).abs() < 1000, "{at}");
+                }
+            }
+            render_project(&input, &output, &trial_edit()).unwrap();
+            let mut frames = Frames::decode(&output, None, true).unwrap();
+            assert!(!has_sound(&output));
+            let mut count = 0;
+            for n in (0..5 * fps)
+                .chain(7 * fps..16 * fps)
+                .chain(19 * fps..30 * fps)
+            {
+                let (at, pixels) = frames.next_bgra(0).unwrap().unwrap();
+                // A leaked private stripe sets bit 11 and fails this comparison.
+                assert_eq!(number(&pixels), n, "{fps} fps at {at}");
+                let expected = if variable && [5 * fps - 1, 14 * fps - 1].contains(&count) {
+                    (count + 1) * SECOND / fps - 100_000
+                } else {
+                    count * SECOND / fps
+                };
+                assert!((at - expected).abs() < 1000, "{n} at {at} vs {expected}");
+                count += 1;
+            }
+            assert!(frames.next().unwrap().is_none());
+            let duration = frames.length(&output).unwrap();
+            assert!((duration - 25 * SECOND).abs() <= SECOND / fps, "{duration}");
+            println!("{count} frames, {duration} ticks");
+            let gap = Timeline::from_cuts(
+                30 * SECOND,
+                &[
+                    5 * SECOND..7 * SECOND + 210_000,
+                    7 * SECOND + 220_000..19 * SECOND,
+                ],
+            )
+            .unwrap();
+            let empty = dir.join(format!("empty-{fps}-{variable}.mp4"));
+            assert_eq!(
+                render_project(&input, &empty, &gap).unwrap_err(),
+                "no frame in a kept interval"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Leave the joined reference for independent decoding by the local trial.
+    #[test]
+    #[ignore = "requires a local 30-second reference recording and a new output directory"]
+    fn video_trial_join_reference() {
+        let source = std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
+        let cuts: [[i64; 2]; 2] =
+            serde_json::from_str(&std::env::var("KEENSHOT_VIDEO_CUTS").unwrap()).unwrap();
+        let edit = Timeline::from_cuts(30 * SECOND, &cuts.map(|[a, b]| a..b)).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("joined.mp4");
+        let start = std::time::Instant::now();
+        render_project(Path::new(&source), &output, &edit).unwrap();
+        println!(
+            "rendered {} ticks in {:?}",
+            edit.duration(),
+            start.elapsed()
+        );
+        assert!(!has_sound(&output));
+    }
 
     /// Time the same full-resolution export on each manually recorded reference.
     #[test]
