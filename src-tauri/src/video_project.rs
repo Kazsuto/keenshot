@@ -13,6 +13,10 @@ use crate::media::{self, ProjectTrial};
 use crate::timeline::Timeline;
 use crate::{retouch, text};
 
+mod admission;
+mod mp4;
+pub use admission::WorkingCopy;
+
 const SOURCE: &str = "source.mp4";
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -78,6 +82,7 @@ pub struct Project {
     pub version: u32,
     pub revision: u64,
     pub source: String,
+    pub sha256: [u8; 32],
     pub size: (u32, u32),
     pub duration: i64,
     #[serde(deserialize_with = "bounded::<_, _, MAX_AUDIO>")]
@@ -94,7 +99,7 @@ pub struct Project {
 impl Project {
     pub fn timeline(&self) -> Result<Timeline, String> {
         let (w, h) = self.size;
-        if self.version != VERSION || self.source != SOURCE {
+        if self.version != VERSION || self.source != SOURCE || self.revision == 0 {
             return Err("unsupported video project".into());
         }
         if !(2..=8192).contains(&w)
@@ -151,8 +156,13 @@ impl Project {
     }
 
     // Only the fixed name is opened, never a path supplied by the descriptor.
-    fn check_source(&self, folder: &Path) -> Result<(), String> {
+    fn check_source(&self, folder: &Path) -> Result<File, String> {
         let path = folder.join(SOURCE);
+        let file = admission::source(folder)?;
+        mp4::check(&file, self)?;
+        if admission::digest(&file)? != self.sha256 {
+            return Err("video content has changed".into());
+        }
         let frames = media::Frames::open(&path, None)?;
         if (frames.width, frames.height) != self.size || frames.length(&path)? != self.duration {
             return Err("video source has changed".into());
@@ -165,7 +175,7 @@ impl Project {
         {
             return Err("audio tracks have changed".into());
         }
-        Ok(())
+        Ok(file)
     }
 }
 
@@ -191,7 +201,7 @@ impl Slot {
 
     pub fn save(self, folder: &Path, project: &Project) -> Result<(), String> {
         project.timeline()?;
-        project.check_source(folder)?;
+        let _lock = project.check_source(folder)?;
         let path = folder.join(self.name());
         match File::open(&path) {
             Ok(file) => {
@@ -229,7 +239,7 @@ fn replace(path: &Path, expected: &Project, bytes: &[u8]) -> Result<(), String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use media::SECOND;
 
@@ -238,6 +248,7 @@ mod tests {
             version: 1,
             revision: 1,
             source: SOURCE.into(),
+            sha256: [0; 32],
             size: (320, 180),
             duration: 30 * SECOND,
             audio: Vec::new(),
@@ -248,7 +259,7 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    pub(super) fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("video-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         dir
@@ -280,13 +291,9 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn recovery_and_save_are_independent_and_match_the_actual_streams() {
-        let dir = scratch("slots");
+    pub(crate) fn fixture(dir: &Path) -> Project {
         let source = dir.join(SOURCE);
         let mut saved = edit();
-        assert!(Slot::Saved.save(&dir, &saved).is_err());
-        assert!(!dir.join(Slot::Saved.name()).exists());
 
         let size = saved.size;
         let mut writer =
@@ -301,6 +308,7 @@ mod tests {
         }
         writer.finish().unwrap();
         let original = fs::read(&source).unwrap();
+        saved.sha256 = admission::digest(&File::open(&source).unwrap()).unwrap();
         saved.duration = media::Frames::open(&source, None)
             .unwrap()
             .length(&source)
@@ -323,6 +331,18 @@ mod tests {
                 shift_ms: 40,
             },
         ];
+        assert_eq!(fs::read(&source).unwrap(), original);
+        saved
+    }
+
+    #[test]
+    fn recovery_and_save_are_independent_and_match_the_actual_streams() {
+        let dir = scratch("slots");
+        let source = dir.join(SOURCE);
+        assert!(Slot::Saved.save(&dir, &edit()).is_err());
+        assert!(!dir.join(Slot::Saved.name()).exists());
+        let saved = fixture(&dir);
+        let original = fs::read(&source).unwrap();
         Slot::Saved.save(&dir, &saved).unwrap();
         let mut recovery = saved.clone();
         recovery.revision = 2;
@@ -369,6 +389,7 @@ mod tests {
         let json = serde_json::to_string(&edit()).unwrap();
         for (from, to) in [
             ("\"version\":1", "\"version\":2"),
+            ("\"revision\":1", "\"revision\":0"),
             ("\"version\":1", "\"version\":1,\"unknownMask\":[]"),
             (SOURCE, "../other.mp4"),
             ("0.25", "1e999"),

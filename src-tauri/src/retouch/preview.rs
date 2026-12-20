@@ -2,6 +2,7 @@
 //! protection. The webview can request an index, never a path or a raw frame.
 use super::*;
 use crate::timeline::Timeline;
+use crate::video_project::WorkingCopy;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tauri::http::{Request, Response};
@@ -66,6 +67,42 @@ fn fixtures() -> (PathBuf, Vec<Clip>) {
     (dir, serde_json::from_slice(&json).unwrap())
 }
 
+enum Input {
+    Fixtures(Vec<Clip>),
+    Received(Box<WorkingCopy>),
+}
+
+impl Input {
+    fn render(&self, ticket: Ticket, path: &Path, stale: impl Fn() -> bool) -> Result<(), String> {
+        match self {
+            Self::Fixtures(clips) => {
+                clips[ticket.index].render(path, true, ticket.revision.is_multiple_of(2), stale)
+            }
+            Self::Received(copy) => {
+                let p = &copy.project;
+                let timeline = p.timeline()?;
+                let levels: Vec<_> = p
+                    .audio
+                    .iter()
+                    .map(|t| media::TrackLevel {
+                        stream: t.stream,
+                        percent: t.percent,
+                    })
+                    .collect();
+                let trial = media::ProjectTrial {
+                    masks: p.masks.clone(),
+                    silence: p.silence.clone(),
+                    shifts: p.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
+                    portion: Some(0..timeline.duration().min(SECOND / 5)),
+                    preview: true,
+                    ..Default::default()
+                };
+                media::render_portion(&copy.source, path, &timeline, &levels, 0, &trial, stale)
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires local two-track preview fixtures"]
 fn export_portions() {
@@ -127,7 +164,7 @@ impl Cache {
         &mut self,
         dir: &Path,
         ticket: Ticket,
-        clip: &Clip,
+        input: &Input,
         stale: impl Fn() -> bool,
     ) -> Result<(PathBuf, bool), String> {
         if self.revision != ticket.revision {
@@ -142,8 +179,8 @@ impl Cache {
         const RESERVE: u64 = 1 << 20;
         self.trim(LIMIT - RESERVE)?;
         let path = dir.join(format!("{}-{}.mp4", ticket.revision, ticket.index));
-        let result = clip
-            .render(&path, true, ticket.revision.is_multiple_of(2), &stale)
+        let result = input
+            .render(ticket, &path, &stale)
             .and_then(|_| fs::metadata(&path).map(|m| m.len()).map_err(text));
         let bytes = match result {
             Ok(bytes) if (1..=RESERVE).contains(&bytes) && !stale() => bytes,
@@ -169,9 +206,20 @@ type Job = (Ticket, tauri::UriSchemeResponder);
 
 #[derive(Default)]
 struct Queue {
+    scope: String,
+    closed: bool,
     latest: Option<Ticket>,
     pending: Option<Job>,
     ready: Option<PathBuf>,
+}
+
+impl Queue {
+    fn revoke(&mut self) -> Option<Job> {
+        self.closed = true;
+        self.ready = None;
+        self.latest = None;
+        self.pending.take()
+    }
 }
 
 fn error() -> Response<Vec<u8>> {
@@ -182,16 +230,24 @@ fn error() -> Response<Vec<u8>> {
         .unwrap()
 }
 
-fn worker(queue: Arc<Mutex<Queue>>, dir: PathBuf, clips: Vec<Clip>) {
+fn worker(queue: Arc<Mutex<Queue>>, dir: PathBuf, input: Input) {
     let mut cache = Cache::default();
     loop {
-        let job = queue.lock().unwrap().pending.take();
+        let mut state = queue.lock().unwrap();
+        if state.closed {
+            drop(state);
+            cache.trim(0).unwrap();
+            eprintln!("preview purged");
+            break;
+        }
+        let job = state.pending.take();
+        drop(state);
         let Some((ticket, reply)) = job else {
             std::thread::park();
             continue;
         };
         let stale = || queue.lock().unwrap().latest != Some(ticket);
-        let result = cache.get(&dir, ticket, &clips[ticket.index], stale);
+        let result = cache.get(&dir, ticket, &input, stale);
         let response = match result {
             Ok((path, hit)) => {
                 let mut state = queue.lock().unwrap();
@@ -219,7 +275,12 @@ fn read(state: &Queue, mut request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let (Some(ticket), Some(path)) = (state.latest, &state.ready) else {
         return error();
     };
-    if request.uri().path() != format!("/read/{}/{}", ticket.revision, ticket.sequence) {
+    if request.uri().path()
+        != format!(
+            "{}/read/{}/{}",
+            state.scope, ticket.revision, ticket.sequence
+        )
+    {
         return error();
     }
     let encoded = percent_encoding::utf8_percent_encode(
@@ -238,7 +299,7 @@ fn preview_requires_both_the_current_revision_and_a_new_seek() {
     }
     assert!(Ticket::parse("/render/4/9/1").unwrap().follows(first));
     assert!(Ticket::parse("/render/4/9/../2").is_none());
-    let state = Queue {
+    let mut state = Queue {
         latest: Some(first),
         ready: Some("missing".into()),
         ..Default::default()
@@ -247,6 +308,13 @@ fn preview_requires_both_the_current_revision_and_a_new_seek() {
         let request = Request::builder().uri(old).body(Vec::new()).unwrap();
         assert_eq!(read(&state, request).status(), 409);
     }
+    state.revoke();
+    assert!(state.closed && state.ready.is_none() && state.latest.is_none());
+    let request = Request::builder()
+        .uri("/read/3/8")
+        .body(Vec::new())
+        .unwrap();
+    assert_eq!(read(&state, request).status(), 409);
 }
 
 // This test never shows the window. Only the local monitor guard can
@@ -256,40 +324,89 @@ fn preview_requires_both_the_current_revision_and_a_new_seek() {
 fn retouch_trial() {
     assert!(cfg!(debug_assertions) && !tauri::is_dev());
     let (dir, clips) = fixtures();
-    let len = clips.len();
+    run_trial(dir, Input::Fixtures(clips));
+}
+
+#[test]
+#[ignore = "requires an isolated local monitor guard and embedded debug UI"]
+fn received_trial() {
+    assert!(cfg!(debug_assertions) && !tauri::is_dev());
+    let dir = PathBuf::from(std::env::var_os("KEENSHOT_PREVIEW_TRIAL").unwrap());
+    let work = dir.join("work");
+    for rejected in [
+        "junction",
+        "junction/child",
+        "symlink",
+        "link-file",
+        "external",
+    ] {
+        assert!(WorkingCopy::receive(&dir.join(rejected), &work).is_err());
+        assert!(!work.exists());
+        eprintln!("rejected {rejected}");
+    }
+    let copy = WorkingCopy::receive(&dir.join("moved"), &work).unwrap();
+    run_trial(dir, Input::Received(Box::new(copy)));
+}
+
+fn run_trial(dir: PathBuf, input: Input) {
+    let (len, revision, scope) = match &input {
+        Input::Fixtures(clips) => (clips.len(), None, String::new()),
+        Input::Received(copy) => (
+            1,
+            Some(copy.project.revision),
+            format!("/{:?}", windows::core::GUID::new().unwrap()),
+        ),
+    };
     let cache = dir.join("cache");
     fs::create_dir(&cache).unwrap();
     let profile = dir.join("profile");
     fs::create_dir(&profile).unwrap();
-    let queue = Arc::new(Mutex::new(Queue::default()));
+    let queue = Arc::new(Mutex::new(Queue {
+        scope: scope.clone(),
+        ..Default::default()
+    }));
     let jobs = queue.clone();
-    let renderer = std::thread::spawn(move || worker(jobs, cache, clips));
+    let on_close = queue.clone();
+    let renderer = std::thread::spawn(move || worker(jobs, cache, input));
+    let wake = renderer.thread().clone();
     let mut context = tauri::generate_context!();
     assert!(context.config().app.windows.is_empty());
-    context
-        .config_mut()
-        .identifier
-        .push_str(&format!(".dev.preview-{}", std::process::id()));
+    context.config_mut().identifier.push_str(&format!(
+        ".dev.preview-{:?}",
+        windows::core::GUID::new().unwrap()
+    ));
     tauri::Builder::default()
         .any_thread()
         .invoke_handler(|invoke| {
             if invoke.message.command() != "settings_get" {
                 return false;
             }
-            invoke
-                .resolver
-                .resolve(crate::settings::Settings::default());
+            invoke.resolver.resolve(crate::settings::Settings {
+                updates: false,
+                ..Default::default()
+            });
             true
         })
         .register_asynchronous_uri_scheme_protocol("asset", move |ctx, request, reply| {
-            if ctx.webview_label() != "preview" {
+            if ctx.webview_label() != "preview" || request.method() != "GET" {
                 return reply.respond(error());
             }
             let mut state = queue.lock().unwrap();
-            let Some(ticket) = Ticket::parse(request.uri().path()) else {
+            if state.closed {
+                return reply.respond(error());
+            }
+            let Some(ticket) = request
+                .uri()
+                .path()
+                .strip_prefix(&state.scope)
+                .and_then(Ticket::parse)
+            else {
                 return reply.respond(read(&state, request));
             };
-            if ticket.index >= len || state.latest.is_some_and(|last| !ticket.follows(last)) {
+            if ticket.index >= len
+                || revision.is_some_and(|r| r != ticket.revision)
+                || state.latest.is_some_and(|last| !ticket.follows(last))
+            {
                 return reply.respond(error());
             }
             state.latest = Some(ticket);
@@ -302,19 +419,47 @@ fn retouch_trial() {
             renderer.thread().unpark();
         })
         .setup(move |app| {
-            let url = tauri::WebviewUrl::App("index.html?surface=retouch&trial=1".into());
-            let window = tauri::WebviewWindowBuilder::new(app, "preview", url)
-                .visible(false)
-                .focused(false)
-                .focusable(false)
-                .decorations(false)
-                .skip_taskbar(true)
-                .resizable(false)
-                .disable_drag_drop_handler()
-                .data_directory(profile)
-                .inner_size(800., 500.)
-                .build()?;
+            let create = |label: &str, suffix: &str| {
+                let url = tauri::WebviewUrl::App(
+                    format!("index.html?surface=retouch&trial=1{suffix}").into(),
+                );
+                tauri::WebviewWindowBuilder::new(app, label, url)
+                    .visible(false)
+                    .focused(false)
+                    .focusable(false)
+                    .decorations(false)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .disable_drag_drop_handler()
+                    .data_directory(profile.clone())
+                    .inner_size(800., 500.)
+                    .build()
+            };
+            let window = create("preview", &scope.replace('/', "&session="))?;
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    let pending = on_close.lock().unwrap().revoke();
+                    if let Some((_, reply)) = pending {
+                        reply.respond(error());
+                    }
+                    eprintln!("preview revoked");
+                    wake.unpark();
+                }
+            });
             eprintln!("hidden preview {}", window.hwnd()?.0 as isize);
+            if revision.is_some() {
+                use tauri::Manager;
+                let handle = app.handle();
+                assert!(!crate::data_dir(handle)?.exists());
+                app.manage(settings::load(handle));
+                let hits = crate::agent::search(handle, serde_json::json!({"query":"source.mp4"}))
+                    .unwrap();
+                assert_eq!(hits, serde_json::json!({"captures":[]}));
+                assert!(crate::agent::latest(handle).is_err());
+                eprintln!("agent search {hits}, latest absent");
+                let other = create("other", "&other=1")?;
+                eprintln!("hidden other {}", other.hwnd()?.0 as isize);
+            }
             Ok(())
         })
         .run(context)
