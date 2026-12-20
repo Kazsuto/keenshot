@@ -1063,7 +1063,7 @@ pub fn act(app: &AppHandle, action: Action, id: u64) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1428,6 +1428,14 @@ mod tests {
             .collect();
         files.sort();
         (ids, files)
+    }
+
+    pub(crate) fn clear_trial_history(folder: &Path) {
+        let _shared = shared();
+        assert_eq!(restarted(folder), (vec![42], vec!["42.mp4".into()]));
+        clear_copies(folder, || {}).unwrap();
+        discard_aside(folder, 0, now()).unwrap();
+        assert_eq!(restarted(folder), (vec![], vec![]));
     }
 
     #[test]

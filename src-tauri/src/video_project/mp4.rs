@@ -80,7 +80,7 @@ fn fragment(file: &File, area: Range<u64>) -> Result<(), String> {
     })
 }
 
-fn track(file: &File, area: Range<u64>, project: &Project) -> Result<bool, String> {
+fn track(file: &File, area: Range<u64>) -> Result<Option<(u32, u32)>, String> {
     let mdia = child(file, area, b"mdia", &[b"tkhd"])?;
     let minf = child(file, mdia, b"minf", &[b"mdhd", b"hdlr"])?;
     let dinf = child(file, minf.clone(), b"dinf", &[b"vmhd", b"smhd", b"stbl"])?;
@@ -111,15 +111,15 @@ fn track(file: &File, area: Range<u64>, project: &Project) -> Result<bool, Strin
         match tag {
             b"avc1" => {
                 let [a, b, c, d] = bytes(file, data.start + 24..data.end)?;
-                if (
+                let size = (
                     u16::from_be_bytes([a, b]) as u32,
                     u16::from_be_bytes([c, d]) as u32,
-                ) != project.size
-                {
+                );
+                if !valid_size(size) {
                     return Err(INVALID.into());
                 }
                 child(file, data.start + 78..data.end, b"avcC", &[])?;
-                video = Some(true);
+                video = Some(Some(size));
             }
             b"mp4a" => {
                 let esds = child(file, data.start + 28..data.end, b"esds", &[])?;
@@ -132,7 +132,7 @@ fn track(file: &File, area: Range<u64>, project: &Project) -> Result<bool, Strin
                 {
                     return Err(INVALID.into());
                 }
-                video = Some(false);
+                video = Some(None);
             }
             _ => return Err(INVALID.into()),
         }
@@ -142,12 +142,19 @@ fn track(file: &File, area: Range<u64>, project: &Project) -> Result<bool, Strin
 }
 
 pub(super) fn check(file: &File, project: &Project) -> Result<(), String> {
+    if inspect(file)? != (project.size, project.audio.len()) {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+pub(super) fn inspect(file: &File) -> Result<((u32, u32), usize), String> {
     let size = file.metadata().map_err(text)?.len();
     if &bytes::<12>(file, 0..size)? != b"\0\0\0\x18ftypmp42" {
         return Err(INVALID.into());
     }
     let mut tracks = 0;
-    let mut videos = 0;
+    let mut dimensions = None;
     let mut media = false;
     let mut movie = false;
     boxes(file, 24..size, |tag, area| {
@@ -188,7 +195,11 @@ pub(super) fn check(file: &File, project: &Project) -> Result<(), String> {
                         }
                         b"trak" if tracks < MAX_AUDIO + 1 => {
                             tracks += 1;
-                            videos += usize::from(track(file, data, project)?);
+                            if let Some(size) = track(file, data)? {
+                                if dimensions.replace(size).is_some() {
+                                    return Err(INVALID.into());
+                                }
+                            }
                         }
                         _ => return Err(INVALID.into()),
                     }
@@ -199,10 +210,10 @@ pub(super) fn check(file: &File, project: &Project) -> Result<(), String> {
         }
         Ok(())
     })?;
-    if !media || videos != 1 || tracks != project.audio.len() + 1 {
+    if !media || tracks == 0 {
         return Err(INVALID.into());
     }
-    Ok(())
+    Ok((dimensions.ok_or(INVALID)?, tracks - 1))
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use crate::{retouch, text};
 
 mod admission;
 mod mp4;
+pub(crate) mod storage;
 pub use admission::WorkingCopy;
 
 const SOURCE: &str = "source.mp4";
@@ -96,17 +97,27 @@ pub struct Project {
     pub output_scale: f64,
 }
 
+fn valid_size((w, h): (u32, u32)) -> bool {
+    (2..=8192).contains(&w) && (2..=8192).contains(&h) && u64::from(w) * u64::from(h) <= 8192 * 4096
+}
+
 impl Project {
+    fn same_source(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256
+            && self.size == other.size
+            && self.duration == other.duration
+            && self
+                .audio
+                .iter()
+                .map(|t| t.stream)
+                .eq(other.audio.iter().map(|t| t.stream))
+    }
+
     pub fn timeline(&self) -> Result<Timeline, String> {
-        let (w, h) = self.size;
         if self.version != VERSION || self.source != SOURCE || self.revision == 0 {
             return Err("unsupported video project".into());
         }
-        if !(2..=8192).contains(&w)
-            || !(2..=8192).contains(&h)
-            || u64::from(w) * u64::from(h) > 8192 * 4096
-            || !(0. < self.output_scale && self.output_scale <= 1.)
-        {
+        if !valid_size(self.size) || !(0. < self.output_scale && self.output_scale <= 1.) {
             return Err("invalid video dimensions or scale".into());
         }
         if self.audio.len() > MAX_AUDIO

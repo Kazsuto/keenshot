@@ -1,0 +1,537 @@
+//! First save of a private draft. Keep received projects and raw imports
+//! outside the set of paths we can ever move or retire.
+use super::*;
+use admission::{directory, member, plain};
+use sha2::{Digest, Sha256};
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::path::PathBuf;
+use windows::core::HSTRING;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::*;
+
+fn stamp() -> Result<u128, String> {
+    Ok(std::time::UNIX_EPOCH.elapsed().map_err(text)?.as_nanos())
+}
+
+// Preflight only. A concurrent writer can still fill the disk.
+pub(super) fn check_space(parent: &Path, media: u64) -> Result<(), String> {
+    let path = HSTRING::from(parent);
+    let mut available = 0;
+    // SAFETY: path is terminated, available is writable for this call.
+    unsafe { GetDiskFreeSpaceExW(&path, Some(&mut available), None, None) }.map_err(text)?;
+    if media
+        .checked_add(2 * MAX_BYTES)
+        .is_none_or(|n| n > available)
+    {
+        return Err("not enough space for video project".into());
+    }
+    Ok(())
+}
+
+fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // SAFETY: the exclusively created file owns this handle with DELETE
+    // access, and info is an initialized buffer of the required size.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            std::ptr::from_ref(&info).cast(),
+            size_of_val(&info) as u32,
+        )
+    }
+    .map_err(text)
+}
+
+// Even process termination during a long copy should leave no partial MP4.
+pub(super) fn copy_media(
+    mut input: &File,
+    target: &Path,
+    mut progress: impl FnMut(u64),
+) -> Result<[u8; 32], String> {
+    input.rewind().map_err(text)?;
+    let len = input.metadata().map_err(text)?.len();
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .access_mode((FILE_GENERIC_WRITE | DELETE).0)
+        .share_mode(0)
+        .open(target)
+        .map_err(text)?;
+    delete_on_close(&output, true)?;
+    let mut block = [0; 64 * 1024];
+    let mut copied = 0;
+    let mut hash = Sha256::new();
+    while copied < len {
+        let n = input.read(&mut block).map_err(text)?;
+        if n == 0 {
+            return Err("incomplete media".into());
+        }
+        output.write_all(&block[..n]).map_err(text)?;
+        hash.update(&block[..n]);
+        copied += n as u64;
+        progress(copied);
+    }
+    output.sync_all().map_err(text)?;
+    delete_on_close(&output, false)?;
+    Ok(hash.finalize().into())
+}
+
+fn move_new(from: &Path, to: &Path) -> Result<(), String> {
+    // SAFETY: both paths are terminated and alive. No replace or copy flag.
+    unsafe {
+        MoveFileExW(
+            &HSTRING::from(from),
+            &HSTRING::from(to),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(text)
+}
+
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(
+        fs::canonicalize(path)
+            .map_err(text)?
+            .to_string_lossy()
+            .to_lowercase(),
+    ))
+}
+
+// Even a dangling link occupies a name. Never follow it to test existence.
+fn occupied(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(text(e)),
+    }
+}
+
+// The caller supplies two trusted roots from the local profile, never a
+// path from a descriptor. Only a numeric local id can address a draft.
+pub(crate) struct Storage<'a> {
+    pub data: &'a Path,
+    pub temp: &'a Path,
+}
+
+impl Storage<'_> {
+    pub fn draft(&self, id: u128) -> PathBuf {
+        self.data.join("video-drafts").join(id.to_string())
+    }
+
+    fn prepare(&self, estimate: u64) -> Result<(u128, PathBuf), String> {
+        let _profile = directory(self.data)?;
+        if resolved(self.data)?.starts_with(resolved(self.temp)?) {
+            return Err("temporary profile".into());
+        }
+        let root = self.data.join("video-drafts");
+        if !occupied(&root)? {
+            fs::create_dir(&root).map_err(text)?;
+        }
+        let _drafts = directory(&root)?;
+        check_space(&root, estimate)?;
+        let id = stamp()?;
+        Ok((id, self.draft(id)))
+    }
+
+    pub fn begin(&self, estimate: u64) -> Result<(u128, PathBuf), String> {
+        let (id, folder) = self.prepare(estimate)?;
+        fs::create_dir(&folder).map_err(text)?;
+        Ok((id, folder))
+    }
+
+    // Called after the recorder finalizes its own file in a fresh private draft.
+    pub fn finish_take(&self, id: u128, project: &Project) -> Result<(), String> {
+        let draft = self.draft(id);
+        let _lock = directory(&draft)?;
+        let media = File::options()
+            .write(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(draft.join(SOURCE))
+            .map_err(text)?;
+        crate::library::regular_size(&media)?;
+        media.sync_all().map_err(text)?;
+        drop(media);
+        Slot::Recovery.save(&draft, project)
+    }
+
+    pub fn receive(&self, folder: &Path) -> Result<(u128, WorkingCopy), String> {
+        let (id, work) = self.prepare(0)?;
+        Ok((id, WorkingCopy::receive(folder, &work)?))
+    }
+
+    pub fn import(&self, parent: &Path, name: &str) -> Result<u128, String> {
+        let original = member(parent, name)?;
+        let (size, tracks) = mp4::inspect(&original)?;
+        let (id, folder) = self.begin(original.metadata().map_err(text)?.len())?;
+        let path = folder.join(SOURCE);
+        let sha256 = copy_media(&original, &path, |_| {})?;
+        let lock = admission::source(&folder)?;
+        if admission::digest(&lock)? != sha256 {
+            return Err("import changed".into());
+        }
+        let frames = media::Frames::open(&path, None)?;
+        let levels = retouch::project_levels(&path)?;
+        if tracks != levels.len() {
+            return Err("missing audio tracks".into());
+        }
+        let project = Project {
+            version: VERSION,
+            revision: 1,
+            source: SOURCE.into(),
+            sha256,
+            size,
+            duration: frames.length(&path)?,
+            audio: levels
+                .iter()
+                .map(|t| Track {
+                    stream: t.stream,
+                    role: Role::Unlabeled,
+                    percent: 100,
+                    shift_ms: 0,
+                })
+                .collect(),
+            cuts: vec![],
+            masks: vec![],
+            silence: vec![],
+            output_scale: 1.,
+        };
+        Slot::Recovery.save(&folder, &project)?;
+        Ok(id)
+    }
+
+    fn destination(&self, parent: &Path, name: &str) -> Result<File, String> {
+        if !plain(name) {
+            return Err("invalid project name".into());
+        }
+        let lock = directory(parent)?;
+        let path = resolved(parent)?;
+        if path.starts_with(resolved(self.data)?) || path.starts_with(resolved(self.temp)?) {
+            return Err("private or temporary destination".into());
+        }
+        for dir in parent.ancestors() {
+            for slot in [Slot::Saved, Slot::Recovery] {
+                if occupied(&dir.join(slot.name()))? {
+                    return Err("nested video project".into());
+                }
+            }
+        }
+        if occupied(&parent.join(name))? {
+            return Err("destination in use".into());
+        }
+        crate::settings::usable(parent, self.data, self.temp)?;
+        Ok(lock)
+    }
+
+    pub fn save_as(
+        &self,
+        id: u128,
+        parent: &Path,
+        name: &str,
+        progress: impl FnMut(u64),
+    ) -> Result<(), String> {
+        let _destination = self.destination(parent, name)?;
+        let target = parent.join(name);
+        let work = self.draft(id);
+        let workspace = directory(&work)?;
+        for (slot, other) in [(Slot::Saved, Slot::Recovery), (Slot::Recovery, Slot::Saved)] {
+            if !occupied(&work.join(slot.name()))? {
+                let project = Project::read(&member(&work, other.name())?)?;
+                slot.save(&work, &project)?;
+            }
+        }
+        let state = Snapshot::read(&work)?;
+        // Never publish caches or silently discard unknown files.
+        if fs::read_dir(&work).map_err(text)?.count() != 3 {
+            return Err("unexpected draft contents".into());
+        }
+        if resolved(&work)?.components().next() == resolved(parent)?.components().next() {
+            drop(state);
+            drop(workspace);
+            return move_new(&work, &target);
+        }
+
+        check_space(parent, state.media.metadata().map_err(text)?.len())?;
+        let stage = parent.join(format!(".video-{}.part", stamp()?));
+        fs::create_dir(&stage).map_err(text)?;
+        let staging = directory(&stage)?;
+        if copy_media(&state.media, &stage.join(SOURCE), progress)? != state.saved.sha256 {
+            return Err("draft changed during copy".into());
+        }
+        for (slot, project) in [
+            (Slot::Recovery, &state.recovery),
+            (Slot::Saved, &state.saved),
+        ] {
+            let mut file = File::create_new(stage.join(slot.name())).map_err(text)?;
+            file.write_all(&serde_json::to_vec(project).map_err(text)?)
+                .map_err(text)?;
+            file.sync_all().map_err(text)?;
+        }
+        state.verify(&stage)?;
+        drop(staging);
+        move_new(&stage, &target)?;
+        let _published = directory(&target)?;
+        let _checked = state.verify(&target)?;
+
+        // Hold the checked destination open through retirement. Never recurse
+        // or delete any file selected by the received descriptor.
+        drop(state);
+        for file in [Slot::Saved.name(), Slot::Recovery.name(), SOURCE] {
+            fs::remove_file(work.join(file)).map_err(text)?;
+        }
+        drop(workspace);
+        fs::remove_dir(work).map_err(text)
+    }
+}
+
+struct Snapshot {
+    saved: Project,
+    recovery: Project,
+    media: File,
+    _documents: [File; 2],
+}
+
+impl Snapshot {
+    fn verify(&self, folder: &Path) -> Result<Self, String> {
+        let checked = Self::read(folder)?;
+        if checked.saved != self.saved || checked.recovery != self.recovery {
+            return Err("saved project mismatch".into());
+        }
+        Ok(checked)
+    }
+
+    fn read(folder: &Path) -> Result<Self, String> {
+        let documents = [
+            member(folder, Slot::Saved.name())?,
+            member(folder, Slot::Recovery.name())?,
+        ];
+        let saved = Project::read(&documents[0])?;
+        let recovery = Project::read(&documents[1])?;
+        if !saved.same_source(&recovery) {
+            return Err("recovery belongs to another source".into());
+        }
+        let media = saved.check_source(folder)?;
+        Ok(Self {
+            saved,
+            recovery,
+            media,
+            _documents: documents,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video_project::tests::{fixture, scratch};
+
+    fn identity(path: &Path) -> (u32, u32, u32) {
+        let file = File::open(path).unwrap();
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file is live and info is an exact-size output buffer.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.unwrap();
+        (
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        )
+    }
+
+    fn profile(root: &Path) -> (PathBuf, PathBuf) {
+        let data = root.join("app.keenshot.dev");
+        let temp = root.join("temp");
+        for name in ["history", "history-projects"] {
+            fs::create_dir_all(data.join(name)).unwrap();
+        }
+        fs::create_dir(&temp).unwrap();
+        fs::write(data.join("history/42.mp4"), b"history copy").unwrap();
+        (data, temp)
+    }
+
+    fn record(store: &Storage, root: &Path) -> Project {
+        let (id, folder) = store.begin(1024 * 1024).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        let mut take = fixture(&folder);
+        let source = folder.join(SOURCE);
+        let before = identity(&source);
+        store.finish_take(id, &take).unwrap();
+        assert_eq!(Slot::Recovery.open(&folder).unwrap(), take);
+        Slot::Saved.save(&folder, &take).unwrap();
+        take.revision += 1;
+        take.silence.push(200..300);
+        Slot::Recovery.save(&folder, &take).unwrap();
+        let copy = |_| panic!("unexpected copy on the same volume");
+        let busy = root.join("busy");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("other"), b"keep").unwrap();
+        assert!(store.save_as(id, root, "busy", copy).is_err());
+        assert_eq!(fs::read(busy.join("other")).unwrap(), b"keep");
+        assert_eq!(identity(&source), before);
+        store.save_as(id, root, "take", copy).unwrap();
+        assert!(!folder.exists());
+        let target = root.join("take");
+        let after = identity(&target.join(SOURCE));
+        println!("Same volume: {before:?} -> {after:?}");
+        assert_eq!(before, after);
+        assert_eq!(Slot::Saved.open(&target).unwrap().revision, 1);
+        assert_eq!(Slot::Recovery.open(&target).unwrap(), take);
+        take
+    }
+
+    #[test]
+    fn direct_take_import_and_received_copy_outlive_history() {
+        let root = scratch("durable");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let take = record(&store, &root);
+        let moved = root.join("moved");
+        fs::rename(root.join("take"), &moved).unwrap();
+        let source = moved.join(SOURCE);
+        let id = store.import(&moved, SOURCE).unwrap();
+        let draft = store.draft(id);
+        assert_ne!(identity(&source), identity(&draft.join(SOURCE)));
+        let imported = Slot::Recovery.open(&draft).unwrap();
+        assert_eq!(take.sha256, imported.sha256);
+        assert!(imported
+            .audio
+            .iter()
+            .all(|track| track.role == Role::Unlabeled));
+        let (received_id, copy) = store.receive(&moved).unwrap();
+        assert_eq!(copy.source, store.draft(received_id).join(SOURCE));
+        assert_eq!(copy.project, Slot::Saved.open(&moved).unwrap());
+        drop(copy);
+        crate::history::tests::clear_trial_history(&data.join("history"));
+        assert_eq!(Slot::Recovery.open(&draft).unwrap(), imported);
+        assert_eq!(Slot::Recovery.open(&moved).unwrap(), take);
+        assert_eq!(
+            Slot::Saved.open(&store.draft(received_id)).unwrap().sha256,
+            take.sha256
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn space_and_destination_errors_do_not_create_a_project() {
+        let root = scratch("destination");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        assert!(store.begin(u64::MAX).is_err());
+        assert!(store.begin(u64::MAX / 2).is_err());
+        assert_eq!(fs::read_dir(data.join("video-drafts")).unwrap().count(), 0);
+        let missing = root.join("missing");
+        for folder in [
+            &missing,
+            &data,
+            &temp,
+            &data.join("history"),
+            &data.join("video-drafts"),
+        ] {
+            assert!(store.destination(folder, "new").is_err());
+        }
+        assert!(!missing.exists());
+        for name in ["..", "dir/escape", r"..\other", "test:ads", "NUL"] {
+            assert!(store.destination(&root, name).is_err());
+            assert!(store.import(&root, name).is_err());
+        }
+        let nested = root.join("project");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("project.json"), b"other").unwrap();
+        assert!(store.destination(&nested, "nested").is_err());
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        assert!(move_new(&other, &nested).is_err());
+        assert_eq!(fs::read(nested.join("project.json")).unwrap(), b"other");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "isolated multi-process trial on two local volumes"]
+    fn storage_trial() {
+        let env_path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+        let root = env_path("KEENSHOT_STORAGE_PROFILE");
+        let destination = env_path("KEENSHOT_STORAGE_OUTPUT");
+        let original = env_path("KEENSHOT_STORAGE_INPUT");
+        let data = root.join("app.keenshot.dev");
+        let temp = root.join("temp");
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let hash = admission::digest(&File::open(&original).unwrap()).unwrap();
+        let moved = destination.join("moved");
+        println!("PID {}", std::process::id());
+        match std::env::var("KEENSHOT_STORAGE_STEP").unwrap().as_str() {
+            "interrupt" => {
+                profile(&root);
+                record(&store, &root);
+                let id = store
+                    .import(
+                        original.parent().unwrap(),
+                        original.file_name().unwrap().to_str().unwrap(),
+                    )
+                    .unwrap();
+                let folder = store.draft(id);
+                let imported = Slot::Recovery.open(&folder).unwrap();
+                assert_eq!(hash, imported.sha256);
+                assert_eq!(imported.size, (1920, 1080));
+                assert_eq!(imported.audio.len(), 2);
+                println!(
+                    "Imported {id}: {:?} ticks {} tracks {}",
+                    imported.size,
+                    imported.duration,
+                    imported.audio.len()
+                );
+                store
+                    .save_as(id, &destination, "saved", |n| {
+                        assert!(n < fs::metadata(&original).unwrap().len());
+                        println!("Interrupted at {n} bytes");
+                        std::process::exit(42);
+                    })
+                    .unwrap();
+                panic!("copy not interrupted");
+            }
+            "resume" => {
+                let id = std::env::var("KEENSHOT_STORAGE_ID")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let folder = store.draft(id);
+                let draft = Snapshot::read(&folder).unwrap();
+                assert_eq!(hash, draft.saved.sha256);
+                drop(draft);
+                let mut bytes = 0;
+                store
+                    .save_as(id, &destination, "saved", |n| bytes = n)
+                    .unwrap();
+                assert_eq!(bytes, fs::metadata(&original).unwrap().len());
+                assert!(!folder.exists());
+                fs::rename(destination.join("saved"), &moved).unwrap();
+                println!("Copied and verified {bytes} bytes, retired draft and moved project");
+            }
+            "restart" => {
+                assert_eq!(Snapshot::read(&moved).unwrap().saved.sha256, hash);
+                crate::history::tests::clear_trial_history(&data.join("history"));
+                let (id, copy) = store.receive(&moved).unwrap();
+                assert_eq!(hash, copy.project.sha256);
+                assert_eq!(copy.source, store.draft(id).join(SOURCE));
+                assert_eq!(Snapshot::read(&moved).unwrap().recovery.sha256, hash);
+                assert_eq!(
+                    Snapshot::read(&root.join("take"))
+                        .unwrap()
+                        .recovery
+                        .revision,
+                    2
+                );
+                println!("Cleared history, reopened moved project and original take");
+            }
+            _ => panic!("unknown test step"),
+        }
+    }
+}

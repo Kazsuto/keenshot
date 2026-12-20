@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
-fn plain(name: &str) -> bool {
+pub(super) fn plain(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -23,7 +23,7 @@ fn plain(name: &str) -> bool {
         .to_ascii_uppercase();
     !name.is_empty()
         && !name.ends_with(['.', ' '])
-        && !name.contains([':', '*', '?', '"', '<', '>', '|'])
+        && !name.contains([':', '*', '?', '"', '<', '>', '|', '/', '\\'])
         && !name.chars().any(char::is_control)
         && !matches!(
             stem.as_str(),
@@ -37,7 +37,7 @@ fn plain(name: &str) -> bool {
 
 // Open the device itself by its local NT name. Never resolve a drive letter
 // again, nor follow the name of any previously checked directory.
-fn directory(path: &Path) -> Result<File, String> {
+pub(super) fn directory(path: &Path) -> Result<File, String> {
     let raw = path.to_str().ok_or("invalid path")?;
     let tail = raw.get(3..).ok_or("no directory")?;
     if raw.len() > 32767
@@ -142,7 +142,14 @@ fn open(parent: Option<&File>, name: &str, directory: bool) -> Result<File, Stri
 }
 
 pub(super) fn source(folder: &Path) -> Result<File, String> {
-    open(Some(&directory(folder)?), SOURCE, false)
+    member(folder, SOURCE)
+}
+
+pub(super) fn member(folder: &Path, name: &str) -> Result<File, String> {
+    if !plain(name) {
+        return Err("invalid filename".into());
+    }
+    open(Some(&directory(folder)?), name, false)
 }
 
 pub(super) fn digest(mut file: &File) -> Result<[u8; 32], String> {
@@ -186,33 +193,25 @@ impl WorkingCopy {
         let root = directory(folder)?;
         let descriptor = open(Some(&root), Slot::Saved.name(), false)?;
         let project = Project::read(&descriptor)?;
-        if previous.is_some_and(|p| {
-            p.sha256 != project.sha256
-                || p.size != project.size
-                || p.duration != project.duration
-                || p.audio
-                    .iter()
-                    .map(|t| t.stream)
-                    .ne(project.audio.iter().map(|t| t.stream))
-        }) {
+        if previous.is_some_and(|p| !p.same_source(&project)) {
             return Err("review protections before reconnecting".into());
         }
         // A reconnect is about the media, never a request to discard local
         // masks, cuts or track settings in favour of a received document.
         let project = previous.cloned().unwrap_or(project);
         project.timeline()?;
-        let mut original = open(Some(&root), SOURCE, false)?;
+        let original = open(Some(&root), SOURCE, false)?;
         mp4::check(&original, &project)?;
         if digest(&original)? != project.sha256 {
             return Err("video content has changed".into());
         }
-        original.rewind().map_err(text)?;
+        storage::check_space(
+            work.parent().ok_or("no workspace")?,
+            original.metadata().map_err(text)?.len(),
+        )?;
         fs::create_dir(work).map_err(text)?;
         let source = work.join(SOURCE);
-        let mut copy = File::create_new(&source).map_err(text)?;
-        std::io::copy(&mut original, &mut copy).map_err(text)?;
-        copy.sync_all().map_err(text)?;
-        drop(copy);
+        storage::copy_media(&original, &source, |_| {})?;
         let lock = project.check_source(work)?;
         replace(
             &work.join(Slot::Saved.name()),
