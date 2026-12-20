@@ -140,20 +140,67 @@ impl Storage<'_> {
         Ok((id, folder))
     }
 
-    // Called after the recorder finalizes its own file in a fresh private draft.
-    pub fn finish_take(&self, id: u128, project: &Project) -> Result<(), String> {
-        let draft = self.draft(id);
-        let _lock = directory(&draft)?;
+    fn open_take(&self, draft: &Path) -> Result<File, String> {
+        if occupied(&draft.join(Slot::Recovery.name()))?
+            || occupied(&draft.join(Slot::Saved.name()))?
+        {
+            return Err("already finalized".into());
+        }
         let media = File::options()
+            .read(true)
             .write(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(draft.join(SOURCE))
             .map_err(text)?;
         crate::library::regular_size(&media)?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: media owns the handle and info is an exact-size output buffer.
+        unsafe { GetFileInformationByHandle(HANDLE(media.as_raw_handle()), &mut info) }
+            .map_err(text)?;
+        if info.nNumberOfLinks != 1 {
+            return Err("shared recording".into());
+        }
+        Ok(media)
+    }
+
+    // Called after the recorder finalizes its own file in a fresh private draft.
+    pub fn finish_take(&self, id: u128, project: &Project) -> Result<(), String> {
+        let draft = self.draft(id);
+        let _lock = directory(&draft)?;
+        let media = self.open_take(&draft)?;
         media.sync_all().map_err(text)?;
         drop(media);
         Slot::Recovery.save(&draft, project)
+    }
+
+    pub fn recorded(&self, id: u128, roles: &[(u32, Role)]) -> Result<(), String> {
+        let draft = self.draft(id);
+        let _lock = directory(&draft)?;
+        let media = self.open_take(&draft)?;
+        let ids: Vec<_> = roles.iter().map(|&(id, _)| id).collect();
+        let size = mp4::finish_audio(&media, &ids)?;
+        let sha256 = admission::digest(&media)?;
+        drop(media);
+        let path = draft.join(SOURCE);
+        let mut audio = Vec::new();
+        for (stream, id) in media::recorded_streams(&path)? {
+            let &(_, role) = roles
+                .iter()
+                .find(|&&(track, _)| track == id)
+                .ok_or("unknown recorded track")?;
+            audio.push(Track {
+                stream,
+                role,
+                percent: 100,
+                shift_ms: 0,
+            });
+        }
+        if audio.len() != roles.len() {
+            return Err("missing recorded track".into());
+        }
+        let project = Self::initial(&path, sha256, size, audio)?;
+        self.finish_take(id, &project)
     }
 
     pub fn receive(&self, folder: &Path) -> Result<(u128, WorkingCopy), String> {
@@ -171,34 +218,42 @@ impl Storage<'_> {
         if admission::digest(&lock)? != sha256 {
             return Err("import changed".into());
         }
-        let frames = media::Frames::open(&path, None)?;
         let levels = retouch::project_levels(&path)?;
         if tracks != levels.len() {
             return Err("missing audio tracks".into());
         }
-        let project = Project {
+        let audio = levels
+            .iter()
+            .map(|t| Track {
+                stream: t.stream,
+                role: Role::Unlabeled,
+                percent: 100,
+                shift_ms: 0,
+            })
+            .collect();
+        Slot::Recovery.save(&folder, &Self::initial(&path, sha256, size, audio)?)?;
+        Ok(id)
+    }
+
+    fn initial(
+        path: &Path,
+        sha256: [u8; 32],
+        size: (u32, u32),
+        audio: Vec<Track>,
+    ) -> Result<Project, String> {
+        Ok(Project {
             version: VERSION,
             revision: 1,
             source: SOURCE.into(),
             sha256,
             size,
-            duration: frames.length(&path)?,
-            audio: levels
-                .iter()
-                .map(|t| Track {
-                    stream: t.stream,
-                    role: Role::Unlabeled,
-                    percent: 100,
-                    shift_ms: 0,
-                })
-                .collect(),
+            duration: media::Frames::open(path, None)?.length(path)?,
+            audio,
             cuts: vec![],
             masks: vec![],
             silence: vec![],
             output_scale: 1.,
-        };
-        Slot::Recovery.save(&folder, &project)?;
-        Ok(id)
+        })
     }
 
     fn destination(&self, parent: &Path, name: &str) -> Result<File, String> {
@@ -377,6 +432,28 @@ mod tests {
         assert_eq!(Slot::Saved.open(&target).unwrap().revision, 1);
         assert_eq!(Slot::Recovery.open(&target).unwrap(), take);
         take
+    }
+
+    #[test]
+    fn a_recorded_track_cannot_relabel_an_existing_or_shared_file() {
+        let root = scratch("shared-recording");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let (id, folder) = store.begin(0).unwrap();
+        let project = fixture(&folder);
+        let roles = [(2, Role::Microphone), (3, Role::System)];
+        store.finish_take(id, &project).unwrap();
+        assert!(store.recorded(id, &roles).is_err());
+        let (other, second) = store.begin(0).unwrap();
+        fs::hard_link(folder.join(SOURCE), second.join(SOURCE)).unwrap();
+        assert!(store.recorded(other, &roles).is_err());
+        assert!(!second.join("recovery.json").exists());
+        fs::remove_file(second.join(SOURCE)).unwrap();
+        assert_eq!(Slot::Recovery.open(&folder).unwrap(), project);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -262,8 +262,47 @@ fn capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // Feed the same queues and one-shot device loss flag as the WASAPI thread.
+    #[derive(Default)]
+    pub(crate) struct Feed {
+        samples: Arc<Mutex<Vec<i16>>>,
+        lost: Arc<AtomicBool>,
+    }
+
+    impl Feed {
+        pub fn source(&self) -> Source {
+            Source {
+                samples: self.samples.clone(),
+                lost: self.lost.clone(),
+                peak: Default::default(),
+                stop: Default::default(),
+                thread: None,
+            }
+        }
+
+        pub fn push(&self, stereo: &[i16]) {
+            self.samples.lock().unwrap().extend_from_slice(stereo);
+        }
+
+        pub fn unplug(&self) {
+            self.lost.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn unplug_is_reported_once_and_preserves_queued_samples() {
+        let feed = Feed::default();
+        let source = feed.source();
+        feed.push(&[20, 30]);
+        feed.unplug();
+        assert!(source.lost());
+        assert_eq!(source.take(), [20, 30]);
+        assert!(!source.lost());
+        assert!(source.take().is_empty());
+    }
 
     #[test]
     fn review_audio_setup_error_releases_com() {

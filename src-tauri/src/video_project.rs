@@ -18,7 +18,7 @@ mod mp4;
 pub(crate) mod storage;
 pub use admission::WorkingCopy;
 
-const SOURCE: &str = "source.mp4";
+pub(crate) const SOURCE: &str = "source.mp4";
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_AUDIO: usize = 63; // Reader limit of 64 streams including video.

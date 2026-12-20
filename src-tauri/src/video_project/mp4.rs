@@ -80,7 +80,12 @@ fn fragment(file: &File, area: Range<u64>) -> Result<(), String> {
     })
 }
 
-fn track(file: &File, area: Range<u64>) -> Result<Option<(u32, u32)>, String> {
+enum Entry {
+    Video((u32, u32)),
+    Audio { es_id_offset: u64 },
+}
+
+fn track(file: &File, area: Range<u64>) -> Result<Entry, String> {
     let mdia = child(file, area, b"mdia", &[b"tkhd"])?;
     let minf = child(file, mdia, b"minf", &[b"mdhd", b"hdlr"])?;
     let dinf = child(file, minf.clone(), b"dinf", &[b"vmhd", b"smhd", b"stbl"])?;
@@ -102,10 +107,10 @@ fn track(file: &File, area: Range<u64>) -> Result<Option<(u32, u32)>, String> {
     if u64::from_be_bytes(bytes(file, desc.clone())?) != 1 {
         return Err(INVALID.into());
     }
-    let mut video = None;
+    let mut entry = None;
     boxes(file, desc.start + 8..desc.end, |tag, data| {
         // Single sample entry, reference index 1 into the checked table.
-        if video.is_some() || u64::from_be_bytes(bytes(file, data.clone())?) != 1 {
+        if entry.is_some() || u64::from_be_bytes(bytes(file, data.clone())?) != 1 {
             return Err(INVALID.into());
         }
         match tag {
@@ -119,7 +124,7 @@ fn track(file: &File, area: Range<u64>) -> Result<Option<(u32, u32)>, String> {
                     return Err(INVALID.into());
                 }
                 child(file, data.start + 78..data.end, b"avcC", &[])?;
-                video = Some(Some(size));
+                entry = Some(Entry::Video(size));
             }
             b"mp4a" => {
                 let esds = child(file, data.start + 28..data.end, b"esds", &[])?;
@@ -132,13 +137,15 @@ fn track(file: &File, area: Range<u64>) -> Result<Option<(u32, u32)>, String> {
                 {
                     return Err(INVALID.into());
                 }
-                video = Some(None);
+                entry = Some(Entry::Audio {
+                    es_id_offset: esds.start + 9,
+                });
             }
             _ => return Err(INVALID.into()),
         }
         Ok(())
     })?;
-    video.ok_or_else(|| INVALID.into())
+    entry.ok_or_else(|| INVALID.into())
 }
 
 pub(super) fn check(file: &File, project: &Project) -> Result<(), String> {
@@ -149,6 +156,46 @@ pub(super) fn check(file: &File, project: &Project) -> Result<(), String> {
 }
 
 pub(super) fn inspect(file: &File) -> Result<((u32, u32), usize), String> {
+    inspect_tracks(file, |_, _| Ok(()))
+}
+
+// Only for the newly encoded, exclusively held draft, before its first
+// sync and digest. The sink leaves each ES_ID at zero. Fill it with the
+// MP4 track id so that the reader can identify even two silent tracks.
+pub(super) fn finish_audio(mut file: &File, ids: &[u32]) -> Result<(u32, u32), String> {
+    let mut fields = Vec::new();
+    let (size, count) = inspect_tracks(file, |area, offset| {
+        let header = child(file, area, b"tkhd", &[b"mdia"])?;
+        let track = match bytes::<1>(file, header.clone())? {
+            [0] => header.start + 12,
+            [1] => header.start + 20,
+            _ => return Err(INVALID.into()),
+        };
+        let id = u32::from_be_bytes(bytes(file, track..header.end)?);
+        if !(1..=65535).contains(&id)
+            || !ids.contains(&id)
+            || fields.iter().any(|&(_, other)| id == other)
+        {
+            return Err("unrecognized recorded track".into());
+        }
+        fields.push((offset, id));
+        Ok(())
+    })?;
+    if count != ids.len() {
+        return Err("incomplete recorded tracks".into());
+    }
+    for (offset, id) in fields {
+        file.seek(SeekFrom::Start(offset)).map_err(text)?;
+        file.write_all(&u16::try_from(id).map_err(text)?.to_be_bytes())
+            .map_err(text)?;
+    }
+    Ok(size)
+}
+
+fn inspect_tracks(
+    file: &File,
+    mut audio: impl FnMut(Range<u64>, u64) -> Result<(), String>,
+) -> Result<((u32, u32), usize), String> {
     let size = file.metadata().map_err(text)?.len();
     if &bytes::<12>(file, 0..size)? != b"\0\0\0\x18ftypmp42" {
         return Err(INVALID.into());
@@ -195,9 +242,12 @@ pub(super) fn inspect(file: &File) -> Result<((u32, u32), usize), String> {
                         }
                         b"trak" if tracks < MAX_AUDIO + 1 => {
                             tracks += 1;
-                            if let Some(size) = track(file, data)? {
-                                if dimensions.replace(size).is_some() {
-                                    return Err(INVALID.into());
+                            match track(file, data.clone())? {
+                                Entry::Audio { es_id_offset } => audio(data, es_id_offset)?,
+                                Entry::Video(size) => {
+                                    if dimensions.replace(size).is_some() {
+                                        return Err(INVALID.into());
+                                    }
                                 }
                             }
                         }
@@ -220,6 +270,31 @@ pub(super) fn inspect(file: &File) -> Result<((u32, u32), usize), String> {
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+
+    #[test]
+    fn recording_ids_only_fill_the_two_audio_descriptors() {
+        let dir = scratch("track-ids");
+        fixture(&dir);
+        let path = dir.join(SOURCE);
+        let mut expected = fs::read(&path).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        for ids in [&[2, 2][..], &[2], &[1, 2]] {
+            assert!(finish_audio(&file, ids).is_err());
+            assert_eq!(fs::read(&path).unwrap(), expected);
+        }
+        finish_audio(&file, &[3, 2]).unwrap();
+        drop(file);
+        let fields: Vec<_> = expected
+            .windows(4)
+            .enumerate()
+            .filter_map(|(i, tag)| (tag == b"esds").then_some(i + 14))
+            .collect();
+        assert_eq!(fields.len(), 2);
+        expected[fields[0]] = 2;
+        expected[fields[1]] = 3;
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reject_external_references_and_broken_boundaries_before_probing() {

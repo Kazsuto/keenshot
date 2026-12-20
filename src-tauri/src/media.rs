@@ -271,6 +271,25 @@ impl Writer {
         }
     }
 
+    // The MP4 sink's track ids, in the order used by Writer::audio.
+    #[cfg(test)]
+    pub fn audio_ids(&self) -> Result<Vec<u32>, String> {
+        self.audio
+            .iter()
+            .map(|&(index, _)| {
+                let mut raw = std::ptr::null_mut();
+                // SAFETY: the live sink owns this stream and returns an owned
+                // reference for exactly the requested interface on success.
+                unsafe {
+                    self.sink
+                        .GetServiceForStream(index, &GUID::zeroed(), &IMFStreamSink::IID, &mut raw)
+                        .map_err(text)?;
+                    IMFStreamSink::from_raw(raw).GetIdentifier().map_err(text)
+                }
+            })
+            .collect()
+    }
+
     pub fn finish(self) -> Result<(), String> {
         // SAFETY: Media Foundation was started on the thread that created this writer.
         unsafe { self.sink.Finalize().map_err(text) }
@@ -586,6 +605,36 @@ pub fn project_streams(path: &Path) -> Result<Vec<u32>, String> {
         let reader =
             MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
         audio_streams(&reader, true)
+    }
+}
+
+// The reader's stream indices can be in reverse order. Match by ES_ID
+// from the sample description of the prototype's own AAC writer.
+#[cfg(test)]
+pub fn recorded_streams(path: &Path) -> Result<Vec<(u32, u32)>, String> {
+    let _com = init_thread()?;
+    // SAFETY: COM is initialized and GetBlob has a fixed-size output
+    // buffer. Only read the descriptor after checking its full length.
+    unsafe {
+        let reader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
+        let mut streams = Vec::new();
+        for index in audio_streams(&reader, true)? {
+            let kind = reader.GetNativeMediaType(index, 0).map_err(text)?;
+            let mut desc = [0; 100];
+            let mut size = 0;
+            kind.GetBlob(&MF_MT_MPEG4_SAMPLE_DESCRIPTION, &mut desc, Some(&mut size))
+                .map_err(text)?;
+            if size != 100 || &desc[56..60] != b"esds" || desc[64] != 3 {
+                return Err("unsupported recorded audio description".into());
+            }
+            let id = u32::from(u16::from_be_bytes([desc[69], desc[70]]));
+            if id == 0 || streams.iter().any(|&(_, other)| id == other) {
+                return Err("missing or duplicate recorded audio id".into());
+            }
+            streams.push((index, id));
+        }
+        Ok(streams)
     }
 }
 
@@ -1402,7 +1451,7 @@ pub(crate) fn assert_com_released() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::timeline::Timeline;
 
@@ -1782,7 +1831,7 @@ mod tests {
         }
     }
 
-    fn tone_strength(stereo: &[i16], hz: f64) -> f64 {
+    pub(crate) fn tone_strength(stereo: &[i16], hz: f64) -> f64 {
         let (mut re, mut im) = (0., 0.);
         for (i, pair) in stereo.as_chunks::<2>().0.iter().enumerate() {
             let phase = i as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
@@ -1927,6 +1976,17 @@ mod tests {
             println!("first audible sample {peak}");
             assert!(peak.abs_diff(36000) <= 800);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recording_reader_rejects_an_unidentified_audio_track() {
+        let dir = std::env::temp_dir().join(format!("unlabeled-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.mp4");
+        video_trial_clip(&path, 30, 1);
+        assert_eq!(project_streams(&path).unwrap().len(), 2);
+        assert!(recorded_streams(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -31,6 +31,9 @@ use crate::media::{self, GifOptions, Writer, RATE, SECOND};
 use crate::settings::{self, Settings, VideoMax};
 use crate::{modes, shell, surfaces, thumbs};
 
+#[cfg(test)]
+pub(crate) mod project;
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// What the control bar, the tray menu and the shortcuts ask of a recording.
@@ -559,9 +562,51 @@ fn video_trial() -> bool {
 /// The sound of one source waiting to be written, interleaved stereo.
 struct Pending {
     source: Source,
-    /// The microphone, which says when it stops.
-    mic: bool,
+    input: Input,
     samples: Vec<i16>,
+}
+
+// Keep the successful opens in writer order. A lost source keeps its
+// slot: give() fills the gap with silence without rerouting its neighbour.
+fn open_sources(
+    mic: bool,
+    system: bool,
+    settings: &Settings,
+    mut start: impl FnMut(Input) -> Result<Source, String>,
+    mut missing: impl FnMut(&Input, String) -> Result<(), String>,
+) -> Result<Vec<Pending>, String> {
+    let mut sources = Vec::new();
+    let inputs = [
+        mic.then(|| Input::Mic(settings.rec_mic_device.clone())),
+        system.then_some(Input::System),
+    ];
+    for input in inputs.into_iter().flatten() {
+        match start(input.clone()) {
+            Ok(source) => sources.push(Pending {
+                source,
+                input,
+                samples: Vec::new(),
+            }),
+            Err(error) => missing(&input, error)?,
+        }
+    }
+    Ok(sources)
+}
+
+fn poll_sources(sources: &mut [Pending], paused: bool, mut lost: impl FnMut(&Input)) {
+    for pending in sources {
+        if pending.source.lost() {
+            lost(&pending.input);
+        }
+        let taken = pending.source.take();
+        if !paused {
+            pending.samples.extend(taken);
+        }
+    }
+}
+
+fn track_layout(count: usize, separate: bool, channels: u32) -> Vec<u32> {
+    vec![channels; if separate { count } else { count.min(1) }]
 }
 
 /// Exactly `frames` frames of `samples`: what came, then silence if the source gave less (the PC's sound
@@ -729,33 +774,21 @@ fn take(
     let mut grabbing = Some(grabbing);
 
     let channels = if settings.audio_mono { 1 } else { 2 };
-    let mut sources = Vec::new();
-    if mic {
-        match Source::start(Input::Mic(settings.rec_mic_device.clone())) {
-            Ok(source) => sources.push(Pending {
-                source,
-                mic: true,
-                samples: Vec::new(),
-            }),
-            Err(error) => eprintln!("microphone: {error}"),
-        }
-    }
-    if request.system && !request.gif {
-        match Source::start(Input::System) {
-            Ok(source) => sources.push(Pending {
-                source,
-                mic: false,
-                samples: Vec::new(),
-            }),
-            Err(error) => eprintln!("PC sound: {error}"),
-        }
-    }
+    let mut sources = open_sources(
+        mic,
+        request.system && !request.gif,
+        settings,
+        Source::start,
+        |input, error| {
+            match input {
+                Input::Mic(_) => eprintln!("microphone: {error}"),
+                Input::System => eprintln!("PC sound: {error}"),
+            }
+            Ok(())
+        },
+    )?;
     let separate = settings.audio_separate && sources.len() == 2;
-    let tracks: Vec<u32> = match (separate, sources.is_empty()) {
-        (true, _) => vec![channels, channels],
-        (false, false) => vec![channels],
-        (false, true) => vec![],
-    };
+    let tracks = track_layout(sources.len(), separate, channels);
     let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
     // Time starts with the first frame.
@@ -827,17 +860,11 @@ fn take(
             told = Instant::now();
             set_state(app, |state| state.elapsed_ms = (now / 10_000) as u64);
         }
-        for pending in &mut sources {
-            // An unplugged microphone: the picture goes on, without the voice.
-            if pending.mic && pending.source.lost() {
+        poll_sources(&mut sources, clock.paused_at.is_some(), |input| {
+            if matches!(input, Input::Mic(_)) {
                 surfaces::toast(app, "micStopped");
             }
-            let taken = pending.source.take();
-            // What the sources hear during a pause is not recorded.
-            if clock.paused_at.is_none() {
-                pending.samples.extend(taken);
-            }
-        }
+        });
         if clock.paused_at.is_some() {
             continue;
         }
@@ -1107,6 +1134,18 @@ pub fn level() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_tracks_still_honor_the_mix_setting() {
+        let mut settings = Settings::default();
+        assert_eq!(track_layout(2, settings.audio_separate, 2), [2]);
+        settings.audio_separate = true;
+        assert_eq!(track_layout(2, settings.audio_separate, 1), [1, 1]);
+        for separate in [false, true] {
+            assert_eq!(track_layout(1, separate, 2), [2]);
+            assert!(track_layout(0, separate, 2).is_empty());
+        }
+    }
 
     #[test]
     fn video_trial_clock_spans_pauses_and_long_captures() {
