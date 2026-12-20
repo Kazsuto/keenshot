@@ -33,7 +33,6 @@ export function ProjectAction({ edit, change }: { edit: boolean; change: Change 
           {t(value ? "project.edit" : "project.keep")}
         </label>
       ))}
-      <p className="px-2 pt-1 text-xs text-gc-ink-2">{t("project.draftOnly")}</p>
     </>
   );
 }

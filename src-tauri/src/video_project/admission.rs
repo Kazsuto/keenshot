@@ -3,7 +3,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-#[cfg(test)]
 use std::path::PathBuf;
 use windows::core::{HSTRING, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -166,7 +165,6 @@ pub(crate) fn digest(mut file: &File) -> Result<[u8; 32], String> {
     }
 }
 
-#[cfg(test)]
 pub struct WorkingCopy {
     pub project: Project,
     pub source: PathBuf,
@@ -174,14 +172,41 @@ pub struct WorkingCopy {
     _lock: File,
 }
 
-#[cfg(test)]
 impl WorkingCopy {
+    pub fn resume(folder: &Path, project: Project) -> Result<Self, String> {
+        let lock = project.check_source(folder)?;
+        gestures::checked(folder, &project)?;
+        Ok(Self {
+            project,
+            source: folder.join(SOURCE),
+            _lock: lock,
+        })
+    }
+
+    // The local draft already contains the admitted source. A moved project
+    // may restore its reference, never replace the local edits or media.
+    pub fn verify_location(&self, folder: &Path) -> Result<Project, String> {
+        let _dir = directory(folder)?;
+        let project = Project::read(&member(folder, Slot::Saved.name())?)?;
+        if !self.project.same_source(&project) {
+            return Err("review protections before reconnecting".into());
+        }
+        let media = source(folder)?;
+        mp4::check(&media, &project)?;
+        if digest(&media)? != self.project.sha256 {
+            return Err("video content has changed".into());
+        }
+        gestures::checked(folder, &project)?;
+        Ok(project)
+    }
+
     pub fn receive(folder: &Path, work: &Path) -> Result<Self, String> {
         Self::admit(folder, work, None)
     }
 
     // Retire the old grant before checking a replacement. A mismatch leaves
     // the saved draft intact but returns no renderable input.
+    #[cfg(test)]
     pub fn reconnect(
         self,
         folder: &Path,

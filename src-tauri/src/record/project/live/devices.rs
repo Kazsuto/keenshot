@@ -76,12 +76,11 @@ pub fn failed(app: &AppHandle) {
     surfaces::toast(app, "recordFailed");
 }
 
-/// Keep the draft private until the project editor can accept a draft ID.
-/// The quick retouch would expose its source as a shareable thumbnail.
-pub fn edit(_: &AppHandle, _: u128) {
-    crate::commands::trace(format_args!(
-        "project editor unavailable, kept private draft"
-    ));
+pub fn edit(app: &AppHandle, draft: u128) {
+    if let Err(error) = crate::retouch::studio::take(app, draft) {
+        crate::commands::trace(format_args!("project open: {error}"));
+        surfaces::toast(app, "projectOpenFailed");
+    }
 }
 
 pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, String> {

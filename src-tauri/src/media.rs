@@ -341,7 +341,11 @@ impl Frames {
         Self::decode(path, width, false)
     }
 
-    fn decode(path: &Path, width: Option<u32>, preserve_timing: bool) -> Result<Frames, String> {
+    pub(crate) fn decode(
+        path: &Path,
+        width: Option<u32>,
+        preserve_timing: bool,
+    ) -> Result<Frames, String> {
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread.
         unsafe {
@@ -1142,6 +1146,37 @@ pub(crate) fn valid_mask([x, y, right, bottom]: [f64; 4], (w, h): (u32, u32)) ->
     0. <= x && x < right && right <= f64::from(w) && 0. <= y && y < bottom && bottom <= f64::from(h)
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn mask_picture(
+    masks: &[(std::ops::Range<i64>, [f64; 4])],
+    pixels: &mut [u8],
+    size: (u32, u32),
+    shown: std::ops::Range<i64>,
+) -> Result<(), String> {
+    let (w, _) = size;
+    for (span, rect) in masks {
+        if span.start >= shown.end || span.end <= shown.start {
+            continue;
+        }
+        let [x, y, right, bottom] = *rect;
+        if !valid_mask(*rect, size) {
+            return Err("invalid source mask".into());
+        }
+        let left = x.floor() as usize;
+        let end = right.ceil() as usize;
+        for row in y.floor() as usize..bottom.ceil() as usize {
+            let base = row * w as usize;
+            pixels
+                .as_chunks_mut::<4>()
+                .0
+                .get_mut(base + left..base + end)
+                .ok_or("truncated source")?
+                .fill([0, 0, 0, 255]);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 impl ProjectTrial {
     fn picture(
@@ -1151,21 +1186,7 @@ impl ProjectTrial {
         shown: std::ops::Range<i64>,
     ) -> Result<Vec<u8>, String> {
         let (w, h) = size;
-        for (span, rect) in &self.masks {
-            if span.start >= shown.end || span.end <= shown.start {
-                continue;
-            }
-            let [x, y, right, bottom] = *rect;
-            if !valid_mask(*rect, size) {
-                return Err("invalid source mask".into());
-            }
-            let left = x.floor() as usize;
-            let end = right.ceil() as usize;
-            for row in y.floor() as usize..bottom.ceil() as usize {
-                let base = row * w as usize;
-                pixels.as_chunks_mut::<4>().0[base + left..base + end].fill([0, 0, 0, 255]);
-            }
-        }
+        mask_picture(&self.masks, &mut pixels, size, shown)?;
         let Some(([x, y, width, height], (ow, oh))) = self.zoom else {
             return Ok(pixels);
         };

@@ -193,6 +193,24 @@ pub fn project_control(window: WebviewWindow, action: studio::Control) -> Result
     studio::control(window, action)
 }
 
+#[tauri::command(async)]
+pub fn project_list(app: AppHandle) -> Result<Vec<retouch::studio::Entry>, String> {
+    retouch::studio::list(&app)
+}
+
+#[tauri::command(async)]
+pub fn project_open(window: WebviewWindow, request: retouch::studio::Open) -> Result<(), String> {
+    retouch::studio::open(&window, request)
+}
+
+#[tauri::command(async)]
+pub fn project_document(
+    window: WebviewWindow,
+    action: retouch::studio::Action,
+) -> Result<Option<retouch::studio::View>, String> {
+    retouch::studio::document(&window, action)
+}
+
 /// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen, after `delay`
 /// seconds if the bar asks for them.
 #[tauri::command(async)]

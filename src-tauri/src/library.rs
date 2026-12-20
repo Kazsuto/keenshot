@@ -177,6 +177,41 @@ fn open_media(path: &Path) -> Result<(fs::File, String), String> {
     Ok((file, mime))
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn project_preview(label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let mut response = Response::new(Vec::new());
+    response.headers_mut().insert(
+        "Cache-Control",
+        tauri::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(origin) = request.headers().get("Origin") {
+        if origin == "http://tauri.localhost"
+            || origin == "https://tauri.localhost"
+            || (cfg!(debug_assertions) && origin == "http://localhost:1420")
+        {
+            response
+                .headers_mut()
+                .insert("Access-Control-Allow-Origin", origin.clone());
+        }
+    }
+    let poster = request
+        .uri()
+        .path()
+        .strip_prefix("/project-")
+        .filter(|_| request.method() == "GET")
+        .and_then(|token| crate::retouch::studio::poster(label, token).ok());
+    if let Some(bytes) = poster {
+        response.headers_mut().insert(
+            "Content-Type",
+            tauri::http::HeaderValue::from_static("image/png"),
+        );
+        *response.body_mut() = bytes;
+    } else {
+        *response.status_mut() = tauri::http::StatusCode::FORBIDDEN;
+    }
+    response
+}
+
 pub(crate) fn preview(
     request: &Request<Vec<u8>>,
     allowed: impl FnOnce(&Path) -> bool,

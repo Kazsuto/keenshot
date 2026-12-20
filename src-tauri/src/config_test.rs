@@ -177,6 +177,12 @@ fn review_window_permissions_are_scoped() {
     assert!(allowed("editor-2", "window", "is_maximized"));
     assert!(allowed("library", "window", "start_dragging"));
     assert!(allowed("preferences", "window", "internal_toggle_maximize"));
+    // The private document has a draggable title bar. Only the Rust
+    // document command may destroy it after a close decision.
+    assert!(allowed("project-1", "window", "start_dragging"));
+    assert!(allowed("project-2", "window", "internal_toggle_maximize"));
+    assert!(!allowed("project-3", "window", "destroy"));
+    assert!(!allowed("project-4", "window", "close"));
     assert!(allowed("overlay-1", "event", "listen"));
     assert!(!allowed("menu", "window", "destroy"));
     assert!(!allowed("overlay-2", "event", "emit"));
@@ -207,6 +213,7 @@ fn review_window_permissions_are_scoped() {
         "library",
         "pin-*",
         "preferences",
+        "project-*",
         "recbar-*",
         "retouch-*",
         "welcome",

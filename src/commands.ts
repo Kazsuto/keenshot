@@ -273,6 +273,19 @@ export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "u
  * update check and no PATH option. */
 export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null; store: boolean };
 
+export type ProjectEntry = { id: string; folder: string; bytes: number | null; interrupted: boolean };
+export type ProjectOpen = "pick" | { library: string } | { draft: string } | { recent: string } | { locate: string } | { forget: string };
+export type ProjectView = {
+  name: string;
+  size: [number, number];
+  durationMs: number;
+  tracks: number;
+  recovered: boolean;
+  readOnly: boolean;
+  preview: string | null;
+};
+export type ProjectAction = "info" | "save" | "keep" | "discard" | "reconnect";
+
 type Commands = {
   quit: () => void;
   toast_act: (request: { key: string }) => void;
@@ -299,6 +312,9 @@ type Commands = {
   project_probe: (request: { probe: "inspect" | "levels" | "close" | { test: ProjectInputs } }) => ProjectLevels;
   project_start: (request: { plan: ProjectPlan }) => void;
   project_control: (request: { action: "ready" | "disable" | "erase" }) => void;
+  project_list: () => ProjectEntry[];
+  project_open: (args: { request: ProjectOpen }) => void;
+  project_document: (args: { action: ProjectAction }) => ProjectView | null;
   /** Records the whole screen under the pointer at once. */
   record_screen: () => void;
   record_do: (request: { action: RecordAction }) => void;

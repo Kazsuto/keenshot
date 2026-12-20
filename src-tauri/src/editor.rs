@@ -418,6 +418,10 @@ pub fn file_arg(args: &[String]) -> Option<&String> {
         Some(at) => args.get(at + 1),
         None => args.iter().skip(1).find(|arg| {
             let path = Path::new(arg);
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            if crate::retouch::studio::descriptor(path) {
+                return path.is_absolute();
+            }
             match crate::links::on_this_pc(path) {
                 true => path.is_file(),
                 false => path.is_absolute(),
@@ -449,6 +453,10 @@ pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
 
 /// Opens a file: an image or a project in the editor, a video in the retouch.
 pub fn open_path(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if crate::retouch::studio::descriptor(&path) {
+        return crate::retouch::studio::open_file(app, path);
+    }
     match crate::retouch::is_video(&path) {
         true => crate::retouch::open(app, path, None),
         false => open(

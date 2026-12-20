@@ -1,0 +1,280 @@
+//! The private shelf never walks the captures tree or probes a recent
+//! location just to list it. Recent references are not deletion authority.
+use super::*;
+use admission::{directory, member};
+use recovery::Recovery;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use storage::{occupied, Storage};
+
+const INDEX: &str = "video-recent.json";
+const MAX_RECENT: usize = 32;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recent {
+    id: String,
+    folder: PathBuf,
+    fingerprint: [u8; 32],
+}
+
+fn fingerprint(project: &Project) -> Result<[u8; 32], String> {
+    Ok(Sha256::digest(serde_json::to_vec(project).map_err(text)?).into())
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub folder: PathBuf,
+    pub bytes: Option<u64>,
+    pub interrupted: bool,
+}
+
+pub struct Draft {
+    pub id: u128,
+    pub copy: WorkingCopy,
+    pub recovered: bool,
+}
+
+impl Storage<'_> {
+    fn recents(&self) -> Result<Vec<Recent>, String> {
+        let _dir = directory(self.data)?;
+        if !occupied(&self.data.join(INDEX))? {
+            return Ok(vec![]);
+        }
+        let bytes = Project::bytes(&member(self.data, INDEX)?)?;
+        let rows: Vec<Recent> = serde_json::from_slice(&bytes).map_err(text)?;
+        if rows.len() > MAX_RECENT {
+            return Err("invalid recent list".into());
+        }
+        Ok(rows)
+    }
+
+    fn update(&self, rows: &[Recent]) -> Result<(), String> {
+        let _dir = directory(self.data)?;
+        let bytes = serde_json::to_vec(rows).map_err(text)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("recent list too large".into());
+        }
+        let part = self.data.join(format!(
+            ".video-{:?}.part",
+            windows::core::GUID::new().map_err(text)?
+        ));
+        let mut file = File::create_new(&part).map_err(text)?;
+        let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        result
+            .and_then(|_| fs::rename(&part, self.data.join(INDEX)))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&part);
+            })
+            .map_err(text)
+    }
+
+    pub fn remember(
+        &self,
+        folder: &Path,
+        project: &Project,
+        moved: Option<&str>,
+    ) -> Result<(), String> {
+        let mut rows = self.recents()?;
+        let hash = fingerprint(project)?;
+        let id = rows
+            .iter()
+            .find(|r| (r.folder == folder || Some(r.id.as_str()) == moved) && r.fingerprint == hash)
+            .map(|r| r.id.clone());
+        rows.retain(|r| r.folder != folder && Some(r.id.as_str()) != moved);
+        rows.insert(
+            0,
+            Recent {
+                id: match id {
+                    Some(id) => id,
+                    None => format!("{:?}", windows::core::GUID::new().map_err(text)?),
+                },
+                folder: folder.to_owned(),
+                fingerprint: hash,
+            },
+        );
+        rows.truncate(MAX_RECENT);
+        self.update(&rows)
+    }
+
+    pub fn forget(&self, id: &str) -> Result<(), String> {
+        let mut rows = self.recents()?;
+        let at = rows
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or("unknown project")?;
+        rows.remove(at);
+        self.update(&rows)
+    }
+
+    // Keep the checked descriptor locked until admission has finished.
+    pub fn recent(&self, id: &str, moved: Option<&Path>) -> Result<(PathBuf, File), String> {
+        let row = self
+            .recents()?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or("unknown project")?;
+        let folder = moved.unwrap_or(&row.folder);
+        let lock = member(folder, Slot::Saved.name())?;
+        if fingerprint(&Project::read(&lock)?)? != row.fingerprint {
+            return Err("project changed".into());
+        }
+        Ok((folder.to_owned(), lock))
+    }
+
+    pub fn entries(&self) -> Result<Vec<Entry>, String> {
+        let mut rows = Vec::new();
+        let _profile = directory(self.data)?;
+        let root = self.data.join("video-drafts");
+        if occupied(&root)? {
+            let _lock = self.checked_drafts()?;
+            for item in fs::read_dir(root).map_err(text)? {
+                let name = item.map_err(text)?.file_name();
+                let Some(id) = name.to_str().and_then(|s| s.parse::<u128>().ok()) else {
+                    continue;
+                };
+                if name != std::ffi::OsStr::new(&id.to_string()) {
+                    continue;
+                }
+                if let Ok(row) = self.entry(id) {
+                    rows.push(row);
+                }
+            }
+            rows.sort_by_cached_key(|row| {
+                std::cmp::Reverse(row.id.parse::<u128>().unwrap_or_default())
+            });
+        }
+        rows.extend(self.recents()?.into_iter().map(|r| Entry {
+            id: r.id,
+            folder: r.folder,
+            bytes: None,
+            interrupted: false,
+        }));
+        Ok(rows)
+    }
+
+    fn entry(&self, id: u128) -> Result<Entry, String> {
+        let folder = self.draft(id);
+        let _lock = directory(&folder)?;
+        recovery::retained(&folder)?;
+        let mut bytes = 0u64;
+        let mut interrupted = true;
+        for name in [
+            SOURCE,
+            Slot::Saved.name(),
+            Slot::Recovery.name(),
+            recovery::MANUAL,
+            gestures::NAME,
+        ] {
+            if occupied(&folder.join(name))? {
+                bytes =
+                    bytes.saturating_add(member(&folder, name)?.metadata().map_err(text)?.len());
+                interrupted &= name != Slot::Saved.name() && name != Slot::Recovery.name();
+            }
+        }
+        if interrupted && !occupied(&folder.join(recovery::MANUAL))? {
+            return Err("incomplete import".into());
+        }
+        Ok(Entry {
+            id: id.to_string(),
+            folder,
+            bytes: Some(bytes),
+            interrupted,
+        })
+    }
+
+    // Saving from the editor commits the displayed recovery revision first.
+    // The lower-level move operation preserves both slots as they stand.
+    pub fn save_current(
+        &self,
+        id: u128,
+        expected: &Project,
+        parent: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        let current = self.resume(id)?;
+        if current.id != id || current.copy.project != *expected {
+            return Err("stale draft".into());
+        }
+        let folder = self.draft(id);
+        if occupied(&folder.join(Slot::Saved.name()))? {
+            let file = member(&folder, Slot::Saved.name())?;
+            let bytes = Project::bytes(&file)?;
+            drop(file);
+            match serde_json::from_slice::<Project>(&bytes) {
+                Ok(previous) if previous != *expected => Slot::Saved.save(&folder, expected)?,
+                Ok(_) => (),
+                Err(e) if e.is_eof() => (),
+                Err(e) => return Err(text(e)),
+            }
+        }
+        drop(current);
+        self.save_as(id, parent, name, |_| {})
+    }
+
+    pub fn resume(&self, id: u128) -> Result<Draft, String> {
+        let (id, project, recovered) = match self.recovery_state(id)? {
+            Recovery::Current(project) => (id, project, false),
+            Recovery::TailLost { copy, .. } => {
+                (copy, Slot::Recovery.open(&self.draft(copy))?, true)
+            }
+        };
+        Ok(Draft {
+            id,
+            copy: WorkingCopy::resume(&self.draft(id), project)?,
+            recovered,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video_project::tests::{fixture, scratch};
+
+    #[test]
+    fn shelf_survives_restart_and_forgetting_never_deletes_the_moved_project() {
+        let root = scratch("shelf");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, folder) = store.begin(0).unwrap();
+        let project = fixture(&folder);
+        Slot::Recovery.save(&folder, &project).unwrap();
+        let row = store.entries().unwrap().remove(0);
+        assert!(row.bytes.unwrap() > fs::metadata(folder.join(SOURCE)).unwrap().len());
+        assert_eq!(store.resume(id).unwrap().copy.project, project);
+        Slot::Saved.save(&folder, &project).unwrap();
+        let mut next = project.clone();
+        next.revision += 1;
+        next.silence.push(100..200);
+        Slot::Recovery.save(&folder, &next).unwrap();
+        assert!(store.save_current(id, &project, &root, "stale").is_err());
+        assert!(!root.join("stale").exists());
+        let project = next;
+        store.save_current(id, &project, &root, "saved").unwrap();
+        store.remember(&root.join("saved"), &project, None).unwrap();
+        let store = Storage {
+            data: store.data,
+            temp: store.temp,
+        };
+        let row = store.entries().unwrap().remove(0);
+        assert_eq!(row.bytes, None);
+        let moved = root.join("moved");
+        fs::rename(&row.folder, &moved).unwrap();
+        assert!(store.recent(&row.id, None).is_err());
+        assert!(store.recent(&row.id, Some(&moved)).is_ok());
+        store.remember(&moved, &project, Some(&row.id)).unwrap();
+        store.remember(&moved, &project, None).unwrap();
+        assert_eq!(store.recent(&row.id, None).unwrap().0, moved);
+        store.forget(&row.id).unwrap();
+        assert!(store.entries().unwrap().is_empty());
+        assert_eq!(Slot::Saved.open(&moved).unwrap(), project);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

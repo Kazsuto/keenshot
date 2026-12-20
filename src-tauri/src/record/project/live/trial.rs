@@ -86,6 +86,9 @@ pub fn edit(app: &AppHandle, id: u128) {
     };
     assert!(storage.draft(id).join("recovery.json").is_file());
     eprintln!("fixture editor requested for private draft");
+    if app.get_webview_window("library").is_some() {
+        crate::retouch::studio::take(app, id).unwrap();
+    }
 }
 
 pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, String> {
@@ -163,6 +166,42 @@ fn inject(app: &AppHandle, event: &str) {
         crate::surfaces::trial_selection(true);
     }
     match event {
+        "library" => {
+            let root = app.state::<PathBuf>();
+            let source = root.join("received");
+            let captures = root.join("captures");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&captures).unwrap();
+            let fixture = crate::video_project::tests::fixture(&source);
+            crate::video_project::Slot::Saved
+                .save(&source, &fixture)
+                .unwrap();
+            fs::copy(source.join("source.mp4"), captures.join("example.mp4")).unwrap();
+            settings::update(app, |s| s.folder = Some(captures)).unwrap();
+            let url = tauri::WebviewUrl::App("index.html?surface=library&studio=1".into());
+            let window = tauri::WebviewWindowBuilder::new(app, "library", url)
+                .visible(false)
+                .focused(false)
+                .focusable(false)
+                .skip_taskbar(true)
+                .decorations(false)
+                .resizable(false)
+                .disable_drag_drop_handler()
+                .data_directory(root.join("profile"))
+                .inner_size(1040., 640.)
+                .build()
+                .unwrap();
+            eprintln!("hidden library {}", window.hwnd().unwrap().0 as isize);
+        }
+        "private" => {
+            assert!(!settings(app).updates);
+            assert_eq!(
+                crate::agent::search(app, json!({"query":"source.mp4"})).unwrap(),
+                json!({"captures":[]})
+            );
+            assert!(crate::agent::latest(app).is_err());
+            eprintln!("agent search empty, latest absent");
+        }
         "show" => app
             .emit(
                 "overlay:show",
@@ -222,6 +261,10 @@ fn studio_trial() {
         windows::core::GUID::new().unwrap()
     ));
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        commands::project_open,
+        commands::project_list,
+        commands::project_document,
+        commands::library_list,
         commands::settings_get,
         commands::settings_set,
         commands::preferences_open,
@@ -234,6 +277,7 @@ fn studio_trial() {
     tauri::Builder::default().any_thread().manage(dir.clone())
         .manage(settings::trial_store(initial()))
         .manage(crate::thumbs::Thumbs::default())
+        .register_uri_scheme_protocol("asset",|context, request|crate::library::project_preview(context.webview_label(),&request))
         .invoke_handler(move |invoke|{
             let command=invoke.message.command();
             let reply=match command {

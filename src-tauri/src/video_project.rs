@@ -18,10 +18,10 @@ pub(crate) use admission::digest;
 pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod recovery;
+pub(crate) mod shelf;
 pub(crate) mod storage;
 #[cfg(test)]
 mod trial;
-#[cfg(test)]
 pub use admission::WorkingCopy;
 
 pub(crate) const SOURCE: &str = "source.mp4";
@@ -110,7 +110,6 @@ fn valid_size((w, h): (u32, u32)) -> bool {
 }
 
 impl Project {
-    #[cfg(test)]
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.gestures == other.gestures
@@ -218,7 +217,6 @@ impl Slot {
         }
     }
 
-    #[cfg(test)]
     pub fn open(self, folder: &Path) -> Result<Project, String> {
         recovery::retained(folder)?;
         let project = Project::read(&admission::member(folder, self.name())?)?;
@@ -233,15 +231,12 @@ impl Slot {
         let _lock = project.check_source(folder)?;
         let _track = gestures::checked(folder, project)?;
         let path = folder.join(self.name());
-        match File::open(&path) {
-            Ok(file) => {
-                let previous = Project::read(&file)?;
-                if previous.revision >= project.revision {
-                    return Err("stale video project".into());
-                }
+        if storage::occupied(&path)? {
+            let file = admission::member(folder, self.name())?;
+            let previous = Project::read(&file)?;
+            if previous.revision >= project.revision {
+                return Err("stale video project".into());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(text(error)),
         }
         let bytes = serde_json::to_vec(project).map_err(text)?;
         replace(&path, project, &bytes)

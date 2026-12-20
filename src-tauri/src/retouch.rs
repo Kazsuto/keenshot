@@ -13,6 +13,8 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::media::{self, Cut, GifOptions, Sound, SCREEN_BPP, SECOND};
 use crate::{settings, shell, surfaces, text, thumbs};
 
+pub(crate) mod studio;
+
 /// The video files the retouch opens: those Media Foundation reads on Windows 11.
 pub const VIDEOS: [&str; 7] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
 

@@ -92,7 +92,6 @@ pub(super) fn checked(folder: &Path, project: &Project) -> Result<Option<File>, 
     Ok(Some(file))
 }
 
-#[cfg(test)]
 pub(super) fn total_bytes(media: &File, track: &Option<File>) -> Result<u64, String> {
     let extra = match track {
         Some(file) => file.metadata().map_err(text)?.len(),
@@ -106,7 +105,6 @@ pub(super) fn total_bytes(media: &File, track: &Option<File>) -> Result<u64, Str
         .ok_or_else(|| "project too large".into())
 }
 
-#[cfg(test)]
 pub(super) fn copy(track: &Option<File>, folder: &Path, project: &Project) -> Result<(), String> {
     if let Some(track) = track {
         let hash = storage::copy_media(track, &folder.join(NAME), |_| {})?;

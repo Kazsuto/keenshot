@@ -732,12 +732,17 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
 /// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
 /// cancels.
 pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
-    pick(owner, Some(start), false)
+    pick(owner, Some(start), false, false)
 }
 
 /// Asks for an image file to open, or a video and a KeenShot project too when `videos`. `None` when the user cancels.
 pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
-    pick(0, None, videos)
+    pick(0, None, videos, false)
+}
+
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn pick_video_project(owner: isize) -> Result<Option<PathBuf>, String> {
+    pick(owner, None, false, true)
 }
 
 /// The image files KeenShot opens, by extension: those the editor's web view decodes.
@@ -760,7 +765,12 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
-fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
+fn pick(
+    owner: isize,
+    start: Option<PathBuf>,
+    videos: bool,
+    studio: bool,
+) -> Result<Option<PathBuf>, String> {
     // SAFETY: COM is joined on this thread, single-threaded as the dialog needs; the display name is a CoTaskMem string, freed once after being read.
     std::thread::spawn(move || unsafe {
         let _com = Apartment::join(COINIT_APARTMENTTHREADED)?.ok_or("the dialog needs an STA")?;
@@ -782,12 +792,16 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
         } else {
             &[crate::editor::PROJECT]
         };
-        let extensions: Vec<&str> = IMAGES
-            .iter()
-            .chain(videos)
-            .chain(projects)
-            .copied()
-            .collect();
+        let extensions: Vec<&str> = if studio {
+            vec!["mp4", "json"]
+        } else {
+            IMAGES
+                .iter()
+                .chain(videos)
+                .chain(projects)
+                .copied()
+                .collect()
+        };
         let name = HSTRING::from(
             extensions
                 .iter()

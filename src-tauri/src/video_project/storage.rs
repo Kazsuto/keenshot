@@ -2,9 +2,7 @@
 //! outside the set of paths we can ever move or retire.
 use super::*;
 use admission::directory;
-#[cfg(test)]
 use admission::{member, plain};
-#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::PathBuf;
@@ -47,7 +45,6 @@ fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
 }
 
 // Even process termination during a long copy should leave no partial MP4.
-#[cfg(test)]
 pub(super) fn copy_media(
     input: &File,
     target: &Path,
@@ -68,7 +65,6 @@ pub(super) fn create(target: &Path) -> Result<File, String> {
     Ok(output)
 }
 
-#[cfg(test)]
 fn copy_into(
     mut input: &File,
     mut output: File,
@@ -138,7 +134,6 @@ pub(super) fn replace_take(file: File, part: &Path, path: &Path) -> Result<(), S
     Ok(())
 }
 
-#[cfg(test)]
 fn move_new(from: &Path, to: &Path) -> Result<(), String> {
     // SAFETY: both paths are terminated and alive. No replace or copy flag.
     unsafe {
@@ -283,13 +278,11 @@ impl Storage<'_> {
         self.finish_take(id, &project)
     }
 
-    #[cfg(test)]
     pub fn receive(&self, folder: &Path) -> Result<(u128, WorkingCopy), String> {
         let (id, work) = self.prepare(0)?;
         Ok((id, WorkingCopy::receive(folder, &work)?))
     }
 
-    #[cfg(test)]
     pub fn import(&self, parent: &Path, name: &str) -> Result<u128, String> {
         let original = member(parent, name)?;
         let (size, tracks) = mp4::inspect(&original)?;
@@ -339,7 +332,6 @@ impl Storage<'_> {
         })
     }
 
-    #[cfg(test)]
     fn destination(&self, parent: &Path, name: &str) -> Result<File, String> {
         if !plain(name) {
             return Err("invalid project name".into());
@@ -393,7 +385,6 @@ impl Storage<'_> {
         result
     }
 
-    #[cfg(test)]
     pub fn save_as(
         &self,
         id: u128,
@@ -447,7 +438,6 @@ impl Storage<'_> {
     }
 }
 
-#[cfg(test)]
 struct Snapshot {
     saved: Project,
     recovery: Project,
@@ -456,7 +446,6 @@ struct Snapshot {
     _documents: Vec<File>,
 }
 
-#[cfg(test)]
 impl Snapshot {
     // In a local draft only, an unfinished JSON document may accompany
     // the last valid slot. Never treat a complete but unsupported edit,
@@ -577,6 +566,7 @@ impl Snapshot {
     }
 
     fn verify(&self, folder: &Path) -> Result<Self, String> {
+        #[cfg(test)]
         if tests::FAIL_VERIFY.with(|path| path.borrow().as_path() == folder) {
             return Err("injected final read failure".into());
         }

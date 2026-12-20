@@ -6,10 +6,8 @@ use storage::{occupied, Storage};
 
 pub(super) const MANUAL: &str = "manual-take.json";
 const DISCARD: &str = "discard";
-#[cfg(test)]
 const LIMIT: u64 = 512;
 
-#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) enum Recovery {
     Current(Project),
@@ -46,7 +44,6 @@ pub(super) fn retained(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
 fn copy_range(
     source: &mut (impl Read + Seek),
     target: &mut (impl Write + Seek),
@@ -64,7 +61,6 @@ fn copy_range(
     Ok(())
 }
 
-#[cfg(test)]
 fn decode(path: &Path) -> Result<u64, String> {
     let mut video = media::Frames::open(path, None)?;
     let mut count = 0;
@@ -105,6 +101,15 @@ impl Storage<'_> {
 
     #[cfg(test)]
     pub fn recover(&self, id: u128) -> Result<Recovery, String> {
+        let result = self.recovery_state(id)?;
+        if let Recovery::Current(project) = &result {
+            WorkingCopy::resume(&self.draft(id), project.clone())?;
+        }
+        Ok(result)
+    }
+
+    // The caller must lock and validate the source through WorkingCopy::resume.
+    pub(super) fn recovery_state(&self, id: u128) -> Result<Recovery, String> {
         let folder = self.draft(id);
         let _dir = directory(&folder)?;
         retained(&folder)?;
@@ -114,12 +119,27 @@ impl Storage<'_> {
         if occupied(&folder.join(Slot::Saved.name()))?
             || occupied(&folder.join(Slot::Recovery.name()))?
         {
-            return [Slot::Saved, Slot::Recovery]
+            let mut candidates = Vec::new();
+            for slot in [Slot::Saved, Slot::Recovery] {
+                if !occupied(&folder.join(slot.name()))? {
+                    continue;
+                }
+                let file = member(&folder, slot.name())?;
+                let bytes = Project::bytes(&file)?;
+                match serde_json::from_slice::<Project>(&bytes) {
+                    Ok(project) => {
+                        project.timeline()?;
+                        candidates.push(project);
+                    }
+                    Err(e) if e.is_eof() => continue,
+                    Err(e) => return Err(text(e)),
+                }
+            }
+            let project = candidates
                 .into_iter()
-                .filter_map(|slot| slot.open(&folder).ok())
-                .max_by_key(|project| project.revision)
-                .map(Recovery::Current)
-                .ok_or_else(|| "no readable video project".into());
+                .max_by_key(|p| p.revision)
+                .ok_or("no readable video project")?;
+            return Ok(Recovery::Current(project));
         }
 
         let note = member(&folder, MANUAL)?;

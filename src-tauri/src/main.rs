@@ -204,6 +204,11 @@ fn open_args(
     let args: Vec<String> = args
         .iter()
         .map(|arg| match cwd.join(arg) {
+            // Metadata probes can follow junctions before project admission.
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            path if !arg.starts_with('-') && retouch::studio::descriptor(&path) => {
+                path.to_string_lossy().into_owned()
+            }
             path if !arg.starts_with('-') && links::on_this_pc(&path) && path.is_file() => {
                 path.to_string_lossy().into_owned()
             }
@@ -277,6 +282,10 @@ fn main() {
             let app = context.app_handle().clone();
             let label = context.webview_label().to_owned();
             tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                if label.starts_with("project-") {
+                    return responder.respond(library::project_preview(&label, &request));
+                }
                 let response = library::preview(&request, |path| {
                     preview_allowed(&label, path, || settings::folder(&app))
                 });
@@ -341,6 +350,9 @@ fn main() {
             commands::project_probe,
             commands::project_start,
             commands::project_control,
+            commands::project_list,
+            commands::project_open,
+            commands::project_document,
             commands::record_screen,
             commands::record_do,
             commands::record_state,

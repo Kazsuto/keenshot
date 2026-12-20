@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-project",
+  "description": "A private video document can only manage its own draft.",
+  "windows": ["project-*"],
+  "permissions": ["allow-project-document", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}
