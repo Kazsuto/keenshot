@@ -35,6 +35,7 @@ mod shortcuts;
 mod style;
 mod surfaces;
 mod thumbs;
+pub mod timeline;
 mod updates;
 
 use std::thread;
