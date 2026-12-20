@@ -99,7 +99,7 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
 }
 
 // Even a dangling link occupies a name. Never follow it to test existence.
-fn occupied(path: &Path) -> Result<bool, String> {
+pub(super) fn occupied(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -174,7 +174,12 @@ impl Storage<'_> {
         Slot::Recovery.save(&draft, project)
     }
 
-    pub fn recorded(&self, id: u128, roles: &[(u32, Role)]) -> Result<(), String> {
+    pub fn recorded(
+        &self,
+        id: u128,
+        roles: &[(u32, Role)],
+        gestures: Option<[u8; 32]>,
+    ) -> Result<(), String> {
         let draft = self.draft(id);
         let _lock = directory(&draft)?;
         let media = self.open_take(&draft)?;
@@ -199,7 +204,8 @@ impl Storage<'_> {
         if audio.len() != roles.len() {
             return Err("missing recorded track".into());
         }
-        let project = Self::initial(&path, sha256, size, audio)?;
+        let mut project = Self::initial(&path, sha256, size, audio)?;
+        project.gestures = gestures;
         self.finish_take(id, &project)
     }
 
@@ -248,6 +254,7 @@ impl Storage<'_> {
             sha256,
             size,
             duration: media::Frames::open(path, None)?.length(path)?,
+            gestures: None,
             audio,
             cuts: vec![],
             masks: vec![],
@@ -298,7 +305,8 @@ impl Storage<'_> {
         }
         let state = Snapshot::read(&work)?;
         // Never publish caches or silently discard unknown files.
-        if fs::read_dir(&work).map_err(text)?.count() != 3 {
+        let has_track = state.track.is_some();
+        if fs::read_dir(&work).map_err(text)?.count() != 3 + usize::from(has_track) {
             return Err("unexpected draft contents".into());
         }
         if resolved(&work)?.components().next() == resolved(parent)?.components().next() {
@@ -307,13 +315,14 @@ impl Storage<'_> {
             return move_new(&work, &target);
         }
 
-        check_space(parent, state.media.metadata().map_err(text)?.len())?;
+        check_space(parent, gestures::total_bytes(&state.media, &state.track)?)?;
         let stage = parent.join(format!(".video-{}.part", stamp()?));
         fs::create_dir(&stage).map_err(text)?;
         let staging = directory(&stage)?;
         if copy_media(&state.media, &stage.join(SOURCE), progress)? != state.saved.sha256 {
             return Err("draft changed during copy".into());
         }
+        gestures::copy(&state.track, &stage, &state.saved)?;
         for (slot, project) in [
             (Slot::Recovery, &state.recovery),
             (Slot::Saved, &state.saved),
@@ -332,6 +341,9 @@ impl Storage<'_> {
         // Hold the checked destination open through retirement. Never recurse
         // or delete any file selected by the received descriptor.
         drop(state);
+        if has_track {
+            fs::remove_file(work.join(gestures::NAME)).map_err(text)?;
+        }
         for file in [Slot::Saved.name(), Slot::Recovery.name(), SOURCE] {
             fs::remove_file(work.join(file)).map_err(text)?;
         }
@@ -344,6 +356,7 @@ struct Snapshot {
     saved: Project,
     recovery: Project,
     media: File,
+    track: Option<File>,
     _documents: [File; 2],
 }
 
@@ -367,7 +380,9 @@ impl Snapshot {
             return Err("recovery belongs to another source".into());
         }
         let media = saved.check_source(folder)?;
+        let track = gestures::checked(folder, &saved)?;
         Ok(Self {
+            track,
             saved,
             recovery,
             media,
@@ -446,10 +461,10 @@ mod tests {
         let project = fixture(&folder);
         let roles = [(2, Role::Microphone), (3, Role::System)];
         store.finish_take(id, &project).unwrap();
-        assert!(store.recorded(id, &roles).is_err());
+        assert!(store.recorded(id, &roles, None).is_err());
         let (other, second) = store.begin(0).unwrap();
         fs::hard_link(folder.join(SOURCE), second.join(SOURCE)).unwrap();
-        assert!(store.recorded(other, &roles).is_err());
+        assert!(store.recorded(other, &roles, None).is_err());
         assert!(!second.join("recovery.json").exists());
         fs::remove_file(second.join(SOURCE)).unwrap();
         assert_eq!(Slot::Recovery.open(&folder).unwrap(), project);

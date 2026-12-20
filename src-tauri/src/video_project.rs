@@ -14,6 +14,8 @@ use crate::timeline::Timeline;
 use crate::{retouch, text};
 
 mod admission;
+pub(crate) use admission::digest;
+pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod storage;
 pub use admission::WorkingCopy;
@@ -86,6 +88,8 @@ pub struct Project {
     pub sha256: [u8; 32],
     pub size: (u32, u32),
     pub duration: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gestures: Option<[u8; 32]>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_AUDIO>")]
     pub audio: Vec<Track>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
@@ -104,6 +108,7 @@ fn valid_size((w, h): (u32, u32)) -> bool {
 impl Project {
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
+            && self.gestures == other.gestures
             && self.size == other.size
             && self.duration == other.duration
             && self
@@ -207,12 +212,14 @@ impl Slot {
     pub fn open(self, folder: &Path) -> Result<Project, String> {
         let project = Project::read(&File::open(folder.join(self.name())).map_err(text)?)?;
         project.check_source(folder)?;
+        gestures::checked(folder, &project)?;
         Ok(project)
     }
 
     pub fn save(self, folder: &Path, project: &Project) -> Result<(), String> {
         project.timeline()?;
         let _lock = project.check_source(folder)?;
+        let _track = gestures::checked(folder, project)?;
         let path = folder.join(self.name());
         match File::open(&path) {
             Ok(file) => {
@@ -262,6 +269,7 @@ pub(crate) mod tests {
             sha256: [0; 32],
             size: (320, 180),
             duration: 30 * SECOND,
+            gestures: None,
             audio: Vec::new(),
             cuts: vec![5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND],
             masks: vec![(5..6, [0.25, 0., 10.5, 180.])],

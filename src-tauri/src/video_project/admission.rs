@@ -152,7 +152,7 @@ pub(super) fn member(folder: &Path, name: &str) -> Result<File, String> {
     open(Some(&directory(folder)?), name, false)
 }
 
-pub(super) fn digest(mut file: &File) -> Result<[u8; 32], String> {
+pub(crate) fn digest(mut file: &File) -> Result<[u8; 32], String> {
     file.rewind().map_err(text)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
@@ -205,14 +205,16 @@ impl WorkingCopy {
         if digest(&original)? != project.sha256 {
             return Err("video content has changed".into());
         }
+        let track = gestures::checked(folder, &project)?;
         storage::check_space(
             work.parent().ok_or("no workspace")?,
-            original.metadata().map_err(text)?.len(),
+            gestures::total_bytes(&original, &track)?,
         )?;
         fs::create_dir(work).map_err(text)?;
         let source = work.join(SOURCE);
         storage::copy_media(&original, &source, |_| {})?;
         let lock = project.check_source(work)?;
+        gestures::copy(&track, work, &project)?;
         replace(
             &work.join(Slot::Saved.name()),
             &project,

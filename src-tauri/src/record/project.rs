@@ -1,5 +1,6 @@
 //! Private recording trial. The caller supplies frames and Windows dates,
 //! and decides whether to proceed if a requested input failed to open.
+pub(crate) mod pointer;
 mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
@@ -35,6 +36,7 @@ pub(crate) struct Take<'a> {
     armed: bool,
     clock: ActiveTime,
     last: i64,
+    pointer: pointer::Journal,
 }
 
 impl<'a> Take<'a> {
@@ -109,6 +111,7 @@ impl<'a> Take<'a> {
             armed: true,
             clock: ActiveTime::default(),
             last: -1,
+            pointer: pointer::Journal::new(request.rect, source, size),
         })
     }
 
@@ -230,6 +233,7 @@ impl<'a> Take<'a> {
                 self.next += 1;
             }
         }
+        self.pointer.leave(self.clock.elapsed)?;
         self.write_to(self.clock.elapsed - SOUND_LAG)
     }
 
@@ -261,12 +265,15 @@ impl<'a> Take<'a> {
             return Err("no valid video frame".into());
         }
         if self.armed {
+            // End of film closes the last run without a synthetic exit.
+            self.pointer.end();
             self.pause(until, lost)?;
         }
         self.write_to(self.clock.elapsed)?;
         drop(self.sources);
         self.writer.finish()?;
-        self.storage.recorded(self.id, &self.roles)?;
+        let gestures = self.pointer.finish()?;
+        self.storage.recorded(self.id, &self.roles, gestures)?;
         Ok(self.id)
     }
 }
