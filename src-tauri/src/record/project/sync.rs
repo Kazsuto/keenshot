@@ -210,11 +210,17 @@ mod tests {
     #[test]
     fn project_review_contiguous_clock_drift_survives_timestamp_jitter() {
         for fps in [30, 60] {
-            for second in [1, 3599, 3600, 7199, 7200, 7201] {
+            for second in [1, 3599, 3600, 3601, 7199, 7200, 7201, 7202] {
                 let mut clock = ActiveTime::default();
-                clock.start(0).unwrap();
-                let start = nearest(boundary(second * i64::from(fps), fps), RATE);
+                clock.start(SECOND).unwrap();
+                let active = clock.active_at((second + 1) * SECOND).unwrap();
+                assert_eq!(active, boundary(second * i64::from(fps), fps));
+                let start = nearest(active, RATE);
                 let pc = start + start / 10_000;
+                assert_eq!(start, second * i64::from(RATE));
+                if second == 7201 {
+                    assert_eq!(pc - start, 34_564);
+                }
                 let mut sound = Sound::default();
                 let mut written = start - 480;
                 let mut peak = 0;
@@ -225,13 +231,16 @@ mod tests {
                     let position = pc + n * 480;
                     let date = position * SECOND * 10 / 480_048;
                     let jitter = [0, 1, 0, -1][n as usize % 4];
-                    let mut p = packet(date + boundary(jitter, RATE), position as u64, 1);
+                    let mut p = packet(SECOND + date + boundary(jitter, RATE), position as u64, 1);
                     p.stereo[0..2].fill(2);
                     let before = sound.samples.len();
                     sound.put(&clock, written, p);
                     let added = sound.samples.len() - before;
                     corrections += usize::from(n > 0 && added != 480);
                     let marker = sound.samples.iter().rposition(|s| *s == [2, 2]).unwrap();
+                    if n == 0 {
+                        assert!(marker.abs_diff(480) <= 1);
+                    }
                     peak = peak.max((written + marker as i64).abs_diff(nearest(date, RATE)));
                     sound.take(480);
                     written += 480;
@@ -359,37 +368,6 @@ mod tests {
         let amplitude = crate::media::tests::tone_strength(&actual, 1800.) / (2400. * 32768.);
         assert!(amplitude > 0.03, "1800 Hz amplitude {amplitude}");
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn project_recording_corrects_drift_at_both_rates() {
-        for fps in [30, 60] {
-            let mut clock = ActiveTime::default();
-            clock.start(SECOND).unwrap();
-            for second in [1, 3599, 3600, 3601, 7199, 7200, 7201, 7202] {
-                let wall = (second + 1) * SECOND;
-                let active = clock.active_at(wall).unwrap();
-                assert_eq!(active, boundary(second * i64::from(fps), fps));
-                let mic = second * i64::from(RATE);
-                let pc = mic + mic / 10_000;
-                let mut sound = Sound::default();
-                // The device clock has run at 48,004.8 Hz since the start.
-                // Derive the date from the device counter, not the marker.
-                let at = SECOND + (pc * SECOND * 10 / 480_048);
-                sound.put(&clock, mic - 480, packet(at, pc as u64, 1));
-                let pcm = sound.take(960);
-                let index = pcm.iter().position(|&s| s != 0).unwrap() as i64 / 2;
-                assert!(index.abs_diff(480) <= 1);
-                if second == 7201 {
-                    assert_eq!(pc - mic, 34_564);
-                    println!(
-                        "{fps} fps at {second}s: injected {} samples, residual {}",
-                        pc - mic,
-                        index - 480
-                    );
-                }
-            }
-        }
     }
 
     #[test]

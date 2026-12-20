@@ -132,7 +132,8 @@ mod tests {
     use Sample::*;
 
     #[test]
-    fn gesture_trial() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_gesture_trial() {
         let proof = std::env::var_os("KEENSHOT_TEST_GESTURES");
         let root = proof.as_ref().map(PathBuf::from).unwrap_or_else(|| {
             std::env::temp_dir().join(format!("pointer-{}", std::process::id()))

@@ -674,7 +674,7 @@ mod tests {
         assert!(error.contains("injected final read failure"));
         assert!(error.contains(&format!("copy created at {}", target.display())));
         assert!(error.contains("gestures"));
-        assert!(error.contains("verification failed"));
+        assert!(error.contains("draft retained, verification failed"));
     }
 
     #[test]
@@ -760,6 +760,11 @@ mod tests {
             fs::write(&torn, b"{\"version\":99}").unwrap();
             assert!(store.save_as(id, &root, "unknown", |_| {}).is_err());
             assert!(!root.join("unknown").exists());
+            let mut unsupported = project.clone();
+            unsupported.version = 99;
+            fs::write(&torn, serde_json::to_vec(&unsupported).unwrap()).unwrap();
+            assert!(store.save_as(id, &root, "unsupported", |_| {}).is_err());
+            assert!(!root.join("unsupported").exists());
         }
         fs::remove_dir_all(root).unwrap();
         result.unwrap();

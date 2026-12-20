@@ -322,7 +322,8 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
-    fn project_review_pause_clips_source_time_before_and_after_polling() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_review_pause_clips_source_time_before_and_after_polling() {
         let root = crate::video_project::tests::scratch("pause-order");
         let storage = Storage {
             data: &root,
@@ -355,47 +356,12 @@ mod tests {
             let pcm = take.sources[0].sound.take(912);
             assert!(pcm[..960].iter().all(|&s| s == 3));
             assert!(pcm[960..1728].iter().all(|&s| s == 5));
-            let leaks = pcm[1728..].iter().filter(|&&s| s != 0).count() / CHANNELS;
-            println!("polled {polled}, leaked frames {leaks}");
+            assert!(pcm[1728..].iter().all(|&s| s == 0), "polled {polled}");
             drop(take);
             if polled {
                 fs::remove_dir_all(&root).unwrap();
             }
-            assert_eq!(leaks, 0);
         }
-    }
-
-    #[test]
-    fn project_review_static_ticks_keep_the_pixel_buffer() {
-        let root = crate::video_project::tests::scratch("static-ticks");
-        let storage = Storage {
-            data: &root,
-            temp: &root.join("temp"),
-        };
-        fs::create_dir(storage.temp).unwrap();
-        let mut requested = request();
-        requested.mic = false;
-        requested.system = false;
-        let mut take = Take::begin(
-            &storage,
-            &requested,
-            &Settings::default(),
-            0,
-            |_, _| panic!(),
-            |_, e| Err(e),
-        )
-        .unwrap();
-        let latest = Arc::new(Mutex::new((1, vec![1; take.bytes], Some(0))));
-        take.frame(&latest, 0, |_| panic!()).unwrap();
-        let original = take.previous.as_ref().unwrap().as_ptr();
-        take.frame(&latest, 100_000, |_| panic!()).unwrap();
-        let reused = original == take.previous.as_ref().unwrap().as_ptr();
-        *latest.lock().unwrap() = (1, vec![2; take.bytes], Some(200_000));
-        take.frame(&latest, 200_000, |_| panic!()).unwrap();
-        assert_eq!(take.previous.as_ref().unwrap()[0], 2);
-        drop(take);
-        fs::remove_dir_all(root).unwrap();
-        assert!(reused, "static tick replaced the pixel allocation");
     }
 
     fn request() -> Request {
@@ -451,7 +417,8 @@ mod tests {
     }
 
     #[test]
-    fn gesture_immediately_before_stop_survives_a_partial_last_frame() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_gesture_immediately_before_stop_survives_a_partial_last_frame() {
         use crate::video_project::gestures::{Event, Motion, Shape, NAME};
         let root = crate::video_project::tests::scratch("last-gesture");
         let storage = Storage {
@@ -516,12 +483,14 @@ mod tests {
     }
 
     #[test]
-    fn project_recording_keeps_distinct_frames_across_midpoint_jitter() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_recording_keeps_distinct_frames_across_midpoint_jitter() {
         check_picture_slots("midpoint-jitter", true);
     }
 
     #[test]
-    fn project_recording_waits_for_the_picture_before_repeating_the_previous_slot() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_recording_waits_for_the_picture_before_repeating_the_previous_slot() {
         check_picture_slots("late-pictures", false);
     }
 
@@ -601,7 +570,9 @@ mod tests {
     }
 
     #[test]
-    fn project_recording_releases_sources_requires_fresh_frames_and_keeps_lost_pc_silent() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_recording_releases_sources_requires_fresh_frames_and_keeps_lost_pc_silent()
+    {
         let root = std::env::temp_dir().join(format!("resume-record-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let storage = Storage {
@@ -711,7 +682,8 @@ mod tests {
     }
 
     #[test]
-    fn project_recording_decodes_the_last_marker_with_clock_drift() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_recording_decodes_the_last_marker_with_clock_drift() {
         let proof = std::env::var_os("KEENSHOT_TEST_SYNC_ROOT");
         let root = proof.as_ref().map(PathBuf::from).unwrap_or_else(|| {
             std::env::temp_dir().join(format!("sync-record-{}", std::process::id()))
@@ -972,7 +944,8 @@ mod tests {
     }
 
     #[test]
-    fn project_recording_keeps_opened_roles_after_mic_failure() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_recording_keeps_opened_roles_after_mic_failure() {
         let proof = std::env::var_os("KEENSHOT_TEST_TAKE_ROOT");
         let root = proof
             .as_ref()

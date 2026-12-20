@@ -199,30 +199,8 @@ mod tests {
             let latest = Arc::new(Mutex::new((2, vec![2], Some(end - 1))));
             let until = snapshot(&latest, &current, end, limit);
             assert_eq!(current.lock().unwrap().0, 1);
-            let clicks = [end - SECOND / 1000, end];
-            assert_eq!(
-                clicks
-                    .into_iter()
-                    .filter(|&at| at < until)
-                    .collect::<Vec<_>>(),
-                [clicks[0]]
-            );
+            assert_eq!(until, end);
         }
-    }
-
-    #[test]
-    fn chart_consumes_the_capture_buffer_without_copying_its_pixels() {
-        let current = Arc::new(Mutex::new((1, vec![1], Some(0))));
-        let latest = Arc::new(Mutex::new((2, vec![2], Some(101))));
-        let buffer = latest.lock().unwrap().1.as_ptr();
-        assert_eq!(snapshot(&latest, &current, 100, 150), 101);
-        assert_eq!(snapshot(&latest, &current, 110, 150), 110);
-        assert_eq!(dated_frame(&current, 1, 110), Some((101, vec![2])));
-        assert_eq!(
-            current.lock().unwrap().1.as_ptr(),
-            buffer,
-            "extra frame copy"
-        );
     }
 
     #[test]
@@ -230,10 +208,19 @@ mod tests {
         let current = Arc::new(Mutex::new((1, vec![1], Some(0))));
         let latest = Arc::new(Mutex::new((2, vec![2], Some(101))));
         let until = snapshot(&latest, &current, 100, 150);
+        assert_eq!(until, 101);
+        assert_eq!(snapshot(&latest, &current, 110, 150), 110);
+        assert_eq!(latest.lock().unwrap().1, [1]);
         // The next callback overwrites the single capture buffer.
         *latest.lock().unwrap() = (3, vec![3], Some(151));
-        assert_eq!(dated_frame(&current, 1, until), Some((101, vec![2])));
+        assert_eq!(
+            capture_frame(&current, 1, until, None),
+            Some((2, 101, Some(vec![2])))
+        );
         assert_eq!(snapshot(&latest, &current, 150, 150), 150);
-        assert_eq!(dated_frame(&current, 1, 150), Some((101, vec![2])));
+        assert_eq!(
+            capture_frame(&current, 1, 150, None),
+            Some((2, 101, Some(vec![2])))
+        );
     }
 }

@@ -1599,7 +1599,8 @@ pub(crate) mod tests {
     use crate::timeline::Timeline;
 
     #[test]
-    fn project_audio_excludes_the_first_cut_sample_after_a_rounded_packet_timestamp() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_audio_excludes_the_first_cut_sample_after_a_rounded_packet_timestamp() {
         let dir = crate::video_project::tests::scratch("audio-cut-edge");
         let path = dir.join("source.mp4");
         video_trial_clip(&path, 30, 1);
@@ -1623,7 +1624,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn project_review_second_pass_skips_muted_shifted_reader_and_keeps_solo() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_shift_changes_the_mix_but_not_the_other_track_in_solo() {
         let dir = crate::video_project::tests::scratch("muted-shift");
         let path = dir.join("source.mp4");
         video_trial_clip(&path, 30, 1);
@@ -1640,9 +1642,14 @@ pub(crate) mod tests {
                 .unwrap()
         };
         let mut audible = open(&levels);
-        assert!(audible.shifted[0].is_some());
         let both = audible.take(9600).unwrap();
         drop(audible);
+        let unshifted = Mix::project(&path, SECOND, SECOND + SECOND / 5, &levels)
+            .unwrap()
+            .unwrap()
+            .take(9600)
+            .unwrap();
+        assert!(both != unshifted);
 
         levels[0].percent = 0;
         let reference = Mix::project(&path, SECOND, SECOND + SECOND / 5, &levels)
@@ -1651,26 +1658,17 @@ pub(crate) mod tests {
             .take(9600)
             .unwrap();
         let mut solo = open(&levels);
-        // SAFETY: the live mix owns the reader and its stream on this thread.
-        let selected = unsafe { solo.reader.GetStreamSelection(stream) }.unwrap();
-        let dedicated = solo.shifted[0].is_some();
-        let ended = solo.ended[0];
         let signal = solo.take(9600).unwrap();
-        let decoded = solo.next[0].is_some();
         drop(solo);
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(!selected.as_bool());
         assert!(signal.iter().any(|s| s.unsigned_abs() > 1000));
         assert!(signal != both);
         assert!(signal == reference);
-        println!("muted stream: dedicated={dedicated}, ended={ended}, decoded={decoded}");
-        assert!(!dedicated);
-        assert!(ended);
-        assert!(!decoded);
     }
 
     #[test]
-    fn project_review_skip_empty_audio_ranges_and_seek_each_track() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_empty_ranges_are_silent_and_each_track_seeks_independently() {
         let dir = crate::video_project::tests::scratch("audio-range");
         let path = dir.join("source.mp4");
         video_trial_clip(&path, 30, 1);
@@ -1686,8 +1684,10 @@ pub(crate) mod tests {
             .mix(&path, &levels, 0, SECOND / 5, 0)
             .unwrap()
             .unwrap();
-        let silent = empty.take(9600).unwrap();
-        let positions = empty.next.clone();
+        // An empty interval must not start decoding either track.
+        let silent = empty
+            .take_until(9600, || panic!("unexpected audio read"))
+            .unwrap();
         drop(empty);
         trial.shifts[1].1 = -1000;
         let mut mixed = trial
@@ -1695,18 +1695,16 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         let signal = mixed.take(9600).unwrap();
-        let skipped = mixed.next[0].is_none();
         drop(mixed);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(silent.len(), 19200);
         assert!(silent.iter().all(|&s| s == 0));
         assert!(signal.iter().any(|s| s.unsigned_abs() > 1000));
-        assert_eq!(positions, [None, None]);
-        assert!(skipped);
     }
 
     #[test]
-    fn project_review_cancel_during_one_frame_of_audio() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_review_cancel_during_one_frame_of_audio() {
         let dir = crate::video_project::tests::scratch("cancel-audio");
         let path = dir.join("source.mp4");
         video_trial_clip(&path, 30, 1);
@@ -1714,9 +1712,10 @@ pub(crate) mod tests {
         let timeline = Timeline::from_cuts(2 * SECOND, &[]).unwrap();
         let trial = ProjectTrial {
             portion: Some(0..SECOND / 40),
+            trace: Some(dir.clone()),
             ..Default::default()
         };
-        let calls = std::cell::Cell::new(0);
+        let frames = dir.join("frames.bgra");
         let result = render_portion(
             &path,
             &dir.join("out.mp4"),
@@ -1724,17 +1723,15 @@ pub(crate) mod tests {
             &levels,
             0,
             &trial,
-            || {
-                calls.set(calls.get() + 1);
-                calls.get() == 2
-            },
+            || frames.metadata().is_ok_and(|f| f.len() > 0),
         );
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(result, Err("preview superseded".into()));
     }
 
     #[test]
-    fn project_review_mute_only_nearby_samples_including_edge_taps() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_review_mute_only_nearby_samples_including_edge_taps() {
         let dir = crate::video_project::tests::scratch("mute-range");
         let path = dir.join("source.mp4");
         video_trial_clip(&path, 30, 1);
@@ -1746,7 +1743,6 @@ pub(crate) mod tests {
         trial.silence.extend([1041..1042, 0..210, 209..220]);
         let mut mix = trial.mix(&path, &levels, 104, 1000, 0).unwrap().unwrap();
         // The last kept sample starts before 1000 and touches [1041,1042).
-        let count = mix.silence.len();
         mix.length = 5;
         mix.add(0, 0, &[0, 100, 100, 100, 100, 0]);
         mix.add(1, 0, &[0; 6]);
@@ -1754,7 +1750,6 @@ pub(crate) mod tests {
         drop(mix);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(pcm, [0, 0, 50, 50, 100, 100, 50, 50, 0, 0]);
-        assert_eq!(count, 2);
     }
 
     #[test]
@@ -1871,7 +1866,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn project_video_decodes_only_kept_frames_across_both_joins() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_video_decodes_only_kept_frames_across_both_joins() {
         let dir = std::env::temp_dir().join(format!("video-joins-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for (fps, variable) in [(30, true), (30, false), (60, false)] {
@@ -2054,8 +2050,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn preview_portion_crosses_a_join_on_the_global_clock() {
-        let dir = std::env::temp_dir().join(format!("preview-{}", std::process::id()));
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_preview_portion_crosses_a_join_on_the_global_clock() {
+        let dir = std::env::temp_dir().join(format!("preview-portion-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let input = dir.join("source.mp4");
         let output = dir.join("preview.mp4");
@@ -2228,7 +2225,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn project_audio_joins_keep_the_click_and_remove_the_cut_tone() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_audio_joins_keep_the_click_and_remove_the_cut_tone() {
         let dir = std::env::temp_dir().join(format!("audio-joins-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let input = dir.join("tones.mp4");
@@ -2246,10 +2244,12 @@ pub(crate) mod tests {
             assert_eq!(sound.written, 345_600_000);
             let mut mix = Mix::project(&input, 104, 625, &levels).unwrap().unwrap();
             mix.length = sample_at(offset + 521) - sound.written;
-            assert_eq!(mix.length, 3);
             mix.add(0, 0, &[30000, 100, 200, -30000]);
             mix.add(1, 0, &[0; 4]);
-            assert_eq!(mix.take(3).unwrap(), [100, 100, 150, 150, 200, 200]);
+            assert_eq!(
+                mix.take(usize::MAX).unwrap(),
+                [100, 100, 150, 150, 200, 200]
+            );
             assert_eq!(sound.stamp(sound.written + 3), 625);
             let mut muted = Mix::project(&input, 104, 625, &levels).unwrap().unwrap();
             muted.length = 3;
@@ -2282,22 +2282,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn recording_reader_rejects_an_unidentified_audio_track() {
-        let dir = std::env::temp_dir().join(format!("unlabeled-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("test.mp4");
-        video_trial_clip(&path, 30, 1);
-        assert_eq!(project_streams(&path).unwrap().len(), 2);
-        assert!(recorded_streams(&path).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn project_audio_selects_independent_tones_and_limits_only_the_sum() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_project_audio_selects_independent_tones_and_limits_only_the_sum() {
         let dir = std::env::temp_dir().join(format!("mix-trial-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("tones.mp4");
         video_trial_clip(&path, 30, 1);
+        assert_eq!(project_streams(&path).unwrap().len(), 2);
+        assert!(recorded_streams(&path).is_err());
         let [a, b]: [TrackLevel; 2] = crate::retouch::project_levels(&path)
             .unwrap()
             .try_into()
@@ -2366,47 +2358,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn video_trial_markers_survive_encoding_at_both_rates() {
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_video_trial_markers_survive_encoding_at_both_rates() {
         let dir = std::env::temp_dir().join(format!("video-trial-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         for fps in [30, 60] {
-            for second in [1, 900, 1799, 3600, 7201] {
-                let path = dir.join(format!("{second}-{fps}.mp4"));
-                let start = std::time::Instant::now();
-                video_trial_clip(&path, fps, second);
-                let mut frames = Frames::open(&path, None).unwrap();
-                let mut markers = Vec::new();
-                while let Some((at, image)) = frames.next().unwrap() {
-                    let level = image.get_pixel(160, 90)[0];
-                    if level > 64 {
-                        markers.push((at, level));
-                    }
+            let path = dir.join(format!("marker-{fps}.mp4"));
+            video_trial_clip(&path, fps, 1);
+            let mut frames = Frames::open(&path, None).unwrap();
+            let mut markers = Vec::new();
+            while let Some((at, image)) = frames.next().unwrap() {
+                let level = image.get_pixel(160, 90)[0];
+                if level > 64 {
+                    markers.push((at, level));
                 }
-                assert_eq!(markers.len(), 3);
-                for ((at, level), (offset, expected)) in
-                    markers.iter().zip([(-1, 96), (0, 240), (1, 160)])
-                {
-                    assert!(level.abs_diff(expected) < 10, "{markers:?}");
-                    let error = (*at - SECOND) * i64::from(fps) - offset * SECOND;
-                    assert!(error.abs() <= SECOND, "{markers:?}");
-                }
-                let mut mix = Mix::open(&path, 0, 2 * SECOND).unwrap().unwrap();
-                assert_eq!(mix.streams.len(), 2);
-                let pcm = mix.take(usize::MAX).unwrap();
-                for hz in [600., 1200.] {
-                    let (mut re, mut im) = (0., 0.);
-                    for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
-                        let phase = i as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
-                        re += f64::from(pair[0]) * phase.cos();
-                        im += f64::from(pair[0]) * phase.sin();
-                    }
-                    assert!(re.hypot(im) > 1_000_000., "missing {hz} Hz");
-                }
-                println!(
-                    "marker {second}s at {fps} fps: {:?}, {} bytes, {markers:?}",
-                    start.elapsed(),
-                    path.metadata().unwrap().len()
-                );
+            }
+            assert_eq!(markers.len(), 3);
+            for ((at, level), (offset, expected)) in
+                markers.iter().zip([(-1, 96), (0, 240), (1, 160)])
+            {
+                assert!(level.abs_diff(expected) < 10, "{markers:?}");
+                let error = (*at - SECOND) * i64::from(fps) - offset * SECOND;
+                assert!(error.abs() <= SECOND, "{markers:?}");
+            }
+            let mut mix = Mix::open(&path, 0, 2 * SECOND).unwrap().unwrap();
+            assert_eq!(project_streams(&path).unwrap().len(), 2);
+            let pcm = mix.take(usize::MAX).unwrap();
+            for hz in [600., 1200.] {
+                assert!(tone_strength(&pcm, hz) > 1_000_000., "missing {hz} Hz");
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

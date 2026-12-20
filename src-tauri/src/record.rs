@@ -432,12 +432,6 @@ pub(crate) struct Grab {
 /// The newest frame a `Grab` keeps, and how many it has seen.
 pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>, Option<i64>)>>;
 
-#[cfg(test)]
-fn dated_frame(latest: &Latest, bytes: usize, now: i64) -> Option<(i64, Vec<u8>)> {
-    let (_, at, pixels) = capture_frame(latest, bytes, now, None)?;
-    Some((at, pixels?))
-}
-
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn capture_frame(
     latest: &Latest,
@@ -1222,13 +1216,25 @@ mod tests {
     #[test]
     fn project_recording_needs_pixels_and_a_valid_capture_date() {
         let latest = Latest::default();
-        assert!(dated_frame(&latest, 4, 9).is_none());
+        assert!(capture_frame(&latest, 4, 9, None).is_none());
         *latest.lock().unwrap() = (1, vec![1; 4], Some(10));
-        assert!(dated_frame(&latest, 4, 9).is_none());
-        assert!(dated_frame(&latest, 8, 10).is_none());
-        assert_eq!(dated_frame(&latest, 4, 11), Some((10, vec![1; 4])));
+        assert!(capture_frame(&latest, 4, 9, None).is_none());
+        assert!(capture_frame(&latest, 8, 10, None).is_none());
+        assert_eq!(
+            capture_frame(&latest, 4, 11, None),
+            Some((1, 10, Some(vec![1; 4])))
+        );
+        assert_eq!(
+            capture_frame(&latest, 4, 11, Some((1, 10))),
+            Some((1, 10, None))
+        );
+        latest.lock().unwrap().2 = Some(11);
+        assert_eq!(
+            capture_frame(&latest, 4, 11, Some((1, 10))),
+            Some((1, 11, Some(vec![1; 4])))
+        );
         latest.lock().unwrap().2 = None;
-        assert!(dated_frame(&latest, 4, 12).is_none());
+        assert!(capture_frame(&latest, 4, 12, None).is_none());
         assert_eq!(take_new(&latest, 0), Some((1, vec![1; 4])));
     }
 

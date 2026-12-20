@@ -450,13 +450,15 @@ mod tests {
     #[test]
     fn preview_masks_the_whole_frame_across_a_cut_and_refuses_a_mismatched_address() {
         let root = scratch("poster");
-        let project = fixture(&root);
+        let mut project = fixture(&root);
+        project.masks.push((21..22, [30., 0., 40., 180.]));
         let draft = WorkingCopy::resume(&root, project).unwrap();
         let poster = image::load_from_memory(&first(&draft).unwrap())
             .unwrap()
             .into_rgba8();
         assert_eq!(poster.get_pixel(1, 1).0, [0, 0, 0, 255]);
         assert!(poster.get_pixel(20, 1).0[0] > 20);
+        assert_eq!(poster.get_pixel(31, 1).0, [0, 0, 0, 255]);
         assert!(super::poster("library", "unknown").is_err());
         drop(draft);
         fs::remove_dir_all(root).unwrap();

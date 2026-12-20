@@ -58,6 +58,7 @@ jobs:
         with:
           workspaces: src-tauri
       - run: node --run check:test
+      - run: node --run check:media
 
   audit:
     runs-on: ubuntu-latest

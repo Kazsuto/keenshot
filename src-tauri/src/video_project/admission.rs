@@ -201,32 +201,9 @@ impl WorkingCopy {
     }
 
     pub fn receive(folder: &Path, work: &Path) -> Result<Self, String> {
-        Self::admit(folder, work, None)
-    }
-
-    // Retire the old grant before checking a replacement. A mismatch leaves
-    // the saved draft intact but returns no renderable input.
-    #[cfg(test)]
-    pub fn reconnect(
-        self,
-        folder: &Path,
-        work: &Path,
-        invalidate: impl FnOnce(),
-    ) -> Result<Self, String> {
-        invalidate();
-        Self::admit(folder, work, Some(&self.project))
-    }
-
-    fn admit(folder: &Path, work: &Path, previous: Option<&Project>) -> Result<Self, String> {
         let root = directory(folder)?;
         let descriptor = open(Some(&root), Slot::Saved.name(), false)?;
         let project = Project::read(&descriptor)?;
-        if previous.is_some_and(|p| !p.same_source(&project)) {
-            return Err("review protections before reconnecting".into());
-        }
-        // A reconnect is about the media, never a request to discard local
-        // masks, cuts or track settings in favour of a received document.
-        let project = previous.cloned().unwrap_or(project);
         project.timeline()?;
         let original = open(Some(&root), SOURCE, false)?;
         mp4::check(&original, &project)?;
@@ -302,12 +279,8 @@ mod tests {
         Slot::Saved.save(&work, &edited).unwrap();
         assert_eq!(Slot::Saved.open(&moved).unwrap(), saved);
         copy.project = edited.clone();
-        let mut revoked = false;
-        let reopened = copy
-            .reconnect(&moved, &dir.join("reconnected"), || revoked = true)
-            .unwrap();
-        assert!(revoked);
-        assert_eq!(reopened.project, edited);
+        assert_eq!(copy.verify_location(&moved).unwrap(), saved);
+        assert_eq!(copy.project, edited);
         let mut changed = fs::read(&source_path).unwrap();
         // Keep dimensions, duration, streams and length. Alter one payload byte.
         let offset = changed.windows(4).position(|k| k == b"mdat").unwrap() + 16;
@@ -315,6 +288,7 @@ mod tests {
         fs::write(&source_path, changed).unwrap();
         let second = dir.join("second");
         assert!(WorkingCopy::receive(&moved, &second).is_err());
+        assert!(copy.verify_location(&moved).is_err());
         let mut replaced = saved.clone();
         replaced.sha256 = digest(&File::open(&source_path).unwrap()).unwrap();
         fs::write(
@@ -322,11 +296,9 @@ mod tests {
             serde_json::to_vec(&replaced).unwrap(),
         )
         .unwrap();
-        revoked = false;
-        assert!(reopened
-            .reconnect(&moved, &second, || revoked = true)
-            .is_err());
-        assert!(revoked);
+        assert!(copy.verify_location(&moved).is_err());
+        assert_eq!(copy.project, edited);
+        drop(copy);
         assert!(!second.exists());
         assert_eq!(Slot::Saved.open(&work).unwrap(), edited);
         assert_eq!(fs::read(unrelated).unwrap(), b"keep");
@@ -374,7 +346,13 @@ mod tests {
         let json = serde_json::to_vec(&saved).unwrap();
         fs::write(&descriptor, &json[..json.len() - 1]).unwrap();
         refuse();
-        fs::write(&descriptor, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
+        let mut oversized = json.clone();
+        oversized.resize(MAX_BYTES as usize + 1, b' ');
+        assert_eq!(
+            serde_json::from_slice::<Project>(&oversized).unwrap(),
+            saved
+        );
+        fs::write(&descriptor, oversized).unwrap();
         refuse();
         fs::write(&descriptor, &json).unwrap();
         for path in [descriptor.clone(), received.join(SOURCE)] {

@@ -224,7 +224,10 @@ mod tests {
             }
         }
         let (_, screen) = capture::tests::test_monitor();
-        let (x, y) = (screen.left + 40, screen.top + 40);
+        // The monitor fixture is topmost over the left side of the display.
+        // Paint in the free strip before waiting synchronously for the first frame.
+        let (x, y) = (screen.right - 360, screen.top + 40);
+        assert!(x >= screen.left && y + 200 <= screen.bottom);
         // SAFETY: a built-in window class and static null-terminated names; the guard owns the window.
         let window = unsafe {
             CreateWindowExW(
@@ -266,6 +269,8 @@ mod tests {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
             .unwrap();
+            assert!(windows::Win32::Graphics::Gdi::UpdateWindow(window).as_bool());
+            windows::Win32::Graphics::Dwm::DwmFlush().unwrap();
             GetWindowRect(window, &mut rect).unwrap();
             assert_eq!(
                 (rect.left, rect.top, rect.right, rect.bottom),

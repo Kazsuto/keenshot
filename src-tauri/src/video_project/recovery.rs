@@ -18,6 +18,7 @@ pub(crate) enum Recovery {
 
 // One-shot fault injection for the private prototype's write boundaries.
 // Each test thread has its own counter, independent of concurrent writers.
+#[cfg(test)]
 thread_local! {
     static WRITES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
@@ -27,6 +28,7 @@ pub(crate) fn full_after(writes: u32) {
     WRITES.set(Some(writes));
 }
 
+#[cfg(test)]
 pub(crate) fn check_write() -> Result<(), String> {
     if let Some(left) = WRITES.get() {
         WRITES.set(left.checked_sub(1));

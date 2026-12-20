@@ -249,10 +249,12 @@ fn replace(path: &Path, expected: &Project, bytes: &[u8]) -> Result<(), String> 
     let part = path.with_extension(format!("{}.part", std::process::id()));
     let mut file = File::create_new(&part).map_err(text)?;
     let result = (|| {
-        let (first, last) = bytes.split_at(bytes.len() / 2);
-        file.write_all(first).map_err(text)?;
-        recovery::check_write()?;
-        file.write_all(last).map_err(text)?;
+        #[cfg(test)]
+        if let Err(error) = recovery::check_write() {
+            file.write_all(&bytes[..bytes.len() / 2]).map_err(text)?;
+            return Err(error);
+        }
+        file.write_all(bytes).map_err(text)?;
         if Project::read(&file)? != *expected {
             return Err("video project verification failed".into());
         }
@@ -324,19 +326,26 @@ pub(crate) mod tests {
         let source = dir.join(SOURCE);
         let mut saved = edit();
 
-        let size = saved.size;
-        let mut writer =
-            media::Writer::create(&source, size, size, 30, &[1, 1], media::SCREEN_BPP).unwrap();
-        let pixels = vec![40; 320 * 180 * 4];
-        for i in 0..60 {
-            let time = i * SECOND / 30;
-            writer.video(&pixels, time).unwrap();
-            for track in 0..2 {
-                writer.audio(track, &[0; 1600], time).unwrap();
+        // Share immutable encoded bytes only. Each test owns its file and handles.
+        static CLIP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let original = CLIP.get_or_init(|| {
+            let size = saved.size;
+            let mut writer =
+                media::Writer::create(&source, size, size, 30, &[1, 1], media::SCREEN_BPP).unwrap();
+            let pixels = vec![40; 320 * 180 * 4];
+            for i in 0..60 {
+                let time = i * SECOND / 30;
+                writer.video(&pixels, time).unwrap();
+                for track in 0..2 {
+                    writer.audio(track, &[0; 1600], time).unwrap();
+                }
             }
+            writer.finish().unwrap();
+            fs::read(&source).unwrap()
+        });
+        if !source.exists() {
+            fs::write(&source, original).unwrap();
         }
-        writer.finish().unwrap();
-        let original = fs::read(&source).unwrap();
         saved.sha256 = admission::digest(&File::open(&source).unwrap()).unwrap();
         saved.duration = media::Frames::open(&source, None)
             .unwrap()
@@ -360,7 +369,7 @@ pub(crate) mod tests {
                 shift_ms: 40,
             },
         ];
-        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(&fs::read(&source).unwrap(), original);
         saved
     }
 
