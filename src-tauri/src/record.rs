@@ -325,7 +325,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     {
         eprintln!("{error}");
         // An agent's recording is never made without the bar that lets the user stop it.
-        if request.agent.is_some() {
+        if request.agent.is_some() || video_trial() {
             end(app);
             return Err(NO_BAR.into());
         }
@@ -357,6 +357,9 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
             *OUTCOME.lock().unwrap() = Some(outcome);
         }
         end(&app);
+        if video_trial() {
+            eprintln!("video trial ended");
+        }
     });
     Ok(())
 }
@@ -524,7 +527,11 @@ impl Clock {
     }
 
     fn active(&self) -> i64 {
-        let end = self.paused_at.unwrap_or_else(Instant::now);
+        self.active_at(Instant::now())
+    }
+
+    fn active_at(&self, now: Instant) -> i64 {
+        let end = self.paused_at.unwrap_or(now);
         let active = end
             .duration_since(self.started)
             .saturating_sub(self.paused_for);
@@ -532,12 +539,21 @@ impl Clock {
     }
 
     /// Pauses, or resumes.
-    fn toggle(&mut self) {
+    fn toggle_at(&mut self, now: Instant) {
         match self.paused_at.take() {
-            Some(at) => self.paused_for += at.elapsed(),
-            None => self.paused_at = Some(Instant::now()),
+            Some(at) => self.paused_for += now.duration_since(at),
+            None => self.paused_at = Some(now),
         }
     }
+}
+
+fn video_trial() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        crate::video_run_id().is_some()
+    }
+    #[cfg(not(debug_assertions))]
+    false
 }
 
 /// The sound of one source waiting to be written, interleaved stereo.
@@ -743,12 +759,20 @@ fn take(
     let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
     // Time starts with the first frame.
-    first_frame(&latest);
+    let first = first_frame(&latest);
+    let trial = video_trial() && request.agent.is_none();
+    if trial && (first.is_none() || !separate || !settings.rec_bar) {
+        return Err("video trial requires a frame, two separate tracks and controls".into());
+    }
+    drop(first);
     for pending in &mut sources {
         pending.source.take();
     }
     let interval = SECOND / fps as i64;
     let mut clock = Clock::new();
+    if trial {
+        eprintln!("video trial started {fps}");
+    }
     let (mut next, mut seen, mut frame, mut marked) = (0i64, 0u64, Vec::new(), Vec::new());
     let mut sound_written = 0i64; // in frames of audio
     let mut told = Instant::now();
@@ -762,7 +786,7 @@ fn take(
         };
         match orders.recv_timeout(Duration::from_nanos(wait as u64 * 100)) {
             Ok(Action::Pause) => {
-                clock.toggle();
+                clock.toggle_at(Instant::now());
                 let paused = clock.paused_at.is_some();
                 // Paused, the screen is not grabbed at all: its frames would only be copied for nothing. Resumed, a
                 // new grab gives a fresh frame, and the one from before the pause is never written again.
@@ -789,6 +813,10 @@ fn take(
             Err(mpsc::RecvTimeoutError::Disconnected) => break Action::Stop,
         }
         let now = clock.active();
+        if trial && clock.started.elapsed() >= Duration::from_secs(30) {
+            eprintln!("video trial stopped {now} ticks, {seen} input frames");
+            break Action::Stop;
+        }
         if request
             .agent
             .is_some_and(|max| now >= i64::from(max) * SECOND)
@@ -1079,6 +1107,38 @@ pub fn level() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_trial_clock_spans_pauses_and_long_captures() {
+        for fps in [30, 60] {
+            for seconds in [1800, 7202] {
+                let mut clock = Clock::new();
+                let started = clock.started;
+                let mut paused = 0;
+                // Skip directly to the markers, including both sides of each hour.
+                for second in [1, 900, 1799, 1800, 3599, 3600, 7199, 7200, 7201, 7202] {
+                    if second > seconds {
+                        break;
+                    }
+                    let now = started + Duration::from_secs(second + paused);
+                    let at = clock.active_at(now);
+                    assert_eq!(at, second as i64 * SECOND);
+                    let frame = at * fps / SECOND;
+                    let sample = at * i64::from(RATE) / SECOND;
+                    assert_eq!(frame, second as i64 * fps);
+                    assert_eq!(sample, second as i64 * 48_000);
+                    if seconds == 1800 && matches!(second, 1 | 900) {
+                        clock.toggle_at(now);
+                        let resume = now + Duration::from_secs(3);
+                        assert_eq!(clock.active_at(resume), at);
+                        clock.toggle_at(resume);
+                        paused += 3;
+                        assert_eq!(clock.active_at(resume + Duration::from_nanos(100)), at + 1);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn files_locked_abandoned_takes_skip_recovery_until_removed() {

@@ -941,6 +941,120 @@ pub(crate) fn assert_com_released() {
 mod tests {
     use super::*;
 
+    /// Time the same full-resolution export on each manually recorded reference.
+    #[test]
+    #[ignore = "requires a local 30-second reference recording"]
+    fn video_trial_export_time() {
+        let source = std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap();
+        let dir = std::env::temp_dir().join(format!("video-export-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("export.mp4");
+        let plan = Cut {
+            start: 0,
+            end: 30 * SECOND,
+            width: 0,
+            bpp: SCREEN_BPP,
+            sound: Sound::Keep,
+            volume: 1.0,
+        };
+        let start = std::time::Instant::now();
+        cut(Path::new(&source), &file, &plan).unwrap();
+        let elapsed = start.elapsed();
+        let (poster, duration) = probe(&file).unwrap();
+        assert_eq!(poster.dimensions(), (1920, 1080));
+        assert!(has_sound(&file));
+        println!(
+            "export {elapsed:?}, {} bytes, {duration} ms",
+            file.metadata().unwrap().len()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two seconds of a virtual recording. Only the timestamps span the full
+    /// session. The middle image and both tones mark the same click.
+    fn video_trial_clip(path: &Path, fps: u32, second: i64) {
+        let size = (320, 180);
+        let mut writer = Writer::create(path, size, size, fps, &[1, 1], SCREEN_BPP).unwrap();
+        let fps = i64::from(fps);
+        let origin = (second - 1) * SECOND;
+        let mut pixels = vec![24; (size.0 * size.1 * 4) as usize];
+        for frame in (second - 1) * fps..(second + 1) * fps {
+            let at = frame * SECOND / fps - origin;
+            // Three different images on the boundary and either side of it.
+            let level = match frame - second * fps {
+                -1 => 96,
+                0 => 240,
+                1 => 160,
+                _ => 24,
+            };
+            pixels.fill(level);
+            writer.video(&pixels, at).unwrap();
+            let samples = i64::from(RATE) / fps;
+            for (track, hz) in [600., 1200.].into_iter().enumerate() {
+                let pcm: Vec<_> = (0..samples)
+                    .map(|index| {
+                        let n = (frame - second * fps) * samples + index;
+                        if (0..4800).contains(&n) {
+                            let phase = n as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
+                            (5000. * phase.sin()) as i16
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
+                writer.audio(track, &pcm, at).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn video_trial_markers_survive_encoding_at_both_rates() {
+        let dir = std::env::temp_dir().join(format!("video-trial-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for fps in [30, 60] {
+            for second in [1, 900, 1799, 3600, 7201] {
+                let path = dir.join(format!("{second}-{fps}.mp4"));
+                let start = std::time::Instant::now();
+                video_trial_clip(&path, fps, second);
+                let mut frames = Frames::open(&path, None).unwrap();
+                let mut markers = Vec::new();
+                while let Some((at, image)) = frames.next().unwrap() {
+                    let level = image.get_pixel(160, 90)[0];
+                    if level > 64 {
+                        markers.push((at, level));
+                    }
+                }
+                assert_eq!(markers.len(), 3);
+                for ((at, level), (offset, expected)) in
+                    markers.iter().zip([(-1, 96), (0, 240), (1, 160)])
+                {
+                    assert!(level.abs_diff(expected) < 10, "{markers:?}");
+                    let error = (*at - SECOND) * i64::from(fps) - offset * SECOND;
+                    assert!(error.abs() <= SECOND, "{markers:?}");
+                }
+                let mut mix = Mix::open(&path, 0, 2 * SECOND).unwrap().unwrap();
+                assert_eq!(mix.streams.len(), 2);
+                let pcm = mix.take(usize::MAX).unwrap();
+                for hz in [600., 1200.] {
+                    let (mut re, mut im) = (0., 0.);
+                    for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
+                        let phase = i as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
+                        re += f64::from(pair[0]) * phase.cos();
+                        im += f64::from(pair[0]) * phase.sin();
+                    }
+                    assert!(re.hypot(im) > 1_000_000., "missing {hz} Hz");
+                }
+                println!(
+                    "marker {second}s at {fps} fps: {:?}, {} bytes, {markers:?}",
+                    start.elapsed(),
+                    path.metadata().unwrap().len()
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn review_reader_failure_balances_com() {
         std::thread::spawn(|| {

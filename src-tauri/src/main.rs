@@ -221,12 +221,30 @@ fn preview_allowed(
     }
 }
 
+/// A separate data directory and single instance for each local timing run.
+#[cfg(debug_assertions)]
+fn video_run_id() -> Option<u128> {
+    parse_run_id(&std::env::var("KEENSHOT_DEV_VIDEO_RUN").ok()?)
+}
+
+#[cfg(any(test, debug_assertions))]
+fn parse_run_id(value: &str) -> Option<u128> {
+    value.parse().ok()
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     // A debug build keeps its own data folder, `%APPDATA%\app.keenshot.dev`: it never reads, cleans or writes the
     // installed KeenShot's, even through a file virtualization that shows both folders as one.
     if cfg!(debug_assertions) {
         context.config_mut().identifier.push_str(".dev");
+    }
+    #[cfg(debug_assertions)]
+    if let Some(id) = video_run_id() {
+        context
+            .config_mut()
+            .identifier
+            .push_str(&format!(".video-{id}"));
     }
     tauri::Builder::default()
         // First plugin, so a second launch stops before it creates anything. The first instance has nothing to do.
@@ -592,6 +610,13 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_run_id_is_only_a_number() {
+        assert_eq!(super::parse_run_id(&u128::MAX.to_string()), Some(u128::MAX));
+        for invalid in ["", "..", "12/34", "0.dev", "-1"] {
+            assert_eq!(super::parse_run_id(invalid), None);
+        }
+    }
 
     #[test]
     fn review_preview_is_not_shared_with_unrelated_windows() {
