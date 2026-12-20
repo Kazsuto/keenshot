@@ -1,6 +1,9 @@
-//! Private recording trial. The caller supplies frames and active times,
+//! Private recording trial. The caller supplies frames and Windows dates,
 //! and decides whether to proceed if a requested input failed to open.
+mod sync;
+use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
+use crate::media::boundary;
 use crate::video_project::{storage::Storage, Role, SOURCE};
 
 fn role(input: &Input) -> Role {
@@ -10,25 +13,39 @@ fn role(input: &Input) -> Role {
     }
 }
 
+struct Track {
+    input: Input,
+    endpoint: Option<String>,
+    source: Option<Source>,
+    sound: Sound,
+}
+
 pub(crate) struct Take<'a> {
     storage: &'a Storage<'a>,
     id: u128,
     writer: Writer,
-    sources: Vec<Pending>,
+    sources: Vec<Track>,
     roles: Vec<(u32, Role)>,
     channels: u32,
     written: i64,
+    bytes: usize,
+    fps: u32,
+    next: i64,
+    previous: Option<Vec<u8>>,
+    armed: bool,
+    clock: ActiveTime,
+    last: i64,
 }
 
 impl<'a> Take<'a> {
-    // Pass Source::start for live audio. A request never enables an input
+    // Pass Source::timed for live audio. A request never enables an input
     // just because it was used in a previous recording.
     pub fn begin(
         storage: &'a Storage,
         request: &Request,
         settings: &Settings,
         estimate: u64,
-        start: impl FnMut(Input) -> Result<Source, String>,
+        mut start: impl FnMut(Input, Option<String>) -> Result<Source, String>,
         mut missing: impl FnMut(Role, String) -> Result<(), String>,
     ) -> Result<Self, String> {
         let (x, y, right, bottom) = request.rect;
@@ -42,11 +59,15 @@ impl<'a> Take<'a> {
             return Err("invalid manual project take".into());
         }
         let size = output_size(source, request.scale, settings);
+        let bytes = (source.0 as usize)
+            .checked_mul(source.1 as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("invalid frame size")?;
         let sources = open_sources(
             request.mic,
             request.system,
             settings,
-            start,
+            |input| start(input, None),
             |input, error| missing(role(input), error),
         )?;
         let channels = if settings.audio_mono { 1 } else { 2 };
@@ -69,33 +90,180 @@ impl<'a> Take<'a> {
             storage,
             id,
             writer,
-            sources,
+            sources: sources
+                .into_iter()
+                .map(|pending| Track {
+                    input: pending.input,
+                    endpoint: Some(pending.source.endpoint.clone()),
+                    source: Some(pending.source),
+                    sound: Sound::default(),
+                })
+                .collect(),
             roles,
             channels,
             written: 0,
+            bytes,
+            fps: settings.video_fps.into(),
+            next: 0,
+            previous: None,
+            armed: true,
+            clock: ActiveTime::default(),
+            last: -1,
         })
     }
 
-    fn sound(&mut self, until: i64, mut lost: impl FnMut(Role)) -> Result<(), String> {
-        poll_sources(&mut self.sources, false, |input| lost(role(input)));
-        self.written = write_sound(
-            &mut self.writer,
-            &mut self.sources,
-            true,
-            self.channels,
-            self.written,
-            until,
-        )?;
+    fn poll(&mut self, mut lost: impl FnMut(Role)) {
+        for track in &mut self.sources {
+            if let Some(source) = &track.source {
+                for packet in source.packets() {
+                    track.sound.put(&self.clock, self.written, packet);
+                }
+                if source.lost() {
+                    lost(role(&track.input));
+                    track.source = None;
+                    track.endpoint = None;
+                }
+            }
+        }
+    }
+
+    fn write_to(&mut self, until: i64) -> Result<(), String> {
+        let target = nearest(until.max(0), RATE);
+        while self.written < target && !self.sources.is_empty() {
+            let next = target.min(self.written + i64::from(RATE / 10));
+            let at = boundary(self.written, RATE);
+            for (index, track) in self.sources.iter_mut().enumerate() {
+                let samples = track.sound.take((next - self.written) as usize);
+                let pcm = if self.channels == 1 {
+                    mix(&[samples], 1)
+                } else {
+                    samples
+                };
+                self.writer
+                    .audio_for(index, &pcm, at, boundary(next, RATE) - at)?;
+            }
+            self.written = next;
+        }
+        self.clock.prune(target);
         Ok(())
     }
 
-    pub fn frame(&mut self, pixels: &[u8], at: i64, lost: impl FnMut(Role)) -> Result<(), String> {
-        self.writer.video(pixels, at)?;
-        self.sound(at - SOUND_LAG, lost)
+    pub fn active_at(&self, at: i64) -> Option<i64> {
+        self.clock.active_at(at)
+    }
+
+    // The caller owns Grabbing and drops it on pause or error. Pass a new
+    // Latest after each resume, once first_frame has returned (even on timeout).
+    pub fn frame(
+        &mut self,
+        latest: &Latest,
+        now: i64,
+        lost: impl FnMut(Role),
+    ) -> Result<(), String> {
+        if !self.armed || now < self.last {
+            return Err("recording is paused or time went backwards".into());
+        }
+        let Some((at, pixels)) = dated_frame(latest, self.bytes, now).filter(|(at, _)| {
+            if self.clock.running() {
+                self.active_at(*at).is_some()
+            } else {
+                *at >= self.last
+            }
+        }) else {
+            self.pause(now, lost)?;
+            return Err("no valid video frame".into());
+        };
+        if !self.clock.running() {
+            if let Err(error) = self.clock.start(at) {
+                self.pause(now, lost)?;
+                return Err(error);
+            }
+        }
+        self.last = now;
+        let active = self.active_at(now).ok_or("invalid video time")?;
+        // A new picture uses its acquisition date. Tick with the same Latest
+        // on a static screen so audio and video continue to advance together.
+        let slot = nearest(self.active_at(at).ok_or("invalid frame time")?, self.fps);
+        let due = nearest(active, self.fps);
+        while self.next <= due {
+            let start = boundary(self.next, self.fps);
+            let frame = if self.next < slot {
+                self.previous.as_deref().unwrap_or(&pixels)
+            } else {
+                &pixels
+            };
+            self.writer
+                .video_for(frame, start, boundary(self.next + 1, self.fps) - start)?;
+            self.next += 1;
+        }
+        self.previous = Some(pixels);
+        self.poll(lost);
+        self.write_to(active - SOUND_LAG)
+    }
+
+    pub fn pause(&mut self, at: i64, lost: impl FnMut(Role)) -> Result<(), String> {
+        if !self.armed || at < self.last {
+            return Err("invalid pause".into());
+        }
+        if self.clock.running() {
+            self.clock.pause(at)?;
+            // Join before draining the final packets. A packet delivered
+            // while stopping can still contain sound from before the pause.
+            for source in self.sources.iter_mut().filter_map(|t| t.source.as_mut()) {
+                source.stop();
+            }
+            self.poll(lost);
+        }
+        self.last = at;
+        self.armed = false;
+        for track in &mut self.sources {
+            track.source = None;
+            track
+                .sound
+                .pause(nearest(self.clock.elapsed, RATE) - self.written);
+        }
+        if let Some(frame) = self.previous.take() {
+            while boundary(self.next, self.fps) < self.clock.elapsed {
+                let start = boundary(self.next, self.fps);
+                let end = boundary(self.next + 1, self.fps).min(self.clock.elapsed);
+                self.writer.video_for(&frame, start, end - start)?;
+                self.next += 1;
+            }
+        }
+        self.write_to(self.clock.elapsed - SOUND_LAG)
+    }
+
+    pub fn resume(
+        &mut self,
+        mut start: impl FnMut(Input, Option<String>) -> Result<Source, String>,
+        mut lost: impl FnMut(Role),
+    ) -> Result<(), String> {
+        if self.armed {
+            return Err("recording already armed".into());
+        }
+        for track in &mut self.sources {
+            if let Some(id) = track.endpoint.clone() {
+                match start(track.input.clone(), Some(id)) {
+                    Ok(source) => track.source = Some(source),
+                    Err(_) => {
+                        track.endpoint = None;
+                        lost(role(&track.input));
+                    }
+                }
+            }
+        }
+        self.armed = true;
+        Ok(())
     }
 
     pub fn finish(mut self, until: i64, lost: impl FnMut(Role)) -> Result<u128, String> {
-        self.sound(until, lost)?;
+        if self.next == 0 {
+            return Err("no valid video frame".into());
+        }
+        if self.armed {
+            self.pause(until, lost)?;
+        }
+        self.write_to(self.clock.elapsed)?;
         drop(self.sources);
         self.writer.finish()?;
         self.storage.recorded(self.id, &self.roles)?;
@@ -148,7 +316,7 @@ mod tests {
             &requested,
             &Settings::default(),
             0,
-            |input| {
+            |input, _| {
                 assert!(matches!(input, Input::System));
                 Err("missing".into())
             },
@@ -160,6 +328,224 @@ mod tests {
         assert_eq!(take.err().as_deref(), Some("missing"));
         assert!(!root.join("video-drafts").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_recording_releases_sources_requires_fresh_frames_and_keeps_lost_pc_silent() {
+        let root = std::env::temp_dir().join(format!("resume-record-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let mut requested = request();
+        requested.mic = false;
+        let settings = Settings {
+            video_fps: 30,
+            ..Settings::default()
+        };
+        let latest = Latest::default();
+        let mut take = Take::begin(
+            &storage,
+            &requested,
+            &settings,
+            0,
+            |_, _| Ok(Feed::default().timed()),
+            |_, e| Err(e),
+        )
+        .unwrap();
+        assert!(take.frame(&latest, SECOND, |_| panic!()).is_err());
+        assert!(take.sources[0].source.is_none());
+        assert!(take.active_at(SECOND).is_none());
+        assert!(take.finish(SECOND, |_| panic!()).is_err());
+        let feed = Feed::default();
+        let mut take = Take::begin(
+            &storage,
+            &requested,
+            &settings,
+            0,
+            |_, _| Ok(feed.timed()),
+            |_, e| Err(e),
+        )
+        .unwrap();
+        let mut lost = vec![];
+        for n in 0..60 {
+            let at = (if n < 30 { 2 } else { 6 }) * SECOND + boundary(n, 30);
+            if n == 30 {
+                take.pause(3 * SECOND, |_| panic!()).unwrap();
+                assert!(take.sources[0].source.is_none());
+                assert!(take.previous.is_none());
+                assert_eq!(take.active_at(4 * SECOND), None);
+                take.resume(
+                    |_, id| {
+                        assert_eq!(id.as_deref(), Some("fixture"));
+                        Ok(Feed::default().timed())
+                    },
+                    |_| panic!(),
+                )
+                .unwrap();
+                // A stale frame from the previous grab is no first frame.
+                assert!(take.frame(&latest, 5 * SECOND, |_| panic!()).is_err());
+                assert!(take.sources[0].source.is_none());
+                assert_eq!(take.clock.elapsed, SECOND);
+                take.resume(|_, _| Ok(feed.timed()), |_| panic!()).unwrap();
+                feed.push(4 * SECOND, 0, &[999; 960]);
+                feed.unplug();
+            }
+            if n < 30 {
+                feed.push(at, n as u64 * 1600, &tone(1200., 30));
+            }
+            if n % 3 == 0 {
+                *latest.lock().unwrap() = (
+                    1,
+                    vec![if n < 30 { 48 } else { 200 }; 320 * 180 * 4],
+                    Some(at),
+                );
+                take.frame(&latest, at, |role| lost.push(role)).unwrap();
+                assert_eq!(take.active_at(at), Some(boundary(n, 30)));
+            }
+        }
+        assert_eq!(lost, [Role::System]);
+        latest.lock().unwrap().2 = None;
+        assert!(take.frame(&latest, 8 * SECOND, |_| panic!()).is_err());
+        assert!(take.active_at(8 * SECOND).is_none());
+        let id = take.finish(9 * SECOND, |_| panic!()).unwrap();
+        let path = storage.draft(id).join(SOURCE);
+        let mut video = media::Frames::open(&path, None).unwrap();
+        for n in 0..60 {
+            let (time, pixels) = video.next().unwrap().unwrap();
+            assert!(time.abs_diff(boundary(n, 30)) < 1000);
+            assert!(pixels.get_pixel(160, 90)[0].abs_diff(if n < 30 { 48 } else { 200 }) < 10);
+        }
+        assert!(video.next().unwrap().is_none());
+        drop(video);
+        let pcm = Mix::open(&path, 0, 2 * SECOND)
+            .unwrap()
+            .unwrap()
+            .take(usize::MAX)
+            .unwrap();
+        assert!(tone_strength(&pcm[24000..72000], 1200.) > 1e7);
+        assert!(pcm[120000..180000].iter().all(|&s| s == 0));
+        println!("60 decoded slots, PC lost once, silent after resume");
+        requested.system = false;
+        let fresh = Take::begin(&storage, &requested, &settings, 0, Source::timed, |_, e| {
+            Err(e)
+        })
+        .unwrap();
+        assert!(fresh.sources.is_empty());
+        assert!(fresh.active_at(9 * SECOND).is_none());
+        assert_eq!((fresh.written, fresh.next), (0, 0));
+        drop(fresh);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_recording_decodes_the_last_marker_with_clock_drift() {
+        let proof = std::env::var_os("KEENSHOT_TEST_SYNC_ROOT");
+        let root = proof.as_ref().map(PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("sync-record-{}", std::process::id()))
+        });
+        fs::create_dir(&root).unwrap();
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        for fps in [30u32, 60] {
+            let settings = Settings {
+                video_fps: fps as u8,
+                ..Settings::default()
+            };
+            let (mic, pc) = (Feed::default(), Feed::default());
+            let mut take = Take::begin(
+                &storage,
+                &request(),
+                &settings,
+                0,
+                |input, _| {
+                    Ok(match input {
+                        Input::Mic(_) => mic.timed(),
+                        Input::System => pc.timed(),
+                    })
+                },
+                |_, e| Err(e),
+            )
+            .unwrap();
+            let latest = Latest::default();
+            let mut peak = 0;
+            // Only encode the last two seconds. Both device counters still
+            // include the whole take, including the PC's injected drift.
+            let mut packet = 720_000;
+            for frame in 0..2 * i64::from(fps) {
+                let wall = 7200 * SECOND + boundary(frame, fps);
+                while packet * 100_000 <= wall {
+                    let position = packet * 480;
+                    let fast = position + position / 10_000;
+                    let mut pcm = [0; 960];
+                    if packet == 720_100 {
+                        pcm[0..2].fill(24000);
+                    }
+                    mic.push(packet * 100_000, position as u64, &pcm);
+                    pc.push(fast * SECOND * 10 / 480_048, fast as u64, &pcm);
+                    packet += 1;
+                }
+                let color = if frame == i64::from(fps) { 240 } else { 40 };
+                *latest.lock().unwrap() = (1, vec![color; 320 * 180 * 4], Some(wall));
+                take.frame(&latest, wall, |_| panic!()).unwrap();
+                for track in &take.sources {
+                    peak = peak.max(track.sound.samples.len());
+                }
+            }
+            assert!(peak <= RATE as usize);
+            let id = take.finish(7202 * SECOND, |_| panic!()).unwrap();
+            let folder = storage.draft(id);
+            let path = folder.join(SOURCE);
+            let mut frames = media::Frames::open(&path, None).unwrap();
+            let mut marker = vec![];
+            let mut count = 0;
+            while let Some((at, image)) = frames.next().unwrap() {
+                if image.get_pixel(160, 90)[0] > 200 {
+                    marker.push(at);
+                }
+                count += 1;
+            }
+            assert_eq!(count, 2 * fps);
+            assert_eq!(marker.len(), 1);
+            assert!((marker[0] - SECOND).abs() <= SECOND / i64::from(fps));
+            let project = Slot::Recovery.open(&folder).unwrap();
+            assert_eq!(project.audio.len(), 2);
+            for track in &project.audio {
+                let levels: Vec<_> = project
+                    .audio
+                    .iter()
+                    .map(|t| TrackLevel {
+                        stream: t.stream,
+                        percent: if t.stream == track.stream { 100 } else { 0 },
+                    })
+                    .collect();
+                let pcm = Mix::project(&path, 0, 2 * SECOND, &levels)
+                    .unwrap()
+                    .unwrap()
+                    .take(usize::MAX)
+                    .unwrap();
+                let (index, loudest) = pcm
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, s)| s.unsigned_abs())
+                    .unwrap();
+                assert!(loudest.unsigned_abs() > 1000);
+                let error = index as i64 / 2 - i64::from(RATE);
+                println!("{fps} fps, {id}, {count} slots, video {:?}, {:?} residual {error} samples, queue peak {peak}",marker,track.role);
+                assert!(error.abs() <= i64::from(RATE / fps));
+                assert!(
+                    (boundary(index as i64 / 2, RATE) - marker[0]).abs() <= SECOND / i64::from(fps)
+                );
+            }
+        }
+        if proof.is_none() {
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -191,16 +577,16 @@ mod tests {
                 &request(),
                 &settings,
                 1024 * 1024,
-                |input| match input {
+                |input, _| match input {
                     Input::Mic(id) => {
                         assert_eq!(id.as_deref(), Some("selected"));
                         if absent {
                             Err("unavailable".into())
                         } else {
-                            Ok(mic.source())
+                            Ok(mic.timed())
                         }
                     }
-                    Input::System => Ok(pc.source()),
+                    Input::System => Ok(pc.timed()),
                 },
                 |role, _| {
                     missing.push(role);
@@ -216,20 +602,25 @@ mod tests {
             let voice = tone(600., fps);
             let system = tone(1200., fps);
             let mut lost = Vec::new();
-            let pixels = vec![48; 320 * 180 * 4];
+            let latest = Latest::default();
+            let origin = 123 * SECOND;
             for frame in 0..2 * fps {
+                let at = origin + i64::from(frame) * SECOND / i64::from(fps);
+                let position = u64::from(frame) * u64::from(RATE) / u64::from(fps);
                 if !absent {
                     if frame == fps {
                         mic.unplug();
                     } else if frame < fps {
-                        mic.push(&voice);
+                        mic.push(at, position, &voice);
                     }
                 }
-                pc.push(&system);
-                let at = i64::from(frame) * SECOND / i64::from(fps);
-                take.frame(&pixels, at, |role| lost.push(role)).unwrap();
+                pc.push(at, position, &system);
+                *latest.lock().unwrap() = (1, vec![48; 320 * 180 * 4], Some(at));
+                take.frame(&latest, at, |role| lost.push(role)).unwrap();
             }
-            let id = take.finish(2 * SECOND, |role| lost.push(role)).unwrap();
+            let id = take
+                .finish(origin + 2 * SECOND, |role| lost.push(role))
+                .unwrap();
             assert_eq!(lost, mic_event[..usize::from(!absent)]);
             assert_eq!(storage.draft(id), draft);
             assert_eq!(fs::read_dir(&draft).unwrap().count(), 2);

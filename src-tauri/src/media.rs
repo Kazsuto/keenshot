@@ -236,7 +236,12 @@ impl Writer {
         self.video_for(bgra, time, SECOND / self.fps as i64)
     }
 
-    fn video_for(&mut self, bgra: &[u8], time: i64, duration: i64) -> Result<(), String> {
+    pub(crate) fn video_for(
+        &mut self,
+        bgra: &[u8],
+        time: i64,
+        duration: i64,
+    ) -> Result<(), String> {
         // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
             let sample = sample(bgra, time, duration).map_err(text)?;
@@ -254,7 +259,7 @@ impl Writer {
         self.audio_for(track, pcm, time, frames * SECOND / RATE as i64)
     }
 
-    fn audio_for(
+    pub(crate) fn audio_for(
         &mut self,
         track: usize,
         pcm: &[i16],
@@ -1007,6 +1012,11 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) fn boundary(index: i64, rate: u32) -> i64 {
+    (i128::from(index) * i128::from(SECOND) / i128::from(rate)) as i64
+}
+
+#[cfg(test)]
 fn sample_at(time: i64) -> usize {
     (i128::from(time) * i128::from(RATE) / i128::from(SECOND)) as usize
 }
@@ -1032,7 +1042,7 @@ impl ProjectSound {
     }
 
     fn stamp(&self, n: usize) -> i64 {
-        ((n - self.origin) as i128 * i128::from(SECOND) / i128::from(RATE)) as i64
+        boundary((n - self.origin) as i64, RATE)
     }
 
     fn feed(&mut self, writer: &mut Writer, mix: &mut Mix, until: i64) -> Result<(), String> {
@@ -2051,6 +2061,16 @@ pub(crate) mod tests {
             );
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_recording_uses_total_counts_for_both_edges() {
+        for rate in [30u32, 60, RATE] {
+            let count = i64::from(rate) * 7202;
+            assert_eq!(boundary(count, rate), 72_020_000_000);
+            let last = boundary(count, rate) - boundary(count - 1, rate);
+            assert_eq!(last, SECOND / i64::from(rate) + 1);
+        }
     }
 
     #[test]

@@ -411,7 +411,16 @@ pub(crate) struct Grab {
 }
 
 /// The newest frame a `Grab` keeps, and how many it has seen.
-pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>)>>;
+pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>, Option<i64>)>>;
+
+#[cfg(test)]
+fn dated_frame(latest: &Latest, bytes: usize, now: i64) -> Option<(i64, Vec<u8>)> {
+    let frame = latest.lock().unwrap();
+    frame
+        .2
+        .filter(|&at| at >= 0 && at <= now && frame.0 > 0 && frame.1.len() == bytes)
+        .map(|at| (at, frame.1.clone()))
+}
 
 /// The newest frame and its number, if it is newer than `seen`.
 pub(crate) fn take_new(latest: &Latest, seen: u64) -> Option<(u64, Vec<u8>)> {
@@ -501,14 +510,26 @@ impl GraphicsCaptureApiHandler for Grab {
     ) -> Result<(), Error> {
         let (left, top, right, bottom) = self.rect;
         if right > frame.width() || bottom > frame.height() {
+            self.latest.lock().unwrap().2 = None;
             return Ok(()); // the screen changed size: keep the last frame
         }
+        let at = if cfg!(test) {
+            frame.timestamp().ok().map(|time| time.Duration)
+        } else {
+            None
+        };
         let buffer = frame.buffer_crop(left, top, right, bottom)?;
         let rows = buffer.as_nopadding_buffer(&mut self.scratch);
         let mut latest = self.latest.lock().unwrap();
         latest.1.clear();
         latest.1.extend_from_slice(rows);
         latest.0 += 1;
+        latest.2 = at;
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Error> {
+        self.latest.lock().unwrap().2 = None;
         Ok(())
     }
 }
@@ -1134,6 +1155,19 @@ pub fn level() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_recording_needs_pixels_and_a_valid_capture_date() {
+        let latest = Latest::default();
+        assert!(dated_frame(&latest, 4, 9).is_none());
+        *latest.lock().unwrap() = (1, vec![1; 4], Some(10));
+        assert!(dated_frame(&latest, 4, 9).is_none());
+        assert!(dated_frame(&latest, 8, 10).is_none());
+        assert_eq!(dated_frame(&latest, 4, 11), Some((10, vec![1; 4])));
+        latest.lock().unwrap().2 = None;
+        assert!(dated_frame(&latest, 4, 12).is_none());
+        assert_eq!(take_new(&latest, 0), Some((1, vec![1; 4])));
+    }
 
     #[test]
     fn quick_tracks_still_honor_the_mix_setting() {

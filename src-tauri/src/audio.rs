@@ -114,9 +114,66 @@ fn microphones_from(
     }
 }
 
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Packet {
+    pub at: i64,
+    pub position: u64,
+    pub discontinuity: bool,
+    pub stereo: Vec<i16>,
+}
+
+#[derive(Default)]
+struct Buffer {
+    raw: Vec<i16>,
+    #[cfg(test)]
+    timed: Option<std::collections::VecDeque<Packet>>,
+    #[cfg(test)]
+    frames: usize,
+}
+
+impl Buffer {
+    fn dated(&self) -> bool {
+        #[cfg(test)]
+        return self.timed.is_some();
+        #[cfg(not(test))]
+        false
+    }
+
+    fn push(&mut self, pcm: &[i16], _at: u64, _position: u64, _flags: u32) {
+        #[cfg(test)]
+        if let Some(queue) = &mut self.timed {
+            let frames = pcm.len() / CHANNELS;
+            if frames == 0
+                || frames > RATE as usize
+                || _at > i64::MAX as u64
+                || _flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0
+            {
+                return;
+            }
+            // A stalled writer loses old sound, never the timestamps of newer packets.
+            while queue.len() >= 256 || self.frames + frames > RATE as usize {
+                let Some(old) = queue.pop_front() else { return };
+                self.frames -= old.stereo.len() / CHANNELS;
+            }
+            self.frames += frames;
+            queue.push_back(Packet {
+                at: _at as i64,
+                position: _position,
+                discontinuity: _flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0,
+                stereo: pcm.to_vec(),
+            });
+            return;
+        }
+        self.raw.extend_from_slice(pcm);
+    }
+}
+
 /// A sound being captured on a thread of its own, until dropped.
 pub struct Source {
-    samples: Arc<Mutex<Vec<i16>>>,
+    samples: Arc<Mutex<Buffer>>,
+    #[cfg(test)]
+    pub(crate) endpoint: String,
     /// The loudest sample since the last `level`.
     peak: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
@@ -128,7 +185,23 @@ pub struct Source {
 impl Source {
     /// Starts capturing; fails when the device is absent or will not open.
     pub fn start(input: Input) -> Result<Source, String> {
-        let samples = Arc::new(Mutex::new(Vec::new()));
+        Self::open(input, None, Buffer::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timed(input: Input, endpoint: Option<String>) -> Result<Source, String> {
+        Self::open(
+            input,
+            endpoint,
+            Buffer {
+                timed: Some(Default::default()),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn open(input: Input, endpoint: Option<String>, buffer: Buffer) -> Result<Source, String> {
+        let samples = Arc::new(Mutex::new(buffer));
         let peak = Arc::new(AtomicU16::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let lost = Arc::new(AtomicBool::new(false));
@@ -136,17 +209,19 @@ impl Source {
         let (into, high, halt, failed) =
             (samples.clone(), peak.clone(), stop.clone(), lost.clone());
         let thread = thread::spawn(move || {
-            if let Err(error) = capture(input, &into, &high, &halt, &ready) {
+            if let Err(error) = capture(input, endpoint, &into, &high, &halt, &ready) {
                 eprintln!("sound: {error}");
                 failed.store(true, Ordering::SeqCst);
                 let _ = ready.send(Err(error));
             }
         });
-        started
+        let _endpoint = started
             .recv()
             .map_err(|_| "the sound did not start".to_string())??;
         Ok(Source {
             samples,
+            #[cfg(test)]
+            endpoint: _endpoint,
             peak,
             stop,
             lost,
@@ -161,17 +236,22 @@ impl Source {
 
     /// The samples captured since the last call, interleaved stereo.
     pub fn take(&self) -> Vec<i16> {
-        std::mem::take(&mut *self.samples.lock().unwrap())
+        std::mem::take(&mut self.samples.lock().unwrap().raw)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn packets(&self) -> std::collections::VecDeque<Packet> {
+        let mut buffer = self.samples.lock().unwrap();
+        buffer.frames = 0;
+        std::mem::take(buffer.timed.as_mut().expect("a dated project input"))
     }
 
     /// The loudest sample since the last call, from 0 to 1.
     pub fn level(&self) -> f32 {
         self.peak.swap(0, Ordering::SeqCst) as f32 / i16::MAX as f32
     }
-}
 
-impl Drop for Source {
-    fn drop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -179,24 +259,44 @@ impl Drop for Source {
     }
 }
 
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn capture(
     input: Input,
-    into: &Mutex<Vec<i16>>,
+    endpoint: Option<String>,
+    into: &Mutex<Buffer>,
     peak: &AtomicU16,
     stop: &AtomicBool,
-    ready: &mpsc::Sender<Result<(), String>>,
+    ready: &mpsc::Sender<Result<String, String>>,
 ) -> Result<(), String> {
     let _com = init_thread()?;
     // SAFETY: `init_thread` initialized COM on this thread. `GetBuffer` returns `frames` frames of
     // `CHANNELS` i16 samples (the format set below), valid until the matching `ReleaseBuffer`.
     unsafe {
         let enumerator = enumerator().map_err(text)?;
-        let device = match &input {
-            Input::Mic(Some(id)) => enumerator.GetDevice(&HSTRING::from(id.as_str())),
-            Input::Mic(None) => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
-            Input::System => enumerator.GetDefaultAudioEndpoint(eRender, eConsole),
+        let device = match (&input, &endpoint) {
+            (_, Some(id)) | (Input::Mic(Some(id)), None) => {
+                enumerator.GetDevice(&HSTRING::from(id.as_str()))
+            }
+            (Input::Mic(None), None) => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
+            (Input::System, None) => enumerator.GetDefaultAudioEndpoint(eRender, eConsole),
         }
         .map_err(|_| "absent".to_string())?;
+        // A resumed project must reopen the original endpoint even if the default changed.
+        let dated = into.lock().unwrap().dated();
+        let id = if dated {
+            let id = take(device.GetId().map_err(text)?);
+            if id.is_empty() {
+                return Err("missing endpoint identity".into());
+            }
+            id
+        } else {
+            String::new()
+        };
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(text)?;
         let block = (CHANNELS * 2) as u16;
         let format = WAVEFORMATEX {
@@ -219,7 +319,7 @@ fn capture(
             .map_err(text)?;
         let reader: IAudioCaptureClient = client.GetService().map_err(text)?;
         client.Start().map_err(text)?;
-        let _ = ready.send(Ok(()));
+        let _ = ready.send(Ok(id));
         // Debug builds only: KEENSHOT_DEV_MIC_STOP=<seconds> fails a microphone that long after it starts,
         // as an unplugged one does (`AUDCLNT_E_DEVICE_INVALIDATED`).
         let fail_at = std::env::var("KEENSHOT_DEV_MIC_STOP")
@@ -234,14 +334,25 @@ fn capture(
             }
             while reader.GetNextPacketSize().map_err(text)? > 0 {
                 let (mut data, mut frames, mut state) = (std::ptr::null_mut(), 0, 0);
+                let (mut position, mut at) = (0, 0);
                 reader
-                    .GetBuffer(&mut data, &mut frames, &mut state, None, None)
+                    .GetBuffer(
+                        &mut data,
+                        &mut frames,
+                        &mut state,
+                        dated.then_some(&mut position),
+                        dated.then_some(&mut at),
+                    )
                     .map_err(text)?;
                 let count = frames as usize * CHANNELS;
                 let mut samples = into.lock().unwrap();
                 if state & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                    let length = samples.len() + count;
-                    samples.resize(length, 0);
+                    if dated {
+                        samples.push(&vec![0; count], at, position, state);
+                    } else {
+                        let length = samples.raw.len() + count;
+                        samples.raw.resize(length, 0);
+                    }
                 } else {
                     let read = std::slice::from_raw_parts(data as *const i16, count);
                     let loudest = read
@@ -250,7 +361,7 @@ fn capture(
                         .max()
                         .unwrap_or(0);
                     peak.fetch_max(loudest.min(i16::MAX as u16), Ordering::SeqCst);
-                    samples.extend_from_slice(read);
+                    samples.push(read, at, position, state);
                 }
                 drop(samples);
                 reader.ReleaseBuffer(frames).map_err(text)?;
@@ -268,7 +379,7 @@ pub(crate) mod tests {
     // Feed the same queues and one-shot device loss flag as the WASAPI thread.
     #[derive(Default)]
     pub(crate) struct Feed {
-        samples: Arc<Mutex<Vec<i16>>>,
+        samples: Arc<Mutex<Buffer>>,
         lost: Arc<AtomicBool>,
     }
 
@@ -276,6 +387,7 @@ pub(crate) mod tests {
         pub fn source(&self) -> Source {
             Source {
                 samples: self.samples.clone(),
+                endpoint: "fixture".into(),
                 lost: self.lost.clone(),
                 peak: Default::default(),
                 stop: Default::default(),
@@ -283,8 +395,16 @@ pub(crate) mod tests {
             }
         }
 
-        pub fn push(&self, stereo: &[i16]) {
-            self.samples.lock().unwrap().extend_from_slice(stereo);
+        pub fn timed(&self) -> Source {
+            self.samples.lock().unwrap().timed = Some(Default::default());
+            self.source()
+        }
+
+        pub fn push(&self, at: i64, position: u64, stereo: &[i16]) {
+            self.samples
+                .lock()
+                .unwrap()
+                .push(stereo, at as u64, position, 0);
         }
 
         pub fn unplug(&self) {
@@ -293,10 +413,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn project_recording_bounds_both_packet_count_and_pcm_and_rejects_bad_dates() {
+        let feed = Feed::default();
+        let source = feed.timed();
+        for n in 0..300 {
+            feed.push(n, n as u64, &[1, 2]);
+        }
+        let packets = source.packets();
+        assert_eq!(packets.len(), 256);
+        assert_eq!(packets[0].at, 44);
+        for n in 0..110 {
+            feed.push(n, n as u64, &[1; 960]);
+        }
+        feed.samples.lock().unwrap().push(
+            &[2, 3],
+            110,
+            110,
+            AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32,
+        );
+        let packets = source.packets();
+        assert_eq!(packets.len(), 100);
+        assert_eq!(packets[0].at, 10);
+        assert_eq!(packets[99].at, 109);
+    }
+
+    #[test]
     fn unplug_is_reported_once_and_preserves_queued_samples() {
         let feed = Feed::default();
         let source = feed.source();
-        feed.push(&[20, 30]);
+        feed.push(0, 0, &[20, 30]);
         feed.unplug();
         assert!(source.lost());
         assert_eq!(source.take(), [20, 30]);
