@@ -435,8 +435,55 @@ pub(crate) fn gdi(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    // An optional launcher pins desktop tests to a secondary monitor and a live, opaque fixture.
+    // Never silently switch screens when that fixture disappears or the desktop changes.
+    pub fn test_monitor() -> (isize, RECT) {
+        let primary = Monitor::primary().unwrap().as_raw_hmonitor() as isize;
+        let Some(value) = std::env::var_os("KEENSHOT_TEST_MONITOR") else {
+            return (primary, monitor_rect(primary).unwrap());
+        };
+        let (monitor, bounds, fixture): (isize, [i32; 4], isize) =
+            serde_json::from_str(value.to_str().unwrap()).expect("invalid KEENSHOT_TEST_MONITOR");
+        assert_ne!(monitor, primary, "test monitor must be secondary");
+        let screen = monitor_rect(monitor).unwrap();
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = screen;
+        assert_eq!([left, top, right, bottom], bounds, "test monitor moved");
+        let hwnd = HWND(fixture as *mut c_void);
+        let mut area = RECT::default();
+        // SAFETY: a stale window handle fails these queries; area is writable.
+        unsafe {
+            assert!(IsWindowVisible(hwnd).as_bool(), "test fixture is gone");
+            GetWindowRect(hwnd, &mut area).unwrap();
+        }
+        assert_eq!((area.left, area.top), (left, top));
+        assert!(area.right >= left + 1470 && area.right <= right);
+        assert!(area.bottom >= (top + 1170).min(bottom) && area.bottom <= bottom);
+        assert!(area.bottom >= top + 500);
+        // A short display may leave rows below the backdrop outside the desktop, never on a neighbour.
+        for other in Monitor::enumerate().unwrap() {
+            let id = other.as_raw_hmonitor() as isize;
+            if id != monitor {
+                let r = monitor_rect(id).unwrap();
+                assert!(
+                    r.right <= left
+                        || r.left >= left + 1470
+                        || r.bottom <= top
+                        || r.top >= top + 1170,
+                    "backdrop would cross onto another monitor"
+                );
+            }
+        }
+        (monitor, screen)
+    }
 
     #[test]
     fn a_shot_is_told_black_on_the_part_kept() {
@@ -454,8 +501,8 @@ mod tests {
 
     #[test]
     fn both_methods_give_the_requested_area() {
-        let monitor = Monitor::primary().unwrap().as_raw_hmonitor() as isize;
         for method in [Method::Fast, Method::Compatible] {
+            let (monitor, _) = test_monitor();
             let start = std::time::Instant::now();
             let (shot, notice) =
                 shot(Target::Monitor(monitor, (100, 50, 700, 500)), false, method).unwrap();

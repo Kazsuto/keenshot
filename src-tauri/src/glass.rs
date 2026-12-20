@@ -50,8 +50,9 @@ mod tests {
 
     #[test]
     fn backdrop_is_a_quarter_size_bmp() {
+        let (_, screen) = crate::capture::tests::test_monitor();
         let start = std::time::Instant::now();
-        let file = backdrop(0, 0, 1470, 1170).unwrap();
+        let file = backdrop(screen.left, screen.top, 1470, 1170).unwrap();
         println!(
             "backdrop 1470x1170: {:.1} ms",
             start.elapsed().as_secs_f64() * 1000.0

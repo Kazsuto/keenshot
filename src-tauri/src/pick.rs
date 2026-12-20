@@ -204,8 +204,8 @@ mod tests {
 
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
-        WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
     };
 
     /// On a window of its own, so that no window of another application can make it fail.
@@ -216,15 +216,24 @@ mod tests {
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             return;
         }
-        // SAFETY: a built-in window class and static null-terminated names; the window is destroyed at the end of the test.
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                // SAFETY: this test owns the window and stays on its creating thread.
+                unsafe { DestroyWindow(self.0) }.unwrap();
+            }
+        }
+        let (_, screen) = capture::tests::test_monitor();
+        let (x, y) = (screen.left + 40, screen.top + 40);
+        // SAFETY: a built-in window class and static null-terminated names; the guard owns the window.
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 w!("STATIC"),
                 w!("KeenShot test window"),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                40,
-                40,
+                WS_OVERLAPPEDWINDOW,
+                x,
+                y,
                 320,
                 200,
                 None,
@@ -234,6 +243,30 @@ mod tests {
             )
         }
         .unwrap();
+        let _guard = TestWindow(window);
+        let mut rect = RECT::default();
+        // SAFETY: the guard keeps the window live and rect is writable.
+        unsafe {
+            GetWindowRect(window, &mut rect).unwrap();
+            assert_eq!((rect.left, rect.top), (x, y));
+            assert!(rect.right <= screen.right && rect.bottom <= screen.bottom);
+            assert_eq!(capture::tests::test_monitor().1, screen);
+            SetWindowPos(
+                window,
+                None,
+                x,
+                y,
+                320,
+                200,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .unwrap();
+            GetWindowRect(window, &mut rect).unwrap();
+            assert_eq!(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                (x, y, x + 320, y + 200)
+            );
+        }
         assert!(
             list().iter().all(|listed| listed.id != window.0 as isize),
             "KeenShot's own windows are left out"
@@ -250,7 +283,5 @@ mod tests {
             let (image, _) = shot.unwrap();
             assert!(image.width() > 0 && image.height() > 0);
         }
-        // SAFETY: `window` was created above, on this thread, and is destroyed once.
-        unsafe { DestroyWindow(window) }.unwrap();
     }
 }
