@@ -168,10 +168,17 @@ impl Writer {
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 2).map_err(text)?;
             let attributes = attributes.ok_or("no attributes")?;
+            // On our two-track clips the Windows reader advances video by
+            // one track tick across MP4 fragments, losing the join frame.
+            // Finalize project audio exports with a single sample table.
             attributes
                 .SetGUID(
                     &MF_TRANSCODE_CONTAINERTYPE,
-                    &MFTranscodeContainerType_FMPEG4,
+                    if preserve_timing && !tracks.is_empty() {
+                        &MFTranscodeContainerType_MPEG4
+                    } else {
+                        &MFTranscodeContainerType_FMPEG4
+                    },
                 )
                 .map_err(text)?;
             attributes
@@ -235,16 +242,27 @@ impl Writer {
 
     /// Interleaved samples of audio track `track`, starting at `time`.
     pub fn audio(&mut self, track: usize, pcm: &[i16], time: i64) -> Result<(), String> {
-        let (stream, channels) = self.audio[track];
+        let (_, channels) = self.audio[track];
         let frames = pcm.len() as i64 / channels as i64;
         if frames == 0 {
             return Ok(());
         }
+        self.audio_for(track, pcm, time, frames * SECOND / RATE as i64)
+    }
+
+    fn audio_for(
+        &mut self,
+        track: usize,
+        pcm: &[i16],
+        time: i64,
+        duration: i64,
+    ) -> Result<(), String> {
+        let (stream, _) = self.audio[track];
         // SAFETY: an i16 slice is `pcm.len() * 2` initialized bytes, with no stricter alignment for u8.
         let bytes = unsafe { std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2) };
         // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
-            let sample = sample(bytes, time, frames * SECOND / RATE as i64).map_err(text)?;
+            let sample = sample(bytes, time, duration).map_err(text)?;
             self.sink.WriteSample(stream, &sample).map_err(text)
         }
     }
@@ -681,9 +699,16 @@ impl Mix {
             }
             // Straight to the cut rather than decoding all that comes before; a packet that starts before it is cut
             // where the cut starts. A source that cannot seek is read from its start.
-            if start > 0 {
+            // Prime the project decoder before the join, including the packet
+            // that straddles the boundary. The mixer discards the preroll.
+            let seek = if levels.is_some() {
+                start.saturating_sub(SECOND / 10)
+            } else {
+                start
+            };
+            if seek > 0 {
                 if let Err(error) =
-                    reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(start))
+                    reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(seek))
                 {
                     eprintln!("sound seek: {error}");
                 }
@@ -783,7 +808,8 @@ impl Mix {
         let channel =
             |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
         let step = RATE as f64 / rate as f64;
-        let mut first = (time - self.start) as f64 * RATE as f64 / SECOND as f64;
+        let mut first =
+            (i128::from(time) - i128::from(self.start)) as f64 * RATE as f64 / SECOND as f64;
         // The decoder's times drift by a sample or so: a packet starting within 1 ms of where the
         // track's last one ended follows it, or the sample at the seam would count twice or not at all.
         if let Some(expected) =
@@ -798,14 +824,30 @@ impl Mix {
         if begin >= stop || gain == Some(0.) {
             return;
         }
+        // A resampling tap outside a kept interval can expose audio from a
+        // cut, even when the target sample itself is inside. Bound both
+        // neighbours by the packet's actual presentation timestamp.
+        let (lo, hi) = if gain.is_some() {
+            let edge = |tick: i64| {
+                let delta = (i128::from(tick) - i128::from(time)).max(0);
+                ((delta * i128::from(rate) + i128::from(SECOND) - 1) / i128::from(SECOND))
+                    .min(frames as i128) as usize
+            };
+            (edge(self.start), edge(self.end))
+        } else {
+            (0, frames)
+        };
+        if lo >= hi {
+            return;
+        }
         let held = (stop - self.taken) * 2;
         if self.mixed.len() < held {
             self.mixed.resize(held, 0.);
         }
         for target in begin..stop {
             let source = (target as f64 - first) / step;
-            let (before, weight) = ((source as usize).min(frames - 1), source.fract());
-            let after = (before + 1).min(frames - 1);
+            let (before, weight) = ((source as usize).clamp(lo, hi - 1), source.fract());
+            let after = (source as usize + 1).clamp(lo, hi - 1);
             for side in 0..2 {
                 let value =
                     channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
@@ -890,6 +932,44 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     writer.finish()
 }
 
+#[cfg(test)]
+fn sample_at(time: i64) -> usize {
+    (i128::from(time) * i128::from(RATE) / i128::from(SECOND)) as usize
+}
+
+#[cfg(test)]
+struct ProjectSound {
+    origin: usize,
+    written: usize,
+}
+
+#[cfg(test)]
+impl ProjectSound {
+    fn new(offset: i64) -> Self {
+        let origin = sample_at(offset);
+        Self {
+            origin,
+            written: origin,
+        }
+    }
+
+    fn stamp(&self, n: usize) -> i64 {
+        ((n - self.origin) as i128 * i128::from(SECOND) / i128::from(RATE)) as i64
+    }
+
+    fn feed(&mut self, writer: &mut Writer, mix: &mut Mix, until: i64) -> Result<(), String> {
+        let target = sample_at(until);
+        while self.written < target {
+            let next = (self.written + RATE as usize / 10).min(target);
+            let pcm = mix.take(mix.taken + (next - self.written))?;
+            let time = self.stamp(self.written);
+            writer.audio_for(0, &pcm, time, self.stamp(next) - time)?;
+            self.written = next;
+        }
+        Ok(())
+    }
+}
+
 /// Render a project into a fresh work file. Only the local prototype calls
 /// this until the editor is connected. Keep one writer across all joins.
 #[cfg(test)]
@@ -897,40 +977,79 @@ pub fn render_project(
     from: &Path,
     to: &Path,
     timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+) -> Result<(), String> {
+    render_project_from(from, to, timeline, levels, 0)
+}
+
+/// The simulated source may contain just the tail of a long recording.
+/// Only file timestamps are local. Round on the full output timeline.
+#[cfg(test)]
+fn render_project_from(
+    from: &Path,
+    to: &Path,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    origin: i64,
 ) -> Result<(), String> {
     let mut frames = Frames::decode(from, None, true)?;
     let source = (frames.width, frames.height);
     let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
     let fps = (frames.fps.round() as u32).clamp(1, 120);
-    let mut writer = Writer::open(to, source, size, fps, &[], SCREEN_BPP, true)?;
+    let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
+    let offset = if origin == 0 {
+        0
+    } else {
+        timeline.output_at(origin).ok_or("excluded start")?
+    };
+    let mut writer = Writer::open(to, source, size, fps, tracks, SCREEN_BPP, true)?;
+    let mut sound = ProjectSound::new(offset);
     for segment in timeline.segments() {
-        let start = segment.source.start;
+        let end = segment.source.end - origin;
+        if end <= 0 {
+            continue;
+        }
+        let start = (segment.source.start - origin).max(0);
+        let mut mix = if levels.is_empty() {
+            None
+        } else {
+            Mix::project(from, start, end, levels)?
+        };
+        if let Some(mix) = &mut mix {
+            // Subtract rounded endpoints, not separately rounded lengths.
+            mix.length = sample_at(segment.output.end) - sound.written;
+        }
         if start > 0 {
             frames.seek(start)?;
         }
         // A seek can land on an earlier key frame. Decode through the
         // excluded frames and open the join with the first eligible image.
-        let Some((mut time, mut pixels)) = frames
-            .next_bgra(start)?
-            .filter(|(time, _)| *time < segment.source.end)
+        let Some((mut time, mut pixels)) = frames.next_bgra(start)?.filter(|(time, _)| *time < end)
         else {
             return Err("no frame in a kept interval".into());
         };
-        let mut at = segment.output.start;
+        let first = segment.output.start.max(offset);
+        let mut at = first;
         // Hold one frame until its successor gives its true display duration.
         // Clip the last frame exactly at the join, even at variable rates.
         while let Some((next, image)) = frames.next_bgra(i64::MIN)? {
-            if next >= segment.source.end {
+            if next >= end {
                 break;
             }
             if next <= time {
                 return Err("video timestamps are out of order".into());
             }
-            let until = segment.output.start + (next - start);
-            writer.video_for(&pixels, at, until - at)?;
+            let until = first + (next - start);
+            writer.video_for(&pixels, at - offset, until - at)?;
+            if let Some(mix) = &mut mix {
+                sound.feed(&mut writer, mix, until)?;
+            }
             (time, pixels, at) = (next, image, until);
         }
-        writer.video_for(&pixels, at, segment.output.end - at)?;
+        writer.video_for(&pixels, at - offset, segment.output.end - at)?;
+        if let Some(mix) = &mut mix {
+            sound.feed(&mut writer, mix, segment.output.end)?;
+        }
     }
     writer.finish()
 }
@@ -1145,7 +1264,7 @@ mod tests {
                     assert!((at - join * SECOND - 200_000).abs() < 1000, "{at}");
                 }
             }
-            render_project(&input, &output, &trial_edit()).unwrap();
+            render_project(&input, &output, &trial_edit(), &[]).unwrap();
             let mut frames = Frames::decode(&output, None, true).unwrap();
             assert!(!has_sound(&output));
             let mut count = 0;
@@ -1178,7 +1297,7 @@ mod tests {
             .unwrap();
             let empty = dir.join(format!("empty-{fps}-{variable}.mp4"));
             assert_eq!(
-                render_project(&input, &empty, &gap).unwrap_err(),
+                render_project(&input, &empty, &gap, &[]).unwrap_err(),
                 "no frame in a kept interval"
             );
         }
@@ -1197,7 +1316,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let output = dir.join("joined.mp4");
         let start = std::time::Instant::now();
-        render_project(Path::new(&source), &output, &edit).unwrap();
+        render_project(Path::new(&source), &output, &edit, &[]).unwrap();
         println!(
             "rendered {} ticks in {:?}",
             edit.duration(),
@@ -1238,12 +1357,17 @@ mod tests {
     /// Two seconds of a virtual recording. Only the timestamps span the full
     /// session. The middle image and both tones mark the same click.
     fn video_trial_clip(path: &Path, fps: u32, second: i64) {
+        marker_clip(path, fps, second, 1);
+    }
+
+    fn marker_clip(path: &Path, fps: u32, second: i64, before: i64) {
         let size = (320, 180);
-        let mut writer = Writer::create(path, size, size, fps, &[1, 1], SCREEN_BPP).unwrap();
+        let project = before == 2;
+        let mut writer = Writer::open(path, size, size, fps, &[1, 1], SCREEN_BPP, project).unwrap();
         let fps = i64::from(fps);
-        let origin = (second - 1) * SECOND;
+        let origin = (second - before) * SECOND;
         let mut pixels = vec![24; (size.0 * size.1 * 4) as usize];
-        for frame in (second - 1) * fps..(second + 1) * fps {
+        for frame in (second - before) * fps..(second + 1) * fps {
             let at = frame * SECOND / fps - origin;
             // Three different images on the boundary and either side of it.
             let level = match frame - second * fps {
@@ -1253,14 +1377,21 @@ mod tests {
                 _ => 24,
             };
             pixels.fill(level);
-            writer.video(&pixels, at).unwrap();
+            if project {
+                let until = (frame + 1) * SECOND / fps - origin;
+                writer.video_for(&pixels, at, until - at).unwrap();
+            } else {
+                writer.video(&pixels, at).unwrap();
+            }
             let samples = i64::from(RATE) / fps;
             for (track, hz) in [600., 1200.].into_iter().enumerate() {
                 let pcm: Vec<_> = (0..samples)
                     .map(|index| {
                         let n = (frame - second * fps) * samples + index;
-                        if (0..4800).contains(&n) {
-                            let phase = n as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
+                        let removed = project && (-24000..-19200).contains(&n);
+                        if removed || (0..4800).contains(&n) {
+                            let tone = if removed { 1800. } else { hz };
+                            let phase = n as f64 * tone * std::f64::consts::TAU / f64::from(RATE);
                             (5000. * phase.sin()) as i16
                         } else {
                             0
@@ -1319,6 +1450,99 @@ mod tests {
         assert!(mic.1 > 500);
         assert_eq!(mic.1, expected("KEENSHOT_VIDEO_MIC_PEAK"));
         assert_eq!(pc.1, expected("KEENSHOT_VIDEO_PC_PEAK"));
+    }
+
+    #[test]
+    #[ignore = "requires a new output directory for independent decoding"]
+    fn project_audio_join_trial() {
+        let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let duration = std::env::var("KEENSHOT_VIDEO_SECONDS")
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        let cuts: Vec<[i64; 2]> =
+            serde_json::from_str(&std::env::var("KEENSHOT_VIDEO_CUTS").unwrap()).unwrap();
+        let cuts: Vec<_> = cuts.into_iter().map(|[a, b]| a..b).collect();
+        let edit = Timeline::from_cuts(duration * SECOND, &cuts).unwrap();
+        let levels: [u16; 2] =
+            serde_json::from_str(&std::env::var("KEENSHOT_VIDEO_LEVELS").unwrap()).unwrap();
+        let (input, origin) = if duration == 30 {
+            (
+                std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap()),
+                0,
+            )
+        } else {
+            let fps = std::env::var("KEENSHOT_VIDEO_FPS")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let input = dir.join("input.mp4");
+            marker_clip(&input, fps, duration - 1, 2);
+            (input, (duration - 3) * SECOND)
+        };
+        let mut tracks = crate::retouch::project_levels(&input).unwrap();
+        assert_eq!(tracks.len(), 2);
+        for (track, percent) in tracks.iter_mut().zip(levels) {
+            track.percent = percent;
+        }
+        let output = dir.join("joined.mp4");
+        let start = std::time::Instant::now();
+        render_project_from(&input, &output, &edit, &tracks, origin).unwrap();
+        println!(
+            "{tracks:?}, {} ticks, {:?}, {} samples",
+            edit.duration(),
+            start.elapsed(),
+            sample_at(edit.duration())
+        );
+        assert_eq!(project_streams(&output).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn project_audio_joins_keep_the_click_and_remove_the_cut_tone() {
+        let dir = std::env::temp_dir().join(format!("audio-joins-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("tones.mp4");
+        let output = dir.join("joined.mp4");
+        marker_clip(&input, 60, 2, 2);
+        let edit =
+            Timeline::from_cuts(3 * SECOND, &[SECOND / 4..SECOND / 2, SECOND..2 * SECOND]).unwrap();
+        let levels = crate::retouch::project_levels(&input).unwrap();
+        {
+            // The interval is 2.5008 samples long but crosses three sample
+            // boundaries on the global timeline. Neither outside value may
+            // contribute, including via an interpolation tap.
+            let offset = 7200 * SECOND + 125;
+            let sound = ProjectSound::new(offset);
+            assert_eq!(sound.written, 345_600_000);
+            let mut mix = Mix::project(&input, 104, 625, &levels).unwrap().unwrap();
+            mix.length = sample_at(offset + 521) - sound.written;
+            assert_eq!(mix.length, 3);
+            mix.add(0, 0, &[30000, 100, 200, -30000]);
+            mix.add(1, 0, &[0; 4]);
+            assert_eq!(mix.take(3).unwrap(), [100, 100, 150, 150, 200, 200]);
+            assert_eq!(sound.stamp(sound.written + 3), 625);
+        }
+        render_project(&input, &output, &edit, &levels).unwrap();
+        assert_eq!(project_streams(&output).unwrap().len(), 1);
+        {
+            let mut mix = Mix::open(&output, 0, edit.duration()).unwrap().unwrap();
+            let pcm = mix.take(usize::MAX).unwrap();
+            let click = 36000 * 2;
+            let beep = &pcm[click..click + 9600];
+            assert!(tone_strength(beep, 600.) > 1e7);
+            assert!(tone_strength(beep, 1200.) > 1e7);
+            assert!(tone_strength(&pcm, 1800.) < 1e5);
+            let peak = pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| pair[0].unsigned_abs() > 1000)
+                .unwrap();
+            println!("first audible sample {peak}");
+            assert!(peak.abs_diff(36000) <= 800);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
