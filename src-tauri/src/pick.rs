@@ -204,8 +204,8 @@ mod tests {
 
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DestroyWindow, SetWindowPos, GWL_STYLE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
     };
 
     /// On a window of its own, so that no window of another application can make it fail.
@@ -231,7 +231,7 @@ mod tests {
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 w!("STATIC"),
                 w!("KeenShot test window"),
-                WS_OVERLAPPEDWINDOW,
+                WS_OVERLAPPEDWINDOW | WS_DISABLED,
                 x,
                 y,
                 320,
@@ -251,6 +251,11 @@ mod tests {
             assert_eq!((rect.left, rect.top), (x, y));
             assert!(rect.right <= screen.right && rect.bottom <= screen.bottom);
             assert_eq!(capture::tests::test_monitor().1, screen);
+            assert_ne!(
+                GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED.0,
+                0,
+                "the capture target must reject activation before it is shown"
+            );
             SetWindowPos(
                 window,
                 None,

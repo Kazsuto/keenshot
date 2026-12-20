@@ -33,6 +33,7 @@ pub(crate) struct Take<'a> {
     bytes: usize,
     fps: u32,
     next: i64,
+    picture_slot: i64,
     previous: Option<Vec<u8>>,
     acquisition: Option<(u64, i64)>,
     armed: bool,
@@ -110,6 +111,7 @@ impl<'a> Take<'a> {
             bytes,
             fps: settings.video_fps.into(),
             next: 0,
+            picture_slot: 0,
             previous: None,
             acquisition: None,
             armed: true,
@@ -190,29 +192,37 @@ impl<'a> Take<'a> {
         }
         self.last = now;
         let active = self.active_at(now).ok_or("invalid video time")?;
-        // A new picture uses its acquisition date. Tick with the same Latest
-        // on a static screen so audio and video continue to advance together.
-        let slot = nearest(self.active_at(at).ok_or("invalid frame time")?, self.fps);
-        // A timer tick can beat the capture callback even at the nominal
-        // frame date. Keep the nearest slot open until the clock advances
-        // to the next slot. Pause and finish flush the last picture.
-        let open = nearest(active, self.fps);
-        let current = pixels
+        // Keep one pending picture. Two adjacent acquisitions can round to
+        // the same slot when their dates jitter around a half-frame boundary.
+        // Prefer consecutive slots while still within one frame of the clock.
+        let open = if pixels.is_some() {
+            let date = self.active_at(at).ok_or("invalid frame time")?;
+            let expected = self.picture_slot + 1;
+            let slot = nearest(date, self.fps);
+            if self.previous.is_some() && slot > expected && date < boundary(expected + 1, self.fps)
+            {
+                expected
+            } else {
+                slot
+            }
+        } else {
+            // A timer can precede a late callback. Repeat only closed slots.
+            let slot = nearest(active, self.fps);
+            slot - i64::from(active < boundary(slot, self.fps))
+        };
+        let current = self
+            .previous
             .as_deref()
-            .or(self.previous.as_deref())
+            .or(pixels.as_deref())
             .ok_or("missing frame")?;
         while self.next < open {
             let start = boundary(self.next, self.fps);
-            let frame = if self.next < slot {
-                self.previous.as_deref().unwrap_or(current)
-            } else {
-                current
-            };
             self.writer
-                .video_for(frame, start, boundary(self.next + 1, self.fps) - start)?;
+                .video_for(current, start, boundary(self.next + 1, self.fps) - start)?;
             self.next += 1;
         }
         if pixels.is_some() {
+            self.picture_slot = self.next;
             self.previous = pixels;
             self.acquisition = Some((number, at));
         }
@@ -436,8 +446,17 @@ mod tests {
     }
 
     #[test]
+    fn project_recording_keeps_distinct_frames_across_midpoint_jitter() {
+        check_picture_slots("midpoint-jitter", true);
+    }
+
+    #[test]
     fn project_recording_waits_for_the_picture_before_repeating_the_previous_slot() {
-        let root = std::env::temp_dir().join(format!("late-pictures-{}", std::process::id()));
+        check_picture_slots("late-pictures", false);
+    }
+
+    fn check_picture_slots(name: &str, jitter: bool) {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let storage = Storage {
             data: &root,
@@ -475,13 +494,22 @@ mod tests {
                     take.frame(&latest, at, |_| panic!()).unwrap();
                     take.frame(&latest, at + 1, |_| panic!()).unwrap();
                 }
+                // Distinct acquisitions on opposite sides of the rounding
+                // midpoint can both be delivered after the timer.
+                let period = SECOND / i64::from(fps);
+                let (date, tick) = if jitter && n > 0 {
+                    take.frame(&latest, at + period / 2, |_| panic!()).unwrap();
+                    let delay = if n % 2 == 1 { 6 } else { 4 };
+                    (at + period * delay / 10, at + period * 7 / 10)
+                } else {
+                    (at, at + period / 8)
+                };
                 *latest.lock().unwrap() = (
                     n as u64 + 1,
                     vec![if n % 2 == 0 { 48 } else { 200 }; 320 * 180 * 4],
-                    Some(at),
+                    Some(date),
                 );
-                take.frame(&latest, at + SECOND / (8 * i64::from(fps)), |_| panic!())
-                    .unwrap();
+                take.frame(&latest, tick, |_| panic!()).unwrap();
             }
             let id = take.finish(SECOND, |_| panic!()).unwrap();
             let path = storage.draft(id).join(SOURCE);

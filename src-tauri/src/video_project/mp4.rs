@@ -99,6 +99,88 @@ fn child(
     found.ok_or_else(|| INVALID.into())
 }
 
+// Media Foundation can stop at a fragment whose track header straddles
+// a 64 KiB read boundary. Only repack our own freshly finalized takes.
+// Leave sample bytes and timestamps intact. The optional trailing index
+// points at the old offsets, so let the reader index the new fragments.
+pub(super) fn align_take(input: &File, part: &Path) -> Result<Option<File>, String> {
+    let end = input.metadata().map_err(text)?.len();
+    if end < 16 || bytes::<4>(input, end - 12..end)? != *b"mfro" {
+        return Ok(None); // Preserve the exact length of recovered prefixes.
+    }
+    let mut at = 0;
+    let mut shift = 0;
+    let mut output = None;
+    let mut previous = None;
+    while at < end {
+        let (tag, area) = header(input, at..end)?.ok_or(INVALID)?;
+        if &tag == b"mfra" {
+            break;
+        }
+        let limit = area.end;
+        let offset = at + shift;
+        let remaining = 65536 - offset % 65536;
+        if &tag == b"moof" && remaining < limit - at {
+            let (start, size) = previous.ok_or(INVALID)?;
+            if output.is_none() {
+                let mut file = storage::create(part)?;
+                copy_bytes(input, &mut file, 0..at)?;
+                output = Some(file);
+            }
+            let file = output.as_mut().ok_or(INVALID)?;
+            let length = u32::try_from(size + remaining).map_err(text)?;
+            file.seek(SeekFrom::Start(start)).map_err(text)?;
+            file.write_all(&length.to_be_bytes()).map_err(text)?;
+            file.seek(SeekFrom::Start(offset)).map_err(text)?;
+            file.write_all(&vec![0; remaining as usize]).map_err(text)?;
+            shift += remaining;
+        }
+        previous = (&tag == b"mdat" && area.start == at + 8).then_some((at + shift, limit - at));
+        if let Some(file) = &mut output {
+            copy_bytes(input, file, at..limit)?;
+            if &tag == b"moof" {
+                let (kind, samples) = header(input, limit..end)?.ok_or(INVALID)?;
+                if &kind != b"mdat" {
+                    return Err(INVALID.into());
+                }
+                boxes(input, area, |kind, data| {
+                    if kind == b"traf" {
+                        let field = child(input, data, b"tfhd", &[b"trun"])?;
+                        if bytes::<4>(input, field.clone())? != [0, 0, 0, 1] {
+                            return Err(INVALID.into());
+                        }
+                        let pos = field.start + 8;
+                        let base = u64::from_be_bytes(bytes(input, pos..field.end)?);
+                        if base != samples.start {
+                            return Err(INVALID.into());
+                        }
+                        let adjusted = base.checked_add(shift).ok_or(INVALID)?;
+                        file.seek(SeekFrom::Start(pos + shift)).map_err(text)?;
+                        file.write_all(&adjusted.to_be_bytes()).map_err(text)?;
+                    }
+                    Ok(())
+                })?;
+                file.seek(SeekFrom::Start(limit + shift)).map_err(text)?;
+            }
+        }
+        at = limit;
+    }
+    if let Some(file) = &output {
+        file.sync_all().map_err(text)?;
+        inspect(file)?;
+    }
+    Ok(output)
+}
+
+fn copy_bytes(mut input: &File, out: &mut File, area: Range<u64>) -> Result<(), String> {
+    let n = area.end - area.start;
+    input.seek(SeekFrom::Start(area.start)).map_err(text)?;
+    if std::io::copy(&mut input.take(n), out).map_err(text)? != n {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 fn fragment(file: &File, area: Range<u64>) -> Result<(), String> {
     let mut tracks = 0;
     boxes(file, area, |tag, data| {
@@ -304,6 +386,26 @@ fn inspect_tracks(
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+
+    #[test]
+    #[ignore = "requires a local 30 fps recording with a split fragment header"]
+    fn split_fragment_preserves_all_frames_and_both_tracks() {
+        let input = File::open(std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap()).unwrap();
+        let dir = scratch("split-header");
+        let path = dir.join(SOURCE);
+        let part = dir.join("aligned.part");
+        let file = align_take(&input, &part).unwrap().unwrap();
+        storage::replace_take(file, &part, &path).unwrap();
+        assert_eq!(inspect(&File::open(&path).unwrap()).unwrap().1, 2);
+        let mut frames = media::Frames::open(&path, None).unwrap();
+        for i in 0..900 {
+            let (time, _) = frames.next_bgra(0).unwrap().expect("missing source frame");
+            assert!((time - media::boundary(i, 30)).abs() < 1000);
+        }
+        assert!(frames.next_bgra(0).unwrap().is_none());
+        drop(frames);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn recording_ids_only_fill_the_two_audio_descriptors() {

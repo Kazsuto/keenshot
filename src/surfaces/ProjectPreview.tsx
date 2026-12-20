@@ -7,6 +7,10 @@ export function ProjectPreview() {
   const stage = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    // Keep one silent audio clock across seeks. A default output buffer
+    // can advance the clock past the second picture of a 60 fps portion.
+    const options = { sinkId: { type: "none" as const }, sampleRate: 48000, latencyHint: 128 / 48000 };
+    const audio = new AudioContext(options);
     let revision = 0;
     let sequence = 0;
     let stop = () => {};
@@ -47,6 +51,10 @@ export function ProjectPreview() {
         player.src = `${url}/read/${version}/${id}`;
       });
       if (!(await ready) || !current()) return;
+      // Start the audio clock between refreshes. Starting on the first
+      // presentation callback can make WebView2 skip early frames at 60 fps.
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      if (!current()) return;
       try {
         await player.play();
         if (current()) return { hit, player };
@@ -55,10 +63,12 @@ export function ProjectPreview() {
       }
     }
 
-    Object.assign(window, { previewSeek: seek });
+    Object.assign(window, { previewSeek: seek, previewAudio: audio });
     return () => {
       sequence++;
       stop();
+      void audio.close();
+      Reflect.deleteProperty(window, "previewAudio");
       Reflect.deleteProperty(window, "previewSeek");
     };
   }, []);

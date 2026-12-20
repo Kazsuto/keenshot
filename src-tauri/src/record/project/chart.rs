@@ -35,12 +35,16 @@ fn verify(hwnd: HWND, expected: u32, bounds: [i32; 4]) {
 }
 
 fn snapshot(latest: &Latest, current: &Latest, tick: i64, limit: i64) -> i64 {
-    let incoming = latest.lock().unwrap();
+    let mut incoming = latest.lock().unwrap();
     let mut current = current.lock().unwrap();
     // Both dates use the same clock. A delayed tick may already have been
     // overtaken by a capture that will be overwritten before the next tick.
     if incoming.2.unwrap() <= limit && (incoming.0, incoming.2) != (current.0, current.2) {
-        current.clone_from(&incoming);
+        // This is the only consumer. Give the capture callback the spare
+        // allocation instead of copying a full image under its lock.
+        std::mem::swap(&mut current.1, &mut incoming.1);
+        current.0 = incoming.0;
+        current.2 = incoming.2;
     }
     tick.max(current.2.unwrap())
 }
@@ -204,6 +208,21 @@ mod tests {
                 [clicks[0]]
             );
         }
+    }
+
+    #[test]
+    fn chart_consumes_the_capture_buffer_without_copying_its_pixels() {
+        let current = Arc::new(Mutex::new((1, vec![1], Some(0))));
+        let latest = Arc::new(Mutex::new((2, vec![2], Some(101))));
+        let buffer = latest.lock().unwrap().1.as_ptr();
+        assert_eq!(snapshot(&latest, &current, 100, 150), 101);
+        assert_eq!(snapshot(&latest, &current, 110, 150), 110);
+        assert_eq!(dated_frame(&current, 1, 110), Some((101, vec![2])));
+        assert_eq!(
+            current.lock().unwrap().1.as_ptr(),
+            buffer,
+            "extra frame copy"
+        );
     }
 
     #[test]

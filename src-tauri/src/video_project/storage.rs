@@ -52,11 +52,11 @@ pub(super) fn copy_media(
     copy_into(input, create(target)?, progress)
 }
 
-fn create(target: &Path) -> Result<File, String> {
+pub(super) fn create(target: &Path) -> Result<File, String> {
     let output = File::options()
         .write(true)
         .create_new(true)
-        .access_mode((FILE_GENERIC_WRITE | DELETE).0)
+        .access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE).0)
         .share_mode(0)
         .open(target)
         .map_err(text)?;
@@ -120,6 +120,17 @@ fn retire(path: &Path, expected: (u32, u32, u32)) -> Result<(), String> {
         return Err("staged file replaced".into());
     }
     delete_on_close(&file, true)
+}
+
+pub(super) fn replace_take(file: File, part: &Path, path: &Path) -> Result<(), String> {
+    let staged = identity(&file)?;
+    delete_on_close(&file, false)?;
+    drop(file);
+    if let Err(error) = fs::rename(part, path) {
+        retire(part, staged)?;
+        return Err(text(error));
+    }
+    Ok(())
 }
 
 fn move_new(from: &Path, to: &Path) -> Result<(), String> {
@@ -230,9 +241,17 @@ impl Storage<'_> {
         let media = self.open_take(&draft)?;
         let ids: Vec<_> = roles.iter().map(|&(id, _)| id).collect();
         let size = mp4::finish_audio(&media, &ids)?;
+        let part = draft.join("aligned.part");
+        let path = draft.join(SOURCE);
+        let media = if let Some(file) = mp4::align_take(&media, &part)? {
+            drop(media);
+            replace_take(file, &part, &path)?;
+            self.open_take(&draft)?
+        } else {
+            media
+        };
         let sha256 = admission::digest(&media)?;
         drop(media);
-        let path = draft.join(SOURCE);
         let mut audio = Vec::new();
         for (stream, id) in media::recorded_streams(&path)? {
             let &(_, role) = roles
@@ -589,6 +608,32 @@ mod tests {
 
     thread_local! {
         pub(super) static FAIL_VERIFY: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+    }
+
+    #[test]
+    fn a_failed_alignment_does_not_leave_a_partial_copy() {
+        let dir = scratch("alignment");
+        let path = dir.join("aligned.part");
+        let mut file = create(&path).unwrap();
+        file.write_all(b"partial").unwrap();
+        file.rewind().unwrap();
+        let mut bytes = vec![];
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"partial");
+        drop(file);
+        assert!(!path.exists());
+        let target = dir.join(SOURCE);
+        fs::write(&target, b"original").unwrap();
+        let locked = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+        assert!(replace_take(create(&path).unwrap(), &path, &target).is_err());
+        drop(locked);
+        assert!(!path.exists());
+        assert_eq!(fs::read(target).unwrap(), b"original");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
