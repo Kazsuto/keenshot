@@ -8,6 +8,22 @@ pub struct Segment {
     pub output: Range<i64>,
 }
 
+#[cfg(test)]
+impl Segment {
+    /// Round a protected span outwards on the global output sample grid.
+    pub fn muted_samples(&self, span: &Range<i64>, rate: u32) -> Option<Range<usize>> {
+        let start = span.start.max(self.source.start);
+        let end = span.end.min(self.source.end);
+        if start >= end {
+            return None;
+        }
+        let position =
+            |t| i128::from(self.output.start + (t - self.source.start)) * i128::from(rate);
+        let second = i128::from(crate::media::SECOND);
+        Some((position(start) / second) as usize..((position(end) + second - 1) / second) as usize)
+    }
+}
+
 pub struct Timeline {
     segments: Vec<Segment>,
     duration: i64,
@@ -79,6 +95,19 @@ impl Timeline {
 mod tests {
     use super::*;
     use crate::media::SECOND;
+
+    #[test]
+    fn privacy_spans_split_at_joins_and_cover_partial_samples() {
+        let edit =
+            Timeline::from_cuts(4 * SECOND, &[SECOND..2 * SECOND, 3 * SECOND..4 * SECOND]).unwrap();
+        let [left, right] = edit.segments() else {
+            panic!()
+        };
+        let across = SECOND - 1..2 * SECOND + 1;
+        assert_eq!(left.muted_samples(&across, 48000), Some(47999..48000));
+        assert_eq!(right.muted_samples(&across, 48000), Some(48000..48001));
+        assert_eq!(right.muted_samples(&(SECOND..2 * SECOND), 48000), None);
+    }
 
     #[test]
     fn two_cuts_leave_25_seconds_and_restoring_the_first_leaves_27() {

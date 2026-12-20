@@ -609,6 +609,10 @@ pub struct TrackLevel {
 pub struct Mix {
     reader: IMFSourceReader,
     streams: Vec<u32>,
+    #[cfg(test)]
+    shifts: Vec<i64>,
+    #[cfg(test)]
+    silence: Vec<std::ops::Range<i64>>,
     /// Rate, channels and project gain. Quick retouch keeps its global volume after mixing.
     formats: Vec<(u32, usize, Option<f64>)>,
     ended: Vec<bool>,
@@ -717,6 +721,10 @@ impl Mix {
             Ok(Some(Mix {
                 _com: com,
                 reader,
+                #[cfg(test)]
+                shifts: vec![0; streams.len()],
+                #[cfg(test)]
+                silence: Vec::new(),
                 formats,
                 ended: vec![false; streams.len()],
                 next: vec![None; streams.len()],
@@ -775,6 +783,8 @@ impl Mix {
             let Some(at) = self.streams.iter().position(|&stream| stream == index) else {
                 return Ok(());
             };
+            #[cfg(test)]
+            let time = time.saturating_add(self.shifts[at]);
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= self.end {
                 // A track past the end is read no further; one that still answers ends the reading.
                 if self.ended[at] {
@@ -805,8 +815,19 @@ impl Mix {
             return;
         }
         // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
-        let channel =
-            |frame: usize, side: usize| pcm[frame * channels + side.min(channels - 1)] as f64;
+        let channel = |frame: usize, side: usize| {
+            // A protected source sample must never enter an interpolation
+            // tap, even if its neighbour is outside the muted span.
+            #[cfg(test)]
+            if self.silence.iter().any(|span| {
+                let at = i128::from(time) * i128::from(rate) + frame as i128 * i128::from(SECOND);
+                at < i128::from(span.end) * i128::from(rate)
+                    && at + i128::from(SECOND) > i128::from(span.start) * i128::from(rate)
+            }) {
+                return 0.;
+            }
+            pcm[frame * channels + side.min(channels - 1)] as f64
+        };
         let step = RATE as f64 / rate as f64;
         let mut first =
             (i128::from(time) - i128::from(self.start)) as f64 * RATE as f64 / SECOND as f64;
@@ -941,6 +962,8 @@ fn sample_at(time: i64) -> usize {
 struct ProjectSound {
     origin: usize,
     written: usize,
+    silence: Vec<std::ops::Range<usize>>,
+    trace: Option<BufWriter<File>>,
 }
 
 #[cfg(test)]
@@ -950,6 +973,8 @@ impl ProjectSound {
         Self {
             origin,
             written: origin,
+            silence: Vec::new(),
+            trace: None,
         }
     }
 
@@ -961,12 +986,121 @@ impl ProjectSound {
         let target = sample_at(until);
         while self.written < target {
             let next = (self.written + RATE as usize / 10).min(target);
-            let pcm = mix.take(mix.taken + (next - self.written))?;
+            let mut pcm = mix.take(mix.taken + (next - self.written))?;
+            for span in &self.silence {
+                let a = span.start.clamp(self.written, next);
+                let b = span.end.clamp(self.written, next);
+                pcm[2 * (a - self.written)..2 * (b - self.written)].fill(0);
+            }
+            if let Some(trace) = &mut self.trace {
+                use std::io::Write;
+                for sample in &pcm {
+                    trace.write_all(&sample.to_le_bytes()).map_err(text)?;
+                }
+            }
             let time = self.stamp(self.written);
             writer.audio_for(0, &pcm, time, self.stamp(next) - time)?;
             self.written = next;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ProjectTrial {
+    // All protection times use the original, uncut source clock.
+    masks: Vec<(std::ops::Range<i64>, [f64; 4])>,
+    silence: Vec<std::ops::Range<i64>>,
+    // Stream id and signed milliseconds, applied before cuts.
+    shifts: Vec<(u32, i32)>,
+    // Source crop and output dimensions.
+    zoom: Option<([u32; 4], (u32, u32))>,
+    trace: Option<std::path::PathBuf>,
+}
+
+#[cfg(test)]
+impl ProjectTrial {
+    fn picture(
+        &self,
+        mut pixels: Vec<u8>,
+        size: (u32, u32),
+        shown: std::ops::Range<i64>,
+    ) -> Result<Vec<u8>, String> {
+        let (w, h) = size;
+        for (span, rect) in &self.masks {
+            if span.start >= shown.end || span.end <= shown.start {
+                continue;
+            }
+            let [x, y, right, bottom] = *rect;
+            if !rect.iter().all(|n| n.is_finite())
+                || x < 0.
+                || y < 0.
+                || x >= right
+                || y >= bottom
+                || right > f64::from(w)
+                || bottom > f64::from(h)
+            {
+                return Err("invalid source mask".into());
+            }
+            let left = x.floor() as usize;
+            let end = right.ceil() as usize;
+            for row in y.floor() as usize..bottom.ceil() as usize {
+                let base = row * w as usize;
+                pixels.as_chunks_mut::<4>().0[base + left..base + end].fill([0, 0, 0, 255]);
+            }
+        }
+        let Some(([x, y, width, height], (ow, oh))) = self.zoom else {
+            return Ok(pixels);
+        };
+        // The channel order stays BGRA. Do not premultiply by the unused
+        // fourth byte from RGB32 when filtering neighbouring pixels.
+        use image::imageops::{crop_imm, resize, FilterType};
+        let mut frame = RgbaImage::from_raw(w, h, pixels).ok_or("truncated source")?;
+        for p in frame.pixels_mut() {
+            p[3] = 255;
+        }
+        let crop = crop_imm(&frame, x, y, width, height);
+        Ok(resize(&*crop, ow, oh, FilterType::Triangle).into_raw())
+    }
+
+    fn mix(
+        &self,
+        path: &Path,
+        levels: &[TrackLevel],
+        start: i64,
+        end: i64,
+        origin: i64,
+    ) -> Result<Option<Mix>, String> {
+        if levels.is_empty() {
+            return Ok(None);
+        }
+        let ticks = |ms| i64::from(ms) * (SECOND / 1000);
+        let delay = self
+            .shifts
+            .iter()
+            .map(|&(_, ms)| ticks(ms))
+            .max()
+            .unwrap_or(0)
+            .max(0);
+        // A delayed track can need a packet from before the cut.
+        let mut mix =
+            Mix::project(path, (start - delay).max(0), end, levels)?.ok_or("missing audio")?;
+        mix.start = start;
+        for &(id, ms) in &self.shifts {
+            let index = mix
+                .streams
+                .iter()
+                .position(|&s| s == id)
+                .ok_or("unknown audio stream")?;
+            mix.shifts[index] = ticks(ms);
+        }
+        mix.silence = self
+            .silence
+            .iter()
+            .map(|span| span.start - origin..span.end - origin)
+            .collect();
+        Ok(Some(mix))
     }
 }
 
@@ -992,9 +1126,22 @@ fn render_project_from(
     levels: &[TrackLevel],
     origin: i64,
 ) -> Result<(), String> {
+    render_trial(from, to, timeline, levels, origin, &ProjectTrial::default())
+}
+
+#[cfg(test)]
+fn render_trial(
+    from: &Path,
+    to: &Path,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    origin: i64,
+    trial: &ProjectTrial,
+) -> Result<(), String> {
     let mut frames = Frames::decode(from, None, true)?;
     let source = (frames.width, frames.height);
-    let size = ((source.0 & !1).max(2), (source.1 & !1).max(2));
+    let input = trial.zoom.map_or(source, |(_, size)| size);
+    let size = ((input.0 & !1).max(2), (input.1 & !1).max(2));
     let fps = (frames.fps.round() as u32).clamp(1, 120);
     let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
     let offset = if origin == 0 {
@@ -1002,19 +1149,30 @@ fn render_project_from(
     } else {
         timeline.output_at(origin).ok_or("excluded start")?
     };
-    let mut writer = Writer::open(to, source, size, fps, tracks, SCREEN_BPP, true)?;
+    let mut writer = Writer::open(to, input, size, fps, tracks, SCREEN_BPP, true)?;
     let mut sound = ProjectSound::new(offset);
+    let mut video_trace = None;
+    if let Some(dir) = &trial.trace {
+        video_trace = Some(File::create_new(dir.join("frames.bgra")).map_err(text)?);
+        sound.trace = Some(BufWriter::new(
+            File::create_new(dir.join("mix.pcm")).map_err(text)?,
+        ));
+    }
+    for segment in timeline.segments() {
+        sound.silence.extend(
+            trial
+                .silence
+                .iter()
+                .filter_map(|s| segment.muted_samples(s, RATE)),
+        );
+    }
     for segment in timeline.segments() {
         let end = segment.source.end - origin;
         if end <= 0 {
             continue;
         }
         let start = (segment.source.start - origin).max(0);
-        let mut mix = if levels.is_empty() {
-            None
-        } else {
-            Mix::project(from, start, end, levels)?
-        };
+        let mut mix = trial.mix(from, levels, start, end, origin)?;
         if let Some(mix) = &mut mix {
             // Subtract rounded endpoints, not separately rounded lengths.
             mix.length = sample_at(segment.output.end) - sound.written;
@@ -1030,26 +1188,39 @@ fn render_project_from(
         };
         let first = segment.output.start.max(offset);
         let mut at = first;
-        // Hold one frame until its successor gives its true display duration.
-        // Clip the last frame exactly at the join, even at variable rates.
+        let mut emit = |pixels, at, until, source_end| -> Result<(), String> {
+            let source_start = origin + start + (at - first);
+            let pixels = trial.picture(pixels, source, source_start..source_end)?;
+            if let Some(trace) = &mut video_trace {
+                use std::io::Write;
+                trace.write_all(&pixels).map_err(text)?;
+            }
+            writer.video_for(&pixels, at - offset, until - at)?;
+            if let Some(mix) = &mut mix {
+                sound.feed(&mut writer, mix, until)?;
+            }
+            Ok(())
+        };
+        // Clip playback at the join, but protect the entire source frame.
+        // With no successor, include any remaining masks through EOF.
+        let mut source_end = i64::MAX;
         while let Some((next, image)) = frames.next_bgra(i64::MIN)? {
             if next >= end {
+                source_end = origin.saturating_add(next);
                 break;
             }
             if next <= time {
                 return Err("video timestamps are out of order".into());
             }
             let until = first + (next - start);
-            writer.video_for(&pixels, at - offset, until - at)?;
-            if let Some(mix) = &mut mix {
-                sound.feed(&mut writer, mix, until)?;
-            }
+            emit(pixels, at, until, origin + next)?;
             (time, pixels, at) = (next, image, until);
         }
-        writer.video_for(&pixels, at - offset, segment.output.end - at)?;
-        if let Some(mix) = &mut mix {
-            sound.feed(&mut writer, mix, segment.output.end)?;
-        }
+        emit(pixels, at, segment.output.end, source_end)?;
+    }
+    if let Some(trace) = &mut sound.trace {
+        use std::io::Write;
+        trace.flush().map_err(text)?;
     }
     writer.finish()
 }
@@ -1197,6 +1368,71 @@ mod tests {
     use super::*;
     use crate::timeline::Timeline;
 
+    #[test]
+    fn privacy_masks_cover_fractional_edges_and_only_intersecting_frames() {
+        let trial = ProjectTrial {
+            masks: vec![(99..100, [1.9, 0.9, 2.1, 1.1])],
+            ..Default::default()
+        };
+        let white = vec![255; 32];
+        for span in [0..99, 100..150] {
+            assert_eq!(trial.picture(white.clone(), (4, 2), span).unwrap(), white);
+        }
+        let image = trial.picture(white, (4, 2), 50..100).unwrap();
+        for &row in image.as_chunks::<16>().0 {
+            assert_eq!(
+                row,
+                [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local privacy fixture and a new output directory"]
+    fn project_privacy_trial() {
+        let path = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap());
+        let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
+        let mut levels = crate::retouch::project_levels(&path).unwrap();
+        assert_eq!(levels.len(), 2);
+        std::fs::create_dir(&dir).unwrap();
+        let (edit, trial) = if let Ok(spans) = std::env::var("KEENSHOT_VIDEO_PROTECT") {
+            let spans: Vec<[i64; 2]> = serde_json::from_str(&spans).unwrap();
+            let masks = spans
+                .into_iter()
+                .map(|[a, b]| (a..b, [0., 0., 1920., 1080.]))
+                .collect();
+            (
+                trial_edit(),
+                ProjectTrial {
+                    masks,
+                    ..Default::default()
+                },
+            )
+        } else {
+            let edit =
+                Timeline::from_cuts(6 * SECOND, &[SECOND..2 * SECOND, 4 * SECOND..5 * SECOND])
+                    .unwrap();
+            let gains: [u16; 2] =
+                serde_json::from_str(&std::env::var("KEENSHOT_VIDEO_LEVELS").unwrap()).unwrap();
+            for (track, gain) in levels.iter_mut().zip(gains) {
+                track.percent = gain;
+            }
+            let trial = ProjectTrial {
+                masks: vec![(
+                    3 * SECOND + 100..3 * SECOND + 101,
+                    [400.9, 224.7, 640., 360.],
+                )],
+                silence: std::iter::once(5 * SECOND / 2..7 * SECOND / 2).collect(),
+                shifts: vec![(levels[0].stream, 40), (levels[1].stream, -40)],
+                zoom: Some(([256, 136, 384, 224], (192, 112))),
+                trace: Some(dir.clone()),
+            };
+            (edit, trial)
+        };
+        println!("tracks {levels:?}");
+        render_trial(&path, &dir.join("joined.mp4"), &edit, &levels, 0, &trial).unwrap();
+    }
+
     fn trial_edit() -> Timeline {
         Timeline::from_cuts(
             30 * SECOND,
@@ -1300,6 +1536,26 @@ mod tests {
                 render_project(&input, &empty, &gap, &[]).unwrap_err(),
                 "no frame in a kept interval"
             );
+            if variable {
+                // Frame 149 spans 4.990 to 5.000 s. Keeping only its first
+                // half must not expose pixels masked in its second half.
+                let clip = Timeline::from_cuts(
+                    30 * SECOND,
+                    &[0..4 * SECOND, 5 * SECOND - 50_000..30 * SECOND],
+                )
+                .unwrap();
+                let trial = ProjectTrial {
+                    masks: vec![(5 * SECOND - 1..5 * SECOND, [0., 0., 192., 96.])],
+                    ..Default::default()
+                };
+                let tail = dir.join("masked.mp4");
+                render_trial(&input, &tail, &clip, &[], 0, &trial).unwrap();
+                let mut masked = Frames::decode(&tail, None, true).unwrap();
+                for n in 120..150 {
+                    let (_, pixels) = masked.next_bgra(0).unwrap().unwrap();
+                    assert_eq!(number(&pixels), if n == 149 { 0 } else { n });
+                }
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1522,6 +1778,13 @@ mod tests {
             mix.add(1, 0, &[0; 4]);
             assert_eq!(mix.take(3).unwrap(), [100, 100, 150, 150, 200, 200]);
             assert_eq!(sound.stamp(sound.written + 3), 625);
+            let mut muted = Mix::project(&input, 104, 625, &levels).unwrap().unwrap();
+            muted.length = 3;
+            muted.silence.push(416..417);
+            // Both neighbouring source samples touch this one-tick span.
+            muted.add(0, 0, &[0, 30000, 30000, 0]);
+            muted.add(1, 0, &[0, 100, 100, 0]);
+            assert_eq!(muted.take(3).unwrap(), [0; 6]);
         }
         render_project(&input, &output, &edit, &levels).unwrap();
         assert_eq!(project_streams(&output).unwrap().len(), 1);
