@@ -17,6 +17,7 @@ mod admission;
 pub(crate) use admission::digest;
 pub(crate) mod gestures;
 mod mp4;
+pub(crate) mod recovery;
 pub(crate) mod storage;
 pub use admission::WorkingCopy;
 
@@ -210,13 +211,15 @@ impl Slot {
     }
 
     pub fn open(self, folder: &Path) -> Result<Project, String> {
-        let project = Project::read(&File::open(folder.join(self.name())).map_err(text)?)?;
+        recovery::retained(folder)?;
+        let project = Project::read(&admission::member(folder, self.name())?)?;
         project.check_source(folder)?;
         gestures::checked(folder, &project)?;
         Ok(project)
     }
 
     pub fn save(self, folder: &Path, project: &Project) -> Result<(), String> {
+        recovery::retained(folder)?;
         project.timeline()?;
         let _lock = project.check_source(folder)?;
         let _track = gestures::checked(folder, project)?;
@@ -242,7 +245,10 @@ fn replace(path: &Path, expected: &Project, bytes: &[u8]) -> Result<(), String> 
     let part = path.with_extension(format!("{}.part", std::process::id()));
     let mut file = File::create_new(&part).map_err(text)?;
     let result = (|| {
-        file.write_all(bytes).map_err(text)?;
+        let (first, last) = bytes.split_at(bytes.len() / 2);
+        file.write_all(first).map_err(text)?;
+        recovery::check_write()?;
+        file.write_all(last).map_err(text)?;
         if Project::read(&file)? != *expected {
             return Err("video project verification failed".into());
         }
@@ -375,6 +381,9 @@ pub(crate) mod tests {
         next.audio[0].percent = 100;
         let path = dir.join(Slot::Recovery.name());
         let bytes = serde_json::to_vec(&next).unwrap();
+        recovery::full_after(0);
+        assert!(replace(&path, &next, &bytes).is_err());
+        assert_eq!(Slot::Recovery.open(&dir).unwrap(), recovery);
         assert!(replace(&path, &next, &bytes[..bytes.len() - 1]).is_err());
         assert_eq!(Slot::Recovery.open(&dir).unwrap(), recovery);
         let part = path.with_extension(format!("{}.part", std::process::id()));

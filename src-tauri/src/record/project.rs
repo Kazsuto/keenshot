@@ -87,7 +87,8 @@ impl<'a> Take<'a> {
             .audio_ids()?
             .into_iter()
             .zip(sources.iter().map(|pending| role(&pending.input)))
-            .collect();
+            .collect::<Vec<_>>();
+        storage.note_manual_take(id, &roles)?;
         Ok(Self {
             storage,
             id,
@@ -274,6 +275,7 @@ impl<'a> Take<'a> {
         self.writer.finish()?;
         let gestures = self.pointer.finish()?;
         self.storage.recorded(self.id, &self.roles, gestures)?;
+        self.storage.close_manual_take(self.id)?;
         Ok(self.id)
     }
 }
@@ -283,7 +285,9 @@ mod tests {
     use super::*;
     use crate::audio::tests::Feed;
     use crate::media::{tests::tone_strength, Mix, TrackLevel};
+    use crate::text;
     use crate::video_project::Slot;
+    use std::{fs::File, io::Write};
 
     fn request() -> Request {
         Request {
@@ -553,6 +557,159 @@ mod tests {
         if proof.is_none() {
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    fn interrupted_take(storage: &Storage, kill: bool) -> u128 {
+        let mic = Feed::default();
+        let pc = Feed::default();
+        let settings = Settings {
+            video_fps: 30,
+            ..Settings::default()
+        };
+        let mut take = Take::begin(
+            storage,
+            &request(),
+            &settings,
+            0,
+            |input, _| match input {
+                Input::Mic(_) if !kill => Err("offline".into()),
+                Input::Mic(_) => Ok(mic.timed()),
+                Input::System => Ok(pc.timed()),
+            },
+            |role, _| {
+                assert_eq!(role, Role::Microphone);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let latest = Latest::default();
+        let path = storage.draft(take.id).join(SOURCE);
+        for n in 0..180 {
+            let at = SECOND + boundary(n, 30);
+            *latest.lock().unwrap() = (1, vec![48; 320 * 180 * 4], Some(at));
+            if kill {
+                mic.push(at, n as u64 * 1600, &tone(600., 30));
+            }
+            pc.push(at, n as u64 * 1600, &tone(1200., 30));
+            take.frame(&latest, at, |_| panic!()).unwrap();
+        }
+        let start = std::time::Instant::now();
+        // Include enough audio for the solo checks even on a busy encoder.
+        let minimum = if kill { 96 * 1024 } else { 48 * 1024 };
+        while fs::metadata(&path).unwrap().len() < minimum {
+            assert!(start.elapsed().as_secs() < 30, "no fragments written");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if kill {
+            fs::write(storage.data.join("ready"), take.id.to_string()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            panic!("test process was not terminated");
+        }
+        crate::video_project::recovery::full_after(0);
+        let reason = take.frame(&latest, 7 * SECOND, |_| panic!()).unwrap_err();
+        assert_eq!(
+            reason,
+            text(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        );
+        println!("After 180 frames: {reason}");
+        take.id
+    }
+
+    #[test]
+    fn interrupted_recording_preserves_the_original_and_only_opened_roles() {
+        use crate::video_project::recovery::Recovery;
+        let proof = std::env::var_os("KEENSHOT_TEST_INTERRUPT");
+        let root = proof.as_ref().map(PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("interrupted-{}", std::process::id()))
+        });
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        let (id, tracks) = if proof.is_some() {
+            let id = fs::read_to_string(root.join("ready"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            (id, 2)
+        } else {
+            fs::create_dir(&root).unwrap();
+            fs::create_dir(storage.temp).unwrap();
+            let id = interrupted_take(&storage, false);
+            let mut last = File::options()
+                .append(true)
+                .open(storage.draft(id).join(SOURCE))
+                .unwrap();
+            last.write_all(b"\0\0\0\x08moof\0\0\0\x1amdatab").unwrap();
+            (id, 1)
+        };
+        let source = storage.draft(id).join(SOURCE);
+        let before = fs::read(&source).unwrap();
+        assert!(!storage.draft(id).join("recovery.json").exists());
+        let Recovery::TailLost {
+            copy,
+            bytes,
+            frames,
+        } = storage.recover(id).unwrap()
+        else {
+            panic!("no loss reported")
+        };
+        assert_ne!(copy, id);
+        assert!(bytes <= before.len() as u64);
+        if tracks == 1 {
+            assert!(bytes <= before.len() as u64 - 18);
+        }
+        assert!((1..=180).contains(&frames));
+        assert_eq!(fs::read(&source).unwrap(), before);
+        let folder = storage.draft(copy);
+        let recovered = folder.join(SOURCE);
+        assert_eq!(fs::metadata(&recovered).unwrap().len(), bytes);
+        let project = Slot::Recovery.open(&folder).unwrap();
+        assert_eq!(project.audio.len(), tracks);
+        assert!(project.audio.iter().any(|t| t.role == Role::System));
+        for track in &project.audio {
+            let levels: Vec<_> = project
+                .audio
+                .iter()
+                .map(|t| TrackLevel {
+                    stream: t.stream,
+                    percent: if t.stream == track.stream { 100 } else { 0 },
+                })
+                .collect();
+            let pcm = Mix::project(&recovered, 0, SECOND, &levels)
+                .unwrap()
+                .unwrap()
+                .take(usize::MAX)
+                .unwrap();
+            let (own, other) = match track.role {
+                Role::Microphone => (600., 1200.),
+                Role::System => (1200., 600.),
+                _ => panic!("missing role"),
+            };
+            let window = &pcm[24000..72000];
+            assert!(tone_strength(window, own) > 1e7 && tone_strength(window, other) < 1e5);
+            println!("{:?} {own} Hz, stream {}", track.role, track.stream);
+        }
+        println!(
+            "Tail lost: {frames}/180 frames, {bytes}/{} bytes, draft {id} -> {copy}",
+            before.len()
+        );
+        if proof.is_none() {
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "terminate this isolated child before closing its sink"]
+    fn interrupted_recording_child() {
+        let root = PathBuf::from(std::env::var_os("KEENSHOT_TEST_INTERRUPT").unwrap());
+        fs::create_dir(&root).unwrap();
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        interrupted_take(&storage, true);
     }
 
     #[test]

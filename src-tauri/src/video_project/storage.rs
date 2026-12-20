@@ -286,6 +286,35 @@ impl Storage<'_> {
         Ok(lock)
     }
 
+    // A failed renderer can leave bytes behind. The public destination
+    // appears only after the writer has closed and the file is synced.
+    pub fn export(
+        &self,
+        parent: &Path,
+        name: &str,
+        render: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _destination = self.destination(parent, name)?;
+        let stage = parent.join(format!(".export-{}.part", stamp()?));
+        fs::create_dir(&stage).map_err(text)?;
+        let path = stage.join("output.mp4");
+        let result = (|| {
+            let _lock = directory(&stage)?;
+            render(&path)?;
+            File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.sync_all())
+                .map_err(text)?;
+            move_new(&path, &parent.join(name))
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(stage);
+        result
+    }
+
     pub fn save_as(
         &self,
         id: u128,
@@ -297,6 +326,7 @@ impl Storage<'_> {
         let target = parent.join(name);
         let work = self.draft(id);
         let workspace = directory(&work)?;
+        recovery::retained(&work)?;
         for (slot, other) in [(Slot::Saved, Slot::Recovery), (Slot::Recovery, Slot::Saved)] {
             if !occupied(&work.join(slot.name()))? {
                 let project = Project::read(&member(&work, other.name())?)?;
@@ -447,6 +477,27 @@ mod tests {
         assert_eq!(Slot::Saved.open(&target).unwrap().revision, 1);
         assert_eq!(Slot::Recovery.open(&target).unwrap(), take);
         take
+    }
+
+    #[test]
+    fn interrupted_export_does_not_replace_a_target_created_during_render() {
+        let root = scratch("export-race");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let target = root.join("video.mp4");
+        assert!(store
+            .export(&root, "video.mp4", |output| {
+                fs::write(output, b"rendered").unwrap();
+                fs::write(&target, b"other").unwrap();
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(fs::read(target).unwrap(), b"other");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

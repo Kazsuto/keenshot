@@ -242,6 +242,8 @@ impl Writer {
         time: i64,
         duration: i64,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        crate::video_project::recovery::check_write()?;
         // SAFETY: Media Foundation was started on the thread that created this writer, and the sink writer is free-threaded.
         unsafe {
             let sample = sample(bgra, time, duration).map_err(text)?;
@@ -2333,6 +2335,24 @@ pub(crate) mod tests {
             "the tone at half its 8000: {loudest}"
         );
         assert!(std::fs::metadata(&short).unwrap().len() < std::fs::metadata(&raw).unwrap().len());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn interrupted_video_fault_stays_local_to_one_writer_thread() {
+        use crate::video_project::recovery::{check_write, full_after};
+        let folder = std::env::temp_dir().join(format!("video-write-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let size = (320, 180);
+        let mut writer =
+            Writer::create(&folder.join("test.mp4"), size, size, 30, &[], SCREEN_BPP).unwrap();
+        let frame = vec![48; 320 * 180 * 4];
+        full_after(1);
+        std::thread::spawn(check_write).join().unwrap().unwrap();
+        writer.video(&frame, 0).unwrap();
+        assert!(writer.video(&frame, SECOND / 30).is_err());
+        drop(writer);
+        check_write().unwrap();
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -24,27 +24,61 @@ fn boxes(
     mut visit: impl FnMut(&Tag, Range<u64>) -> Result<(), String>,
 ) -> Result<(), String> {
     while !area.is_empty() {
-        let header = bytes::<8>(file, area.clone())?;
-        let size = u32::from_be_bytes(header[..4].try_into().map_err(text)?);
-        let (size, header_len) = if size == 1 {
-            (
-                u64::from_be_bytes(bytes(file, area.start + 8..area.end)?),
-                16,
-            )
-        } else {
-            (u64::from(size), 8)
-        };
-        if size < header_len || size > area.end - area.start {
-            return Err(INVALID.into());
-        }
-        let end = area.start + size;
-        visit(
-            header[4..].try_into().map_err(text)?,
-            area.start + header_len..end,
-        )?;
-        area.start = end;
+        let (tag, data) = header(file, area.clone())?.ok_or(INVALID)?;
+        area.start = data.end;
+        visit(&tag, data)?;
     }
     Ok(())
+}
+
+// Only interrupted private recordings may stop at an incomplete box.
+fn header(file: &File, area: Range<u64>) -> Result<Option<(Tag, Range<u64>)>, String> {
+    let remaining = area.end.saturating_sub(area.start);
+    if remaining < 8 {
+        return Ok(None);
+    }
+    let raw = bytes::<8>(file, area.clone())?;
+    let size = u32::from_be_bytes(raw[..4].try_into().map_err(text)?);
+    let (size, len) = match size {
+        1 if remaining < 16 => return Ok(None),
+        1 => (
+            u64::from_be_bytes(bytes(file, area.start + 8..area.end)?),
+            16,
+        ),
+        _ => (u64::from(size), 8),
+    };
+    if size < len || size > remaining {
+        return Ok(None);
+    }
+    Ok(Some((
+        raw[4..].try_into().map_err(text)?,
+        area.start + len..area.start + size,
+    )))
+}
+
+// The fragmented sink writes a movie header followed by moof/mdat pairs.
+// Never publish a dangling sample table or trust a partial final index.
+pub(super) fn recorded_prefix(file: &File) -> Result<u64, String> {
+    let end = file.metadata().map_err(text)?.len();
+    let mut at = 24;
+    let mut movie = false;
+    let mut pending = false;
+    let mut complete = None;
+    while let Some((tag, data)) = header(file, at..end)? {
+        match &tag {
+            b"uuid" | b"pdin" if !movie => {}
+            b"moov" if !movie => movie = true,
+            b"moof" if movie && !pending => pending = true,
+            b"mdat" if pending && !data.is_empty() => {
+                complete = Some(data.end);
+                pending = false;
+            }
+            b"mfra" if !pending => break,
+            _ => return Err(INVALID.into()),
+        }
+        at = data.end;
+    }
+    complete.ok_or_else(|| "no complete recording fragment".into())
 }
 
 fn child(
@@ -329,6 +363,24 @@ mod tests {
         malformed.extend_from_slice(b"\0\0\0\x10moof\0\0\0\x08dref");
         fs::write(&path, malformed).unwrap();
         assert!(check(&File::open(&path).unwrap(), &project).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_movie_keeps_only_complete_pairs() {
+        let dir = scratch("pairs");
+        let movie = dir.join(SOURCE);
+        let mut bytes = vec![0; 24];
+        bytes.extend(b"\0\0\0\x08moov\0\0\0\x08moof\0\0\0\x09mdatA");
+        let next = b"\0\0\0\x08moof\0\0\0\x01mdat\0\0\0\0\0\0\0\x12BC";
+        for n in 0..next.len() {
+            fs::write(&movie, [&bytes[..], &next[..n]].concat()).unwrap();
+            assert_eq!(recorded_prefix(&File::open(&movie).unwrap()).unwrap(), 49);
+        }
+        fs::write(&movie, [&bytes[..], &[0; 16]].concat()).unwrap();
+        assert_eq!(recorded_prefix(&File::open(&movie).unwrap()).unwrap(), 49);
+        fs::write(&movie, &bytes[..48]).unwrap();
+        assert!(recorded_prefix(&File::open(&movie).unwrap()).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

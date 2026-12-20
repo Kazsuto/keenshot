@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 use storage::{occupied, Storage};
 
 pub(crate) const NAME: &str = "gestures.jsonl";
-const PENDING: &str = "erase-gestures";
+pub(super) const PENDING: &str = "erase-gestures";
 const MAX_ROW: u64 = 128;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -201,6 +201,9 @@ mod tests {
         let folder = store.draft(id);
         assert!(folder.join(PENDING).is_file());
         assert!(folder.join(NAME).is_file());
+        assert!(
+            matches!(store.recover(id).unwrap(), super::super::recovery::Recovery::Current(project) if project.gestures.is_none())
+        );
         store.retry_gesture_removal(id).unwrap();
         store.retry_gesture_removal(id).unwrap();
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
@@ -251,6 +254,7 @@ mod tests {
             .open(folder.join(NAME))
             .unwrap();
         assert!(store.retry_gesture_removal(id).is_err());
+        assert!(store.recover(id).is_err());
         drop(track);
         for slot in [Slot::Saved, Slot::Recovery] {
             assert!(slot.open(&folder).unwrap().gestures.is_none());
