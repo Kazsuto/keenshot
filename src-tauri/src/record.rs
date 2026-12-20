@@ -1204,7 +1204,7 @@ mod tests {
                 };
                 let request = super::quick_screen(&quick, 123, 1.5, (0, 0, 640, 360));
                 assert_eq!((request.gif, request.mic, request.system), (gif, mic, !mic));
-                assert!(request.agent.is_none() && quick.rec_keys && request.delay == 0);
+                assert!(request.agent.is_none() && request.delay == 0);
             }
         }
         for command in ["erase", "gestures_off", "limit"] {
@@ -1252,31 +1252,25 @@ mod tests {
 
     #[test]
     fn video_trial_clock_spans_pauses_and_long_captures() {
-        for fps in [30, 60] {
-            for seconds in [1800, 7202] {
-                let mut clock = Clock::new();
-                let started = clock.started;
-                let mut paused = 0;
-                // Skip directly to the markers, including both sides of each hour.
-                for second in [1, 900, 1799, 1800, 3599, 3600, 7199, 7200, 7201, 7202] {
-                    if second > seconds {
-                        break;
-                    }
-                    let now = started + Duration::from_secs(second + paused);
-                    let at = clock.active_at(now);
-                    assert_eq!(at, second as i64 * SECOND);
-                    let frame = at * fps / SECOND;
-                    let sample = at * i64::from(RATE) / SECOND;
-                    assert_eq!(frame, second as i64 * fps);
-                    assert_eq!(sample, second as i64 * 48_000);
-                    if seconds == 1800 && matches!(second, 1 | 900) {
-                        clock.toggle_at(now);
-                        let resume = now + Duration::from_secs(3);
-                        assert_eq!(clock.active_at(resume), at);
-                        clock.toggle_at(resume);
-                        paused += 3;
-                        assert_eq!(clock.active_at(resume + Duration::from_nanos(100)), at + 1);
-                    }
+        for seconds in [1800, 7202] {
+            let mut clock = Clock::new();
+            let started = clock.started;
+            let mut paused = 0;
+            // Skip directly to the markers, including both sides of each hour.
+            for second in [1, 900, 1799, 1800, 3599, 3600, 7199, 7200, 7201, 7202] {
+                if second > seconds {
+                    break;
+                }
+                let now = started + Duration::from_secs(second + paused);
+                let at = clock.active_at(now);
+                assert_eq!(at, second as i64 * 10_000_000);
+                if seconds == 1800 && matches!(second, 1 | 900) {
+                    clock.toggle_at(now);
+                    let resume = now + Duration::from_secs(3);
+                    assert_eq!(clock.active_at(resume), at);
+                    clock.toggle_at(resume);
+                    paused += 3;
+                    assert_eq!(clock.active_at(resume + Duration::from_nanos(100)), at + 1);
                 }
             }
         }

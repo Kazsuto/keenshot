@@ -878,6 +878,13 @@ mod tests {
         let moved = root.join("moved");
         fs::rename(root.join("take"), &moved).unwrap();
         let source = moved.join(SOURCE);
+        // The very same file is valid only as a direct child of the selected folder.
+        assert_eq!(
+            store
+                .import(&root, &format!(r"moved\{SOURCE}"))
+                .unwrap_err(),
+            "invalid filename"
+        );
         let id = store.import(&moved, SOURCE).unwrap();
         let draft = store.draft(id);
         assert_ne!(identity(&source), identity(&draft.join(SOURCE)));
@@ -942,7 +949,7 @@ mod tests {
         assert!(!missing.exists());
         for name in ["..", "dir/escape", r"..\other", "test:ads", "NUL"] {
             assert!(store.destination(&root, name).is_err());
-            assert!(store.import(&root, name).is_err());
+            assert_eq!(store.import(&root, name).unwrap_err(), "invalid filename");
         }
         let nested = root.join("project");
         fs::create_dir(&nested).unwrap();

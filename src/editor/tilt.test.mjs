@@ -57,7 +57,14 @@ for (const tilt of ["left", "right", "back"]) {
     }
     assert.ok(near(d[0].s0, start) && near(d.at(-1).s1, start + along), "the whole box is read");
     assert.ok(d[0].d0 >= start - 1e-6 && d.at(-1).d1 <= start + along + 1e-6, "inside the box");
-    for (const s of d) assert.ok(s.from >= (rows ? box.x : box.y) - 1e-6 && s.span <= across + 1e-6);
+    const edge = rows ? box.x : box.y;
+    for (const s of d) {
+      assert.ok(s.span > 0 && s.span <= across + 1e-6);
+      assert.ok(s.from >= edge - 1e-6 && s.from + s.span <= edge + across + 1e-6);
+    }
+    for (const s of ctx.draws) {
+      assert.ok(near(rows ? s.sx : s.sy, edge) && near(rows ? s.sw : s.sh, across));
+    }
     // The side that goes away is the shorter one; the near edge keeps the box's size.
     const [first, last] = [d[0].span, d.at(-1).span];
     if (tilt === "right") assert.ok(last < first && first > across - 2);

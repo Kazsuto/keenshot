@@ -55,11 +55,9 @@ function warnings(text, previous) {
   return notes;
 }
 
-test("Public guides have working local links, images and disclosures", () => {
+test("Public guides have working local links, images and disclosures", t => {
   for (const file of guides) checkStructure(file, read(file));
-});
 
-test("Review guide length", t => {
   const text = read("USAGE.md");
   // Compare local edits to HEAD, or a committed guide to its previous revision.
   const base = spawnSync("git", ["log", "-2", "--format=%H", "--", "USAGE.md"], { encoding: "utf8" });

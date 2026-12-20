@@ -336,19 +336,28 @@ mod tests {
     }
 
     #[test]
-    fn every_format_encodes_and_decodes_to_the_same_size() {
+    fn png_jpeg_and_webp_decode_at_source_size_and_avif_has_an_image_header() {
+        use image::GenericImageView;
         let image = RgbaImage::from_fn(64, 48, |x, y| Rgba([x as u8 * 4, y as u8 * 5, 90, 255]));
         let png = encode(&image, Format::Png, 85).unwrap();
         assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), image);
         let jpeg = encode(&image, Format::Jpeg, 85).unwrap();
-        assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 64);
+        assert_eq!(
+            image::load_from_memory(&jpeg).unwrap().dimensions(),
+            (64, 48)
+        );
         let small = encode(&image, Format::Jpeg, 10).unwrap();
         assert!(small.len() < jpeg.len(), "quality changes the JPEG size");
-        assert_eq!(&encode(&image, Format::Webp, 85).unwrap()[8..12], b"WEBP");
-        assert_eq!(
-            &encode(&image, Format::Avif, 85).unwrap()[4..12],
-            b"ftypavif"
-        );
+        let webp = encode(&image, Format::Webp, 85).unwrap();
+        assert_eq!(&webp[8..12], b"WEBP");
+        let decoded = webp::Decoder::new(&webp).decode().unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (64, 48));
+        // The build has an AVIF encoder only. Check the image spatial extents box.
+        let avif = encode(&image, Format::Avif, 85).unwrap();
+        assert_eq!(&avif[4..12], b"ftypavif");
+        let extents = avif.windows(16).find(|b| b.starts_with(b"ispe")).unwrap();
+        assert_eq!(&extents[8..12], &64u32.to_be_bytes());
+        assert_eq!(&extents[12..16], &48u32.to_be_bytes());
     }
 
     #[test]

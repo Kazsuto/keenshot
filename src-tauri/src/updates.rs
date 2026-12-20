@@ -165,8 +165,15 @@ fn latest(app: &AppHandle) -> Result<Option<Update>, String> {
     } else {
         format!("KeenShot/{}", app.package_info().version)
     };
+    fetch_release(&agent, ask)
+}
+
+fn fetch_release(
+    agent: &str,
+    mut request: impl FnMut(&str, &str, u32) -> Result<(String, String), String>,
+) -> Result<Option<Update>, String> {
     // Ten seconds at most, so that the fallback comes soon.
-    let answer = ask(SITE, &agent, 10);
+    let answer = request(SITE, agent, 10);
     match readable(&answer) {
         Some(json) => return Ok(release(&json)),
         None => eprintln!(
@@ -174,7 +181,7 @@ fn latest(app: &AppHandle) -> Result<Option<Update>, String> {
             answer.map_or_else(|error| error, |(status, _)| format!("answered {status}"))
         ),
     }
-    let (status, body) = ask(LATEST, "KeenShot", 20)?;
+    let (status, body) = request(LATEST, "KeenShot", 20)?;
     match status.as_str() {
         "200" => Ok(release(&serde_json::from_str(&body).map_err(crate::text)?)),
         "404" => Ok(None),
@@ -288,7 +295,7 @@ fn newer(tag: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer, readable, release};
+    use super::{fetch_release, newer, release};
 
     #[test]
     fn asks_github_unless_the_site_gives_a_release() {
@@ -296,10 +303,29 @@ mod tests {
             Ok((status.to_owned(), body.to_owned()))
         };
         let site = r#"{"tag_name":"v0.4.0","body":"- One.","assets":[]}"#;
-        assert_eq!(
-            readable(&answer("200", site)).unwrap()["tag_name"],
-            "v0.4.0"
-        );
+        let check = |response: Result<(String, String), String>, fallback: bool| {
+            let mut urls = Vec::new();
+            let update = fetch_release("KeenShot/dev", |url, _, _| {
+                urls.push(url.to_owned());
+                match url {
+                    "https://keenshot.app/api/latest" => response.clone(),
+                    "https://api.github.com/repos/Kazsuto/keenshot/releases/latest" => {
+                        answer("200", r#"{"tag_name":"v0.5.0"}"#)
+                    }
+                    _ => panic!("unexpected URL {url}"),
+                }
+            })
+            .unwrap()
+            .unwrap();
+            if fallback {
+                assert_eq!(urls, [super::SITE, super::LATEST]);
+                assert_eq!(update.version, "0.5.0");
+            } else {
+                assert_eq!(urls, [super::SITE]);
+                assert_eq!(update.version, "0.4.0");
+            }
+        };
+        check(answer("200", site), false);
         for (status, body) in [
             // The static 404 page when the route is missing, and a 404 even in JSON: only GitHub says "no release".
             (
@@ -317,9 +343,9 @@ mod tests {
             // Nothing answered: unreachable host, timeout.
             ("000", ""),
         ] {
-            assert!(readable(&answer(status, body)).is_none(), "{status} {body}");
+            check(answer(status, body), true);
         }
-        assert!(readable(&Err("curl: not found".into())).is_none());
+        check(Err("curl: not found".into()), true);
     }
 
     #[test]

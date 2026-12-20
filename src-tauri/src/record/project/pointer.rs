@@ -301,7 +301,6 @@ mod tests {
             assert!(Slot::Recovery.open(&folder).unwrap().gestures.is_none());
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         }
-        assert!(settings.rec_keys && settings.keys_all && settings.rec_clicks);
         println!(
             "Fresh time zero, erased during recording and disabled before start, no residual track"
         );

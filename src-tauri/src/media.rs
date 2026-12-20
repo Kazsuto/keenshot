@@ -2587,11 +2587,18 @@ pub(crate) mod tests {
                 .expect("the sound is kept")
         };
         let sound = open().take(usize::MAX).unwrap();
+        assert_eq!(sound.len(), 2 * 48_000, "one second of stereo audio");
         // Taken in parts of 100 ms, as a cut writes it, the sound is the same.
         let mut parts = open();
         let mut pieces = Vec::new();
         while pieces.len() < sound.len() {
-            pieces.extend(parts.take(pieces.len() / 2 + RATE as usize / 10).unwrap());
+            let block = parts.take(pieces.len() / 2 + RATE as usize / 10).unwrap();
+            assert!(
+                !block.is_empty(),
+                "audio stopped after {} samples",
+                pieces.len()
+            );
+            pieces.extend(block);
         }
         assert_eq!(pieces, sound);
         let loudest = sound

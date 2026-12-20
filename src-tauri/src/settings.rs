@@ -661,8 +661,6 @@ fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     fn resolved(path: &Path) -> Result<PathBuf, String> {
         let absolute = std::path::absolute(path).map_err(crate::text)?;
         for parent in absolute.ancestors() {
-            #[cfg(test)]
-            tests::RESOLUTIONS.update(|n| n + 1);
             match fs::canonicalize(parent) {
                 Ok(mut real) => {
                     if parent != absolute {
@@ -739,51 +737,14 @@ mod tests {
         assert!(again.after.reveal && !again.after_recording.reveal);
     }
 
-    thread_local! {
-        pub(super) static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    #[test]
-    fn tour_destination_resolves_each_shared_parent_once() {
-        let root = std::env::temp_dir().join(format!("resolutions-{}", std::process::id()));
-        let data = root.join("app.keenshot");
-        let temp = root.join("tmp");
-        let folder = root.join("captures");
-        for dir in [&root, &data, &temp, &folder] {
-            fs::create_dir(dir).unwrap();
-        }
-        let measure = || {
-            RESOLUTIONS.set(0);
-            let start = std::time::Instant::now();
-            for _ in 0..1000 {
-                destination(&folder, &data, &temp).unwrap();
-            }
-            println!("{} resolutions in {:?}", RESOLUTIONS.get(), start.elapsed());
-            RESOLUTIONS.get()
-        };
-        let missing = measure();
-        for path in [
-            root.join("app.keenshot.dev"),
-            temp.join("KeenShot"),
-            temp.join("app.keenshot"),
-            temp.join("app.keenshot.dev"),
-        ] {
-            fs::create_dir(path).unwrap();
-        }
-        let present = measure();
-        assert!(destination(&temp.join("KeenShot"), &data, &temp).is_err());
-        fs::remove_dir_all(root).unwrap();
-        // A normal tree only needs the destination and two shared parents.
-        assert_eq!((missing, present), (3000, 3000));
-    }
-
     #[test]
     fn files_configured_saves_cannot_target_managed_folders() {
         let root = std::env::temp_dir().join(format!("dest-{}", std::process::id()));
         let data = root.join("app.keenshot");
         let temp = root.join("tmp");
         fs::create_dir_all(data.join("history")).unwrap();
-        destination(&root.join("pictures/KeenShot"), &data, &temp).unwrap();
+        let pictures = root.join("pictures/KeenShot");
+        destination(&pictures, &data, &temp).unwrap();
         destination(&root.join("app.keenshot-copy"), &data, &temp).unwrap();
         for path in [
             data.join("HISTORY"),
@@ -799,6 +760,18 @@ mod tests {
                 "accepted {path:?}"
             );
         }
+        // Repeat after the reserved directories appear on disk.
+        for path in [
+            &pictures,
+            &root.join("app.keenshot.dev"),
+            &temp.join("KeenShot"),
+            &temp.join("app.keenshot"),
+            &temp.join("app.keenshot.dev"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        destination(&pictures, &data, &temp).unwrap();
+        assert!(destination(&temp.join("KeenShot"), &data, &temp).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

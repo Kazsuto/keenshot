@@ -666,11 +666,12 @@ pub fn window_capture(
     held: pick::Held,
     delay: Option<u8>,
 ) -> Result<(), String> {
+    let capture = pick::capture(id, held);
     if let Some(seconds @ 1..) = delay {
-        modes::delayed(&app, seconds, move |app| pick::capture(app, id, held));
+        modes::delayed(&app, seconds, capture);
         return Ok(());
     }
-    let result = pick::capture(&app, id, held);
+    let result = capture(&app);
     trace(format_args!("window_capture {id} {result:?}"));
     result.inspect_err(|error| crate::agent::abandoned(bridge::Code::Failed, error))
 }
