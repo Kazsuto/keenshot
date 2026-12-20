@@ -17,6 +17,7 @@ import {
   studio,
 } from "../commands";
 import { Glass } from "../components/Glass";
+import { AFTER, COLUMNS, ProjectAction } from "./QuickSettings";
 import { CloseButton, icons } from "../components/icon";
 import { FIXED } from "../editor/ColorPicker";
 import { DEFAULT_ID, loadSaved } from "../editor/style";
@@ -47,24 +48,8 @@ const KEEP = [
   [3, "prefs.keepDays"],
   [30, "prefs.keepMonth"],
 ] as const satisfies [number, Key][];
-const AFTER = [
-  ["thumbnail", "prefs.afterThumbnail"],
-  ["copy", "prefs.afterCopy"],
-  ["save", "prefs.afterSave"],
-  ["editor", "prefs.afterEditor"],
-  ["pin", "prefs.afterPin"],
-  ["retouch", "prefs.afterRetouch"],
-] as const;
 /** What a shortcut or a letter refused for being taken names: the action or the tool that has it. */
 const conflictOf = (error: unknown) => String(error).match(/^conflict:(\w+)$/)?.[1];
-/** Rows of one column only: the retouch is for videos, the editor and the pin for images. */
-const VIDEO_ONLY: string[] = ["retouch"];
-const IMAGE_ONLY: string[] = ["editor", "pin"];
-/** The two columns of that table: the setting, the rows it leaves out, its title. */
-const COLUMNS = [
-  ["after", VIDEO_ONLY, "prefs.image"],
-  ["afterRecording", IMAGE_ONLY, "prefs.recordingColumn"],
-] as const;
 const CLICKS = [
   ["editor", "prefs.clickEditor"],
   ["area", "prefs.clickArea"],
@@ -511,8 +496,9 @@ function After({ settings, change }: PageProps) {
                         type="checkbox"
                         aria-label={`${t(label)}, ${t(title)}`}
                         checked={settings[when][key]}
+                        disabled={key === "reveal" && !settings[when].save}
                         onChange={(event) => change({ [when]: { ...settings[when], [key]: event.target.checked } })}
-                        className="size-[15px] accent-gc-primary"
+                        className="size-[15px] accent-gc-primary disabled:opacity-40"
                       />
                     )}
                   </td>
@@ -522,6 +508,9 @@ function After({ settings, change }: PageProps) {
           </tbody>
         </table>
       </Group>
+      {studio && <Group title={t("project.title")}>
+        <div className="py-2"><ProjectAction edit={settings.editProject} change={change} /></div>
+      </Group>}
     </>
   );
 }

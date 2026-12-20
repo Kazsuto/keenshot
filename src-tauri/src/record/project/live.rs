@@ -278,11 +278,7 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
     };
     let (data, temp) = devices::paths(&app)?;
     let (tx, rx) = mpsc::channel();
-    let delay = if request.delay == 0 && settings.rec_countdown {
-        settings.rec_countdown_seconds
-    } else {
-        request.delay
-    };
+    let delay = crate::record::countdown(request.delay, &settings);
     let status = Status {
         gestures: plan.gestures,
         countdown: delay,
@@ -466,7 +462,10 @@ impl Session<'_> {
                         s.converting = true;
                     });
                     let last = take.last;
-                    take.finish(last, |_| {})?;
+                    let draft = take.finish(last, |_| {})?;
+                    if self.settings.edit_project {
+                        devices::edit(app, draft);
+                    }
                     return Ok(());
                 }
             }

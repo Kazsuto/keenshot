@@ -25,13 +25,18 @@ pub fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let root = app.state::<PathBuf>();
     Ok((root.join("drafts"), root.join("cache")))
 }
-pub fn settings(_: &AppHandle) -> Settings {
+pub fn settings(app: &AppHandle) -> Settings {
+    settings::get(app)
+}
+
+fn initial() -> Settings {
     Settings {
         language: settings::Language::Fr,
         updates: false,
         agents: true,
         solid: true,
         freeze: false,
+        hide_icons: false,
         loupe: false,
         video_fps: 30,
         rec_bar: false,
@@ -62,6 +67,8 @@ pub fn show(_: &WebviewWindow, request: &Request, settings: &Settings) -> Result
     Ok(())
 }
 pub fn end(app: &AppHandle) {
+    crate::surfaces::trial_selection(false);
+    modes::restore_icons();
     *LIVE.lock().unwrap() = None;
     app.emit("record:state", State::default()).unwrap();
     SIGNALS.lock().unwrap().clear();
@@ -69,6 +76,16 @@ pub fn end(app: &AppHandle) {
 }
 pub fn failed(_: &AppHandle) {
     eprintln!("project error")
+}
+
+pub fn edit(app: &AppHandle, id: u128) {
+    let (data, temp) = paths(app).unwrap();
+    let storage = Storage {
+        data: &data,
+        temp: &temp,
+    };
+    assert!(storage.draft(id).join("recovery.json").is_file());
+    eprintln!("fixture editor requested for private draft");
 }
 
 pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, String> {
@@ -141,6 +158,10 @@ impl Drop for Pointer {
 }
 
 fn inject(app: &AppHandle, event: &str) {
+    if event == "show" {
+        modes::hide_icons(&settings(app), false);
+        crate::surfaces::trial_selection(true);
+    }
     match event {
         "show" => app
             .emit(
@@ -201,6 +222,9 @@ fn studio_trial() {
         windows::core::GUID::new().unwrap()
     ));
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        commands::settings_get,
+        commands::settings_set,
+        commands::preferences_open,
         commands::project_probe,
         commands::project_start,
         commands::project_control,
@@ -208,10 +232,11 @@ fn studio_trial() {
         commands::record_state
     ];
     tauri::Builder::default().any_thread().manage(dir.clone())
+        .manage(settings::trial_store(initial()))
+        .manage(crate::thumbs::Thumbs::default())
         .invoke_handler(move |invoke|{
             let command=invoke.message.command();
             let reply=match command {
-                "settings_get"=>json!(settings(invoke.message.webview().app_handle())),
                 "record_microphones"=>json!({"default":"fixture","list":[{"id":"fixture","name":"Mic A","muted":false}]}),
                 "overlay_windows"=>json!([]),
                 "overlay_ready"|"overlay_mode"|"overlay_text"=>{eprintln!("{command}");json!(null)}

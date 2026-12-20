@@ -105,6 +105,11 @@ pub fn selecting() -> bool {
     SELECTING.load(Ordering::SeqCst)
 }
 
+#[cfg(test)]
+pub fn trial_selection(active: bool) {
+    SELECTING.store(active, Ordering::SeqCst);
+}
+
 /// The last selection was started for the editor.
 pub fn to_editor() -> bool {
     TO_EDITOR.load(Ordering::SeqCst)
@@ -689,7 +694,7 @@ pub fn start_recording(
 /// The selection ends and every overlay lets the pointer and the wheel through to the applications under it.
 /// Returns the overlay of `monitor`: `overlay` if given, the one the area was chosen on.
 fn let_through(app: &AppHandle, monitor: isize, overlay: Option<String>) -> Option<String> {
-    SELECTING.store(false, Ordering::SeqCst);
+    leave_selection(app);
     FROZEN.lock().unwrap().clear();
     crate::thumbs::refresh(app);
     let host = overlay.or_else(|| {
@@ -931,8 +936,15 @@ pub fn dismiss_overlays(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
+fn leave_selection(app: &AppHandle) {
     SELECTING.store(false, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("preferences") {
+        let _ = window.set_always_on_top(false);
+    }
+}
+
+pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
+    leave_selection(app);
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     crate::record::project::live::close_probe();
     FROZEN.lock().unwrap().clear();
@@ -963,6 +975,7 @@ pub fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 /// The window is destroyed when closed.
 pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("preferences") {
+        window.set_always_on_top(selecting())?;
         if let Some(page) = page {
             window.emit("preferences:page", page)?;
         }
@@ -973,6 +986,7 @@ pub fn open_preferences_on(app: &AppHandle, page: Option<&str>) -> tauri::Result
         None => "preferences".into(),
     };
     let window = surface(app, "preferences", &route)
+        .always_on_top(selecting())
         .inner_size(920.0 + 2.0 * MARGIN, 660.0 + 2.0 * MARGIN)
         .center()
         .visible(false)

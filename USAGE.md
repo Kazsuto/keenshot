@@ -32,6 +32,8 @@ Press `Esc` to cancel. To hide or show desktop icons, press `Ctrl+Alt+D`.
 
 Press `Ctrl+Shift+5`, drag around the content, then adjust the handles or enter a width and height. Choose **Delay** if you need 3, 5 or 10 seconds to open a menu before the shot.
 
+Open **Quick settings** beside the size controls to hide desktop icons, show the pointer or change what happens after capture. Press `Esc` to return to the same selection, or choose **Preferences** for all settings. A frozen image keeps the original desktop. For photos, the pointer setting applies to full-screen and timed shots.
+
 <img src=".github/readme/capture.png" width="480" alt="A chart selected for capture. The bar below the selection shows the size fields and the blue Capture button.">
 
 <details>
@@ -67,6 +69,8 @@ Windows reads text on your PC using optical character recognition (OCR). In **Pr
 ## After a capture
 
 Paste into a document to insert the image, or into File Explorer to paste a file. To change what happens automatically, open **Preferences › After capture**. Set images and recordings separately. You can also open the editor, pin images or turn off **Show the thumbnail**.
+
+Enable **Save to the folder**, then **Open the folder after saving** to see the new file selected in File Explorer. The folder opens only if the save succeeds.
 
 ### Thumbnails
 
@@ -219,7 +223,7 @@ For an immediate full-screen recording, move the pointer to the screen and press
 <details>
 <summary>Recording quality, sound and recovery</summary>
 
-In **Preferences › Recording**, adjust the countdown, click rings and keystroke display. For MP4, choose 30 or 60 frames per second, maximum size, mono sound or separate audio tracks. For GIF, set frame rate, width and quality, and choose whether to keep the MP4.
+Choose the recording countdown in **Quick settings**. A **Delay** on the bar replaces the countdown. In **Preferences › Recording**, adjust click rings and keystroke display. For MP4, choose 30 or 60 frames per second, maximum size, mono sound or separate audio tracks. For GIF, set frame rate, width and quality, and choose whether to keep the MP4.
 
 If KeenShot crashes during your recording, reopen it to check for a recovery prompt. Agent recordings can't be recovered.
 

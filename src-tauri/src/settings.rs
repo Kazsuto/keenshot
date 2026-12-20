@@ -112,6 +112,8 @@ pub struct Settings {
     pub editor_hide_after_copy: bool,
     /// What follows a recording.
     pub after_recording: After,
+    /// Manual projects only. Both choices keep the source in its private draft.
+    pub edit_project: bool,
     /// Recording: the control bar shows; a countdown of `rec_countdown_seconds` comes first; the rest of
     /// the screens dims, or only of the recorded one; the pointer shows.
     pub rec_bar: bool,
@@ -229,6 +231,8 @@ pub struct After {
     pub thumbnail: bool,
     pub copy: bool,
     pub save: bool,
+    /// Reveal the saved file in Explorer only after a successful automatic save.
+    pub reveal: bool,
     /// Recordings only: the retouch opens on it.
     pub retouch: bool,
     /// Images only: the editor opens on it, and it is pinned to the screen.
@@ -352,6 +356,7 @@ impl Default for Settings {
                 save: true,
                 ..After::NONE
             },
+            edit_project: true,
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -392,6 +397,7 @@ impl After {
         thumbnail: false,
         copy: false,
         save: false,
+        reveal: false,
         retouch: false,
         editor: false,
         pin: false,
@@ -411,7 +417,16 @@ impl Default for After {
 
 pub struct Store(Mutex<Settings>);
 
+#[cfg(test)]
+pub fn trial_store(settings: Settings) -> Store {
+    Store(Mutex::new(settings))
+}
+
 fn file(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<PathBuf>() {
+        return Ok(root.join("settings.json"));
+    }
     Ok(crate::data_dir(app)?.join("settings.json"))
 }
 
@@ -588,6 +603,8 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
 
 /// Brings every setting back within its bounds, so no reader has to check them again.
 fn bound(settings: &mut Settings) {
+    settings.after.reveal &= settings.after.save;
+    settings.after_recording.reveal &= settings.after_recording.save;
     settings.quality = settings.quality.clamp(1, 100);
     settings.timer = settings.timer.clamp(1, 99);
     settings.window_margin = settings.window_margin.clamp(1, 7);
@@ -705,6 +722,22 @@ pub fn usable(folder: &Path, data: &Path, temp: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revealing_is_opt_in_per_medium_and_requires_saving() {
+        let (mut settings, error) =
+            super::parse(r#"{"after":{"save":true},"afterRecording":{"save":false}}"#);
+        assert!(error.is_none());
+        assert!(settings.edit_project);
+        assert!(!settings.after.reveal && !settings.after_recording.reveal);
+        settings.after.reveal = true;
+        settings.after_recording.reveal = true;
+        super::bound(&mut settings);
+        assert!(settings.after.reveal && !settings.after_recording.reveal);
+        let (again, error) = parse(&serde_json::to_string(&settings).unwrap());
+        assert!(error.is_none());
+        assert!(again.after.reveal && !again.after_recording.reveal);
+    }
 
     thread_local! {
         pub(super) static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

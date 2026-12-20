@@ -76,6 +76,14 @@ pub fn failed(app: &AppHandle) {
     surfaces::toast(app, "recordFailed");
 }
 
+/// Keep the draft private until the project editor can accept a draft ID.
+/// The quick retouch would expose its source as a shareable thumbnail.
+pub fn edit(_: &AppHandle, _: u128) {
+    crate::commands::trace(format_args!(
+        "project editor unavailable, kept private draft"
+    ));
+}
+
 pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, String> {
     if let Input::Mic(chosen) = &input {
         let mics = audio::microphones()?;

@@ -153,5 +153,5 @@ export function useProject(video: boolean, selected: boolean, session: number, o
       </div>}
     </div>
   );
-  return { allowed, available: selected || !!folder, panel, start };
+  return { allowed, available: selected || !!folder, panel, start, cursor, setCursor };
 }

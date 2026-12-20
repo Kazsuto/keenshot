@@ -109,7 +109,11 @@ pub fn updates_get() -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn preferences_open(app: AppHandle) -> tauri::Result<()> {
-    surfaces::open_preferences_on(&app, None)
+    #[cfg(test)]
+    let result = app.emit_to("preferences", "preferences:page", "after");
+    #[cfg(not(test))]
+    let result = surfaces::open_preferences_on(&app, None);
+    result
 }
 
 /// Starts an area selection: dims every screen. For the bar, it shows on the pointer's screen. Its capture does `then`,
@@ -676,10 +680,13 @@ pub fn settings_set(
     settings: Settings,
 ) -> Result<Settings, String> {
     let saved = save_and_prune(|| {
-        let kept = settings::get(&app).history_days;
+        let before = settings::get(&app);
         let saved = settings::update(&app, |current| accept(window.label(), current, settings))
             .inspect_err(|_| not_saved(&app))?;
-        if saved.history_days != kept {
+        if saved.hide_icons != before.hide_icons {
+            modes::selection_icons(saved.hide_icons);
+        }
+        if saved.history_days != before.history_days {
             if let Err(error) = crate::history::retention_changed(&app, saved.history_days) {
                 eprintln!("history retention: {error}");
                 crate::surfaces::toast(&app, "historyDeleteFailed");
@@ -700,13 +707,23 @@ pub fn settings_set(
 /// Says that a change of the user's could not be written: the switch they turned shows what is in force again, not
 /// what they asked.
 fn not_saved(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || crate::surfaces::toast(&app, "settingsFailed"));
+    #[cfg(test)]
+    let _ = app.emit("fixture:settingsFailed", ());
+    #[cfg(not(test))]
+    {
+        let app = app.clone();
+        std::thread::spawn(move || crate::surfaces::toast(&app, "settingsFailed"));
+    }
 }
 
 /// Takes from `sent` what page `label` may change: the preferences everything but the folder, the counter, the
 /// shortcuts, the editor's letters and the start at sign-in; any other page only the fields it shows.
 fn accept(label: &str, current: &mut Settings, sent: Settings) {
+    #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+    let sent = Settings {
+        edit_project: current.edit_project,
+        ..sent
+    };
     match label {
         "preferences" => {
             *current = Settings {
@@ -725,8 +742,16 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
         }
         // The style panel forgets a preset it deleted.
         _ if label.starts_with("editor-") => current.style_preset = sent.style_preset,
-        // The capture bar's Video mode switches.
+        // Only the capture bar's switches and quick settings.
         _ if label.starts_with("overlay-") => {
+            current.rec_countdown = sent.rec_countdown;
+            current.rec_countdown_seconds = sent.rec_countdown_seconds;
+            current.hide_icons = sent.hide_icons;
+            current.rec_cursor = sent.rec_cursor;
+            current.cursor = sent.cursor;
+            current.after = sent.after;
+            current.after_recording = sent.after_recording;
+            current.edit_project = sent.edit_project;
             current.rec_mic = sent.rec_mic;
             current.rec_mic_device = sent.rec_mic_device;
             current.rec_system = sent.rec_system;
@@ -1186,6 +1211,30 @@ mod tests {
             (sent.history_days, sent.links, sent.agents)
         );
         assert_eq!(current.counter, before.counter);
+    }
+
+    #[test]
+    fn quick_settings_are_scoped_to_the_capture_bar_and_preferences() {
+        let sent = Settings {
+            hide_icons: false,
+            rec_cursor: false,
+            cursor: false,
+            rec_countdown: true,
+            rec_countdown_seconds: 5,
+            edit_project: false,
+            ..Default::default()
+        };
+        for label in ["overlay-0", "preferences", "recbar-0", "editor-0", "menu"] {
+            let mut current = Settings::default();
+            accept(label, &mut current, sent.clone());
+            let allowed = matches!(label, "overlay-0" | "preferences");
+            assert_eq!(current.hide_icons, !allowed);
+            assert_eq!(current.rec_countdown, allowed);
+            assert_eq!(current.rec_countdown_seconds, if allowed { 5 } else { 3 });
+            assert_eq!(current.cursor, !allowed);
+            assert_eq!(current.rec_cursor, !allowed);
+            assert_eq!(current.edit_project, !allowed);
+        }
     }
 
     #[test]

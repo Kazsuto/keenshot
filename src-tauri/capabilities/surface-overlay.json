@@ -16,6 +16,7 @@
     "allow-overlay-shot",
     "allow-overlay-text",
     "allow-overlay-windows",
+    "allow-preferences-open",
     "allow-record-level",
     "allow-record-meter",
     "allow-record-microphones",

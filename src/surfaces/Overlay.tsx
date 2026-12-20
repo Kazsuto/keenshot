@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type Mics, type Mode, type ScrollState, type Settings, call, on, studio } from "../commands";
 import { useProject } from "./ProjectRecording";
+import { QuickSettings } from "./QuickSettings";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { clamp } from "../editor/annotations";
@@ -120,8 +121,8 @@ export function Overlay() {
   const output = video && recordable ? outputSize(area, devicePixelRatio, project ? { ...aim, recGif: false } : aim) : undefined;
   const [ratio, setRatio] = useState<number | null>(null);
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
-  /** The list of aspect ratios, or of delays, is open. */
-  const [listing, setListing] = useState<"ratio" | "delay">();
+  const [listing, setListing] = useState<"ratio" | "delay" | "quick">();
+  const quickButton = useRef<HTMLButtonElement>(null);
   /** Seconds the bar waits before it captures or records, for as long as KeenShot runs. */
   const [delay, setDelay] = useState(0);
   /** The windows of this screen, front to back, for a click that captures or records one. */
@@ -303,6 +304,7 @@ export function Overlay() {
     ratioButton.current?.focus();
   };
   keys.current = (event) => {
+    if (listing === "quick") return;
     if (listing === "ratio" && event.type === "keydown") {
       if (event.key === "Escape") return closeRatios();
       if (ARROWS[event.key]) {
@@ -328,7 +330,7 @@ export function Overlay() {
       if (armed.current) scroll();
     }
     if (role === "bar" && event.key === "Enter" && !listing) {
-      if (event.target instanceof HTMLButtonElement && event.target.closest("[data-studio]")) return;
+      if (event.target === quickButton.current || (event.target instanceof HTMLButtonElement && event.target.closest("[data-studio]"))) return;
       event.preventDefault(); // a focused button would also take Enter as a click
       if (typing) (event.target as HTMLElement).blur();
       else if (!armed.current) return;
@@ -617,6 +619,17 @@ export function Overlay() {
                   {icons.lock}
                   {RATIOS.find(([, value]) => value === ratio)?.[0] ?? t("bar.free")}
                 </button>
+                <button
+                  ref={quickButton}
+                  title={t("bar.quick")}
+                  aria-label={t("bar.quick")}
+                  aria-haspopup="dialog"
+                  aria-expanded={listing === "quick"}
+                  onClick={() => setListing("quick")}
+                  className="grid size-8 place-items-center rounded-lg text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink"
+                >
+                  {icons.preferences}
+                </button>
                 {video ? (
                   // The only filled button of the bar, red: it records.
                   <button
@@ -649,6 +662,13 @@ export function Overlay() {
             </p>
           )}
           {video && !project && sounds.menu}
+          {listing === "quick" && (
+            <QuickSettings video={video} project={video && project ? plan : undefined} delay={delay} setDelay={setDelay}
+              close={() => {
+                setListing(undefined);
+                quickButton.current?.focus();
+              }} />
+          )}
           {listing === "delay" && (
             <div className="absolute bottom-full left-[209px] mb-2 w-[132px]">
               <Glass thickness="standard" className="rounded-xl">

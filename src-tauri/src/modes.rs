@@ -1,7 +1,7 @@
 //! The capture modes: area (once traced), full screen, previous area, window, timer; and the desktop
 //! icons, hidden for a capture or on demand. Each one ends in `deliver`.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -89,7 +89,7 @@ static LAST: Mutex<Option<(isize, Rect, f64)>> = Mutex::new(None);
 static COUNTDOWN: AtomicU64 = AtomicU64::new(0);
 static COUNTDOWNS: AtomicU64 = AtomicU64::new(0);
 /// True while KeenShot hides the desktop icons for a capture.
-static ICONS_HIDDEN: AtomicBool = AtomicBool::new(false);
+static ICONS_HIDDEN: Mutex<bool> = Mutex::new(false);
 
 /// Runs a mode off the thread of a shortcut handler, which must not block and must not create windows.
 /// `plain`: Shift was held, the capture leaves without the preset of every capture. `then` is what the previous area
@@ -133,21 +133,56 @@ pub fn tray_route(app: &AppHandle) -> String {
 /// Hides the desktop icons for a capture when the settings ask for it. `settle` waits for the desktop
 /// to repaint, for a shot taken at once.
 pub fn hide_icons(settings: &Settings, settle: bool) {
-    if !settings.hide_icons || !shell::icons_shown() {
-        return;
-    }
-    shell::show_icons(false);
-    ICONS_HIDDEN.store(true, Ordering::SeqCst);
-    if settle {
+    if settings.hide_icons && update_icons(true, false) && settle {
         thread::sleep(Duration::from_millis(150));
     }
 }
 
+/// A selection can end while the preference is being written. Recheck it under
+/// the same lock as restoration so a late reply cannot leave the desktop hidden.
+pub fn selection_icons(hide: bool) {
+    update_icons(hide, true);
+}
+
 /// Shows the desktop icons again if a capture hid them.
 pub fn restore_icons() {
-    if ICONS_HIDDEN.swap(false, Ordering::SeqCst) {
-        shell::show_icons(true);
+    update_icons(false, false);
+}
+
+fn update_icons(hide: bool, selecting: bool) -> bool {
+    let mut owned = ICONS_HIDDEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if selecting && !surfaces::selecting() {
+        return false;
     }
+    #[cfg(not(test))]
+    let (shown, show) = (shell::icons_shown, shell::show_icons);
+    #[cfg(test)]
+    let (shown, show) = {
+        static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        (
+            || VISIBLE.load(Ordering::SeqCst),
+            |value| {
+                eprintln!("fixture icons visible {value}");
+                VISIBLE.store(value, Ordering::SeqCst)
+            },
+        )
+    };
+    if icon_change(&mut owned, hide, shown) {
+        show(!hide);
+        return true;
+    }
+    false
+}
+
+fn icon_change(owned: &mut bool, hide: bool, shown: impl FnOnce() -> bool) -> bool {
+    if hide == *owned {
+        return false;
+    }
+    let change = hide == shown();
+    *owned = change && hide;
+    change
 }
 
 /// A shot leaves here: debug copy, message about a black shot, then dressed as `how` says and what the
@@ -571,4 +606,21 @@ pub fn cancel_timer(app: &AppHandle) -> bool {
 fn end_countdown(app: &AppHandle) {
     let _ = app.global_shortcut().unregister("Escape");
     surfaces::close(app, "countdown");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::icon_change;
+
+    #[test]
+    fn only_restore_icons_hidden_by_this_capture() {
+        let mut owned = false;
+        assert!(!icon_change(&mut owned, true, || false));
+        assert!(!icon_change(&mut owned, false, || false));
+        assert!(icon_change(&mut owned, true, || true));
+        assert!(icon_change(&mut owned, false, || false));
+        assert!(icon_change(&mut owned, true, || true));
+        assert!(!icon_change(&mut owned, false, || true));
+        assert!(!owned);
+    }
 }

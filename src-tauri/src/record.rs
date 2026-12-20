@@ -153,6 +153,15 @@ fn abandoned() -> bool {
         .is_some_and(|live| live.abandon)
 }
 
+/// A delay chosen on the bar replaces the saved countdown for this take.
+fn countdown(delay: u8, settings: &Settings) -> u8 {
+    if delay == 0 && settings.rec_countdown {
+        settings.rec_countdown_seconds
+    } else {
+        delay
+    }
+}
+
 /// True from the start of a recording (its countdown included) until its file is delivered.
 pub fn busy() -> bool {
     LIVE.lock().unwrap().is_some()
@@ -348,10 +357,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     }
     let app = app.clone();
     thread::spawn(move || {
-        let seconds = match request.delay {
-            0 if settings.rec_countdown => settings.rec_countdown_seconds,
-            delay => delay,
-        };
+        let seconds = countdown(request.delay, &settings);
         // A panic still ends the recording below: otherwise `busy()` would refuse every capture until a restart.
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             match seconds == 0 || modes::count_down(&app, seconds) {
@@ -1183,6 +1189,14 @@ pub fn level() -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_delay_replaces_the_default_countdown() {
+        let mut settings = crate::settings::Settings::default();
+        assert_eq!(super::countdown(0, &settings), 0);
+        settings.rec_countdown = true;
+        assert_eq!(super::countdown(0, &settings), 3);
+        assert_eq!(super::countdown(5, &settings), 5);
+    }
     #[test]
     fn quick_screen_retains_manual_switches_and_excludes_project_actions() {
         for gif in [false, true] {
