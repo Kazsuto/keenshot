@@ -20,6 +20,19 @@ pub fn is_video(path: &Path) -> bool {
     shell::has_extension(path, &VIDEOS)
 }
 
+/// Imports have no trusted recording roles. Keep the reader's stream IDs
+/// even if the editor reorders tracks or the file has only one mixed track.
+#[cfg(test)]
+pub fn project_levels(path: &Path) -> Result<Vec<media::TrackLevel>, String> {
+    Ok(media::project_streams(path)?
+        .into_iter()
+        .map(|stream| media::TrackLevel {
+            stream,
+            percent: 100,
+        })
+        .collect())
+}
+
 struct Doc {
     label: String,
     file: PathBuf,
@@ -357,6 +370,47 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_audio_offers_only_the_tracks_present() {
+        let dir = std::env::temp_dir().join(format!("track-trial-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for count in [0, 1] {
+            let path = dir.join(format!("{count}.mp4"));
+            let size = (160, 90);
+            let mut writer =
+                media::Writer::create(&path, size, size, 10, &vec![2; count], SCREEN_BPP).unwrap();
+            for n in 0..5 {
+                let at = n * SECOND / 10;
+                writer.video(&[0; 160 * 90 * 4], at).unwrap();
+                if count == 1 {
+                    writer.audio(0, &[5000; 9600], at).unwrap();
+                }
+            }
+            writer.finish().unwrap();
+            let mut levels = project_levels(&path).unwrap();
+            assert_eq!(levels.len(), count);
+            let read = |levels: &[media::TrackLevel]| {
+                media::Mix::project(&path, 0, SECOND / 2, levels)
+                    .unwrap()
+                    .map(|mut mix| mix.take(usize::MAX).unwrap())
+            };
+            if count == 0 {
+                assert!(read(&levels).is_none());
+                continue;
+            }
+            assert_eq!(levels[0].percent, 100);
+            let full = read(&levels).unwrap();
+            assert!(full.iter().any(|s| s.unsigned_abs() > 1000));
+            levels[0].percent = 50;
+            let half = read(&levels).unwrap();
+            assert_eq!(half.len(), full.len());
+            for (s, t) in full.iter().zip(half) {
+                assert!((i32::from(*s) - 2 * i32::from(t)).abs() <= 1);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tour_refused_move_after_recycling_keeps_a_durable_edit() {

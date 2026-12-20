@@ -533,17 +533,37 @@ pub fn last_frame(path: &Path) -> Result<i64, String> {
 /// The audio streams of a reader, by the reader's numbering, which is not the file's track order.
 /// # Safety
 /// Media Foundation is started on the calling thread (`init_thread`).
-unsafe fn audio_streams(reader: &IMFSourceReader) -> Vec<u32> {
+unsafe fn audio_streams(reader: &IMFSourceReader, project: bool) -> Result<Vec<u32>, String> {
+    let mut streams = Vec::new();
     // SAFETY: Media Foundation is started on this thread (caller); no pointer is passed.
     unsafe {
-        (0..)
-            .map_while(|index| Some((index, reader.GetNativeMediaType(index, 0).ok()?)))
-            .filter(|(_, kind)| {
-                kind.GetGUID(&MF_MT_MAJOR_TYPE)
-                    .is_ok_and(|major| major == MFMediaType_Audio)
-            })
-            .map(|(index, _)| index)
-            .collect()
+        for index in 0.. {
+            let kind = match reader.GetNativeMediaType(index, 0) {
+                Ok(kind) => kind,
+                Err(error) if !project || error.code() == MF_E_INVALIDSTREAMNUMBER => break,
+                Err(error) => return Err(text(error)),
+            };
+            if project && index >= 64 {
+                return Err("too many streams for a project".into());
+            }
+            match kind.GetGUID(&MF_MT_MAJOR_TYPE) {
+                Ok(major) if major == MFMediaType_Audio => streams.push(index),
+                Err(error) if project => return Err(text(error)),
+                _ => {}
+            }
+        }
+    }
+    Ok(streams)
+}
+
+#[cfg(test)]
+pub fn project_streams(path: &Path) -> Result<Vec<u32>, String> {
+    let _com = init_thread()?;
+    // SAFETY: COM and Media Foundation were started above for this reader's lifetime.
+    unsafe {
+        let reader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(text)?;
+        audio_streams(&reader, true)
     }
 }
 
@@ -555,8 +575,14 @@ pub fn has_sound(path: &Path) -> bool {
     // SAFETY: `init_thread` started COM and Media Foundation on this thread.
     unsafe {
         MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
-            .is_ok_and(|reader| !audio_streams(&reader).is_empty())
+            .is_ok_and(|reader| audio_streams(&reader, false).is_ok_and(|ids| !ids.is_empty()))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackLevel {
+    pub stream: u32,
+    pub percent: u16,
 }
 
 /// The sound of every audio track of a video from `start` to `end` (100 ns units), mixed into interleaved stereo
@@ -565,8 +591,8 @@ pub fn has_sound(path: &Path) -> bool {
 pub struct Mix {
     reader: IMFSourceReader,
     streams: Vec<u32>,
-    /// Each track's rate and channels.
-    formats: Vec<(u32, usize)>,
+    /// Rate, channels and project gain. Quick retouch keeps its global volume after mixing.
+    formats: Vec<(u32, usize, Option<f64>)>,
     ended: Vec<bool>,
     /// Where each track's last packet ended, in samples of the cut.
     next: Vec<Option<f64>>,
@@ -577,20 +603,42 @@ pub struct Mix {
     /// The samples given out so far.
     taken: usize,
     /// What is mixed from `taken` on, interleaved.
-    mixed: VecDeque<i32>,
+    mixed: VecDeque<f64>,
     _com: Option<Apartment>,
 }
 
 impl Mix {
     /// The sound of the video at `path` from `start` to `end`; `None` when the video has no sound.
     pub fn open(path: &Path, start: i64, end: i64) -> Result<Option<Self>, String> {
+        Self::decode(path, start, end, None)
+    }
+
+    #[cfg(test)]
+    pub fn project(
+        path: &Path,
+        start: i64,
+        end: i64,
+        levels: &[TrackLevel],
+    ) -> Result<Option<Self>, String> {
+        Self::decode(path, start, end, Some(levels))
+    }
+
+    fn decode(
+        path: &Path,
+        start: i64,
+        end: i64,
+        levels: Option<&[TrackLevel]>,
+    ) -> Result<Option<Self>, String> {
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; the position is a VT_I8 PROPVARIANT
         // with GUID_NULL, the format every source takes.
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
                 .map_err(text)?;
-            let streams = audio_streams(&reader);
+            let streams = audio_streams(&reader, levels.is_some())?;
+            if levels.is_some_and(|levels| levels.len() != streams.len()) {
+                return Err("the audio tracks have changed".into());
+            }
             if streams.is_empty() {
                 return Ok(None);
             }
@@ -600,6 +648,15 @@ impl Mix {
             // 16-bit samples at the track's own rate and channels, read back from what the decoder gives.
             let mut formats = Vec::new();
             for &stream in &streams {
+                let gain = if let Some(levels) = levels {
+                    let level = levels
+                        .iter()
+                        .find(|level| level.stream == stream && level.percent <= 200)
+                        .ok_or("missing or invalid track level")?;
+                    Some(f64::from(level.percent) / 100.)
+                } else {
+                    None
+                };
                 reader.SetStreamSelection(stream, true).map_err(text)?;
                 let kind = MFCreateMediaType().map_err(text)?;
                 kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
@@ -620,7 +677,7 @@ impl Mix {
                     .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
                     .map_err(text)?
                     .max(1) as usize;
-                formats.push((rate, channels));
+                formats.push((rate, channels, gain));
             }
             // Straight to the cut rather than decoding all that comes before; a packet that starts before it is cut
             // where the cut starts. A source that cannot seek is read from its start.
@@ -659,13 +716,14 @@ impl Mix {
         }
         let count = (until - self.taken) * 2;
         if self.mixed.len() < count {
-            self.mixed.resize(count, 0);
+            self.mixed.resize(count, 0.);
         }
         self.taken = until;
         Ok(self
             .mixed
             .drain(..count)
-            .map(|value| value.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+            // Rust's float-to-integer cast saturates once, after all contributions.
+            .map(|value| value.round() as i16)
             .collect())
     }
 
@@ -716,7 +774,7 @@ impl Mix {
 
     /// Mixes in a packet `pcm` of track `at` that starts at `time`.
     fn add(&mut self, at: usize, time: i64, pcm: &[i16]) {
-        let (rate, channels) = self.formats[at];
+        let (rate, channels, gain) = self.formats[at];
         let frames = pcm.len() / channels;
         if frames == 0 {
             return;
@@ -737,12 +795,12 @@ impl Mix {
         // What is before the cut, or already given out, is left.
         let begin = (first.ceil().max(0.0) as usize).max(self.taken);
         let stop = ((first + frames as f64 * step).ceil().max(0.0) as usize).min(self.length);
-        if begin >= stop {
+        if begin >= stop || gain == Some(0.) {
             return;
         }
         let held = (stop - self.taken) * 2;
         if self.mixed.len() < held {
-            self.mixed.resize(held, 0);
+            self.mixed.resize(held, 0.);
         }
         for target in begin..stop {
             let source = (target as f64 - first) / step;
@@ -751,7 +809,10 @@ impl Mix {
             for side in 0..2 {
                 let value =
                     channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
-                self.mixed[(target - self.taken) * 2 + side] += value as i32;
+                self.mixed[(target - self.taken) * 2 + side] += match gain {
+                    Some(gain) => value * gain,
+                    None => value.trunc(),
+                };
             }
         }
     }
@@ -1210,6 +1271,117 @@ mod tests {
             }
         }
         writer.finish().unwrap();
+    }
+
+    fn tone_strength(stereo: &[i16], hz: f64) -> f64 {
+        let (mut re, mut im) = (0., 0.);
+        for (i, pair) in stereo.as_chunks::<2>().0.iter().enumerate() {
+            let phase = i as f64 * hz * std::f64::consts::TAU / f64::from(RATE);
+            re += f64::from(pair[0]) * phase.cos();
+            im += f64::from(pair[0]) * phase.sin();
+        }
+        re.hypot(im)
+    }
+
+    #[test]
+    #[ignore = "requires a local two-track reference recording"]
+    fn project_audio_reference() {
+        let source = std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap();
+        let path = Path::new(&source);
+        let levels = crate::retouch::project_levels(path).unwrap();
+        assert_eq!(levels.len(), 2);
+        let solo = |mut levels: Vec<TrackLevel>, muted: usize| {
+            levels[muted].percent = 0;
+            let mut mix = Mix::project(path, 0, 30 * SECOND, &levels)
+                .unwrap()
+                .unwrap();
+            for n in 1..=210 {
+                mix.take(n * RATE as usize / 10).unwrap();
+            }
+            let pcm = mix.take(22 * RATE as usize).unwrap();
+            let (beep, after) = pcm.split_at(RATE as usize / 2);
+            let tone = tone_strength(beep, 1200.) / (2400. * 32768.);
+            let peak = after.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            println!("{levels:?} at 21 s: 1200 Hz {tone}, late peak {peak}");
+            (tone, peak)
+        };
+        let first = solo(levels.clone(), 1);
+        let second = solo(levels, 0);
+        let (pc, mic) = if first.0 > second.0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert!(pc.0 > 0.03 && mic.0 < 0.01);
+        // Both sources have real signal after the beep. Compare each peak
+        // to an independent decode of the corresponding file track.
+        let expected = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
+        assert!(mic.1 > 500);
+        assert_eq!(mic.1, expected("KEENSHOT_VIDEO_MIC_PEAK"));
+        assert_eq!(pc.1, expected("KEENSHOT_VIDEO_PC_PEAK"));
+    }
+
+    #[test]
+    fn project_audio_selects_independent_tones_and_limits_only_the_sum() {
+        let dir = std::env::temp_dir().join(format!("mix-trial-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("tones.mp4");
+        video_trial_clip(&path, 30, 1);
+        let [a, b]: [TrackLevel; 2] = crate::retouch::project_levels(&path)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_ne!(a.stream, b.stream);
+        let open = |x, y| {
+            let levels = [
+                TrackLevel { percent: y, ..b },
+                TrackLevel { percent: x, ..a },
+            ];
+            Mix::project(&path, 0, 2 * SECOND, &levels)
+                .unwrap()
+                .unwrap()
+        };
+        let tones = |mut mix: Mix| {
+            let pcm = mix.take(usize::MAX).unwrap();
+            [600., 1200.].map(|hz| tone_strength(&pcm, hz))
+        };
+        let first = tones(open(100, 0));
+        let second = tones(open(0, 100));
+        let both = tones(open(150, 50));
+        let ordered = [a, TrackLevel { percent: 0, ..b }];
+        let same = Mix::project(&path, 0, 2 * SECOND, &ordered)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tones(same), first);
+        println!("streams {a:?} {b:?}, 600/1200 Hz: {first:?}, {second:?}, {both:?}");
+        // The reader can enumerate the two encoded tones in either order.
+        let i = usize::from(first[1] > first[0]);
+        assert!(first[i] > 1e6 && first[1 - i] < first[i] / 100.);
+        assert!(second[1 - i] > 1e6 && second[i] < second[1 - i] / 100.);
+        assert!((both[i] / first[i] - 1.5).abs() < 0.01);
+        assert!((both[1 - i] / second[1 - i] - 0.5).abs() < 0.01);
+        assert!(open(0, 0).take(usize::MAX).unwrap().iter().all(|&s| s == 0));
+        for bad in [
+            vec![a],
+            vec![a, a],
+            vec![a, TrackLevel { percent: 201, ..b }],
+        ] {
+            assert!(Mix::project(&path, 0, SECOND, &bad).is_err());
+        }
+
+        // Inject exact mono samples before quantization. An overloaded
+        // first track can still be cancelled by the second one.
+        {
+            let mut mix = open(150, 50);
+            mix.add(0, 0, &[30000, -30000, 30000, -30000, 1, -1]);
+            mix.add(1, 0, &[-30000, 30000, 30000, -30000, -1, 1]);
+            let expected = [30000, -30000, i16::MAX, i16::MIN, 1, -1];
+            assert_eq!(
+                mix.take(6).unwrap(),
+                expected.map(|s| [s, s]).as_flattened()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
