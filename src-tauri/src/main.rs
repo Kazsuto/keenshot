@@ -37,6 +37,8 @@ mod surfaces;
 mod thumbs;
 pub mod timeline;
 mod updates;
+#[cfg(test)]
+mod video_project;
 
 use std::thread;
 

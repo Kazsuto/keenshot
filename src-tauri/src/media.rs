@@ -1028,6 +1028,15 @@ pub(crate) struct ProjectTrial {
 
 #[cfg(test)]
 impl ProjectTrial {
+    pub(crate) fn valid_mask([x, y, right, bottom]: [f64; 4], (w, h): (u32, u32)) -> bool {
+        0. <= x
+            && x < right
+            && right <= f64::from(w)
+            && 0. <= y
+            && y < bottom
+            && bottom <= f64::from(h)
+    }
+
     fn picture(
         &self,
         mut pixels: Vec<u8>,
@@ -1040,14 +1049,7 @@ impl ProjectTrial {
                 continue;
             }
             let [x, y, right, bottom] = *rect;
-            if !rect.iter().all(|n| n.is_finite())
-                || x < 0.
-                || y < 0.
-                || x >= right
-                || y >= bottom
-                || right > f64::from(w)
-                || bottom > f64::from(h)
-            {
+            if !Self::valid_mask(*rect, size) {
                 return Err("invalid source mask".into());
             }
             let left = x.floor() as usize;

@@ -1,0 +1,403 @@
+//! Video prototype. Only use these paths in an app-owned working directory.
+//! A received project must go through a separate admission step first.
+
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::ops::Range;
+use std::path::Path;
+
+use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::media::{self, ProjectTrial};
+use crate::timeline::Timeline;
+use crate::{retouch, text};
+
+const SOURCE: &str = "source.mp4";
+const VERSION: u32 = 1;
+const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_AUDIO: usize = 63; // Reader limit of 64 streams including video.
+const MAX_EDITS: usize = 4096;
+
+// Stop at the limit during decoding, before building an oversized vector.
+fn bounded<'de, D, T, const N: usize>(input: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const N: usize>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const N: usize> Visitor<'de> for List<T, N> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {N} items")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while items.len() < N {
+                let Some(item) = seq.next_element()? else {
+                    return Ok(items);
+                };
+                items.push(item);
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::invalid_length(N + 1, &self));
+            }
+            Ok(items)
+        }
+    }
+
+    input.deserialize_seq(List::<T, N>(std::marker::PhantomData))
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Microphone,
+    System,
+    Mixed,
+    Unlabeled,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Track {
+    pub stream: u32,
+    pub role: Role,
+    pub percent: u16,
+    pub shift_ms: i32,
+}
+
+/// Source times are signed 100 ns ticks. Keep the original cuts so that each
+/// can be restored independently. No preview paths or temporary solo state.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Project {
+    pub version: u32,
+    pub revision: u64,
+    pub source: String,
+    pub size: (u32, u32),
+    pub duration: i64,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_AUDIO>")]
+    pub audio: Vec<Track>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
+    pub cuts: Vec<Range<i64>>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
+    pub masks: Vec<(Range<i64>, [f64; 4])>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
+    pub silence: Vec<Range<i64>>,
+    pub output_scale: f64,
+}
+
+impl Project {
+    pub fn timeline(&self) -> Result<Timeline, String> {
+        let (w, h) = self.size;
+        if self.version != VERSION || self.source != SOURCE {
+            return Err("unsupported video project".into());
+        }
+        if !(2..=8192).contains(&w)
+            || !(2..=8192).contains(&h)
+            || u64::from(w) * u64::from(h) > 8192 * 4096
+            || !(0. < self.output_scale && self.output_scale <= 1.)
+        {
+            return Err("invalid video dimensions or scale".into());
+        }
+        if self.audio.len() > MAX_AUDIO
+            || self.cuts.len() + self.masks.len() + self.silence.len() > MAX_EDITS
+        {
+            return Err("too many tracks or edits".into());
+        }
+        for (i, track) in self.audio.iter().enumerate() {
+            if track.percent > 200
+                || track.stream >= 64
+                || self.audio[..i].iter().any(|other| {
+                    other.stream == track.stream
+                        || (track.role != Role::Unlabeled && other.role == track.role)
+                })
+            {
+                return Err("invalid audio track".into());
+            }
+        }
+        let invalid =
+            |span: &Range<i64>| span.start < 0 || span.is_empty() || span.end > self.duration;
+        if self.silence.iter().any(invalid)
+            || self
+                .masks
+                .iter()
+                .any(|(span, rect)| invalid(span) || !ProjectTrial::valid_mask(*rect, self.size))
+        {
+            return Err("invalid protection".into());
+        }
+        Timeline::from_cuts(self.duration, &self.cuts).ok_or_else(|| "invalid cuts".into())
+    }
+
+    fn read(mut file: &File) -> Result<Self, String> {
+        if file.metadata().map_err(text)?.len() > MAX_BYTES {
+            return Err("video project too large".into());
+        }
+        let mut bytes = Vec::new();
+        file.rewind().map_err(text)?;
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(text)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("video project too large".into());
+        }
+        let project: Self = serde_json::from_slice(&bytes).map_err(text)?;
+        project.timeline()?;
+        Ok(project)
+    }
+
+    // Only the fixed name is opened, never a path supplied by the descriptor.
+    fn check_source(&self, folder: &Path) -> Result<(), String> {
+        let path = folder.join(SOURCE);
+        let frames = media::Frames::open(&path, None)?;
+        if (frames.width, frames.height) != self.size || frames.length(&path)? != self.duration {
+            return Err("video source has changed".into());
+        }
+        let levels = retouch::project_levels(&path)?;
+        if levels.len() != self.audio.len()
+            || levels
+                .iter()
+                .any(|level| !self.audio.iter().any(|t| t.stream == level.stream))
+        {
+            return Err("audio tracks have changed".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Slot {
+    Saved,
+    Recovery,
+}
+
+impl Slot {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Saved => "project.json",
+            Self::Recovery => "recovery.json",
+        }
+    }
+
+    pub fn open(self, folder: &Path) -> Result<Project, String> {
+        let project = Project::read(&File::open(folder.join(self.name())).map_err(text)?)?;
+        project.check_source(folder)?;
+        Ok(project)
+    }
+
+    pub fn save(self, folder: &Path, project: &Project) -> Result<(), String> {
+        project.timeline()?;
+        project.check_source(folder)?;
+        let path = folder.join(self.name());
+        match File::open(&path) {
+            Ok(file) => {
+                let previous = Project::read(&file)?;
+                if previous.revision >= project.revision {
+                    return Err("stale video project".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(text(error)),
+        }
+        let bytes = serde_json::to_vec(project).map_err(text)?;
+        replace(&path, project, &bytes)
+    }
+}
+
+/// Like write_whole, but never truncate an existing part. Verify through the
+/// same open handle before flushing it and replacing just the selected slot.
+fn replace(path: &Path, expected: &Project, bytes: &[u8]) -> Result<(), String> {
+    let part = path.with_extension(format!("{}.part", std::process::id()));
+    let mut file = File::create_new(&part).map_err(text)?;
+    let result = (|| {
+        file.write_all(bytes).map_err(text)?;
+        if Project::read(&file)? != *expected {
+            return Err("video project verification failed".into());
+        }
+        file.sync_all().map_err(text)?;
+        drop(file);
+        fs::rename(&part, path).map_err(text)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use media::SECOND;
+
+    fn edit() -> Project {
+        Project {
+            version: 1,
+            revision: 1,
+            source: SOURCE.into(),
+            size: (320, 180),
+            duration: 30 * SECOND,
+            audio: Vec::new(),
+            cuts: vec![5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND],
+            masks: vec![(5..6, [0.25, 0., 10.5, 180.])],
+            silence: std::iter::once(10..20).collect(),
+            output_scale: 0.5,
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("video-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stored_cuts_restore_independently_and_keep_late_ticks() {
+        let dir = scratch("ticks");
+        let path = dir.join("video.json");
+        let mut project = edit();
+        for duration in [30 * SECOND, 1800 * SECOND, 7202 * SECOND + 1] {
+            project.duration = duration;
+            let bytes = serde_json::to_vec(&project).unwrap();
+            replace(&path, &project, &bytes).unwrap();
+            let mut reopened = Project::read(&File::open(&path).unwrap()).unwrap();
+            let timeline = reopened.timeline().unwrap();
+            assert_eq!(timeline.duration(), duration - 5 * SECOND);
+            assert_eq!(timeline.output_at(21 * SECOND), Some(16 * SECOND));
+            assert_eq!(
+                timeline.source_at(duration - 5 * SECOND - 1),
+                Some(duration - 1)
+            );
+            reopened.cuts.remove(0);
+            let restored = reopened.timeline().unwrap();
+            assert_eq!(restored.duration(), duration - 3 * SECOND);
+            assert_eq!(restored.output_at(21 * SECOND), Some(18 * SECOND));
+            assert_eq!(restored.output_at(17 * SECOND), None);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_and_save_are_independent_and_match_the_actual_streams() {
+        let dir = scratch("slots");
+        let source = dir.join(SOURCE);
+        let mut saved = edit();
+        assert!(Slot::Saved.save(&dir, &saved).is_err());
+        assert!(!dir.join(Slot::Saved.name()).exists());
+
+        let size = saved.size;
+        let mut writer =
+            media::Writer::create(&source, size, size, 30, &[1, 1], media::SCREEN_BPP).unwrap();
+        let pixels = vec![40; 320 * 180 * 4];
+        for i in 0..60 {
+            let time = i * SECOND / 30;
+            writer.video(&pixels, time).unwrap();
+            for track in 0..2 {
+                writer.audio(track, &[0; 1600], time).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        let original = fs::read(&source).unwrap();
+        saved.duration = media::Frames::open(&source, None)
+            .unwrap()
+            .length(&source)
+            .unwrap();
+        saved.cuts = vec![10..20, SECOND..SECOND + 1];
+        let levels = retouch::project_levels(&source).unwrap();
+        assert_eq!(levels.len(), 2);
+        // Supply roles explicitly, in reverse reader order.
+        saved.audio = vec![
+            Track {
+                stream: levels[1].stream,
+                role: Role::System,
+                percent: 0,
+                shift_ms: -40,
+            },
+            Track {
+                stream: levels[0].stream,
+                role: Role::Microphone,
+                percent: 150,
+                shift_ms: 40,
+            },
+        ];
+        Slot::Saved.save(&dir, &saved).unwrap();
+        let mut recovery = saved.clone();
+        recovery.revision = 2;
+        recovery.cuts.remove(0);
+        Slot::Recovery.save(&dir, &recovery).unwrap();
+        assert_eq!(Slot::Saved.open(&dir).unwrap(), saved);
+        assert_eq!(Slot::Recovery.open(&dir).unwrap(), recovery);
+
+        let mut next = recovery.clone();
+        next.revision = 3;
+        next.audio[0].percent = 100;
+        let path = dir.join(Slot::Recovery.name());
+        let bytes = serde_json::to_vec(&next).unwrap();
+        assert!(replace(&path, &next, &bytes[..bytes.len() - 1]).is_err());
+        assert_eq!(Slot::Recovery.open(&dir).unwrap(), recovery);
+        let part = path.with_extension(format!("{}.part", std::process::id()));
+        fs::write(&part, b"unrelated").unwrap();
+        assert!(Slot::Recovery.save(&dir, &next).is_err());
+        assert_eq!(fs::read(&part).unwrap(), b"unrelated");
+        assert_eq!(Slot::Recovery.open(&dir).unwrap(), recovery);
+        Slot::Saved.save(&dir, &next).unwrap();
+        assert!(Slot::Saved.save(&dir, &saved).is_err());
+        assert_eq!(Slot::Saved.open(&dir).unwrap(), next);
+
+        for bad in [62, next.audio[1].stream] {
+            let mut invalid = next.clone();
+            invalid.audio[0].stream = bad;
+            fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            assert!(Slot::Recovery.open(&dir).is_err());
+        }
+        next.audio.pop();
+        assert!(next.check_source(&dir).is_err());
+        fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(Slot::Recovery.open(&dir).is_err());
+        assert_eq!(Slot::Saved.open(&dir).unwrap().revision, 3);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unsupported_invalid_and_oversized_descriptors_are_rejected() {
+        let dir = scratch("limits");
+        let path = dir.join("video.json");
+        let json = serde_json::to_string(&edit()).unwrap();
+        for (from, to) in [
+            ("\"version\":1", "\"version\":2"),
+            ("\"version\":1", "\"version\":1,\"unknownMask\":[]"),
+            (SOURCE, "../other.mp4"),
+            ("0.25", "1e999"),
+            ("0.25", "NaN"),
+            ("0.25", "-1"),
+            ("320", "4294967295"),
+            ("320", "0"),
+            ("\"end\":6", "\"end\":5"),
+            ("\"end\":70000000", "\"end\":310000000"),
+            ("\"outputScale\":0.5", "\"outputScale\":null"),
+        ] {
+            let invalid = json.replace(from, to);
+            assert_ne!(json, invalid);
+            fs::write(&path, invalid).unwrap();
+            assert!(Project::read(&File::open(&path).unwrap()).is_err(), "{to}");
+        }
+        let mut invalid = edit();
+        for n in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            invalid.masks[0].1[1] = n;
+            assert!(invalid.timeline().is_err());
+        }
+        let mut large = edit();
+        large.silence = vec![0..1; MAX_EDITS + 1];
+        fs::write(&path, serde_json::to_vec(&large).unwrap()).unwrap();
+        assert!(Project::read(&File::open(&path).unwrap()).is_err());
+        let mut bytes = json.into_bytes();
+        bytes.resize(MAX_BYTES as usize + 1, b' ');
+        fs::write(&path, bytes).unwrap();
+        assert!(Project::read(&File::open(&path).unwrap()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
