@@ -3,6 +3,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+#[cfg(test)]
 use std::path::PathBuf;
 use windows::core::{HSTRING, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -165,6 +166,7 @@ pub(crate) fn digest(mut file: &File) -> Result<[u8; 32], String> {
     }
 }
 
+#[cfg(test)]
 pub struct WorkingCopy {
     pub project: Project,
     pub source: PathBuf,
@@ -172,6 +174,7 @@ pub struct WorkingCopy {
     _lock: File,
 }
 
+#[cfg(test)]
 impl WorkingCopy {
     pub fn receive(folder: &Path, work: &Path) -> Result<Self, String> {
         Self::admit(folder, work, None)

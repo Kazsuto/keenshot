@@ -1,6 +1,8 @@
 //! Private recording trial. The caller supplies frames and Windows dates,
 //! and decides whether to proceed if a requested input failed to open.
+#[cfg(test)]
 mod chart;
+pub(crate) mod live;
 pub(crate) mod pointer;
 mod sync;
 use self::sync::{nearest, ActiveTime, Sound};

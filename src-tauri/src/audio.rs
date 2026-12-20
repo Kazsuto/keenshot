@@ -114,7 +114,7 @@ fn microphones_from(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 #[derive(Debug)]
 pub(crate) struct Packet {
     pub at: i64,
@@ -126,22 +126,22 @@ pub(crate) struct Packet {
 #[derive(Default)]
 struct Buffer {
     raw: Vec<i16>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     timed: Option<std::collections::VecDeque<Packet>>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     frames: usize,
 }
 
 impl Buffer {
     fn dated(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
         return self.timed.is_some();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
         false
     }
 
     fn push(&mut self, pcm: &[i16], _at: u64, _position: u64, _flags: u32) {
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
         if let Some(queue) = &mut self.timed {
             let frames = pcm.len() / CHANNELS;
             if frames == 0
@@ -172,7 +172,7 @@ impl Buffer {
 /// A sound being captured on a thread of its own, until dropped.
 pub struct Source {
     samples: Arc<Mutex<Buffer>>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub(crate) endpoint: String,
     /// The loudest sample since the last `level`.
     peak: Arc<AtomicU16>,
@@ -188,7 +188,7 @@ impl Source {
         Self::open(input, None, Buffer::default())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub(crate) fn timed(input: Input, endpoint: Option<String>) -> Result<Source, String> {
         Self::open(
             input,
@@ -220,7 +220,7 @@ impl Source {
             .map_err(|_| "the sound did not start".to_string())??;
         Ok(Source {
             samples,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
             endpoint: _endpoint,
             peak,
             stop,
@@ -239,7 +239,7 @@ impl Source {
         std::mem::take(&mut self.samples.lock().unwrap().raw)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub(crate) fn packets(&self) -> std::collections::VecDeque<Packet> {
         let mut buffer = self.samples.lock().unwrap();
         buffer.frames = 0;
@@ -381,6 +381,7 @@ pub(crate) mod tests {
     pub(crate) struct Feed {
         samples: Arc<Mutex<Buffer>>,
         lost: Arc<AtomicBool>,
+        peak: Arc<AtomicU16>,
     }
 
     impl Feed {
@@ -389,7 +390,7 @@ pub(crate) mod tests {
                 samples: self.samples.clone(),
                 endpoint: "fixture".into(),
                 lost: self.lost.clone(),
-                peak: Default::default(),
+                peak: self.peak.clone(),
                 stop: Default::default(),
                 thread: None,
             }
@@ -401,6 +402,9 @@ pub(crate) mod tests {
         }
 
         pub fn push(&self, at: i64, position: u64, stereo: &[i16]) {
+            if let Some(peak) = stereo.iter().map(|sample| sample.unsigned_abs()).max() {
+                self.peak.fetch_max(peak, Ordering::SeqCst);
+            }
             self.samples
                 .lock()
                 .unwrap()

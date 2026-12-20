@@ -22,7 +22,7 @@ pub fn is_video(path: &Path) -> bool {
 
 /// Imports have no trusted recording roles. Keep the reader's stream IDs
 /// even if the editor reorders tracks or the file has only one mixed track.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub fn project_levels(path: &Path) -> Result<Vec<media::TrackLevel>, String> {
     Ok(media::project_streams(path)?
         .into_iter()

@@ -6,8 +6,10 @@ use storage::{occupied, Storage};
 
 pub(super) const MANUAL: &str = "manual-take.json";
 const DISCARD: &str = "discard";
+#[cfg(test)]
 const LIMIT: u64 = 512;
 
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) enum Recovery {
     Current(Project),
@@ -22,6 +24,7 @@ thread_local! {
     static WRITES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
 pub(crate) fn full_after(writes: u32) {
     WRITES.set(Some(writes));
 }
@@ -43,6 +46,7 @@ pub(super) fn retained(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn copy_range(
     source: &mut (impl Read + Seek),
     target: &mut (impl Write + Seek),
@@ -60,6 +64,7 @@ fn copy_range(
     Ok(())
 }
 
+#[cfg(test)]
 fn decode(path: &Path) -> Result<u64, String> {
     let mut video = media::Frames::open(path, None)?;
     let mut count = 0;
@@ -98,6 +103,7 @@ impl Storage<'_> {
         fs::remove_file(self.draft(id).join(MANUAL)).map_err(text)
     }
 
+    #[cfg(test)]
     pub fn recover(&self, id: u128) -> Result<Recovery, String> {
         let folder = self.draft(id);
         let _dir = directory(&folder)?;

@@ -37,7 +37,7 @@ mod surfaces;
 mod thumbs;
 pub mod timeline;
 mod updates;
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 mod video_project;
 
 use std::thread;
@@ -338,6 +338,9 @@ fn main() {
             commands::retouch_output,
             commands::selection_capture,
             commands::record_start,
+            commands::project_probe,
+            commands::project_start,
+            commands::project_control,
             commands::record_screen,
             commands::record_do,
             commands::record_state,

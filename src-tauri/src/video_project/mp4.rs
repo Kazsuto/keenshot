@@ -58,6 +58,7 @@ fn header(file: &File, area: Range<u64>) -> Result<Option<(Tag, Range<u64>)>, St
 
 // The fragmented sink writes a movie header followed by moof/mdat pairs.
 // Never publish a dangling sample table or trust a partial final index.
+#[cfg(test)]
 pub(super) fn recorded_prefix(file: &File) -> Result<u64, String> {
     let end = file.metadata().map_err(text)?.len();
     let mut at = 24;

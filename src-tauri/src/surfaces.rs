@@ -46,6 +46,16 @@ const HISTORY_TOP: f64 = 12.0;
 
 /// True between `show_overlays` and `dismiss_overlays`.
 static SELECTING: AtomicBool = AtomicBool::new(false);
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+static MANUAL: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn manual_overlay(label: &str) -> bool {
+    selecting()
+        && MANUAL
+            .lock()
+            .is_ok_and(|host| host.as_deref() == Some(label))
+}
 /// The selection in progress sends its capture to the editor.
 static TO_EDITOR: AtomicBool = AtomicBool::new(false);
 /// The selection in progress ends in a picture, which shows KeenShot's windows (`with_surfaces_shown`).
@@ -257,7 +267,12 @@ pub fn surface<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let linked = crate::links::running();
     let link = if linked { "&link=1" } else { "" };
-    let url = WebviewUrl::App(format!("index.html?surface={route}{link}").into());
+    let studio = if cfg!(all(debug_assertions, feature = "studio")) {
+        "&studio=1"
+    } else {
+        ""
+    };
+    let url = WebviewUrl::App(format!("index.html?surface={route}{link}{studio}").into());
     WebviewWindowBuilder::new(app, label, url)
         .focusable(!linked)
         .additional_browser_args(BROWSER_ARGS)
@@ -527,6 +542,8 @@ pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), Stri
         _: usize,
         _: usize,
     ) -> LRESULT {
+        #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+        crate::record::project::live::system_event(message, wparam.0 as u32);
         if message == WM_DISPLAYCHANGE {
             if let Some(app) = APP.get().cloned() {
                 // Off the main thread, which is in an event handler here.
@@ -540,7 +557,11 @@ pub fn watch_screens(app: &AppHandle, window: &WebviewWindow) -> Result<(), Stri
     let handle = window.hwnd().map_err(crate::text)?;
     // SAFETY: `handle` is the window this session keeps open, subclassed on its own (main) thread as the API requires; `on_message` matches SUBCLASSPROC.
     match unsafe { SetWindowSubclass(HWND(handle.0), Some(on_message), 1, 0) }.as_bool() {
-        true => Ok(()),
+        true => {
+            #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+            crate::record::project::live::watch_session(window, HWND(handle.0))?;
+            Ok(())
+        }
         false => Err("cannot watch the screens".into()),
     }
 }
@@ -620,6 +641,12 @@ pub fn show_overlays_on(
         }
     }
     let link = crate::links::running();
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    {
+        *MANUAL.lock().unwrap() = host.clone().filter(|_| {
+            !link && then != modes::Then::Agent && matches!(start, Start::Record | Start::Bar)
+        });
+    }
     app.emit(
         "overlay:show",
         Showing {
@@ -653,7 +680,7 @@ pub fn start_recording(
     let _ = app.emit("overlay:record", showing);
     *RECORDED.lock().unwrap() = Some((monitor, rect));
     if settings.rec_bar {
-        open_bar_under(app, monitor, rect, "recbar", RECORD_BAR)
+        open_bar_under(app, monitor, rect, "recbar", record_bar_size())
             .map_err(|error| format!("record bar: {error}"))?;
     }
     Ok(())
@@ -726,6 +753,14 @@ pub fn end_recording(app: &AppHandle) {
 /// The screen and area of the recording in progress, for `show_record_bar`.
 static RECORDED: Mutex<Option<(isize, capture::Rect)>> = Mutex::new(None);
 
+fn record_bar_size() -> (f64, f64) {
+    if crate::record::state().project.is_some() {
+        (558., 88.)
+    } else {
+        RECORD_BAR
+    }
+}
+
 /// Opens the recording's control bar, if it is not open already (the settings can leave it out).
 pub fn show_record_bar(app: &AppHandle) -> tauri::Result<()> {
     if app
@@ -738,7 +773,7 @@ pub fn show_record_bar(app: &AppHandle) -> tauri::Result<()> {
     let Some((monitor, rect)) = *RECORDED.lock().unwrap() else {
         return Ok(());
     };
-    open_bar_under(app, monitor, rect, "recbar", RECORD_BAR)?;
+    open_bar_under(app, monitor, rect, "recbar", record_bar_size())?;
     // The recording ended while the bar was built: `end_recording` could not close it.
     if RECORDED.lock().unwrap().is_none() {
         close(app, "recbar");
@@ -793,12 +828,18 @@ fn open_bar_under(
         (area_right - glass_w - gap).max(area_left + gap),
     );
     let label = format!("{route}-{}", crate::history::now_id());
+    let project = route == "recbar" && crate::record::state().project.is_some();
     let window = surface(app, &label, route)
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
-        .focusable(false)
+        .focused(false)
+        .focusable(project)
         .build()?;
+    #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+    if project {
+        crate::record::project::live::watch_bar(&window);
+    }
     through_margin(app, &window);
     // A logical size after the position: see `open_menu`.
     window.set_position(PhysicalPosition::new(glass_x - margin, glass_y - margin))?;
@@ -892,6 +933,8 @@ pub fn dismiss_overlays(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn end_selection(app: &AppHandle) -> tauri::Result<()> {
     SELECTING.store(false, Ordering::SeqCst);
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    crate::record::project::live::close_probe();
     FROZEN.lock().unwrap().clear();
     crate::thumbs::refresh(app);
     app.emit("overlay:reset", ())

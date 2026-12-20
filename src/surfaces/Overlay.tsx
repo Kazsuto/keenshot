@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type Mics, type Mode, type ScrollState, type Settings, call, on } from "../commands";
+import { type Mics, type Mode, type ScrollState, type Settings, call, on, studio } from "../commands";
+import { useProject } from "./ProjectRecording";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { clamp } from "../editor/annotations";
@@ -110,10 +111,13 @@ export function Overlay() {
   /** The bar: its mode (index in `MODES`), its aspect ratio, and the size fields being typed. */
   const [mode, setMode] = useState(0);
   const video = role === "bar" && mode === VIDEO;
+  const [project, setProject] = useState(false);
+  const [returned, setReturned] = useState(false);
+  const frames = useRef(new Map<boolean, { selection?: Area; ratio: number | null; fixed: boolean; limited: boolean }>());
   // Switching back to a photo restores even the last odd row or column.
   const area = video && selection ? recordingFrame(selection) : selection;
   const recordable = area && area.width >= 2 && area.height >= 2;
-  const output = video && recordable ? outputSize(area, devicePixelRatio, aim) : undefined;
+  const output = video && recordable ? outputSize(area, devicePixelRatio, project ? { ...aim, recGif: false } : aim) : undefined;
   const [ratio, setRatio] = useState<number | null>(null);
   const [typed, setTyped] = useState<{ width?: string; height?: string }>({});
   /** The list of aspect ratios, or of delays, is open. */
@@ -159,6 +163,8 @@ export function Overlay() {
         // A recording starts from the bar, in its Video mode.
         const role = start === "area" || start === "editor" ? "trace" : !here ? "inert" : start === "record" ? "bar" : start;
         setRole(role);
+        setProject(false);
+        setReturned(false);
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
@@ -276,6 +282,22 @@ export function Overlay() {
     setListing(undefined);
     setMode(next);
   };
+  const switchRecording = (next: boolean) => {
+    if (project === next) return;
+    frames.current.set(project, { selection, ratio, fixed, limited });
+    const saved = frames.current.get(next);
+    if (saved) {
+      const box = saved.selection;
+      setArea(box && fitArea(screenSize(), box, box.width, box.height));
+      setRatio(saved.ratio);
+      setFixed(saved.fixed);
+      setLimited(saved.limited);
+    }
+    setTyped({});
+    setListing(undefined);
+    setReturned(true);
+    setProject(next);
+  };
   const closeRatios = () => {
     setListing(undefined);
     ratioButton.current?.focus();
@@ -306,6 +328,7 @@ export function Overlay() {
       if (armed.current) scroll();
     }
     if (role === "bar" && event.key === "Enter" && !listing) {
+      if (event.target instanceof HTMLButtonElement && event.target.closest("[data-studio]")) return;
       event.preventDefault(); // a focused button would also take Enter as a click
       if (typing) (event.target as HTMLElement).blur();
       else if (!armed.current) return;
@@ -332,11 +355,13 @@ export function Overlay() {
   /** Starts recording the area, an MP4 or a GIF and with the sounds the bar's switches keep. */
   const record = () => {
     if (!area || area.width < 2 || area.height < 2) return;
+    if (project) return plan.start(area, delay);
     const { recGif, recMic, recSystem } = appSettings();
     call("record_start", { ...area, gif: recGif, mic: recMic, system: recSystem, delay }).catch(console.error);
   };
 
-  const sounds = useSounds(video);
+  const sounds = useSounds(video && !project, returned, () => setReturned(false));
+  const plan = useProject(studio && video, project, session, output);
 
   if (!role) return null;
   // The bar and the scrolling capture's area hold an area with handles.
@@ -498,7 +523,7 @@ export function Overlay() {
               {video && !recordable ? t("record.minimum") : (
                 <>
                   {video && fixed ? <strong>{t("record.fixed")}</strong> : t("bar.area")} {dimensions(area)}
-                  {output && <> · {t(aim.recGif ? "record.gifFormat" : "record.mp4")} {dimensions(output)}</>}
+                  {output && <> · {t(!project && aim.recGif ? "record.gifFormat" : "record.mp4")} {dimensions(output)}</>}
                 </>
               )}
               {video && fixed && <p>{t("record.fixedWarning")}</p>}
@@ -539,7 +564,17 @@ export function Overlay() {
                       {/* Video and, once chosen, its settings: one block, the bar's height unchanged. */}
                       <div className={`-my-1 flex items-center gap-1 rounded-[12px] p-1 ${video ? "bg-gc-fill shadow-[inset_0_0_0_1px_var(--gc-line)]" : ""}`}>
                         {button}
-                        {video && sounds.controls}
+                        {video && plan.available && (
+                          <div data-studio role="group" aria-label={t("project.mode")} className="flex rounded-lg bg-gc-fill p-0.5">
+                            {[false, true].map((next) => (
+                              <button key={String(next)} aria-pressed={project === next} onClick={() => switchRecording(next)}
+                                className="h-7 rounded-[7px] px-2.5 text-xs font-semibold hover:bg-gc-fill aria-pressed:bg-gc-fill-h">
+                                {t(next ? "project.title" : "project.quick")}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {video && !project && sounds.controls}
                       </div>
                     </>
                   ) : (
@@ -585,7 +620,7 @@ export function Overlay() {
                 {video ? (
                   // The only filled button of the bar, red: it records.
                   <button
-                    disabled={!recordable}
+                    disabled={!recordable || (project && !plan.allowed)}
                     onClick={record}
                     className="ml-1 flex h-[34px] items-center gap-2 rounded-[11px] bg-gc-record px-3.5 text-[13px] font-semibold text-white enabled:hover:brightness-110 disabled:opacity-40"
                   >
@@ -603,16 +638,17 @@ export function Overlay() {
                 )}
               </div>
             </div>
+            {video && project && plan.panel}
           </Glass>
           <p data-hint className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-white">
             {area && sizing ? t("bar.handles") : t(MODES[mode].hint)}
           </p>
-          {video && sounds.warning && (
+          {video && !project && sounds.warning && (
             <p role="alert" className="absolute top-full left-1/2 mt-9 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-gc-warn">
               {sounds.warning}
             </p>
           )}
-          {video && sounds.menu}
+          {video && !project && sounds.menu}
           {listing === "delay" && (
             <div className="absolute bottom-full left-[209px] mb-2 w-[132px]">
               <Glass thickness="standard" className="rounded-xl">
@@ -845,7 +881,7 @@ let metering = Promise.resolve();
 const meter = (on: boolean, device: string | null) =>
   (metering = metering.then(() => call("record_meter", { on, device })).catch(console.error));
 
-function useSounds(on: boolean) {
+function useSounds(on: boolean, returned: boolean, manual: () => void) {
   const settings = appSettings();
   const [mics, setMics] = useState<Mics>();
   const [picking, setPicking] = useState(false);
@@ -861,7 +897,7 @@ function useSounds(on: boolean) {
   }, [on]);
 
   // The level of the chosen microphone, while it is on.
-  const listening = on && !gif && settings.recMic && !!mic;
+  const listening = on && !returned && !gif && settings.recMic && !!mic;
   useEffect(() => {
     if (!listening) return;
     let live = true;
@@ -902,7 +938,7 @@ function useSounds(on: boolean) {
         aria-pressed={settings.recMic}
         disabled={gif}
         title={gif ? t("record.gifSilent") : `${mic?.name ?? t("record.mic")} · ${t("record.micPick")}`}
-        onClick={() => set({ recMic: !settings.recMic })}
+        onClick={() => { manual(); set({ recMic: !settings.recMic }); }}
         onContextMenu={() => !gif && setPicking(!picking)}
       >
         {icons.mic}
@@ -941,6 +977,7 @@ function useSounds(on: boolean) {
               role="menuitemradio"
               aria-checked={settings.recMic && settings.recMicDevice === one.id}
               onClick={() => {
+                manual();
                 set({ recMic: true, recMicDevice: one.id });
                 setPicking(false);
               }}

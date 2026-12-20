@@ -1,7 +1,7 @@
 //! Integrated, offline trial. The local driver supplies one short source or
 //! the last three seconds of a virtual film. Only the test owns these paths.
 use super::*;
-use media::{TrackLevel, SECOND};
+use media::{ProjectTrial, TrackLevel, SECOND};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::time::Instant;

@@ -31,8 +31,9 @@ use crate::media::{self, GifOptions, Writer, RATE, SECOND};
 use crate::settings::{self, Settings, VideoMax};
 use crate::{modes, shell, surfaces, thumbs};
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) mod project;
+pub(crate) mod studio;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -50,6 +51,12 @@ pub enum Action {
     /// An agent's recording reached its longest time; never sent by the bar.
     #[serde(skip)]
     Limit,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    GesturesOff,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Erase,
 }
 
 /// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -79,6 +86,8 @@ pub struct State {
     pub gif: bool,
     /// The recording stopped and its file is being made (a GIF takes a while).
     pub converting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<studio::Status>,
 }
 
 /// How an agent's last recording ended, as `get_recording` tells it.
@@ -214,6 +223,19 @@ pub fn act(app: &AppHandle, action: Action) {
     }
 }
 
+fn quick_screen(settings: &Settings, monitor: isize, scale: f64, rect: Rect) -> Request {
+    Request {
+        monitor,
+        rect,
+        scale,
+        gif: settings.rec_gif,
+        mic: settings.rec_mic,
+        system: settings.rec_system,
+        delay: 0,
+        agent: None,
+    }
+}
+
 /// The shortcut "record the screen": stops the recording in progress, or records the whole screen under the
 /// pointer at once, with the sound switches of the capture bar's Video mode.
 pub fn toggle_screen(app: &AppHandle) {
@@ -230,16 +252,7 @@ pub fn toggle_screen(app: &AppHandle) {
             (screen.right - screen.left) as u32,
             (screen.bottom - screen.top) as u32,
         );
-        let request = Request {
-            monitor,
-            rect,
-            scale,
-            gif: settings.rec_gif,
-            mic: settings.rec_mic,
-            system: settings.rec_system,
-            delay: 0,
-            agent: None,
-        };
+        let request = quick_screen(&settings, monitor, scale, rect);
         start(app, request, None)
     };
     if let Err(error) = start() {
@@ -419,7 +432,7 @@ fn dated_frame(latest: &Latest, bytes: usize, now: i64) -> Option<(i64, Vec<u8>)
     Some((at, pixels?))
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn capture_frame(
     latest: &Latest,
     bytes: usize,
@@ -527,7 +540,7 @@ impl GraphicsCaptureApiHandler for Grab {
             self.latest.lock().unwrap().2 = None;
             return Ok(()); // the screen changed size: keep the last frame
         }
-        let at = if cfg!(test) {
+        let at = if cfg!(any(test, all(debug_assertions, feature = "studio"))) {
             frame.timestamp().ok().map(|time| time.Duration)
         } else {
             None
@@ -1106,6 +1119,8 @@ fn discard(work: &Path) -> Result<(), String> {
 /// At launch: a recording that a crash interrupted is offered for recovery. An agent's is deleted unasked, not put
 /// in the recycle bin: it is no recording of the user's, and no agent's file outlives the history.
 pub fn init(app: &AppHandle) {
+    #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+    project::live::retry_removals(app);
     let (mine, discarded) = leftovers(app);
     for work in discarded {
         abandon_take(&work);
@@ -1168,6 +1183,26 @@ pub fn level() -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_screen_retains_manual_switches_and_excludes_project_actions() {
+        for gif in [false, true] {
+            for mic in [false, true] {
+                let quick = super::Settings {
+                    rec_gif: gif,
+                    rec_mic: mic,
+                    rec_system: !mic,
+                    rec_keys: true,
+                    ..Default::default()
+                };
+                let request = super::quick_screen(&quick, 123, 1.5, (0, 0, 640, 360));
+                assert_eq!((request.gif, request.mic, request.system), (gif, mic, !mic));
+                assert!(request.agent.is_none() && quick.rec_keys && request.delay == 0);
+            }
+        }
+        for command in ["erase", "gestures_off", "limit"] {
+            assert!(serde_json::from_value::<super::Action>(serde_json::json!(command)).is_err());
+        }
+    }
     use super::*;
 
     #[test]

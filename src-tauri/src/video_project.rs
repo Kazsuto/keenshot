@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::media::{self, ProjectTrial};
+use crate::media;
 use crate::timeline::Timeline;
 use crate::{retouch, text};
 
@@ -19,7 +19,9 @@ pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod recovery;
 pub(crate) mod storage;
+#[cfg(test)]
 mod trial;
+#[cfg(test)]
 pub use admission::WorkingCopy;
 
 pub(crate) const SOURCE: &str = "source.mp4";
@@ -108,6 +110,7 @@ fn valid_size((w, h): (u32, u32)) -> bool {
 }
 
 impl Project {
+    #[cfg(test)]
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.gestures == other.gestures
@@ -149,7 +152,7 @@ impl Project {
             || self
                 .masks
                 .iter()
-                .any(|(span, rect)| invalid(span) || !ProjectTrial::valid_mask(*rect, self.size))
+                .any(|(span, rect)| invalid(span) || !media::valid_mask(*rect, self.size))
         {
             return Err("invalid protection".into());
         }
@@ -215,6 +218,7 @@ impl Slot {
         }
     }
 
+    #[cfg(test)]
     pub fn open(self, folder: &Path) -> Result<Project, String> {
         recovery::retained(folder)?;
         let project = Project::read(&admission::member(folder, self.name())?)?;

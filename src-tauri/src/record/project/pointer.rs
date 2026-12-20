@@ -1,11 +1,10 @@
-//! Synchronous injection from the trial chart only. No desktop listener.
+//! Samples arrive only after filtering by the recording adapter.
 use super::{Rect, Take};
 use crate::text;
 use crate::video_project::gestures::{Event, Motion, Shape, NAME};
 use std::fs::File;
 
-// Monitor-local physical pixels, just like Request::rect. The chart adapter
-// must identify its own surface. All other targets interrupt visibility.
+// Monitor-local physical pixels, just like Request::rect.
 #[derive(Clone, Copy)]
 pub enum Sample {
     Chart(u32, u32, Shape, Motion),

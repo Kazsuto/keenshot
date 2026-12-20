@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { InputLevel } from "./ProjectRecording";
 import { type RecordAction, type RecordState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
@@ -20,6 +21,17 @@ export const clock = (ms: number, tenths = false) => {
 export function RecordBar() {
   const [state, setState] = useState<RecordState>();
   const [asking, setAsking] = useState<"restart" | "abandon">();
+  const [confirm, setConfirm] = useState(false);
+  const erase = useRef<HTMLButtonElement>(null);
+  const project = state?.project;
+  const inProject = !!project;
+  useEffect(() => {
+    if (!inProject) return;
+    const pulse = () => call("project_control", { action: "ready" }).catch(console.error);
+    void pulse();
+    const timer = setInterval(pulse, 200);
+    return () => clearInterval(timer);
+  }, [inProject]);
 
   useOn("record:state", setState);
   useEffect(() => void call("record_state").then(setState), []);
@@ -32,8 +44,8 @@ export function RecordBar() {
 
   return (
     <div className="h-full p-(--gc-margin)">
-      <Glass thickness="standard" className="h-full rounded-full">
-        <div className="flex h-full items-center gap-1 px-[5px]">
+      <Glass thickness="standard" className={project ? "h-full rounded-[18px]" : "h-full rounded-full"}>
+        <div className={`flex items-center gap-1 px-[5px] ${project ? "h-10" : "h-full"}`}>
           {state?.converting ? (
             <span role="status" className="flex items-center gap-2 px-3 text-[13px] font-[550]">
               <span className="size-2.5 animate-pulse rounded-full bg-gc-record" />
@@ -53,6 +65,7 @@ export function RecordBar() {
             <>
               <button
                 title={t("record.stop")}
+                aria-label={t("record.stop")}
                 onClick={() => act("stop")}
                 className={`flex h-[30px] items-center gap-2 rounded-full pr-3 pl-2.5 font-mono text-[13px] font-medium tabular-nums ${state?.paused ? "bg-gc-fill-h text-gc-ink" : "bg-gc-record text-white"}`}
               >
@@ -61,13 +74,14 @@ export function RecordBar() {
               </button>
               <button
                 className={ctl}
+                disabled={!!project && !state?.recording}
                 aria-label={t(state?.paused ? "record.resume" : "record.pause")}
                 title={t(state?.paused ? "record.resume" : "record.pause")}
                 onClick={() => act("pause")}
               >
                 {state?.paused ? icons.play : icons.pause}
               </button>
-              <button className={ctl} aria-label={t("record.restart")} title={t("record.restart")} onClick={() => setAsking("restart")}>
+              <button disabled={!!project && !state?.recording} className={ctl} aria-label={t("record.restart")} title={t("record.restart")} onClick={() => setAsking("restart")}>
                 {icons.restart}
               </button>
               <button className={ctl} aria-label={t("record.abandon")} title={t("record.abandon")} onClick={() => setAsking("abandon")}>
@@ -76,9 +90,48 @@ export function RecordBar() {
               <span data-tauri-drag-region className={`${ctl} cursor-grab`} title={t("record.move")}>
                 <span className="pointer-events-none">{icons.grip}</span>
               </span>
+              {project && (
+                <div className="ml-auto flex items-center gap-2 text-xs font-semibold">
+                  {project.countdown > 0 && <span>{t("project.countdown").replace("{n}", String(project.countdown))}</span>}
+                  {project.gestures && state?.recording ? (
+                    <button className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
+                      onClick={() => call("project_control", { action: "disable" }).catch(console.error)}>{t("project.disable")}</button>
+                  ) : <span>{t(project.erased ? "project.erased" : project.gestures ? "project.on" : "project.off")}</span>}
+                  {state?.recording && !project.erased && <button ref={erase} className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
+                    onClick={() => setConfirm(true)}>{t("project.erase")}</button>}
+                </div>
+              )}
             </>
           )}
         </div>
+        {project && !state?.converting && (
+          <div className="flex h-11 flex-col items-center justify-center gap-0.5 text-xs" role="status">
+            {confirm ? (
+              <div className="flex items-center gap-2" onKeyDown={(e) => {
+                if (e.key === "Escape") { setConfirm(false); erase.current?.focus(); }
+              }}>
+                {t("project.eraseAsk")}
+                <button autoFocus className="rounded-full bg-gc-fill px-2 py-1" onClick={() => { setConfirm(false); erase.current?.focus(); }}>{t("project.cancel")}</button>
+                <button className="rounded-full bg-gc-record px-2 py-1 text-white" onClick={() => {
+                  setConfirm(false);
+                  call("project_control", { action: "erase" }).catch(console.error);
+                }}>{t("project.erase")}</button>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-3">
+                  <strong>{t("project.title")}</strong>
+                  {project.mic && <InputLevel name={t("record.mic")} value={project.levels.mic} missing={!!state?.recording && !state.paused} />}
+                  {project.system && <InputLevel name={t("record.system")} value={project.levels.system} missing={!!state?.recording && !state.paused} />}
+                  {!project.mic && !project.system && t("project.silent")}
+                  {t(project.gestures ? "project.on" : "project.off")}
+                </div>
+                {project.interrupted && <span role="alert" className="text-gc-warn">{t("project.paused")}</span>}
+                {project.eraseFailed && <span role="alert" className="text-gc-warn">{t("project.eraseFailed")}</span>}
+              </>
+            )}
+          </div>
+        )}
       </Glass>
     </div>
   );

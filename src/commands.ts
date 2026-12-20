@@ -15,7 +15,15 @@ export type ThumbsState = {
  * (an MP4, or a GIF whose MP4 is kept). */
 export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean; editable: boolean };
 /** What the recording's control bar shows. `converting`: stopped, its file being made. */
-export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean };
+export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean; project?: ProjectStatus };
+export type ProjectInputs = { mic: boolean; system: boolean; device: string | null };
+export type ProjectLevels = { folder?: string; mic: number | null; system: number | null };
+export type ProjectStatus = {
+  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: boolean;
+  mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
+};
+export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs };
+export const studio = new URLSearchParams(location.search).get("studio") === "1";
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 /** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
  * `long` past the length most applications take whole, `full` at the limit, where nothing more is added. */
@@ -287,6 +295,9 @@ type Commands = {
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
   /** `delay`: seconds counted down first, instead of the settings' countdown. */
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
+  project_probe: (request: { probe: "inspect" | "levels" | "close" | { test: ProjectInputs } }) => ProjectLevels;
+  project_start: (request: { plan: ProjectPlan }) => void;
+  project_control: (request: { action: "ready" | "disable" | "erase" }) => void;
   /** Records the whole screen under the pointer at once. */
   record_screen: () => void;
   record_do: (request: { action: RecordAction }) => void;

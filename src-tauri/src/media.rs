@@ -279,7 +279,7 @@ impl Writer {
     }
 
     // The MP4 sink's track ids, in the order used by Writer::audio.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub fn audio_ids(&self) -> Result<Vec<u32>, String> {
         self.audio
             .iter()
@@ -604,7 +604,7 @@ unsafe fn audio_streams(reader: &IMFSourceReader, project: bool) -> Result<Vec<u
     Ok(streams)
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub fn project_streams(path: &Path) -> Result<Vec<u32>, String> {
     let _com = init_thread()?;
     // SAFETY: COM and Media Foundation were started above for this reader's lifetime.
@@ -617,7 +617,7 @@ pub fn project_streams(path: &Path) -> Result<Vec<u32>, String> {
 
 // The reader's stream indices can be in reverse order. Match by ES_ID
 // from the sample description of the prototype's own AAC writer.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub fn recorded_streams(path: &Path) -> Result<Vec<(u32, u32)>, String> {
     let _com = init_thread()?;
     // SAFETY: COM is initialized and GetBlob has a fixed-size output
@@ -1056,7 +1056,7 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
     writer.finish()
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) fn boundary(index: i64, rate: u32) -> i64 {
     (i128::from(index) * i128::from(SECOND) / i128::from(rate)) as i64
 }
@@ -1137,17 +1137,13 @@ pub(crate) struct ProjectTrial {
     pub preview: bool,
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn valid_mask([x, y, right, bottom]: [f64; 4], (w, h): (u32, u32)) -> bool {
+    0. <= x && x < right && right <= f64::from(w) && 0. <= y && y < bottom && bottom <= f64::from(h)
+}
+
 #[cfg(test)]
 impl ProjectTrial {
-    pub(crate) fn valid_mask([x, y, right, bottom]: [f64; 4], (w, h): (u32, u32)) -> bool {
-        0. <= x
-            && x < right
-            && right <= f64::from(w)
-            && 0. <= y
-            && y < bottom
-            && bottom <= f64::from(h)
-    }
-
     fn picture(
         &self,
         mut pixels: Vec<u8>,
@@ -1160,7 +1156,7 @@ impl ProjectTrial {
                 continue;
             }
             let [x, y, right, bottom] = *rect;
-            if !Self::valid_mask(*rect, size) {
+            if !valid_mask(*rect, size) {
                 return Err("invalid source mask".into());
             }
             let left = x.floor() as usize;

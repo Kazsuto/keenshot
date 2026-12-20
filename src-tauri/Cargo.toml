@@ -16,7 +16,12 @@ path = "src/bridge.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Private manual recording, available only with debug assertions.
+studio = ["dep:sha2", "windows/Wdk_Foundation", "windows/Wdk_Storage_FileSystem", "windows/Win32_System_Performance", "windows/Win32_System_RemoteDesktop"]
+
 [dependencies]
+sha2 = { version = "0.11", optional = true }
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 tauri-plugin-global-shortcut = "2"
@@ -77,7 +82,7 @@ regex = "1.13"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 sha2 = "0.11"
-windows = { version = "0.62", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_Performance", "Win32_System_RemoteDesktop"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

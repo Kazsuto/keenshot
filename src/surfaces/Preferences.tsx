@@ -14,6 +14,7 @@ import {
   type TrayClick,
   type UpdateState,
   call,
+  studio,
 } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton, icons } from "../components/icon";
@@ -533,7 +534,7 @@ function Recording({ settings, change }: PageProps) {
   return (
     <>
       <Group title={t("prefs.during")}>
-        {toggle("recBar", "prefs.recBar", "prefs.recBarHint")}
+        {toggle("recBar", "prefs.recBar", studio ? "project.preferences" : "prefs.recBarHint")}
         {toggle("recCountdown", "prefs.recCountdown")}
         {choose("recCountdownSeconds", "prefs.recCountdownSeconds", seconds(COUNTDOWNS), undefined, { sub: true, dim: !settings.recCountdown })}
         {toggle("recDim", "prefs.recDim", "prefs.recDimHint")}

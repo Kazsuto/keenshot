@@ -8,6 +8,7 @@ use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, WebviewWindow};
 
 use crate::modes::{self, Mode};
+use crate::record::studio;
 use crate::settings::{self, Settings};
 use crate::thumbs::{self, Action, View};
 use crate::{
@@ -168,6 +169,24 @@ pub fn annotations_paste() -> Option<String> {
 #[tauri::command(async)]
 pub fn ocr_languages() -> Result<Vec<String>, String> {
     crate::ocr::languages()
+}
+
+#[tauri::command(async)]
+pub fn project_probe(
+    window: WebviewWindow,
+    probe: studio::Probe,
+) -> Result<studio::Levels, String> {
+    studio::probe(window, probe)
+}
+
+#[tauri::command(async)]
+pub fn project_start(window: WebviewWindow, plan: studio::Plan) -> Result<(), String> {
+    studio::start(window, plan)
+}
+
+#[tauri::command(async)]
+pub fn project_control(window: WebviewWindow, action: studio::Control) -> Result<(), String> {
+    studio::control(window, action)
 }
 
 /// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen, after `delay`
