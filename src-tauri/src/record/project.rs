@@ -258,7 +258,10 @@ impl<'a> Take<'a> {
         if let Some(frame) = self.previous.take() {
             while boundary(self.next, self.fps) < self.clock.elapsed {
                 let start = boundary(self.next, self.fps);
-                let end = boundary(self.next + 1, self.fps).min(self.clock.elapsed);
+                // The encoder can discard a short final sample, leaving the last
+                // gestures outside the movie. Complete the video slot. A resume
+                // already starts at the next slot, and audio keeps its exact end.
+                let end = boundary(self.next + 1, self.fps);
                 self.writer.video_for(&frame, start, end - start)?;
                 self.next += 1;
             }
@@ -444,6 +447,71 @@ mod tests {
         );
         assert_eq!(take.err().as_deref(), Some("missing"));
         assert!(!root.join("video-drafts").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gesture_immediately_before_stop_survives_a_partial_last_frame() {
+        use crate::video_project::gestures::{Event, Motion, Shape, NAME};
+        let root = crate::video_project::tests::scratch("last-gesture");
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let request = Request {
+            mic: false,
+            system: false,
+            ..request()
+        };
+        let settings = Settings {
+            video_fps: 30,
+            ..Settings::default()
+        };
+        for paused in [false, true] {
+            let mut take = Take::begin(
+                &storage,
+                &request,
+                &settings,
+                0,
+                |_, _| panic!(),
+                |_, _| panic!(),
+            )
+            .unwrap();
+            let latest = Latest::default();
+            for n in 0..17 {
+                let at = n * 100_000;
+                *latest.lock().unwrap() = (n as u64 + 1, vec![64; take.bytes], Some(at));
+                take.frame(&latest, at + 99_999, |_| panic!()).unwrap();
+            }
+            let end = 1_699_999;
+            let sample = pointer::Sample::Chart(1, 1, Shape::Arrow, Motion::Move);
+            for at in [0, end - 1, end] {
+                take.gesture(at, sample).unwrap();
+            }
+            if paused {
+                take.pause(end, |_| panic!()).unwrap();
+            }
+            let result = take.finish(end, |_| panic!());
+            if result.is_err() {
+                fs::remove_dir_all(&root).unwrap();
+            }
+            let draft = storage.draft(result.unwrap());
+            let project = Slot::Recovery.open(&draft).unwrap();
+            assert!(project.duration >= end);
+            assert!(project.duration <= SECOND / 5);
+            let events = fs::read_to_string(draft.join(NAME))
+                .unwrap()
+                .lines()
+                .map(|row| serde_json::from_str::<Event>(row).unwrap())
+                .collect::<Vec<_>>();
+            let point = Some((1, 1, Shape::Arrow, Motion::Move));
+            let mut expected = vec![Event(0, point), Event(end - 1, point)];
+            if paused {
+                expected.push(Event(end, None));
+            }
+            assert_eq!(events, expected);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
