@@ -4,7 +4,7 @@ use super::*;
 use admission::{directory, member};
 use storage::{occupied, Storage};
 
-const MANUAL: &str = "manual-take.json";
+pub(super) const MANUAL: &str = "manual-take.json";
 const DISCARD: &str = "discard";
 const LIMIT: u64 = 512;
 

@@ -69,14 +69,25 @@ impl ActiveTime {
 pub(super) struct Sound {
     // Frame zero is the first sample the writer has not committed yet.
     pub samples: VecDeque<[i16; CHANNELS]>,
+    // Original dates on the active clock, before jitter compensation.
+    dates: VecDeque<i64>,
     previous: Option<(u64, i64)>,
     phase_error: i64,
     measured: i64,
 }
 
 impl Sound {
+    pub fn clip_at(&mut self, end: i64) {
+        for (frame, date) in self.samples.iter_mut().zip(&self.dates) {
+            if *date >= end {
+                *frame = [0; CHANNELS];
+            }
+        }
+    }
+
     pub fn pause(&mut self, remaining: i64) {
         self.samples.truncate(remaining.max(0) as usize);
+        self.dates.truncate(self.samples.len());
         self.previous = None;
         self.phase_error = 0;
         self.measured = 0;
@@ -123,21 +134,40 @@ impl Sound {
                 let error = from - edge;
                 let count = to - from;
                 from = edge;
-                // Retain single-sample drift correction on a steady clock.
-                if error.abs() != 1 || self.measured != 0 {
-                    self.phase_error += error * count;
-                    self.measured += count;
-                    to = edge + count;
-                    if self.measured >= i64::from(RATE / 10) {
-                        to += (self.phase_error / self.measured).signum();
-                        self.phase_error = 0;
-                        self.measured = 0;
+                self.phase_error += error * count;
+                self.measured += count;
+                to = edge + count;
+                if self.measured >= i64::from(RATE / 10) {
+                    if self.phase_error.abs() * 2 >= self.measured {
+                        to += self.phase_error.signum();
                     }
-                    if let Some(end) = active_end {
-                        to = to.min(end);
-                    }
+                    self.phase_error = 0;
+                    self.measured = 0;
+                }
+                if let Some(end) = active_end {
+                    to = to.min(end);
                 }
             } else {
+                // A short run can end before the averaging window. Extend
+                // its last sample only if the device counter confirms a
+                // one-sample timing gap in addition to the missing data.
+                if let Some((position, edge)) = self.previous {
+                    if !packet.discontinuity
+                        && position < packet.position
+                        && self.measured > 0
+                        && self.phase_error == self.measured
+                        && edge - written == self.samples.len() as i64
+                        && u64::try_from(from - edge - 1) == Ok(packet.position - position)
+                        && self.samples.len() < RATE as usize
+                    {
+                        if let (Some(&sample), Some(&date)) =
+                            (self.samples.back(), self.dates.back())
+                        {
+                            self.samples.push_back(sample);
+                            self.dates.push_back(date);
+                        }
+                    }
+                }
                 self.phase_error = 0;
                 self.measured = 0;
             }
@@ -148,15 +178,20 @@ impl Sound {
             let end = (to - written) as usize;
             if self.samples.len() < end {
                 self.samples.resize(end, [0; CHANNELS]);
+                self.dates.resize(end, -1);
             }
             for n in from.max(written)..to {
                 let i = (n - from) as usize * (last - first) / (to - from) as usize;
                 self.samples[(n - written) as usize] = frames[first + i];
+                self.dates[(n - written) as usize] = span.base
+                    + (packet.at - span.start)
+                    + crate::media::boundary((first + i) as i64, RATE);
             }
         }
     }
 
     pub fn take(&mut self, frames: usize) -> Vec<i16> {
+        self.dates.drain(..frames.min(self.dates.len()));
         let mut out: Vec<_> = self
             .samples
             .drain(..frames.min(self.samples.len()))
@@ -171,6 +206,42 @@ impl Sound {
 mod tests {
     use super::*;
     use crate::media::boundary;
+
+    #[test]
+    fn project_review_contiguous_clock_drift_survives_timestamp_jitter() {
+        for fps in [30, 60] {
+            for second in [1, 3599, 3600, 7199, 7200, 7201] {
+                let mut clock = ActiveTime::default();
+                clock.start(0).unwrap();
+                let start = nearest(boundary(second * i64::from(fps), fps), RATE);
+                let pc = start + start / 10_000;
+                let mut sound = Sound::default();
+                let mut written = start - 480;
+                let mut peak = 0;
+                let mut corrections = 0;
+                // Two seconds at +100 ppm. Only the dates wobble by one
+                // sample either way. No device position is ever skipped.
+                for n in 0..200 {
+                    let position = pc + n * 480;
+                    let date = position * SECOND * 10 / 480_048;
+                    let jitter = [0, 1, 0, -1][n as usize % 4];
+                    let mut p = packet(date + boundary(jitter, RATE), position as u64, 1);
+                    p.stereo[0..2].fill(2);
+                    let before = sound.samples.len();
+                    sound.put(&clock, written, p);
+                    let added = sound.samples.len() - before;
+                    corrections += usize::from(n > 0 && added != 480);
+                    let marker = sound.samples.iter().rposition(|s| *s == [2, 2]).unwrap();
+                    peak = peak.max((written + marker as i64).abs_diff(nearest(date, RATE)));
+                    sound.take(480);
+                    written += 480;
+                }
+                println!("{fps} fps {second}s: {corrections} corrections, peak {peak} samples");
+                assert!((8..=11).contains(&corrections));
+                assert!(peak <= 1);
+            }
+        }
+    }
 
     fn packet(at: i64, position: u64, value: i16) -> Packet {
         Packet {

@@ -39,10 +39,10 @@ fn snapshot(latest: &Latest, current: &Latest, tick: i64, limit: i64) -> i64 {
     let mut current = current.lock().unwrap();
     // Both dates use the same clock. A delayed tick may already have been
     // overtaken by a capture that will be overwritten before the next tick.
-    if incoming.2.unwrap() <= limit && incoming.0 != current.0 {
+    if incoming.2.unwrap() <= limit && (incoming.0, incoming.2) != (current.0, current.2) {
         current.clone_from(&incoming);
     }
-    tick.max(current.2.unwrap()).min(limit)
+    tick.max(current.2.unwrap())
 }
 
 #[test]
@@ -137,7 +137,8 @@ fn manual_chart() {
             serde_json::from_str(&line.unwrap()).unwrap();
         assert!(events.len() <= 256 && now >= last_tick);
         last_tick = now;
-        let until = snapshot(&latest, &current, now, limit);
+        // The last half frame still belongs to the audio and gesture clock.
+        let until = snapshot(&latest, &current, now.min(end), limit);
         take.frame(&current, until, |_| lost = true).unwrap();
         last = until;
         assert!(!lost && now - last < SECOND);
@@ -184,6 +185,26 @@ fn manual_chart() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_review_last_half_frame_keeps_clicks_until_the_exclusive_end() {
+        let end = 30 * SECOND;
+        for fps in [30, 60] {
+            let limit = end - SECOND / (2 * fps) - 1;
+            let current = Arc::new(Mutex::new((1, vec![1], Some(limit))));
+            let latest = Arc::new(Mutex::new((2, vec![2], Some(end - 1))));
+            let until = snapshot(&latest, &current, end, limit);
+            assert_eq!(current.lock().unwrap().0, 1);
+            let clicks = [end - SECOND / 1000, end];
+            assert_eq!(
+                clicks
+                    .into_iter()
+                    .filter(|&at| at < until)
+                    .collect::<Vec<_>>(),
+                [clicks[0]]
+            );
+        }
+    }
 
     #[test]
     fn project_recording_keeps_the_picture_that_overtook_the_tick() {

@@ -45,13 +45,15 @@ fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
 
 // Even process termination during a long copy should leave no partial MP4.
 pub(super) fn copy_media(
-    mut input: &File,
+    input: &File,
     target: &Path,
-    mut progress: impl FnMut(u64),
+    progress: impl FnMut(u64),
 ) -> Result<[u8; 32], String> {
-    input.rewind().map_err(text)?;
-    let len = input.metadata().map_err(text)?.len();
-    let mut output = File::options()
+    copy_into(input, create(target)?, progress)
+}
+
+fn create(target: &Path) -> Result<File, String> {
+    let output = File::options()
         .write(true)
         .create_new(true)
         .access_mode((FILE_GENERIC_WRITE | DELETE).0)
@@ -59,6 +61,16 @@ pub(super) fn copy_media(
         .open(target)
         .map_err(text)?;
     delete_on_close(&output, true)?;
+    Ok(output)
+}
+
+fn copy_into(
+    mut input: &File,
+    mut output: File,
+    mut progress: impl FnMut(u64),
+) -> Result<[u8; 32], String> {
+    input.rewind().map_err(text)?;
+    let len = input.metadata().map_err(text)?.len();
     let mut block = [0; 64 * 1024];
     let mut copied = 0;
     let mut hash = Sha256::new();
@@ -75,6 +87,39 @@ pub(super) fn copy_media(
     output.sync_all().map_err(text)?;
     delete_on_close(&output, false)?;
     Ok(hash.finalize().into())
+}
+
+// Only files exclusively created here can be retired. A name alone is not
+// proof of ownership after reopening the project for verification.
+fn identity(file: &File) -> Result<(u32, u32, u32), String> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the live file owns this handle and info is an exact-size output.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.map_err(text)?;
+    // The pending delete on an exclusive new file can report zero links.
+    if info.nNumberOfLinks > 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err("shared or redirected file".into());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+fn retire(path: &Path, expected: (u32, u32, u32)) -> Result<(), String> {
+    if !occupied(path)? {
+        return Ok(());
+    }
+    let file = File::options()
+        .access_mode((FILE_READ_ATTRIBUTES | DELETE).0)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(text)?;
+    if identity(&file)? != expected {
+        return Err("staged file replaced".into());
+    }
+    delete_on_close(&file, true)
 }
 
 fn move_new(from: &Path, to: &Path) -> Result<(), String> {
@@ -327,6 +372,13 @@ impl Storage<'_> {
         let work = self.draft(id);
         let workspace = directory(&work)?;
         recovery::retained(&work)?;
+        if occupied(&work.join(gestures::PENDING))? {
+            return Err("gesture removal pending".into());
+        }
+        if let Some(state) = Snapshot::interrupted(&work)? {
+            state.publish(parent, &target, progress)?;
+            return Ok(());
+        }
         for (slot, other) in [(Slot::Saved, Slot::Recovery), (Slot::Recovery, Slot::Saved)] {
             if !occupied(&work.join(slot.name()))? {
                 let project = Project::read(&member(&work, other.name())?)?;
@@ -345,28 +397,7 @@ impl Storage<'_> {
             return move_new(&work, &target);
         }
 
-        check_space(parent, gestures::total_bytes(&state.media, &state.track)?)?;
-        let stage = parent.join(format!(".video-{}.part", stamp()?));
-        fs::create_dir(&stage).map_err(text)?;
-        let staging = directory(&stage)?;
-        if copy_media(&state.media, &stage.join(SOURCE), progress)? != state.saved.sha256 {
-            return Err("draft changed during copy".into());
-        }
-        gestures::copy(&state.track, &stage, &state.saved)?;
-        for (slot, project) in [
-            (Slot::Recovery, &state.recovery),
-            (Slot::Saved, &state.saved),
-        ] {
-            let mut file = File::create_new(stage.join(slot.name())).map_err(text)?;
-            file.write_all(&serde_json::to_vec(project).map_err(text)?)
-                .map_err(text)?;
-            file.sync_all().map_err(text)?;
-        }
-        state.verify(&stage)?;
-        drop(staging);
-        move_new(&stage, &target)?;
-        let _published = directory(&target)?;
-        let _checked = state.verify(&target)?;
+        let _published = state.publish(parent, &target, progress)?;
 
         // Hold the checked destination open through retirement. Never recurse
         // or delete any file selected by the received descriptor.
@@ -387,10 +418,115 @@ struct Snapshot {
     recovery: Project,
     media: File,
     track: Option<File>,
-    _documents: [File; 2],
+    _documents: Vec<File>,
 }
 
 impl Snapshot {
+    // In a local draft only, an unfinished JSON document may accompany
+    // the last valid slot. Never treat a complete but unsupported edit,
+    // a locked document or a failed source check as a torn write.
+    fn interrupted(folder: &Path) -> Result<Option<Self>, String> {
+        let mut interrupted = occupied(&folder.join(recovery::MANUAL))?;
+        for entry in fs::read_dir(folder).map_err(text)? {
+            interrupted |= entry
+                .map_err(text)?
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "part");
+        }
+        let mut documents = Vec::new();
+        let mut read = |slot: Slot| -> Result<Option<Project>, String> {
+            if !occupied(&folder.join(slot.name()))? {
+                return Ok(None);
+            }
+            let file = member(folder, slot.name())?;
+            let bytes = Project::bytes(&file)?;
+            documents.push(file);
+            match serde_json::from_slice::<Project>(&bytes) {
+                Ok(project) => {
+                    project.timeline()?;
+                    Ok(Some(project))
+                }
+                Err(e) if e.is_eof() => {
+                    interrupted = true;
+                    Ok(None)
+                }
+                Err(e) => Err(text(e)),
+            }
+        };
+        let saved = read(Slot::Saved)?;
+        let recovery = read(Slot::Recovery)?;
+        if !interrupted {
+            return Ok(None);
+        }
+        let (saved, recovery) = match (saved, recovery) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(project), None) | (None, Some(project)) => (project.clone(), project),
+            (None, None) => return Err("no readable video project".into()),
+        };
+        Self::checked(folder, documents, saved, recovery).map(Some)
+    }
+
+    fn publish(
+        &self,
+        parent: &Path,
+        target: &Path,
+        progress: impl FnMut(u64),
+    ) -> Result<(File, Self), String> {
+        check_space(parent, gestures::total_bytes(&self.media, &self.track)?)?;
+        let stage = parent.join(format!(".video-{}.part", stamp()?));
+        fs::create_dir(&stage).map_err(text)?;
+        let lock = directory(&stage)?;
+        let stage_id = identity(&lock)?;
+        let mut owned = Vec::new();
+        let result = (|| {
+            let mut new_file = |name: &str| {
+                let path = stage.join(name);
+                let file = create(&path)?;
+                owned.push((path, identity(&file)?));
+                Ok::<_, String>(file)
+            };
+            if copy_into(&self.media, new_file(SOURCE)?, progress)? != self.saved.sha256 {
+                return Err("draft changed during copy".into());
+            }
+            if let Some(track) = &self.track {
+                let hash = copy_into(track, new_file(gestures::NAME)?, |_| {})?;
+                if Some(hash) != self.saved.gestures {
+                    return Err("gesture copy changed".into());
+                }
+            }
+            for (slot, project) in [(Slot::Recovery, &self.recovery), (Slot::Saved, &self.saved)] {
+                let mut file = new_file(slot.name())?;
+                file.write_all(&serde_json::to_vec(project).map_err(text)?)
+                    .map_err(text)?;
+                file.sync_all().map_err(text)?;
+                delete_on_close(&file, false)?;
+            }
+            self.verify(&stage)?;
+            if fs::read_dir(&stage).map_err(text)?.count() != owned.len() {
+                return Err("unexpected staged contents".into());
+            }
+            drop(lock);
+            move_new(&stage, target)
+        })();
+        if let Err(error) = result {
+            let lock = directory(&stage).map_err(|_| format!("{error}, incomplete cleanup"))?;
+            if identity(&lock) != Ok(stage_id) {
+                return Err(format!("{error}, incomplete cleanup"));
+            }
+            let mut failed = false;
+            for (path, expected) in owned {
+                failed |= retire(&path, expected).is_err();
+            }
+            drop(lock);
+            if fs::remove_dir(&stage).is_err() || failed {
+                return Err(format!("{error}, incomplete cleanup"));
+            }
+            return Err(error);
+        }
+        Ok((directory(target)?, self.verify(target)?))
+    }
+
     fn verify(&self, folder: &Path) -> Result<Self, String> {
         let checked = Self::read(folder)?;
         if checked.saved != self.saved || checked.recovery != self.recovery {
@@ -400,12 +536,21 @@ impl Snapshot {
     }
 
     fn read(folder: &Path) -> Result<Self, String> {
-        let documents = [
+        let documents = vec![
             member(folder, Slot::Saved.name())?,
             member(folder, Slot::Recovery.name())?,
         ];
         let saved = Project::read(&documents[0])?;
         let recovery = Project::read(&documents[1])?;
+        Self::checked(folder, documents, saved, recovery)
+    }
+
+    fn checked(
+        folder: &Path,
+        documents: Vec<File>,
+        saved: Project,
+        recovery: Project,
+    ) -> Result<Self, String> {
         if !saved.same_source(&recovery) {
             return Err("recovery belongs to another source".into());
         }
@@ -425,6 +570,94 @@ impl Snapshot {
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+
+    #[test]
+    #[ignore = "requires a second local volume"]
+    fn project_review_late_copy_error_retires_only_our_files() {
+        let root = scratch("copy-failure");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let (id, folder) = store.begin(0).unwrap();
+        let mut project = fixture(&folder);
+        let journal = folder.join(gestures::NAME);
+        fs::write(&journal, b"[1,[1,1,\"Arrow\",\"Move\"]]\n").unwrap();
+        project.gestures = Some(admission::digest(&File::open(&journal).unwrap()).unwrap());
+        for slot in [Slot::Saved, Slot::Recovery] {
+            slot.save(&folder, &project).unwrap();
+        }
+        let destination = PathBuf::from(std::env::var_os("KEENSHOT_STORAGE_OUTPUT").unwrap())
+            .join(format!("late-{}", std::process::id()));
+        fs::create_dir(&destination).unwrap();
+        let mut stage = None;
+        let error = store
+            .save_as(id, &destination, "saved", |_| {
+                if stage.is_none() {
+                    let path = fs::read_dir(&destination)
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .path();
+                    // This exclusive create will fail immediately after the journal copy.
+                    fs::write(path.join(Slot::Recovery.name()), b"neighbor").unwrap();
+                    stage = Some(path);
+                }
+            })
+            .unwrap_err();
+        let stage = stage.unwrap();
+        assert_eq!(
+            fs::read(stage.join(Slot::Recovery.name())).unwrap(),
+            b"neighbor"
+        );
+        assert_eq!(Slot::Saved.open(&folder).unwrap(), project);
+        assert!(!destination.join("saved").exists());
+        let remains = [SOURCE, gestures::NAME].map(|name| stage.join(name).exists());
+        println!("save error {error}, copies left {remains:?}");
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(destination).unwrap();
+        assert_eq!(remains, [false; 2]);
+        assert!(error.contains("incomplete cleanup"));
+    }
+
+    #[test]
+    fn project_review_torn_recovery_saves_a_clean_copy_with_protections() {
+        let root = scratch("clean-copy");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let (id, folder) = store.begin(0).unwrap();
+        let project = fixture(&folder);
+        Slot::Saved.save(&folder, &project).unwrap();
+        let torn = folder.join(Slot::Recovery.name());
+        fs::write(&torn, b"{").unwrap();
+        store.note_manual_take(id, &[]).unwrap();
+        fs::write(folder.join("other.part"), b"keep").unwrap();
+        assert_eq!(
+            store.recover(id).unwrap(),
+            recovery::Recovery::Current(project.clone())
+        );
+        let result = store.save_as(id, &root, "clean", |_| {});
+        if result.is_ok() {
+            let clean = root.join("clean");
+            assert_eq!(fs::read_dir(&clean).unwrap().count(), 3);
+            for slot in [Slot::Saved, Slot::Recovery] {
+                assert_eq!(slot.open(&clean).unwrap(), project);
+            }
+            assert_eq!(fs::read(&torn).unwrap(), b"{");
+            assert_eq!(fs::read(folder.join("other.part")).unwrap(), b"keep");
+            assert_eq!(Slot::Saved.open(&folder).unwrap(), project);
+            fs::write(&torn, b"{\"version\":99}").unwrap();
+            assert!(store.save_as(id, &root, "unknown", |_| {}).is_err());
+            assert!(!root.join("unknown").exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
 
     fn identity(path: &Path) -> (u32, u32, u32) {
         let file = File::open(path).unwrap();

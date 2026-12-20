@@ -672,6 +672,8 @@ pub struct Mix {
     #[cfg(test)]
     shifts: Vec<i64>,
     #[cfg(test)]
+    shifted: Vec<Option<IMFSourceReader>>,
+    #[cfg(test)]
     silence: Vec<std::ops::Range<i64>>,
     /// Rate, channels and project gain. Quick retouch keeps its global volume after mixing.
     formats: Vec<(u32, usize, Option<f64>)>,
@@ -784,6 +786,8 @@ impl Mix {
                 #[cfg(test)]
                 shifts: vec![0; streams.len()],
                 #[cfg(test)]
+                shifted: vec![None; streams.len()],
+                #[cfg(test)]
                 silence: Vec::new(),
                 formats,
                 ended: vec![false; streams.len()],
@@ -800,12 +804,23 @@ impl Mix {
 
     /// The samples from the last one given up to sample `until` of the cut (never past its end), interleaved stereo.
     pub fn take(&mut self, until: usize) -> Result<Vec<i16>, String> {
+        self.take_until(until, || false)
+    }
+
+    fn take_until(
+        &mut self,
+        until: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<i16>, String> {
         let until = until.min(self.length).max(self.taken);
         // Every track decoded up to `until`, or done.
-        while !(0..self.streams.len()).all(|at| {
-            self.ended[at] || self.next[at].is_some_and(|next| next.ceil() >= until as f64)
+        while let Some(pending) = (0..self.streams.len()).find(|&at| {
+            !self.ended[at] && self.next[at].is_none_or(|next| next.ceil() < until as f64)
         }) {
-            self.read()?;
+            if cancelled() {
+                return Err("preview superseded".into());
+            }
+            self.read(pending)?;
         }
         let count = (until - self.taken) * 2;
         if self.mixed.len() < count {
@@ -821,13 +836,16 @@ impl Mix {
     }
 
     /// Reads one packet of any track and mixes it in.
-    fn read(&mut self) -> Result<(), String> {
+    fn read(&mut self, _pending: usize) -> Result<(), String> {
         let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
+        let reader = &self.reader;
+        #[cfg(test)]
+        let reader = self.shifted[_pending].as_ref().unwrap_or(reader);
         // SAFETY: Media Foundation was started on the thread that opened this reader (`open`, and the reader is not
         // `Send`). The buffer is read while locked, as `size / 2` i16 samples (16-bit PCM, set in `open`; Media
         // Foundation buffers are aligned), and nothing between `Lock` and `Unlock` can return early.
         unsafe {
-            self.reader
+            reader
                 .ReadSample(
                     ANY_STREAM,
                     0,
@@ -852,7 +870,7 @@ impl Mix {
                     return Ok(());
                 }
                 self.ended[at] = true;
-                let _ = self.reader.SetStreamSelection(index, false);
+                let _ = reader.SetStreamSelection(index, false);
                 return Ok(());
             }
             let Some(read) = read else { return Ok(()) };
@@ -874,20 +892,6 @@ impl Mix {
         if frames == 0 {
             return;
         }
-        // Each sample of the cut at `RATE` takes the track's two nearest ones, weighed.
-        let channel = |frame: usize, side: usize| {
-            // A protected source sample must never enter an interpolation
-            // tap, even if its neighbour is outside the muted span.
-            #[cfg(test)]
-            if self.silence.iter().any(|span| {
-                let at = i128::from(time) * i128::from(rate) + frame as i128 * i128::from(SECOND);
-                at < i128::from(span.end) * i128::from(rate)
-                    && at + i128::from(SECOND) > i128::from(span.start) * i128::from(rate)
-            }) {
-                return 0.;
-            }
-            pcm[frame * channels + side.min(channels - 1)] as f64
-        };
         let step = RATE as f64 / rate as f64;
         let mut first =
             (i128::from(time) - i128::from(self.start)) as f64 * RATE as f64 / SECOND as f64;
@@ -909,12 +913,22 @@ impl Mix {
         // cut, even when the target sample itself is inside. Bound both
         // neighbours by the packet's actual presentation timestamp.
         let (lo, hi) = if gain.is_some() {
-            let edge = |tick: i64| {
-                let delta = (i128::from(tick) - i128::from(time)).max(0);
-                ((delta * i128::from(rate) + i128::from(SECOND) - 1) / i128::from(SECOND))
-                    .min(frames as i128) as usize
+            let rate = i128::from(rate);
+            let second = i128::from(SECOND);
+            let offset = |tick: i64| (i128::from(tick) - i128::from(time)) * rate;
+            let lo = (offset(self.start).max(0) + second - 1) / second;
+            // A packet timestamp can be rounded down by less than one
+            // tick after a seek. Keep only taps whose offset fits through
+            // the last whole tick before the exclusive end.
+            let hi = if time < self.end {
+                offset(self.end - 1) / second + 1
+            } else {
+                0
             };
-            (edge(self.start), edge(self.end))
+            (
+                lo.min(frames as i128) as usize,
+                hi.min(frames as i128) as usize,
+            )
         } else {
             (0, frames)
         };
@@ -925,13 +939,42 @@ impl Mix {
         if self.mixed.len() < held {
             self.mixed.resize(held, 0.);
         }
+        #[cfg(test)]
+        let mut spans = self.silence.as_slice();
         for target in begin..stop {
             let source = (target as f64 - first) / step;
             let (before, weight) = ((source as usize).clamp(lo, hi - 1), source.fract());
             let after = (source as usize + 1).clamp(lo, hi - 1);
+            // Advance only to the first tap. The next interpolation can
+            // still reuse it, including at a fractional protection edge.
+            #[cfg(test)]
+            let muted = {
+                let rate = i128::from(rate);
+                let at =
+                    |frame: usize| i128::from(time) * rate + frame as i128 * i128::from(SECOND);
+                while spans
+                    .first()
+                    .is_some_and(|s| i128::from(s.end) * rate <= at(before))
+                {
+                    spans = &spans[1..];
+                }
+                [before, after].map(|frame| {
+                    spans
+                        .iter()
+                        .take_while(|s| i128::from(s.start) * rate < at(frame) + i128::from(SECOND))
+                        .any(|s| i128::from(s.end) * rate > at(frame))
+                })
+            };
+            let channel = |frame: usize, side: usize| {
+                #[cfg(test)]
+                if muted[usize::from(frame != before)] {
+                    return 0.;
+                }
+                pcm[frame * channels + side.min(channels - 1)] as f64
+            };
             for side in 0..2 {
-                let value =
-                    channel(before, side) + (channel(after, side) - channel(before, side)) * weight;
+                let left = channel(before, side);
+                let value = left + (channel(after, side) - left) * weight;
                 self.mixed[(target - self.taken) * 2 + side] += match gain {
                     Some(gain) => value * gain,
                     None => value.trunc(),
@@ -1047,12 +1090,19 @@ impl ProjectSound {
         boundary((n - self.origin) as i64, RATE)
     }
 
-    fn feed(&mut self, writer: &mut Writer, mix: &mut Mix, until: i64) -> Result<(), String> {
+    fn feed(
+        &mut self,
+        writer: &mut Writer,
+        mix: &mut Mix,
+        until: i64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         let target = sample_at(until);
         while self.written < target {
             let next = (self.written + RATE as usize / 10).min(target);
-            let mut pcm = mix.take(mix.taken + (next - self.written))?;
-            for span in &self.silence {
+            let mut pcm = mix.take_until(mix.taken + (next - self.written), cancelled)?;
+            let first = self.silence.partition_point(|s| s.end <= self.written);
+            for span in self.silence[first..].iter().take_while(|s| s.start < next) {
                 let a = span.start.clamp(self.written, next);
                 let b = span.end.clamp(self.written, next);
                 pcm[2 * (a - self.written)..2 * (b - self.written)].fill(0);
@@ -1145,33 +1195,86 @@ impl ProjectTrial {
         if levels.is_empty() {
             return Ok(None);
         }
-        let ticks = |ms| i64::from(ms) * (SECOND / 1000);
-        let delay = self
-            .shifts
-            .iter()
-            .map(|&(_, ms)| ticks(ms))
-            .max()
-            .unwrap_or(0)
-            .max(0);
-        // A delayed track can need a packet from before the cut.
-        let mut mix =
-            Mix::project(path, (start - delay).max(0), end, levels)?.ok_or("missing audio")?;
-        mix.start = start;
+        let mut mix = Mix::project(path, start, end, levels)?.ok_or("missing audio")?;
         for &(id, ms) in &self.shifts {
             let index = mix
                 .streams
                 .iter()
                 .position(|&s| s == id)
                 .ok_or("unknown audio stream")?;
-            mix.shifts[index] = ticks(ms);
+            mix.shifts[index] = i64::from(ms) * (SECOND / 1000);
         }
+        for (index, &shift) in mix.shifts.iter().enumerate().filter(|(_, s)| **s != 0) {
+            let stream = mix.streams[index];
+            // A single interleaved reader cannot seek to different dates
+            // for two tracks. Only shifted tracks need their own reader.
+            // SAFETY: Mix holds COM on this thread. The stream and its PCM
+            // type come from this same checked source, and seek uses VT_I8.
+            unsafe {
+                let kind = mix.reader.GetCurrentMediaType(stream).map_err(text)?;
+                mix.reader.SetStreamSelection(stream, false).map_err(text)?;
+                let duration = mix
+                    .reader
+                    .GetPresentationAttribute(
+                        MF_SOURCE_READER_MEDIASOURCE.0 as u32,
+                        &MF_PD_DURATION,
+                    )
+                    .and_then(|v| PropVariantToUInt64(&v))
+                    .ok()
+                    .and_then(|v| i64::try_from(v).ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(i64::MAX);
+                let first = start.saturating_sub(shift).max(0);
+                if first >= end.saturating_sub(shift).min(duration) {
+                    mix.ended[index] = true;
+                    continue;
+                }
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
+                    .map_err(text)?;
+                reader
+                    .SetStreamSelection(ALL_STREAMS, false)
+                    .map_err(text)?;
+                reader.SetStreamSelection(stream, true).map_err(text)?;
+                reader
+                    .SetCurrentMediaType(stream, None, &kind)
+                    .map_err(text)?;
+                let seek = first - SECOND / 10;
+                if seek > 0 {
+                    reader
+                        .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(seek))
+                        .map_err(text)?;
+                }
+                mix.shifted[index] = Some(reader);
+            }
+        }
+        // A final interpolation tap can extend beyond the end of the cut.
+        let tap = mix
+            .formats
+            .iter()
+            .map(|&(rate, _, _)| (SECOND + i64::from(rate) - 1) / i64::from(rate))
+            .max()
+            .unwrap_or(0);
         mix.silence = self
             .silence
             .iter()
             .map(|span| span.start - origin..span.end - origin)
+            .filter(|s| s.end > start && s.start < end.saturating_add(tap))
             .collect();
+        merge_spans(&mut mix.silence);
         Ok(Some(mix))
     }
+}
+
+#[cfg(test)]
+fn merge_spans<T: Ord + Copy>(spans: &mut Vec<std::ops::Range<T>>) {
+    spans.sort_unstable_by_key(|s| s.start);
+    spans.dedup_by(|next, current| {
+        if next.start > current.end {
+            return false;
+        }
+        current.end = current.end.max(next.end);
+        true
+    });
 }
 
 /// Render a project into a fresh work file. Only the local prototype calls
@@ -1252,13 +1355,20 @@ pub(crate) fn render_portion(
         ));
     }
     for segment in timeline.segments() {
+        // Include the previous segment if it touches the first fractional
+        // sample, even when the preview begins exactly on a join.
+        if sample_at(segment.output.end) < sound.origin || segment.output.start >= portion.end {
+            continue;
+        }
         sound.silence.extend(
             trial
                 .silence
                 .iter()
-                .filter_map(|s| segment.muted_samples(s, RATE)),
+                .filter_map(|s| segment.muted_samples(s, RATE))
+                .filter(|span| span.end > sound.origin && span.start < sample_at(portion.end)),
         );
     }
+    merge_spans(&mut sound.silence);
     for segment in timeline.segments() {
         let first = segment.output.start.max(offset);
         let last = segment.output.end.min(portion.end);
@@ -1296,7 +1406,7 @@ pub(crate) fn render_portion(
             }
             writer.video_for(&pixels, at - offset, until - at)?;
             if let Some(mix) = &mut mix {
-                sound.feed(&mut writer, mix, until)?;
+                sound.feed(&mut writer, mix, until, &cancelled)?;
             }
             Ok(())
         };
@@ -1466,6 +1576,118 @@ pub(crate) fn assert_com_released() {
 pub(crate) mod tests {
     use super::*;
     use crate::timeline::Timeline;
+
+    #[test]
+    fn project_audio_excludes_the_first_cut_sample_after_a_rounded_packet_timestamp() {
+        let dir = crate::video_project::tests::scratch("audio-cut-edge");
+        let path = dir.join("source.mp4");
+        video_trial_clip(&path, 30, 1);
+        let levels = crate::retouch::project_levels(&path).unwrap();
+        // After a seek, sample 2 starts the packet at tick 416 (rounded
+        // down). Sample 3 starts exactly at tick 625, the cut itself.
+        let last = |end, removed| {
+            let mut mix = Mix::project(&path, 0, end, &levels).unwrap().unwrap();
+            mix.add(0, boundary(2, RATE), &[1000, removed]);
+            mix.add(1, 0, &[0; 4]);
+            mix.take(4).unwrap().pop().unwrap()
+        };
+        let edge = boundary(3, RATE);
+        let kept = last(edge, 11000);
+        let control = last(edge, 0);
+        let extended = last(edge + SECOND / i64::from(RATE) + 1, 11000);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(extended, 11000);
+        assert_eq!(kept, 1000);
+        assert_eq!(control, kept);
+    }
+
+    #[test]
+    fn project_review_skip_empty_audio_ranges_and_seek_each_track() {
+        let dir = crate::video_project::tests::scratch("audio-range");
+        let path = dir.join("source.mp4");
+        video_trial_clip(&path, 30, 1);
+        let levels = crate::retouch::project_levels(&path).unwrap();
+        let mut trial = ProjectTrial {
+            shifts: vec![
+                (levels[0].stream, -7_200_000),
+                (levels[1].stream, 7_200_000),
+            ],
+            ..Default::default()
+        };
+        let mut empty = trial
+            .mix(&path, &levels, 0, SECOND / 5, 0)
+            .unwrap()
+            .unwrap();
+        let silent = empty.take(9600).unwrap();
+        let positions = empty.next.clone();
+        drop(empty);
+        trial.shifts[1].1 = -1000;
+        let mut mixed = trial
+            .mix(&path, &levels, 0, SECOND / 5, 0)
+            .unwrap()
+            .unwrap();
+        let signal = mixed.take(9600).unwrap();
+        let skipped = mixed.next[0].is_none();
+        drop(mixed);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(silent.len(), 19200);
+        assert!(silent.iter().all(|&s| s == 0));
+        assert!(signal.iter().any(|s| s.unsigned_abs() > 1000));
+        assert_eq!(positions, [None, None]);
+        assert!(skipped);
+    }
+
+    #[test]
+    fn project_review_cancel_during_one_frame_of_audio() {
+        let dir = crate::video_project::tests::scratch("cancel-audio");
+        let path = dir.join("source.mp4");
+        video_trial_clip(&path, 30, 1);
+        let levels = crate::retouch::project_levels(&path).unwrap();
+        let timeline = Timeline::from_cuts(2 * SECOND, &[]).unwrap();
+        let trial = ProjectTrial {
+            portion: Some(0..SECOND / 40),
+            ..Default::default()
+        };
+        let calls = std::cell::Cell::new(0);
+        let result = render_portion(
+            &path,
+            &dir.join("out.mp4"),
+            &timeline,
+            &levels,
+            0,
+            &trial,
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() == 2
+            },
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result, Err("preview superseded".into()));
+    }
+
+    #[test]
+    fn project_review_mute_only_nearby_samples_including_edge_taps() {
+        let dir = crate::video_project::tests::scratch("mute-range");
+        let path = dir.join("source.mp4");
+        video_trial_clip(&path, 30, 1);
+        let levels = crate::retouch::project_levels(&path).unwrap();
+        let mut trial = ProjectTrial::default();
+        trial
+            .silence
+            .extend((1..4094).map(|i| SECOND + i..SECOND + i + 1));
+        trial.silence.extend([1041..1042, 0..210, 209..220]);
+        let mut mix = trial.mix(&path, &levels, 104, 1000, 0).unwrap().unwrap();
+        // The last kept sample starts before 1000 and touches [1041,1042).
+        let count = mix.silence.len();
+        mix.length = 5;
+        mix.add(0, 0, &[0, 100, 100, 100, 100, 0]);
+        mix.add(1, 0, &[0; 6]);
+        let pcm = mix.take(5).unwrap();
+        drop(mix);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(pcm, [0, 0, 50, 50, 100, 100, 50, 50, 0, 0]);
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn privacy_masks_cover_fractional_edges_and_only_intersecting_frames() {

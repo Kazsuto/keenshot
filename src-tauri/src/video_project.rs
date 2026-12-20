@@ -156,7 +156,7 @@ impl Project {
         Timeline::from_cuts(self.duration, &self.cuts).ok_or_else(|| "invalid cuts".into())
     }
 
-    fn read(mut file: &File) -> Result<Self, String> {
+    fn bytes(mut file: &File) -> Result<Vec<u8>, String> {
         if file.metadata().map_err(text)?.len() > MAX_BYTES {
             return Err("video project too large".into());
         }
@@ -168,7 +168,11 @@ impl Project {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("video project too large".into());
         }
-        let project: Self = serde_json::from_slice(&bytes).map_err(text)?;
+        Ok(bytes)
+    }
+
+    fn read(file: &File) -> Result<Self, String> {
+        let project: Self = serde_json::from_slice(&Self::bytes(file)?).map_err(text)?;
         project.timeline()?;
         Ok(project)
     }
@@ -285,7 +289,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(super) fn scratch(name: &str) -> std::path::PathBuf {
+    pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("video-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         dir

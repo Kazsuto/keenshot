@@ -34,6 +34,7 @@ pub(crate) struct Take<'a> {
     fps: u32,
     next: i64,
     previous: Option<Vec<u8>>,
+    acquisition: Option<(u64, i64)>,
     armed: bool,
     clock: ActiveTime,
     last: i64,
@@ -110,6 +111,7 @@ impl<'a> Take<'a> {
             fps: settings.video_fps.into(),
             next: 0,
             previous: None,
+            acquisition: None,
             armed: true,
             clock: ActiveTime::default(),
             last: -1,
@@ -168,13 +170,15 @@ impl<'a> Take<'a> {
         if !self.armed || now < self.last {
             return Err("recording is paused or time went backwards".into());
         }
-        let Some((at, pixels)) = dated_frame(latest, self.bytes, now).filter(|(at, _)| {
-            if self.clock.running() {
-                self.active_at(*at).is_some()
-            } else {
-                *at >= self.last
-            }
-        }) else {
+        let Some((number, at, pixels)) = capture_frame(latest, self.bytes, now, self.acquisition)
+            .filter(|(_, at, _)| {
+                if self.clock.running() {
+                    self.active_at(*at).is_some()
+                } else {
+                    *at >= self.last
+                }
+            })
+        else {
             self.pause(now, lost)?;
             return Err("no valid video frame".into());
         };
@@ -193,18 +197,25 @@ impl<'a> Take<'a> {
         // frame date. Keep the nearest slot open until the clock advances
         // to the next slot. Pause and finish flush the last picture.
         let open = nearest(active, self.fps);
+        let current = pixels
+            .as_deref()
+            .or(self.previous.as_deref())
+            .ok_or("missing frame")?;
         while self.next < open {
             let start = boundary(self.next, self.fps);
             let frame = if self.next < slot {
-                self.previous.as_deref().unwrap_or(&pixels)
+                self.previous.as_deref().unwrap_or(current)
             } else {
-                &pixels
+                current
             };
             self.writer
                 .video_for(frame, start, boundary(self.next + 1, self.fps) - start)?;
             self.next += 1;
         }
-        self.previous = Some(pixels);
+        if pixels.is_some() {
+            self.previous = pixels;
+            self.acquisition = Some((number, at));
+        }
         self.poll(lost);
         self.write_to(active - SOUND_LAG)
     }
@@ -224,8 +235,10 @@ impl<'a> Take<'a> {
         }
         self.last = at;
         self.armed = false;
+        self.acquisition = None;
         for track in &mut self.sources {
             track.source = None;
+            track.sound.clip_at(self.clock.elapsed);
             track
                 .sound
                 .pause(nearest(self.clock.elapsed, RATE) - self.written);
@@ -292,6 +305,83 @@ mod tests {
     use crate::text;
     use crate::video_project::Slot;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn project_review_pause_clips_source_time_before_and_after_polling() {
+        let root = crate::video_project::tests::scratch("pause-order");
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let mut requested = request();
+        requested.mic = false;
+        for polled in [false, true] {
+            let feed = Feed::default();
+            let mut take = Take::begin(
+                &storage,
+                &requested,
+                &Settings::default(),
+                0,
+                |_, _| Ok(feed.timed()),
+                |_, e| Err(e),
+            )
+            .unwrap();
+            let latest = Arc::new(Mutex::new((1, vec![1; take.bytes], Some(0))));
+            take.frame(&latest, 0, |_| panic!()).unwrap();
+            feed.push(0, 0, &[3; 960]);
+            let mut second = [5; 960];
+            second[384 * CHANNELS..].fill(99);
+            feed.push(110_000, 480, &second);
+            if polled {
+                take.frame(&latest, 180_000, |_| panic!()).unwrap();
+            }
+            take.pause(190_000, |_| panic!()).unwrap();
+            let pcm = take.sources[0].sound.take(912);
+            assert!(pcm[..960].iter().all(|&s| s == 3));
+            assert!(pcm[960..1728].iter().all(|&s| s == 5));
+            let leaks = pcm[1728..].iter().filter(|&&s| s != 0).count() / CHANNELS;
+            println!("polled {polled}, leaked frames {leaks}");
+            drop(take);
+            if polled {
+                fs::remove_dir_all(&root).unwrap();
+            }
+            assert_eq!(leaks, 0);
+        }
+    }
+
+    #[test]
+    fn project_review_static_ticks_keep_the_pixel_buffer() {
+        let root = crate::video_project::tests::scratch("static-ticks");
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let mut requested = request();
+        requested.mic = false;
+        requested.system = false;
+        let mut take = Take::begin(
+            &storage,
+            &requested,
+            &Settings::default(),
+            0,
+            |_, _| panic!(),
+            |_, e| Err(e),
+        )
+        .unwrap();
+        let latest = Arc::new(Mutex::new((1, vec![1; take.bytes], Some(0))));
+        take.frame(&latest, 0, |_| panic!()).unwrap();
+        let original = take.previous.as_ref().unwrap().as_ptr();
+        take.frame(&latest, 100_000, |_| panic!()).unwrap();
+        let reused = original == take.previous.as_ref().unwrap().as_ptr();
+        *latest.lock().unwrap() = (1, vec![2; take.bytes], Some(200_000));
+        take.frame(&latest, 200_000, |_| panic!()).unwrap();
+        assert_eq!(take.previous.as_ref().unwrap()[0], 2);
+        drop(take);
+        fs::remove_dir_all(root).unwrap();
+        assert!(reused, "static tick replaced the pixel allocation");
+    }
 
     fn request() -> Request {
         Request {

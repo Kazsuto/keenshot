@@ -415,11 +415,25 @@ pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>, Option<i64>)>>;
 
 #[cfg(test)]
 fn dated_frame(latest: &Latest, bytes: usize, now: i64) -> Option<(i64, Vec<u8>)> {
+    let (_, at, pixels) = capture_frame(latest, bytes, now, None)?;
+    Some((at, pixels?))
+}
+
+#[cfg(test)]
+fn capture_frame(
+    latest: &Latest,
+    bytes: usize,
+    now: i64,
+    previous: Option<(u64, i64)>,
+) -> Option<(u64, i64, Option<Vec<u8>>)> {
     let frame = latest.lock().unwrap();
     frame
         .2
         .filter(|&at| at >= 0 && at <= now && frame.0 > 0 && frame.1.len() == bytes)
-        .map(|at| (at, frame.1.clone()))
+        .map(|at| {
+            let changed = Some((frame.0, at)) != previous;
+            (frame.0, at, changed.then(|| frame.1.clone()))
+        })
 }
 
 /// The newest frame and its number, if it is newer than `seen`.
