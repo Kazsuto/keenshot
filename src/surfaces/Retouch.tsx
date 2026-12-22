@@ -6,9 +6,9 @@ import { WindowButtons, icons } from "../components/icon";
 import { clamp } from "../editor/annotations";
 import { weight } from "../files";
 import { t } from "../i18n";
+import { appSettings } from "../settings";
 import { Choice, Range, Seg } from "./Preferences";
 import { clock } from "./RecordBar";
-import { ProjectPreview } from "./ProjectPreview";
 import { ProjectDocument } from "./VideoProjects";
 import { studio } from "../commands";
 
@@ -30,9 +30,6 @@ const label = "text-[12px] font-semibold text-gc-muted";
  */
 export function Retouch() {
   if (studio && new URLSearchParams(location.search).has("project")) return <ProjectDocument />;
-  if (import.meta.env.MODE === "preview-trial" && new URLSearchParams(location.search).has("trial")) {
-    return <ProjectPreview />;
-  }
   return <QuickRetouch />;
 }
 
@@ -43,7 +40,9 @@ function QuickRetouch() {
   const [at, setAt] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [noPreview, setNoPreview] = useState(false);
-  const [gif, setGif] = useState(false);
+  const [gif, setGif] = useState(appSettings().videoAction === "gif");
+  const [close, setClose] = useState(appSettings().videoClose);
+  const [exported, setExported] = useState(false);
   const [quality, setQuality] = useState<VideoQuality>("high");
   const [scale, setScale] = useState(1);
   const [sound, setSound] = useState<VideoSound>("keep");
@@ -72,6 +71,7 @@ function QuickRetouch() {
   useEffect(() => {
     if (!info) return;
     let live = true;
+    setExported(false);
     call("retouch_estimate", { request }).then((bytes) => live && setEstimate(bytes), console.error);
     return () => void (live = false);
   }, [info, start, end, scale, quality, sound, volume, gif]);
@@ -153,8 +153,12 @@ function QuickRetouch() {
     setPlaying(false);
     setWorking(true);
     setFailure(undefined);
-    // The core closes the window once the result is in place.
-    call("retouch_output", { request, place }).catch((reason) => {
+    setExported(false);
+    // The core closes the window once the result is in place, unless the user keeps it open after a copy.
+    call("retouch_output", { request: { ...request, close }, place }).then(() => {
+      setExported(true);
+      setWorking(false);
+    }, (reason) => {
       console.error(reason);
       setFailure(typeof reason === "string" && reason.startsWith("recovery:")
         ? t("retouch.recovery").replace("{path}", () => reason.slice("recovery:".length))
@@ -307,6 +311,8 @@ function QuickRetouch() {
           <div className="min-w-0 flex-1 text-[12.5px]" aria-live="polite">
             {failure ? (
               <span className="block max-h-24 select-text overflow-auto break-all text-gc-record">{failure}</span>
+            ) : exported ? (
+              <span>{t("retouch.exported")}</span>
             ) : (
               <>
                 <span className="text-gc-muted">{t("retouch.estimate")} </span>
@@ -320,6 +326,10 @@ function QuickRetouch() {
               </>
             )}
           </div>
+          <label title={t("retouch.closeHint")} className="flex shrink-0 items-center gap-2 text-[12.5px] text-gc-ink-2">
+            <input type="checkbox" disabled={working} checked={close ?? true} onChange={(event) => setClose(event.target.checked)} className="accent-(--gc-primary-h)" />
+            {t("retouch.closeAfter")}
+          </label>
           <button
             disabled={!info || working}
             onClick={() => out("beside")}

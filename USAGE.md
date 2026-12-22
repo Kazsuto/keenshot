@@ -121,6 +121,8 @@ Press `Ctrl+Shift+2` to capture directly into the editor. For a saved image, cho
 | Keep each annotation editable | `Ctrl+Alt+S` (**Save the project**) |
 | Print | `Ctrl+P` |
 
+The button at the bottom right repeats your last successful **Copy** or **Save**. Open its arrow to switch action or turn on **Close after success**, which applies to every copy and save. Choosing there runs nothing. The editor stays open if the action fails, you cancel it or you change the image meanwhile.
+
 Double-click a [`.keenshot` project](FORMAT.md) to continue editing. To share the result, export an image. **Projects contain the original pixels under any masks.**
 
 ### Sensitive information
@@ -235,7 +237,7 @@ Hover over the recording thumbnail and press `Ctrl+E`, or open a video from the 
 
 1. Drag the two handles around the part to keep. Arrow keys move a handle by 0.1 seconds, or 1 second with `Shift`.
 2. Press `Space` to preview the selection on repeat.
-3. Choose MP4 or GIF. Check the estimated file size and save a copy beside the original.
+3. Choose MP4 or GIF. Check the estimated file size and save a copy beside the original. Clear **Close after a copy** to keep the window open for another export. KeenShot remembers this choice and the format of your last copy.
 
 **Replace the original** moves the old file to the Recycle Bin. If the final move fails, the error message gives the location of the finished edit.
 
@@ -264,6 +266,19 @@ Double-click an image to edit it. If you used **Done** with annotations or a bac
 In **History**, select a recording and choose **Edit** to make a private working copy. Choose **Resume** to return to it. You can also drop one local MP4 or `project.json` onto History, or choose **Open MP4 or project.json…**. Use **Video projects** in History or Library to locate a moved project or reopen a draft.
 
 **Drafts and video projects contain the original video.** They stay available when copies expire or you clear or turn off history. Removing a recent project only removes its shortcut.
+
+An interrupted recording appears in **Video projects**. **Recover a copy** opens what could be saved and leaves the take unchanged. Opening it again returns to the same copy while that draft exists. To delete the take itself, choose **Delete the take…**, then confirm.
+
+1. Click the timeline or enter **Position** in seconds or as `hh:mm:ss.fffffff`. Arrow keys move the playhead or a handle by 0.1 seconds, or 1 second with `Shift`. Use **+** and **−** to zoom, then **‹** and **›** to see the previous or next part. **Snap** aligns drags with whole seconds and edit points.
+2. Choose **Split** to select the next section, or set **Start** and **End** directly. **Loop** repeats the selection during playback. Check the duration kept before choosing **Remove**. Click a join or choose it under **Cuts**, enter the duration to restore and choose **From left** or **From right**. Use `Ctrl+Z` to undo and `Ctrl+Y` to redo.
+3. Select a waveform. **Solo preview** isolates one track for listening. **Mute** and **Mix level (%)** change the saved mix. A positive **Shift (ms)** delays the track before cuts, a negative value advances it. **Reset** clears the delay. A silenced passage locks the shift.
+4. Select a passage and choose **Zoom**. Draw the target on the picture, move it or pull a corner, then choose **Apply**. Drag the block under the timeline to move it, or its edges to change its length. Set **Magnification**, **Entry** and **Exit** beside the picture. **Duplicate** copies the zoom after itself, and **Same magnification for all** applies its value to every zoom. Zooms can't overlap.
+5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
+6. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+
+**Masks and silences protect the preview and the exports only.** The project folder and its draft still contain the original picture and sound. Share the exported file, never the project.
+
+Close the window to keep the draft or save a new project folder. Split marks and solo listening last only for this editing session.
 
 ### Manage saved files
 

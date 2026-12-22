@@ -77,6 +77,10 @@
   "pinRound": false,
   "pinBorder": true,
   "editorHideAfterCopy": true,
+  "imageAction": "save",
+  "imageClose": true,
+  "videoAction": "gif",
+  "videoClose": true,
   "afterRecording": {
     "thumbnail": false,
     "copy": true,

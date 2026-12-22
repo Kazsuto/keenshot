@@ -1,0 +1,244 @@
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import type { ProjectChange, ProjectView, Rect, Span, Zoom } from "../commands";
+import { clamp } from "../editor/annotations";
+import { t, type Key } from "../i18n";
+import { drawn, FACTOR, gap, moved, ramps, room, zoomOf, zoomRect, type Size } from "./framing";
+import { applyTyped, button, Numeric, Time } from "./ProjectFields";
+import { Still } from "./ProjectPoster";
+import { second, stamp } from "./projectTime";
+
+export type Lane = "zoom" | "mask" | "silence";
+export type Pick = { lane: Lane; index: number };
+/** The zoom or mask being placed on the picture; without an index, a new one over `span`. */
+export type Aiming = { lane: "zoom" | "mask"; index: number | null; span: Span; rect: Rect };
+type Edit = ProjectView["edit"];
+
+const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"]];
+const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence" };
+
+const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
+  lane === "silence" ? edit.silence : (lane === "zoom" ? edit.zooms : edit.masks).map(([span]) => span);
+
+const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
+  ({ zoom: { ...zoom, index, span, ...ramps(span.end - span.start, zoom.enter, zoom.exit) } });
+
+/** The same item over another passage. */
+function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
+  if (lane === "zoom") return zoomChange(index, edit.zooms[index][1], span);
+  if (lane === "mask") return { mask: { index, span, rect: edit.masks[index][1] } };
+  return { silence: { index, span } };
+}
+
+export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span): Aiming {
+  const [w, h] = size;
+  if (lane === "zoom") {
+    const { center, factor } = index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1];
+    return { lane, index, span, rect: zoomRect(size, center, factor) };
+  }
+  return { lane, index, span, rect: index === null ? [w * 0.4, h * 0.4, w * 0.6, h * 0.6] : edit.masks[index][1] };
+}
+
+export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aiming): ProjectChange {
+  if (lane === "mask") return { mask: { index, span, rect } };
+  const zoom = index === null ? { enter: second / 2, exit: second / 2, smooth: true } : edit.zooms[index][1];
+  return zoomChange(index, { ...zoom, span, ...zoomOf(size, rect) }, span);
+}
+
+/** The protected picture without its zoom, and the rectangle to draw, move or stretch on it. */
+export function Aim({ address, at, size, aiming, onChange }: { address: (at: number) => string; at: number; size: Size; aiming: Aiming; onChange: (rect: Rect) => void }) {
+  const sheet = useRef<SVGSVGElement>(null);
+  const gesture = useRef<{ from: [number, number]; rect?: Rect }>(null);
+  const [w, h] = size;
+  const { rect, lane } = aiming;
+  const [left, top, right, bottom] = rect;
+  const zoom = lane === "zoom";
+  const point = (e: PointerEvent): [number, number] => {
+    const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(sheet.current!.getScreenCTM()!.inverse());
+    return [clamp(at.x, 0, w), clamp(at.y, 0, h)];
+  };
+  // Without `rect`, the pointer draws from `from`; with it, it moves that rectangle.
+  const grab = (from?: [number, number], rect?: Rect) => (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    sheet.current!.setPointerCapture(e.pointerId);
+    gesture.current = { from: from ?? point(e), rect };
+  };
+  const corners: [number, number][] = [[left, top], [right, top], [right, bottom], [left, bottom]];
+  const nudge = (e: KeyboardEvent) => {
+    const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key] ?? [0, 0];
+    if (!x && !y) return;
+    e.preventDefault();
+    const step = w / 100;
+    onChange(e.shiftKey ? drawn(size, [left, top], [Math.max(left, right + (zoom ? x + y : x) * step), Math.max(top, bottom + (zoom ? (x + y) * h / w : y) * step)], zoom)
+      : moved(size, rect, x * step, y * step));
+  };
+  return <>
+    <Still address={address} at={at} label={t("project.aimPicture")} className="absolute inset-0 size-full object-contain" />
+    <svg ref={sheet} viewBox={`0 0 ${w} ${h}`} className="absolute inset-0 size-full cursor-crosshair touch-none"
+      onPointerDown={grab()}
+      onPointerMove={e => {
+        const now = gesture.current;
+        if (!now || !sheet.current!.hasPointerCapture(e.pointerId)) return;
+        const [x, y] = point(e);
+        const { from: [ax, ay], rect } = now;
+        onChange(rect ? moved(size, rect, x - ax, y - ay) : drawn(size, now.from, [x, y], zoom));
+      }}
+      onLostPointerCapture={() => { gesture.current = null; }}>
+      <path fillRule="evenodd" className="pointer-events-none fill-black/50" d={`M0 0H${w}V${h}H0ZM${left} ${top}H${right}V${bottom}H${left}Z`} />
+      <rect x={left} y={top} width={right - left} height={bottom - top} tabIndex={0} role="application"
+        aria-label={t(zoom ? "project.aimZoom" : "project.aimMask")} aria-roledescription={t("project.aimKeys")}
+        onKeyDown={nudge} onPointerDown={e => grab(point(e), rect)(e)}
+        vectorEffect="non-scaling-stroke" strokeWidth={2}
+        className={"cursor-move stroke-gc-primary focus-visible:stroke-white " + (zoom ? "fill-transparent" : "fill-black/70")} />
+      {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={w / 90} onPointerDown={grab(corners[(i + 2) % 4])}
+        className={"fill-white stroke-gc-primary " + (i % 2 ? "cursor-nesw-resize" : "cursor-nwse-resize")} vectorEffect="non-scaling-stroke" strokeWidth={2} />)}
+    </svg>
+  </>;
+}
+
+/** The zooms, masks and silences under the ruler: dragged, stretched by their edges, or moved with the arrows. */
+export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, onChange }: {
+  edit: Edit; pick?: Pick; view: { left: number; size: number }; busy: boolean;
+  snap: (time: number, width: number) => number; onPick: (pick: Pick) => void; onChange: (change: ProjectChange, span: Span) => void;
+}) {
+  const [draft, setDraft] = useState<Pick & { span: Span }>();
+  const grabbed = useRef<{ side: keyof Span | "all"; at: number; span: Span }>(null);
+  // An edit can renumber the items: it ends the move under way, by the pointer or a held key.
+  useLayoutEffect(() => { grabbed.current = null; setDraft(undefined); }, [edit, busy]);
+  const reach = (item: Pick, side: keyof Span | "all", from: Span, by: number, width?: number) => {
+    // Zooms cannot overlap; masks and silences can.
+    const spans = item.lane === "zoom" ? spansOf(edit, "zoom") : [spansOf(edit, item.lane)[item.index]];
+    const shown = spans.filter(s => s !== null);
+    const free = room(shown, shown.indexOf(spans[item.lane === "zoom" ? item.index : 0]!), edit.duration);
+    const near = (time: number) => width ? snap(time, width) : time;
+    const { start, end } = from;
+    if (side === "start") return { start: clamp(near(start + by), free.start, end - 1), end };
+    if (side === "end") return { start, end: clamp(near(end + by), start + 1, free.end) };
+    const to = clamp(near(start + by), free.start, free.end - (end - start));
+    return { start: to, end: to + end - start };
+  };
+  const commit = () => {
+    if (!draft) return;
+    setDraft(undefined);
+    const before = spansOf(edit, draft.lane)[draft.index];
+    if (before && (before.start !== draft.span.start || before.end !== draft.span.end)) onChange(placed(edit, draft, draft.span), draft.span);
+  };
+  const block = (lane: Lane, index: number, saved: Span) => {
+    const chosen = pick?.lane === lane && pick.index === index;
+    const span = draft?.lane === lane && draft.index === index ? draft.span : saved;
+    if (span.end <= left || span.start >= left + size) return null;
+    const handle = (side: keyof Span | "all") => ({
+      onPointerDown: (e: PointerEvent) => {
+        if (busy || e.button !== 0) return;
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        grabbed.current = { side, at: e.clientX, span };
+        // The choice removes the fields of the previous item: what is typed in one applies to it first.
+        applyTyped();
+        onPick({ lane, index });
+      },
+      onPointerMove: (e: PointerEvent) => {
+        const from = grabbed.current;
+        if (from?.side !== side || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const width = e.currentTarget.closest("[data-lane]")!.getBoundingClientRect().width;
+        const by = Math.round((e.clientX - from.at) * size / width);
+        if (by || draft) setDraft({ lane, index, span: reach({ lane, index }, side, from.span, by, width) });
+      },
+      // Taking an edge also takes the focus, whose loss elsewhere must not end the drag.
+      onLostPointerCapture: () => { grabbed.current = null; commit(); },
+      onKeyDown: (e: KeyboardEvent) => {
+        const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (!way || busy) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat && !draft) return;
+        setDraft({ lane, index, span: reach({ lane, index }, side, span, way * (e.shiftKey ? second : second / 10)) });
+      },
+      onKeyUp: commit,
+      onBlur: commit,
+    });
+    const place = (time: number) => clamp(100 * (time - left) / size, 0, 100);
+    return <div key={index} className={"absolute inset-y-0 flex min-w-2 overflow-hidden rounded " + (chosen ? "z-10 bg-gc-primary text-white" : "bg-gc-ink-2 text-gc-bg")}
+      style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}>
+      <button aria-pressed={chosen} aria-label={`${t(NAMES[lane])} ${index + 1}, ${stamp(span.start)} – ${stamp(span.end)}`}
+        className="min-w-0 flex-1 cursor-grab touch-none truncate px-3 text-left" onClick={() => onPick({ lane, index })} {...handle("all")}>
+        {lane === "zoom" ? "×" + Number(edit.zooms[index][1].factor.toFixed(2)) : index + 1}
+      </button>
+      {(["start", "end"] as const).map(side => <span key={side} role="slider" tabIndex={0} aria-label={`${t(NAMES[lane])} ${index + 1}, ${t(side === "start" ? "retouch.start" : "retouch.end")}`}
+        aria-valuemin={0} aria-valuemax={edit.duration} aria-valuenow={span[side]} aria-valuetext={stamp(span[side])}
+        className={"absolute inset-y-0 w-2 cursor-ew-resize touch-none bg-black/25 " + (side === "start" ? "left-0" : "right-0")} {...handle(side)} />)}
+    </div>;
+  };
+  return <div className="max-h-[84px] shrink-0 space-y-1 overflow-y-auto">
+    {LANES.map(([lane, label]) => {
+      const spans = spansOf(edit, lane);
+      return spans.length > 0 && <div key={lane} className="flex items-center gap-3 pr-2">
+        <span className="w-28 truncate">{t(label)}</span>
+        <div data-lane className="relative h-6 min-w-0 flex-1 rounded bg-gc-fill">{spans.map((span, i) => span && block(lane, i, span))}</div>
+      </div>;
+    })}
+  </div>;
+}
+
+/** Adds an item over the selection, and sets the chosen one. */
+export function Items({ edit, range, pick, onPick, onAim, onChange }: {
+  edit: Edit; range: Span; pick?: Pick; onPick: (pick?: Pick) => void;
+  onAim: (lane: "zoom" | "mask", index: number | null, span: Span) => void; onChange: (change: ProjectChange, span?: Span) => void;
+}) {
+  const chosen = useRef<HTMLSelectElement>(null);
+  useEffect(() => { if (pick) chosen.current?.scrollIntoView({ block: "start" }); }, [pick?.lane, pick?.index]);
+  const zooms = spansOf(edit, "zoom").filter(span => span !== null);
+  const crowded = zooms.some(({ start, end }) => start < range.end && range.start < end);
+  const span = pick && spansOf(edit, pick.lane)[pick.index];
+  const zoom = pick?.lane === "zoom" ? edit.zooms[pick.index]?.[1] : undefined;
+  const length = span ? span.end - span.start : 0;
+  const start = zoom && span ? gap(zooms, span.end, length, edit.duration) : undefined;
+  const all = LANES.flatMap(([lane]) => spansOf(edit, lane).map((span, index) => ({ lane, index, span })));
+  const respan = (next: Span) => pick && next.start < next.end && onChange(placed(edit, pick, next), next);
+  const rezoom = (change: Partial<Zoom>) => zoom && span && pick && onChange({ zoom: { ...zoom, ...change, index: pick.index, span } }, span);
+  // A ramp fits in the source passage, which a cut inside makes longer than what shows.
+  const inner = zoom ? zoom.span.end - zoom.span.start : 0;
+  const ramp = (side: "enter" | "exit", other: number) => zoom && <Time label={t(side === "enter" ? "project.enter" : "project.exit")}
+    value={zoom[side]} max={inner - other} commit={ticks => ticks !== zoom[side] && rezoom({ [side]: ticks })} />;
+  return <>
+    <div className="flex flex-wrap gap-1 border-t border-gc-line pt-2">
+      <button className={button} disabled={crowded} title={t(crowded ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
+      <button className={button} title={t("project.onSelection")} onClick={() => onAim("mask", null, range)}>{t("project.addMask")}</button>
+      <button className={button} title={t("project.silenceHint")} onClick={() => onChange({ silence: { index: null, span: range } }, range)}>{t("project.addSilence")}</button>
+    </div>
+    {all.length > 0 && <select ref={chosen} className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.items")}
+      value={pick ? pick.lane + pick.index : ""} onChange={e => onPick(all.find(({ lane, index }) => lane + index === e.target.value))}>
+      <option value="">{t("project.items")}</option>
+      {all.map(({ lane, index, span }) => <option key={lane + index} value={lane + index}>
+        {t(NAMES[lane])} {index + 1} · {span ? stamp(span.start) : t("project.itemRemoved")}</option>)}
+    </select>}
+    {pick && span === null && <p>{t("project.itemRemovedHint")}</p>}
+    {/* What is still being typed belongs to one item: it goes with it. */}
+    {pick && span && <Fragment key={pick.lane + pick.index}>
+      <Time label={t("retouch.start")} value={span.start} max={edit.duration} commit={start => start !== span.start && respan({ ...span, start })} />
+      <Time label={t("retouch.end")} value={span.end} max={edit.duration} commit={end => end !== span.end && respan({ ...span, end })} />
+      {zoom && <>
+        <Numeric label={t("project.factor")} value={Number(zoom.factor.toFixed(2))} min={FACTOR.min} max={FACTOR.max} step={0.01} commit={factor => rezoom({ factor })} />
+        {ramp("enter", zoom.exit)}
+        {ramp("exit", zoom.enter)}
+        <label className="flex items-center gap-2"><input type="checkbox" checked={zoom.smooth} onChange={e => rezoom({ smooth: e.target.checked })} />{t("project.smooth")}</label>
+        <p className="text-gc-ink-2">{t("project.zoomContent")}</p>
+      </>}
+      <div className="flex flex-wrap gap-1">
+        {pick.lane !== "silence" && <button className={button} onClick={() => onAim(pick.lane as "zoom" | "mask", pick.index, span)}>{t("project.redraw")}</button>}
+        {zoom && <>
+          <button className={button} disabled={start === undefined} onClick={() => {
+            const copy = { start: start!, end: start! + length };
+            onChange(zoomChange(null, zoom, copy), copy);
+          }}>{t("project.duplicate")}</button>
+          <button className={button} disabled={edit.zooms.length < 2} onClick={() => onChange({ zoomFactor: zoom.factor }, span)}>{t("project.factorAll")}</button>
+        </>}
+      </div>
+    </Fragment>}
+    {pick && <button className={button + " self-start text-gc-record"} onClick={() => {
+      const { lane, index } = pick;
+      onPick();
+      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : { removeSilence: index }, span ?? undefined);
+    }}>{t("project.delete")}</button>}
+  </>;
+}

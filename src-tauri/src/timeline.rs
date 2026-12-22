@@ -2,13 +2,14 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Segment {
     pub source: Range<i64>,
     pub output: Range<i64>,
 }
 
-#[cfg(test)]
 impl Segment {
     /// Round a protected span outwards on the global output sample grid.
     pub fn muted_samples(&self, span: &Range<i64>, rate: u32) -> Option<Range<usize>> {
@@ -21,6 +22,74 @@ impl Segment {
             |t| i128::from(self.output.start + (t - self.source.start)) * i128::from(rate);
         let second = i128::from(crate::media::SECOND);
         Some((position(start) / second) as usize..((position(end) + second - 1) / second) as usize)
+    }
+}
+
+/// Enlarge the picture around `center` (source pixels). Times use the source
+/// clock, so a cut hides part of a zoom without moving the rest of it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Zoom {
+    pub span: Range<i64>,
+    pub center: [f64; 2],
+    pub factor: f64,
+    pub enter: i64,
+    pub exit: i64,
+    pub smooth: bool,
+}
+
+impl Zoom {
+    pub fn valid(&self, (w, h): (u32, u32), duration: i64) -> bool {
+        let length = self.span.end.saturating_sub(self.span.start);
+        self.span.start >= 0
+            && length > 0
+            && self.span.end <= duration
+            && self.enter >= 0
+            && self.exit >= 0
+            && self.enter.saturating_add(self.exit) <= length
+            && (1.01..=8.).contains(&self.factor)
+            && (0. ..=f64::from(w)).contains(&self.center[0])
+            && (0. ..=f64::from(h)).contains(&self.center[1])
+    }
+
+    /// Whether the framing can change while this source range is shown.
+    pub fn moves(&self, shown: &Range<i64>) -> bool {
+        let enter = self.span.start..self.span.start + self.enter.max(1);
+        let exit = self.span.end - self.exit.max(1)..self.span.end;
+        [enter, exit]
+            .iter()
+            .any(|ramp| shown.start < ramp.end && shown.end > ramp.start)
+    }
+
+    /// The source rectangle [x, y, width, height] shown at `time`.
+    pub fn crop(&self, time: i64, (w, h): (u32, u32)) -> Option<[f64; 4]> {
+        if !self.span.contains(&time) {
+            return None;
+        }
+        let ramp = |elapsed: i64, length: i64| {
+            if elapsed >= length {
+                1.
+            } else {
+                elapsed as f64 / length as f64
+            }
+        };
+        let mut p =
+            ramp(time - self.span.start, self.enter).min(ramp(self.span.end - time, self.exit));
+        if self.smooth {
+            p = p * p * (3. - 2. * p);
+        }
+        // Equal steps of a power look like a steady movement. The corner
+        // follows the scale, so the frame never leaves the source.
+        let scale = self.factor.powf(p);
+        let share = (1. - 1. / scale) / (1. - 1. / self.factor);
+        let side = |center: f64, length: u32| {
+            let length = f64::from(length);
+            let last =
+                (center - length / self.factor / 2.).clamp(0., length - length / self.factor);
+            (last * share, length / scale)
+        };
+        let ((x, width), (y, height)) = (side(self.center[0], w), side(self.center[1], h));
+        Some([x, y, width, height])
     }
 }
 
@@ -89,6 +158,26 @@ impl Timeline {
             .contains(&output)
             .then(|| segment.source.start + (output - segment.output.start))
     }
+
+    /// Where a source span shows, joins folded. None once it is all cut.
+    pub fn shown(&self, source: &Range<i64>) -> Option<Range<i64>> {
+        let mut parts = self.segments.iter().filter_map(|s| {
+            let start = source.start.max(s.source.start);
+            let end = source.end.min(s.source.end);
+            let offset = s.output.start - s.source.start;
+            (start < end).then(|| start + offset..end + offset)
+        });
+        let first = parts.next()?;
+        Some(first.start..parts.next_back().map_or(first.end, |last| last.end))
+    }
+
+    /// The source span behind an output range, removed passages included.
+    pub fn covered(&self, output: &Range<i64>) -> Option<Range<i64>> {
+        if output.is_empty() {
+            return None;
+        }
+        Some(self.source_at(output.start)?..self.source_at(output.end - 1)? + 1)
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +196,52 @@ mod tests {
         assert_eq!(left.muted_samples(&across, 48000), Some(47999..48000));
         assert_eq!(right.muted_samples(&across, 48000), Some(48000..48001));
         assert_eq!(right.muted_samples(&(SECOND..2 * SECOND), 48000), None);
+    }
+
+    #[test]
+    fn a_zoom_reaches_each_corner_and_never_leaves_the_picture() {
+        let size = (1920, 1080);
+        for (center, corner) in [
+            ([0., 0.], [0., 0.]),
+            ([1920., 0.], [1440., 0.]),
+            ([0., 1080.], [0., 810.]),
+            ([1920., 1080.], [1440., 810.]),
+        ] {
+            for smooth in [false, true] {
+                let zoom = Zoom {
+                    span: 20 * SECOND..23 * SECOND,
+                    center,
+                    factor: 4.,
+                    enter: SECOND,
+                    exit: SECOND / 2,
+                    smooth,
+                };
+                assert_eq!(zoom.crop(20 * SECOND - 1, size), None);
+                assert_eq!(zoom.crop(23 * SECOND, size), None);
+                let whole = [0., 0., 1920., 1080.];
+                assert_eq!(zoom.crop(20 * SECOND, size), Some(whole));
+                for held in [21 * SECOND, 22 * SECOND + SECOND / 2] {
+                    let crop = zoom.crop(held, size).unwrap();
+                    let expected = [corner[0], corner[1], 480., 270.];
+                    for (a, b) in crop.iter().zip(expected) {
+                        assert!((a - b).abs() < 1e-6, "{crop:?}");
+                    }
+                }
+                let mut width = 1920.;
+                for n in 0..=300 {
+                    let time = 20 * SECOND + n * SECOND / 100;
+                    let Some([x, y, w, h]) = zoom.crop(time, size) else {
+                        assert_eq!(n, 300);
+                        break;
+                    };
+                    assert!(x >= 0. && y >= 0. && x + w <= 1920.001 && y + h <= 1080.001);
+                    assert!((w / h - 16. / 9.).abs() < 1e-6);
+                    // In, then out: never back and forth.
+                    assert!(if n <= 250 { w <= width } else { w >= width }, "{n}");
+                    width = w;
+                }
+            }
+        }
     }
 
     #[test]

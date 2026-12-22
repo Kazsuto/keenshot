@@ -357,6 +357,7 @@ fn main() {
             commands::project_list,
             commands::project_open,
             commands::project_document,
+            commands::project_player,
             commands::record_screen,
             commands::record_do,
             commands::record_state,

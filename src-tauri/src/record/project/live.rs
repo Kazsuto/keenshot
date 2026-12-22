@@ -4,9 +4,11 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use studio::{Control, Inputs, Levels, Plan, Probe, Status};
 use tauri::{Manager, WebviewWindow};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, WM_DISPLAYCHANGE,
-    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    IsIconic, IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+    WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 
 #[cfg(not(test))]
@@ -22,7 +24,8 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static ASLEEP: AtomicBool = AtomicBool::new(false);
 // Latch even a lock and unlock between two ticks. Never resume on a notification.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
-static BAR: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+// The label and window handle of the bar, and its last sign of life.
+static BAR: Mutex<Option<(String, isize, Instant)>> = Mutex::new(None);
 
 pub fn system_event(message: u32, value: u32) {
     match (message, value) {
@@ -42,17 +45,26 @@ fn available() -> bool {
     WATCHING.load(SeqCst) && !LOCKED.load(SeqCst) && !ASLEEP.load(SeqCst)
 }
 
-fn ready(app: &AppHandle) -> bool {
+/// Asks Windows, not the UI thread. A closed bar has no visible window left, and `watch_bar` tells it too.
+pub fn shown(bar: isize) -> bool {
+    let bar = HWND(bar as *mut c_void);
+    // SAFETY: both calls accept any value, even the handle of a window that no longer exists.
+    unsafe { IsWindowVisible(bar).as_bool() && !IsIconic(bar).as_bool() }
+}
+
+/// Asked by the capture loop: never waits for the UI thread.
+fn ready() -> bool {
     if !available() {
         return false;
     }
-    let Some((label, at)) = BAR.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
+    let Some((_, handle, at)) = BAR.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
         return false;
     };
-    at.elapsed() < Duration::from_secs(1) && devices::visible(app, &label)
+    at.elapsed() < Duration::from_secs(1) && devices::visible(handle)
 }
 
 pub fn control(window: WebviewWindow, action: Control) -> Result<(), String> {
+    let handle = window.hwnd().map_err(crate::text)?.0 as isize;
     let mut bar = BAR.lock().map_err(crate::text)?;
     let active = LIVE.lock().map_err(crate::text)?;
     let live = active
@@ -60,12 +72,12 @@ pub fn control(window: WebviewWindow, action: Control) -> Result<(), String> {
         .filter(|l| l.state.project.is_some())
         .ok_or(NO_BAR)?;
     if matches!(action, Control::Ready) {
-        *bar = Some((window.label().into(), Instant::now()));
+        *bar = Some((window.label().into(), handle, Instant::now()));
         return Ok(());
     }
     if !bar
         .as_ref()
-        .is_some_and(|(label, _)| label == window.label())
+        .is_some_and(|(label, ..)| label == window.label())
     {
         return Err(NO_BAR.into());
     }
@@ -358,24 +370,8 @@ pub fn retry_removals(app: &AppHandle) {
         data: &data,
         temp: &temp,
     };
-    // Keep the verified directory open while looking for pending removals.
-    let Ok(_root) = storage.checked_drafts() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(data.join("video-drafts")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<u128>().ok())
-        else {
-            continue;
-        };
-        if storage.draft(id) == entry.path() && storage.retry_gesture_removal(id).is_err() {
-            devices::failed(app);
-        }
+    if !storage.sweep() {
+        devices::undeleted(app);
     }
 }
 
@@ -391,19 +387,26 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// Before the first image every action but pause cancels the take, as `record::act` does for Quick.
+    fn cancelled(&self) -> bool {
+        self.rx
+            .recv_timeout(Duration::from_millis(20))
+            .is_ok_and(|action| action != Action::Pause)
+    }
+
     fn run(&mut self) -> Result<(), String> {
         let wait = Instant::now();
-        while !ready(self.app) {
+        while !ready() {
             if wait.elapsed() > Duration::from_secs(3) || self.epoch != EPOCH.load(SeqCst) {
                 return Err(NO_BAR.into());
             }
-            if self.rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+            if self.cancelled() {
                 return Ok(());
             }
         }
         let countdown = Instant::now() + Duration::from_secs(self.status.countdown.into());
         while Instant::now() < countdown {
-            if !ready(self.app) || self.epoch != EPOCH.load(SeqCst) {
+            if !ready() || self.epoch != EPOCH.load(SeqCst) {
                 return Err(NO_BAR.into());
             }
             let seconds = countdown
@@ -414,13 +417,13 @@ impl Session<'_> {
                 self.status.countdown = seconds as u8;
                 set_state(self.app, |s| s.project = Some(self.status.clone()));
             }
-            if self.rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+            if self.cancelled() {
                 return Ok(());
             }
         }
         self.status.countdown = 0;
         loop {
-            if !ready(self.app) || self.epoch != EPOCH.load(SeqCst) {
+            if !ready() || self.epoch != EPOCH.load(SeqCst) {
                 return Err(NO_BAR.into());
             }
             let app = self.app;
@@ -482,7 +485,7 @@ fn drive(session: &mut Session<'_>, take: &mut Take<'_>) -> Result<Action, Strin
     loop {
         let order = session.rx.recv_timeout(Duration::from_millis(6)).ok();
         let epoch = EPOCH.load(SeqCst);
-        let safe = ready(app);
+        let safe = ready();
         let interrupted = !safe || epoch != session.epoch;
         session.epoch = epoch;
         let status = &mut session.status;
@@ -519,7 +522,7 @@ fn drive(session: &mut Session<'_>, take: &mut Take<'_>) -> Result<Action, Strin
                 if !take.armed {
                     take.resume(|input, id| devices::audio(app, input, id), |_| {})?;
                 }
-                if epoch == EPOCH.load(SeqCst) && ready(app) {
+                if epoch == EPOCH.load(SeqCst) && ready() {
                     frames = Some(source);
                     status.interrupted = false;
                 }

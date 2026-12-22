@@ -26,7 +26,22 @@ pub const SCREEN_BPP: f64 = 0.12;
 
 const VIDEO_STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL_STREAMS: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
-const ANY_STREAM: u32 = MF_SOURCE_READER_ANY_STREAM.0 as u32;
+
+// Short studio portions share the CPU with the encoder and the display.
+// Bound decoder parallelism before the first sample, without reordering
+// timestamps through the low-latency mode.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn preview_workers(reader: &IMFSourceReader) -> windows::core::Result<()> {
+    let reader: IMFSourceReaderEx = reader.cast()?;
+    let mut decoder = None;
+    // SAFETY: Video was selected and negotiated. The first transform is
+    // the decoder. Both the output and the LONG value live across the call.
+    unsafe {
+        reader.GetTransformForStream(VIDEO_STREAM, 0, None, &mut decoder)?;
+        let api: ICodecAPI = decoder.ok_or_else(windows::core::Error::empty)?.cast()?;
+        api.SetValue(&CODECAPI_AVDecNumWorkerThreads, &2_i32.into())
+    }
+}
 
 /// The H.264 bit rate of a video of `size` at `fps`: `bpp` bits per pixel and frame, and never under the
 /// share of 2 Mbit/s that `bpp` is of a screen recording's.
@@ -58,7 +73,7 @@ pub fn init_thread() -> Result<Option<Apartment>, String> {
     Ok(com)
 }
 
-fn pack(high: u32, low: u32) -> u64 {
+pub(crate) fn pack(high: u32, low: u32) -> u64 {
     (high as u64) << 32 | low as u64
 }
 
@@ -140,6 +155,19 @@ pub struct Writer {
     _com: Option<Apartment>,
 }
 
+struct Encoding {
+    bpp: f64,
+    preserve_timing: bool,
+    hardware: bool,
+    low_latency: bool,
+}
+
+enum Destination<'a> {
+    File(&'a Path),
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    Memory(&'a IMFByteStream),
+}
+
 impl Writer {
     /// `tracks` gives the channels (1 or 2) of each audio track; `bpp` the video's bits per pixel and frame.
     pub fn create(
@@ -162,6 +190,34 @@ impl Writer {
         bpp: f64,
         preserve_timing: bool,
     ) -> Result<Writer, String> {
+        Self::encode(
+            Destination::File(path),
+            source,
+            size,
+            fps,
+            tracks,
+            Encoding {
+                bpp,
+                preserve_timing,
+                hardware: !preserve_timing || source == size,
+                low_latency: false,
+            },
+        )
+    }
+
+    fn encode(
+        destination: Destination<'_>,
+        source: (u32, u32),
+        size: (u32, u32),
+        fps: u32,
+        tracks: &[u32],
+        Encoding {
+            bpp,
+            preserve_timing,
+            hardware,
+            low_latency,
+        }: Encoding,
+    ) -> Result<Writer, String> {
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; `attributes` is written by MFCreateAttributes before use.
         unsafe {
@@ -183,19 +239,29 @@ impl Writer {
                 .map_err(text)?;
             // Opening a hardware encoder per reduced project portion costs
             // more than encoding the short preview in software.
-            if !preserve_timing || source == size {
+            if hardware {
                 attributes
                     .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
                     .map_err(text)?;
+            }
+            if low_latency {
+                attributes.SetUINT32(&MF_LOW_LATENCY, 1).map_err(text)?;
             }
             // Converting to the nominal frame rate can move an excluded
             // frame across a cut. Preserve timestamps on both paths.
             if preserve_timing {
                 attributes.SetUINT32(&MF_XVP_DISABLE_FRC, 1).map_err(text)?;
             }
-            let sink =
-                MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
-                    .map_err(text)?;
+            let sink = match destination {
+                Destination::File(path) => {
+                    MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)
+                }
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                Destination::Memory(stream) => {
+                    MFCreateSinkWriterFromURL(windows::core::PCWSTR::null(), stream, &attributes)
+                }
+            }
+            .map_err(text)?;
 
             let bitrate = bitrate(size, fps, bpp);
             let output = video_type(&MFVideoFormat_H264, size, fps).map_err(text)?;
@@ -410,6 +476,23 @@ impl Frames {
         told.map_or_else(|| last_frame(path), Ok)
     }
 
+    // Clip AAC padding beyond the final picture. Existing descriptors may
+    // still use the container duration. Keep the two clocks distinct.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub fn project_length(&self, path: &Path) -> Result<i64, String> {
+        let duration = self.length(path)?;
+        let end = video_tail(path, Some(duration))?;
+        if end <= 0 {
+            return Ok(duration);
+        }
+        // PTS and duration are converted separately from track units.
+        Ok(match end % SECOND {
+            1 => end - 1,
+            n if n == SECOND - 1 => end.saturating_add(1),
+            _ => end,
+        })
+    }
+
     /// The next frame and when it shows, `None` at the end.
     pub fn next(&mut self) -> Result<Option<(i64, RgbaImage)>, String> {
         self.next_from(i64::MIN)
@@ -439,11 +522,8 @@ impl Frames {
         Ok(Some((time, image)))
     }
 
-    /// Like `next_from`, the frame left as top-down BGRA rows, which the writer takes.
-    pub fn next_bgra(&mut self, from: i64) -> Result<Option<(i64, Vec<u8>)>, String> {
-        // SAFETY: Media Foundation was started on the thread that opened this reader. Each buffer is
-        // locked before its rows are read and unlocked after; its length is checked against `height`
-        // rows of `width` * 4 bytes at the pitch used, and the frame size is checked unchanged.
+    fn next_sample(&mut self, from: i64) -> Result<Option<(i64, IMFSample)>, String> {
+        // SAFETY: Media Foundation was started on the thread that opened this reader.
         unsafe {
             loop {
                 let (mut flags, mut time, mut read) = (0, 0, None);
@@ -473,68 +553,77 @@ impl Frames {
                         return Err("the video changes size midway".into());
                     }
                 }
-                let Some(read) = read.filter(|_| time >= from) else {
-                    continue;
-                };
-                let line = self.width as usize * 4;
-                let short = || "the frame is truncated".to_string();
-                // A 2D buffer tells where its first row is and the step to the next, negative when they
-                // run bottom-up; a plain one follows the stride of the media type.
-                let buffer = read.GetBufferByIndex(0).map_err(text)?;
-                let flat = buffer.cast::<IMF2DBuffer>().ok();
-                let (first, pitch, plain) = match &flat {
-                    Some(flat) => {
-                        if (flat.GetContiguousLength().map_err(text)? as usize)
-                            < line * self.height as usize
-                        {
-                            return Err(short());
-                        }
-                        let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
-                        flat.Lock2D(&mut first, &mut pitch).map_err(text)?;
-                        // Rows closer than a line overlap: the frame would be read wrong, the plain branch refuses it too.
-                        if (pitch.unsigned_abs() as usize) < line {
-                            let _ = flat.Unlock2D();
-                            return Err(short());
-                        }
-                        (first, pitch as isize, None)
-                    }
-                    None => {
-                        let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
-                        let (mut data, mut length) = (std::ptr::null_mut(), 0);
-                        buffer
-                            .Lock(&mut data, None, Some(&mut length))
-                            .map_err(text)?;
-                        let needed = self.stride.unsigned_abs() as usize
-                            * (self.height as usize).saturating_sub(1)
-                            + line;
-                        if (length as usize) < needed
-                            || (self.stride.unsigned_abs() as usize) < line
-                        {
-                            let _ = buffer.Unlock();
-                            return Err(short());
-                        }
-                        let first = if self.stride < 0 {
-                            data.offset(-(self.stride as isize) * (self.height as isize - 1))
-                        } else {
-                            data
-                        };
-                        (first, self.stride as isize, Some(buffer))
-                    }
-                };
-                let mut bgra = Vec::with_capacity((self.width * self.height * 4) as usize);
-                for row in 0..self.height as isize {
-                    bgra.extend_from_slice(std::slice::from_raw_parts(
-                        first.offset(row * pitch),
-                        self.width as usize * 4,
-                    ));
+                if let Some(read) = read.filter(|_| time >= from) {
+                    return Ok(Some((time, read)));
                 }
-                match (flat, plain) {
-                    (Some(flat), _) => flat.Unlock2D().map_err(text)?,
-                    (_, Some(plain)) => plain.Unlock().map_err(text)?,
-                    _ => {}
-                }
-                return Ok(Some((time, bgra)));
             }
+        }
+    }
+
+    /// Like `next_from`, the frame left as top-down BGRA rows, which the writer takes.
+    pub fn next_bgra(&mut self, from: i64) -> Result<Option<(i64, Vec<u8>)>, String> {
+        let Some((time, read)) = self.next_sample(from)? else {
+            return Ok(None);
+        };
+        // SAFETY: Each buffer stays locked while reading. Its length is checked against
+        // `height` rows of `width` * 4 bytes at the pitch used, and next_sample checks the size.
+        unsafe {
+            let line = self.width as usize * 4;
+            let short = || "the frame is truncated".to_string();
+            // A 2D buffer tells where its first row is and the step to the next, negative when they
+            // run bottom-up; a plain one follows the stride of the media type.
+            let buffer = read.GetBufferByIndex(0).map_err(text)?;
+            let flat = buffer.cast::<IMF2DBuffer>().ok();
+            let (first, pitch, plain) = match &flat {
+                Some(flat) => {
+                    if (flat.GetContiguousLength().map_err(text)? as usize)
+                        < line * self.height as usize
+                    {
+                        return Err(short());
+                    }
+                    let (mut first, mut pitch) = (std::ptr::null_mut(), 0);
+                    flat.Lock2D(&mut first, &mut pitch).map_err(text)?;
+                    // Rows closer than a line overlap: the frame would be read wrong, the plain branch refuses it too.
+                    if (pitch.unsigned_abs() as usize) < line {
+                        let _ = flat.Unlock2D();
+                        return Err(short());
+                    }
+                    (first, pitch as isize, None)
+                }
+                None => {
+                    let buffer = read.ConvertToContiguousBuffer().map_err(text)?;
+                    let (mut data, mut length) = (std::ptr::null_mut(), 0);
+                    buffer
+                        .Lock(&mut data, None, Some(&mut length))
+                        .map_err(text)?;
+                    let needed = self.stride.unsigned_abs() as usize
+                        * (self.height as usize).saturating_sub(1)
+                        + line;
+                    if (length as usize) < needed || (self.stride.unsigned_abs() as usize) < line {
+                        let _ = buffer.Unlock();
+                        return Err(short());
+                    }
+                    let first = if self.stride < 0 {
+                        data.offset(-(self.stride as isize) * (self.height as isize - 1))
+                    } else {
+                        data
+                    };
+                    (first, self.stride as isize, Some(buffer))
+                }
+            };
+            let mut bgra = Vec::with_capacity((self.width * self.height * 4) as usize);
+            for row in 0..self.height as isize {
+                bgra.extend_from_slice(std::slice::from_raw_parts(
+                    first.offset(row * pitch),
+                    self.width as usize * 4,
+                ));
+            }
+            match (flat, plain) {
+                (Some(flat), _) => flat.Unlock2D().map_err(text)?,
+                (_, Some(plain)) => plain.Unlock().map_err(text)?,
+                _ => {}
+            }
+            Ok(Some((time, bgra)))
         }
     }
 }
@@ -549,6 +638,10 @@ pub fn probe(path: &Path) -> Result<(RgbaImage, u64), String> {
 
 /// When the last frame shows, read without decoding: a file cut short by a crash does not tell its length.
 pub fn last_frame(path: &Path) -> Result<i64, String> {
+    video_tail(path, None)
+}
+
+fn video_tail(path: &Path, duration: Option<i64>) -> Result<i64, String> {
     // SAFETY: Media Foundation is started on this thread by the `Frames::open` or `probe` that calls this.
     unsafe {
         let reader =
@@ -559,6 +652,11 @@ pub fn last_frame(path: &Path) -> Result<i64, String> {
         reader
             .SetStreamSelection(VIDEO_STREAM, true)
             .map_err(text)?;
+        if let Some(duration) = duration.filter(|&d| d > SECOND) {
+            reader
+                .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(duration - SECOND))
+                .map_err(text)?;
+        }
         let mut last = 0;
         loop {
             let (mut flags, mut time, mut read) = (0, 0, None);
@@ -575,8 +673,14 @@ pub fn last_frame(path: &Path) -> Result<i64, String> {
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 return Ok(last);
             }
-            if read.is_some() {
-                last = time;
+            if let Some(sample) = read {
+                if duration.is_some() {
+                    if let Ok(span) = sample.GetSampleDuration() {
+                        last = last.max(time.checked_add(span).ok_or("invalid video duration")?);
+                    }
+                } else {
+                    last = time;
+                }
             }
         }
     }
@@ -673,11 +777,11 @@ pub struct TrackLevel {
 pub struct Mix {
     reader: IMFSourceReader,
     streams: Vec<u32>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     shifts: Vec<i64>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     shifted: Vec<Option<IMFSourceReader>>,
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     silence: Vec<std::ops::Range<i64>>,
     /// Rate, channels and project gain. Quick retouch keeps its global volume after mixing.
     formats: Vec<(u32, usize, Option<f64>)>,
@@ -701,7 +805,7 @@ impl Mix {
         Self::decode(path, start, end, None)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub fn project(
         path: &Path,
         start: i64,
@@ -787,11 +891,11 @@ impl Mix {
             Ok(Some(Mix {
                 _com: com,
                 reader,
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
                 shifts: vec![0; streams.len()],
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
                 shifted: vec![None; streams.len()],
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
                 silence: Vec::new(),
                 formats,
                 ended: vec![false; streams.len()],
@@ -839,21 +943,22 @@ impl Mix {
             .collect())
     }
 
-    /// Reads one packet of any track and mixes it in.
-    fn read(&mut self, _pending: usize) -> Result<(), String> {
-        let (mut index, mut flags, mut time, mut read) = (0, 0, 0, None);
+    /// Reads one packet of track `at` and mixes it in. Asking for that track leaves the finished ones alone:
+    /// deselecting a track while Windows prepares another can shut the whole reader down.
+    fn read(&mut self, at: usize) -> Result<(), String> {
+        let (mut flags, mut time, mut read) = (0, 0, None);
         let reader = &self.reader;
-        #[cfg(test)]
-        let reader = self.shifted[_pending].as_ref().unwrap_or(reader);
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        let reader = self.shifted[at].as_ref().unwrap_or(reader);
         // SAFETY: Media Foundation was started on the thread that opened this reader (`open`, and the reader is not
         // `Send`). The buffer is read while locked, as `size / 2` i16 samples (16-bit PCM, set in `open`; Media
         // Foundation buffers are aligned), and nothing between `Lock` and `Unlock` can return early.
         unsafe {
             reader
                 .ReadSample(
-                    ANY_STREAM,
+                    self.streams[at],
                     0,
-                    Some(&mut index),
+                    None,
                     Some(&mut flags),
                     Some(&mut time),
                     Some(&mut read),
@@ -862,19 +967,10 @@ impl Mix {
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err("the sound cannot be read".into());
             }
-            let Some(at) = self.streams.iter().position(|&stream| stream == index) else {
-                return Ok(());
-            };
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
             let time = time.saturating_add(self.shifts[at]);
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || time >= self.end {
-                // A track past the end is read no further; one that still answers ends the reading.
-                if self.ended[at] {
-                    self.ended.fill(true);
-                    return Ok(());
-                }
                 self.ended[at] = true;
-                let _ = reader.SetStreamSelection(index, false);
                 return Ok(());
             }
             let Some(read) = read else { return Ok(()) };
@@ -943,7 +1039,7 @@ impl Mix {
         if self.mixed.len() < held {
             self.mixed.resize(held, 0.);
         }
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
         let mut spans = self.silence.as_slice();
         for target in begin..stop {
             let source = (target as f64 - first) / step;
@@ -951,8 +1047,10 @@ impl Mix {
             let after = (source as usize + 1).clamp(lo, hi - 1);
             // Advance only to the first tap. The next interpolation can
             // still reuse it, including at a fractional protection edge.
-            #[cfg(test)]
-            let muted = {
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            let muted = if spans.is_empty() {
+                [false; 2]
+            } else {
                 let rate = i128::from(rate);
                 let at =
                     |frame: usize| i128::from(time) * rate + frame as i128 * i128::from(SECOND);
@@ -970,7 +1068,7 @@ impl Mix {
                 })
             };
             let channel = |frame: usize, side: usize| {
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
                 if muted[usize::from(frame != before)] {
                     return 0.;
                 }
@@ -1065,27 +1163,31 @@ pub(crate) fn boundary(index: i64, rate: u32) -> i64 {
     (i128::from(index) * i128::from(SECOND) / i128::from(rate)) as i64
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn sample_at(time: i64) -> usize {
     (i128::from(time) * i128::from(RATE) / i128::from(SECOND)) as usize
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 struct ProjectSound {
     origin: usize,
+    lead: i64,
     written: usize,
     silence: Vec<std::ops::Range<usize>>,
+    #[cfg(test)]
     trace: Option<BufWriter<File>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 impl ProjectSound {
     fn new(offset: i64) -> Self {
         let origin = sample_at(offset);
         Self {
             origin,
+            lead: 0,
             written: origin,
             silence: Vec::new(),
+            #[cfg(test)]
             trace: None,
         }
     }
@@ -1111,6 +1213,7 @@ impl ProjectSound {
                 let b = span.end.clamp(self.written, next);
                 pcm[2 * (a - self.written)..2 * (b - self.written)].fill(0);
             }
+            #[cfg(test)]
             if let Some(trace) = &mut self.trace {
                 use std::io::Write;
                 for sample in &pcm {
@@ -1118,14 +1221,14 @@ impl ProjectSound {
                 }
             }
             let time = self.stamp(self.written);
-            writer.audio_for(0, &pcm, time, self.stamp(next) - time)?;
+            writer.audio_for(0, &pcm, time + self.lead, self.stamp(next) - time)?;
             self.written = next;
         }
         Ok(())
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 #[derive(Default)]
 pub(crate) struct ProjectTrial {
     // All protection times use the original, uncut source clock.
@@ -1134,11 +1237,97 @@ pub(crate) struct ProjectTrial {
     // Stream id and signed milliseconds, applied before cuts.
     pub shifts: Vec<(u32, i32)>,
     // Source crop and output dimensions.
+    #[cfg(test)]
     pub zoom: Option<([u32; 4], (u32, u32))>,
+    pub zooms: Vec<crate::timeline::Zoom>,
+    // Ticks of the edited film already composed, for the caller's display.
+    pub progress: std::sync::atomic::AtomicI64,
+    #[cfg(test)]
     pub trace: Option<std::path::PathBuf>,
     // Clip on the edited clock, independently of the source file's origin.
     pub portion: Option<std::ops::Range<i64>>,
     pub preview: bool,
+    pub preview_width: Option<u32>,
+    pub prime_audio: bool,
+}
+
+/// Half of a picture's size, with the even sides H.264 needs.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn halved((w, h): (u32, u32)) -> (u32, u32) {
+    (((w / 2) & !1).max(2), ((h / 2) & !1).max(2))
+}
+
+/// A picture's size once `width` limits it, never enlarged. 0 keeps it.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn fitted_width((w, h): (u32, u32), width: u32) -> (u32, u32) {
+    if width == 0 || width >= w {
+        return (w, h);
+    }
+    let height = u64::from(h) * u64::from(width) / u64::from(w);
+    (width, (height as u32).max(1))
+}
+
+/// Enlarge a fractional part of an already protected picture. A blend of
+/// two equal colours is that exact colour, so a black mask stays black.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn magnify(
+    pixels: &[u8],
+    (w, h): (u32, u32),
+    [x, y, width, height]: [f64; 4],
+    (ow, oh): (u32, u32),
+) -> Result<Vec<u8>, String> {
+    let source = pixels.as_chunks::<4>().0;
+    if source.len() < w as usize * h as usize {
+        return Err("truncated source".into());
+    }
+    // The two neighbours of each output pixel's centre, and their share.
+    let taps = |start: f64, length: f64, count: u32, limit: u32| -> Vec<(usize, usize, u32)> {
+        let last = limit as usize - 1;
+        (0..count)
+            .map(|i| {
+                let at = start + (f64::from(i) + 0.5) * length / f64::from(count) - 0.5;
+                let at = at.clamp(0., last as f64);
+                let near = at as usize;
+                (near, (near + 1).min(last), (at.fract() * 256.) as u32)
+            })
+            .collect()
+    };
+    let columns = taps(x, width, ow, w);
+    let rows = taps(y, height, oh, h);
+    // Two of the four channels at a time in one integer.
+    let blend = |a: u32, b: u32, share: u32| {
+        const PAIR: u32 = 0x00ff_00ff;
+        let low = ((a & PAIR) * (256 - share) + (b & PAIR) * share) >> 8;
+        let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
+        (low & PAIR) | (high & !PAIR)
+    };
+    let mut out = vec![0; ow as usize * oh as usize * 4];
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let band = rows.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (out, rows) in out
+            .chunks_mut(band * ow as usize * 4)
+            .zip(rows.chunks(band))
+        {
+            let columns = &columns;
+            scope.spawn(move || {
+                for (line, &(top, bottom, down)) in out.chunks_exact_mut(ow as usize * 4).zip(rows)
+                {
+                    let top = &source[top * w as usize..][..w as usize];
+                    let bottom = &source[bottom * w as usize..][..w as usize];
+                    let line = line.as_chunks_mut::<4>().0;
+                    for (pixel, &(left, right, across)) in line.iter_mut().zip(columns) {
+                        let read = |row: &[[u8; 4]]| {
+                            let (a, b) = (row[left], row[right]);
+                            blend(u32::from_le_bytes(a), u32::from_le_bytes(b), across)
+                        };
+                        *pixel = blend(read(top), read(bottom), down).to_le_bytes();
+                    }
+                }
+            });
+        }
+    });
+    Ok(out)
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -1177,28 +1366,113 @@ pub(crate) fn mask_picture(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 impl ProjectTrial {
+    fn muted_output(
+        &self,
+        timeline: &crate::timeline::Timeline,
+        range: &std::ops::Range<i64>,
+    ) -> Vec<std::ops::Range<usize>> {
+        let first = sample_at(range.start);
+        let last = sample_at(range.end);
+        let mut muted = Vec::new();
+        for segment in timeline.segments() {
+            // A fractional join may share the first sample with this window.
+            if sample_at(segment.output.end) < first || segment.output.start >= range.end {
+                continue;
+            }
+            muted.extend(
+                self.silence
+                    .iter()
+                    .filter_map(|s| segment.muted_samples(s, RATE))
+                    .filter(|span| span.end > first && span.start < last),
+            );
+        }
+        merge_spans(&mut muted);
+        muted
+    }
+
+    // At most 512 peaks and 100 ms of mixed samples at a time. Use the same
+    // track delay, gain, join rounding and final privacy gate as playback.
+    pub fn peaks(
+        &self,
+        path: &Path,
+        timeline: &crate::timeline::Timeline,
+        levels: &[TrackLevel],
+        range: std::ops::Range<i64>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut peaks = vec![0_u8; 512];
+        let base = sample_at(range.start);
+        let count = (sample_at(range.end) - base).max(1);
+        let muted = self.muted_output(timeline, &range);
+        for segment in timeline.segments() {
+            let a = segment.output.start.max(range.start);
+            let b = segment.output.end.min(range.end);
+            if a >= b {
+                continue;
+            }
+            if cancelled() {
+                return Err("expired waveform".into());
+            }
+            let start = segment.source.start + (a - segment.output.start);
+            let mut mix = self
+                .mix(path, levels, start, start + (b - a), 0)?
+                .ok_or("missing track")?;
+            mix.length = sample_at(b) - sample_at(a);
+            while mix.taken < mix.length {
+                let offset = sample_at(a) + mix.taken;
+                let pcm = mix.take_until(mix.taken + RATE as usize / 10, &cancelled)?;
+                for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
+                    let at = offset + i;
+                    if muted
+                        .get(muted.partition_point(|s| s.end <= at))
+                        .is_some_and(|s| s.contains(&at))
+                    {
+                        continue;
+                    }
+                    let peak = pair[0].unsigned_abs().max(pair[1].unsigned_abs());
+                    let slot = (at - base) * peaks.len() / count;
+                    peaks[slot] = peaks[slot].max((peak / 128).min(255) as u8);
+                }
+            }
+        }
+        Ok(peaks)
+    }
+
     fn picture(
         &self,
         mut pixels: Vec<u8>,
         size: (u32, u32),
         shown: std::ops::Range<i64>,
     ) -> Result<Vec<u8>, String> {
-        let (w, h) = size;
         mask_picture(&self.masks, &mut pixels, size, shown)?;
-        let Some(([x, y, width, height], (ow, oh))) = self.zoom else {
-            return Ok(pixels);
-        };
-        // The channel order stays BGRA. Do not premultiply by the unused
-        // fourth byte from RGB32 when filtering neighbouring pixels.
-        use image::imageops::{crop_imm, resize, FilterType};
-        let mut frame = RgbaImage::from_raw(w, h, pixels).ok_or("truncated source")?;
-        for p in frame.pixels_mut() {
-            p[3] = 255;
+        #[cfg(test)]
+        if let Some(([x, y, width, height], (ow, oh))) = self.zoom {
+            // The channel order stays BGRA. Do not premultiply by the unused
+            // fourth byte from RGB32 when filtering neighbouring pixels.
+            use image::imageops::{crop_imm, resize, FilterType};
+            let mut frame =
+                RgbaImage::from_raw(size.0, size.1, pixels).ok_or("truncated source")?;
+            for p in frame.pixels_mut() {
+                p[3] = 255;
+            }
+            let crop = crop_imm(&frame, x, y, width, height);
+            pixels = resize(&*crop, ow, oh, FilterType::Triangle).into_raw();
         }
-        let crop = crop_imm(&frame, x, y, width, height);
-        Ok(resize(&*crop, ow, oh, FilterType::Triangle).into_raw())
+        Ok(pixels)
+    }
+
+    /// The size `picture` gives when a test crops the source.
+    fn cropped(&self) -> Option<(u32, u32)> {
+        #[cfg(test)]
+        {
+            self.zoom.map(|(_, size)| size)
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
     }
 
     fn mix(
@@ -1213,6 +1487,15 @@ impl ProjectTrial {
             return Ok(None);
         }
         let mut mix = Mix::project(path, start, end, levels)?.ok_or("missing audio")?;
+        // A track left out of the mix is not decoded at all.
+        for index in 0..mix.streams.len() {
+            if mix.formats[index].2 == Some(0.) {
+                mix.ended[index] = true;
+                // SAFETY: the stream comes from this live reader.
+                unsafe { mix.reader.SetStreamSelection(mix.streams[index], false) }
+                    .map_err(text)?;
+            }
+        }
         for &(id, ms) in &self.shifts {
             let index = mix
                 .streams
@@ -1221,7 +1504,9 @@ impl ProjectTrial {
                 .ok_or("unknown audio stream")?;
             mix.shifts[index] = i64::from(ms) * (SECOND / 1000);
         }
-        for (index, &shift) in mix.shifts.iter().enumerate().filter(|(_, s)| **s != 0) {
+        let shifted = |&(index, shift): &(usize, &i64)| *shift != 0 && !mix.ended[index];
+        let shifted: Vec<_> = mix.shifts.iter().enumerate().filter(shifted).collect();
+        for (index, &shift) in shifted {
             let stream = mix.streams[index];
             // A single interleaved reader cannot seek to different dates
             // for two tracks. Only shifted tracks need their own reader.
@@ -1230,10 +1515,6 @@ impl ProjectTrial {
             unsafe {
                 let kind = mix.reader.GetCurrentMediaType(stream).map_err(text)?;
                 mix.reader.SetStreamSelection(stream, false).map_err(text)?;
-                if mix.formats[index].2 == Some(0.) {
-                    mix.ended[index] = true;
-                    continue;
-                }
                 let duration = mix
                     .reader
                     .GetPresentationAttribute(
@@ -1286,7 +1567,7 @@ impl ProjectTrial {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn merge_spans<T: Ord + Copy>(spans: &mut Vec<std::ops::Range<T>>) {
     spans.sort_unstable_by_key(|s| s.start);
     spans.dedup_by(|next, current| {
@@ -1345,16 +1626,198 @@ pub(crate) fn render_portion(
     trial: &ProjectTrial,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
-    let mut frames = Frames::decode(from, None, true)?;
+    render_to(
+        from,
+        Output::Movie(Destination::File(to)),
+        timeline,
+        levels,
+        origin,
+        trial,
+        cancelled,
+    )
+    .map(|_| ())
+}
+
+/// The composed picture shown at `at`, protected like the film, and the
+/// film's frame rate. Used for posters and to aim a zoom or a mask.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn project_still(
+    from: &Path,
+    timeline: &crate::timeline::Timeline,
+    trial: ProjectTrial,
+    at: i64,
+    cancelled: impl Fn() -> bool,
+) -> Result<(RgbaImage, u32), String> {
+    let mut image = None;
+    let trial = ProjectTrial {
+        portion: Some(at..at + 1),
+        ..trial
+    };
+    let to = Output::Still(&mut image);
+    let fps = render_to(from, to, timeline, &[], 0, &trial, cancelled)?;
+    Ok((image.ok_or("no picture")?, fps))
+}
+
+/// The whole film in a new file, a silent GIF when it has `gif` options.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn export_project(
+    from: &Path,
+    to: &Path,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    trial: &ProjectTrial,
+    gif: Option<GifOptions>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    let to = match gif {
+        Some(options) => Output::Gif(to, options),
+        None => Output::Movie(Destination::File(to)),
+    };
+    render_to(from, to, timeline, levels, 0, trial, cancelled).map(|_| ())
+}
+
+// Keep playback bytes out of the filesystem, including on abrupt exit.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn preview_bytes(
+    from: &Path,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    origin: i64,
+    trial: &ProjectTrial,
+    limit: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    use windows::Win32::System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    let _com = init_thread()?;
+    // SAFETY: COM is initialized. The memory stream outlives the writer.
+    // Read only after finalization into a checked, fully allocated buffer.
+    unsafe {
+        let memory = SHCreateMemStream(None).ok_or("no preview stream")?;
+        let stream = MFCreateMFByteStreamOnStream(&memory).map_err(text)?;
+        render_to(
+            from,
+            Output::Movie(Destination::Memory(&stream)),
+            timeline,
+            levels,
+            origin,
+            trial,
+            cancelled,
+        )?;
+        let mut size = 0;
+        memory
+            .Seek(0, STREAM_SEEK_END, Some(&mut size))
+            .map_err(text)?;
+        if size == 0 || size > limit as u64 || size > u64::from(u32::MAX) {
+            return Err("oversized portion".into());
+        }
+        memory.Seek(0, STREAM_SEEK_SET, None).map_err(text)?;
+        let mut bytes = vec![0; size as usize];
+        let mut read = 0;
+        memory
+            .Read(bytes.as_mut_ptr().cast(), size as u32, Some(&mut read))
+            .ok()
+            .map_err(text)?;
+        if u64::from(read) != size {
+            return Err("truncated portion".into());
+        }
+        Ok(bytes)
+    }
+}
+
+/// What one pass over the edited film produces.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+enum Output<'a> {
+    Movie(Destination<'a>),
+    Gif(&'a Path, GifOptions),
+    Still(&'a mut Option<RgbaImage>),
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+enum Sink<'a> {
+    Movie(Writer),
+    Gif(FilmGif),
+    Still(&'a mut Option<RgbaImage>),
+}
+
+/// Samples the composed film on the GIF's own regular grid.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+struct FilmGif {
+    gif: GifWriter,
+    fps: u32,
+    next: i64,
+    shown: u64,
+    pending: Option<RgbaImage>,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl FilmGif {
+    fn due(&self) -> i64 {
+        boundary(self.next, self.fps)
+    }
+
+    fn replace(&mut self, image: Option<RgbaImage>, at: i64) -> Result<(), String> {
+        // Centiseconds, rounded on the whole film rather than per image.
+        let at = ((at + 50_000) / 100_000) as u64;
+        if let Some(before) = std::mem::replace(&mut self.pending, image) {
+            self.gif.write(before, at.saturating_sub(self.shown))?;
+        }
+        self.shown = at;
+        Ok(())
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn film_picture(mut pixels: Vec<u8>, (w, h): (u32, u32)) -> Result<RgbaImage, String> {
+    crate::capture::opaque_rgba(&mut pixels);
+    RgbaImage::from_raw(w, h, pixels).ok_or_else(|| "truncated picture".into())
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn render_to(
+    from: &Path,
+    to: Output<'_>,
+    timeline: &crate::timeline::Timeline,
+    levels: &[TrackLevel],
+    origin: i64,
+    trial: &ProjectTrial,
+    cancelled: impl Fn() -> bool,
+) -> Result<u32, String> {
+    // A GIF and a still are silent.
+    let (levels, still) = match to {
+        Output::Movie(_) => (levels, false),
+        Output::Gif(..) => (&[][..], false),
+        Output::Still(_) => (&[][..], true),
+    };
+    // Let the converter shrink unprotected previews before allocating RGB
+    // frames. Masks and crops always operate on full-size source pixels.
+    let width = trial
+        .preview_width
+        .filter(|_| trial.preview && trial.masks.is_empty() && trial.cropped().is_none())
+        .filter(|_| trial.zooms.is_empty());
+    // Full-size protected seeks need the same ordered frames as exports.
+    // MF_LOW_LATENCY can return timestamps out of order after a seek.
+    let mut frames = Frames::decode(from, width, true)?;
+    if trial.preview && trial.preview_width.is_some() {
+        preview_workers(&frames.reader).map_err(text)?;
+    }
     let source = (frames.width, frames.height);
-    let input = trial.zoom.map_or(source, |(_, size)| size);
+    let mut input = trial.cropped().unwrap_or(source);
     // Let the writer scale only after the source masks are applied.
-    let scale = if trial.preview { 2 } else { 1 };
-    let size = (
-        ((input.0 / scale) & !1).max(2),
-        ((input.1 / scale) & !1).max(2),
-    );
-    let fps = (frames.fps.round() as u32).clamp(1, 120);
+    let size = if trial.preview && width.is_none() {
+        halved(input)
+    } else {
+        ((input.0 & !1).max(2), (input.1 & !1).max(2))
+    };
+    // Compose an enlarged preview directly at the size it is written.
+    if trial.preview && !trial.zooms.is_empty() {
+        input = size;
+    }
+    let mut fps = (frames.fps.round() as u32).clamp(1, 120);
+    if !trial.zooms.is_empty() {
+        // A film of lasting pictures announces a rate too low to move at.
+        fps = fps.max(30);
+    }
     let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
     let base = if origin == 0 {
         0
@@ -1366,30 +1829,52 @@ pub(crate) fn render_portion(
         return Err("invalid preview range".into());
     }
     let offset = portion.start;
-    let mut writer = Writer::open(to, input, size, fps, tracks, SCREEN_BPP, true)?;
+    let mut sink = match to {
+        Output::Movie(to) => Sink::Movie(Writer::encode(
+            to,
+            input,
+            size,
+            fps,
+            tracks,
+            Encoding {
+                bpp: SCREEN_BPP,
+                preserve_timing: true,
+                hardware: !trial.preview && input == size,
+                low_latency: trial.preview && trial.preview_width.is_some(),
+            },
+        )?),
+        Output::Gif(path, options) => {
+            let fitted = fitted_width(input, options.width);
+            Sink::Gif(FilmGif {
+                gif: GifWriter::create(path, fitted, options)?,
+                fps: options.fps.max(1),
+                next: 0,
+                shown: 0,
+                pending: None,
+            })
+        }
+        Output::Still(image) => Sink::Still(image),
+    };
     let mut sound = ProjectSound::new(offset);
+    // The Windows AAC encoder loses the attack at the head of a fresh
+    // stream. The player skips one silent AAC frame in the decoded mix,
+    // so the video must still begin and advance on the unpadded clock.
+    if trial.preview && trial.prime_audio && !levels.is_empty() {
+        if let Sink::Movie(writer) = &mut sink {
+            sound.lead = boundary(1024, RATE);
+            writer.audio_for(0, &[0; 2048], 0, sound.lead)?;
+        }
+    }
+    #[cfg(test)]
     let mut video_trace = None;
+    #[cfg(test)]
     if let Some(dir) = &trial.trace {
         video_trace = Some(File::create_new(dir.join("frames.bgra")).map_err(text)?);
         sound.trace = Some(BufWriter::new(
             File::create_new(dir.join("mix.pcm")).map_err(text)?,
         ));
     }
-    for segment in timeline.segments() {
-        // Include the previous segment if it touches the first fractional
-        // sample, even when the preview begins exactly on a join.
-        if sample_at(segment.output.end) < sound.origin || segment.output.start >= portion.end {
-            continue;
-        }
-        sound.silence.extend(
-            trial
-                .silence
-                .iter()
-                .filter_map(|s| segment.muted_samples(s, RATE))
-                .filter(|span| span.end > sound.origin && span.start < sample_at(portion.end)),
-        );
-    }
-    merge_spans(&mut sound.silence);
+    sound.silence = trial.muted_output(timeline, &portion);
     for segment in timeline.segments() {
         let first = segment.output.start.max(offset);
         let last = segment.output.end.min(portion.end);
@@ -1403,31 +1888,150 @@ pub(crate) fn render_portion(
             // Subtract rounded endpoints, not separately rounded lengths.
             mix.length = sample_at(last) - sound.written;
         }
-        if start > 0 {
-            // Seeking exactly to a fragment boundary can skip its first
-            // key frame. Decode from before it, keeping the strict cutoff.
-            frames.seek(start - 1)?;
+        // A portion can start inside a retained frame, even a tick before
+        // the next cut. Never extend a frame from outside this segment.
+        let kept = segment.source.start - origin;
+        let mut lower = start;
+        if (trial.preview || still) && start > kept {
+            lower = kept.max(start - 2 * SECOND / i64::from(fps));
         }
-        // A seek can land on an earlier key frame. Decode through the
-        // excluded frames and open the join with the first eligible image.
-        let Some((mut time, mut pixels)) = frames.next_bgra(start)?.filter(|(time, _)| *time < end)
+        // A seek at the fragment boundary or last tick can return EOF.
+        // Decode from before the search window, keeping the strict cutoff.
+        if start > 0 {
+            frames.seek((lower - 1).max(0))?;
+        }
+        let mut candidate = frames.next_bgra(lower)?;
+        if lower > kept && candidate.as_ref().is_none_or(|(t, _)| *t > start) {
+            // Sparse source: recover the preceding picture at its actual timestamp.
+            frames.seek((lower - 1).max(0))?;
+            candidate = frames.next_bgra(kept)?;
+        }
+        let Some((mut time, mut pixels)) =
+            candidate.filter(|(time, _)| *time < segment.source.end - origin)
         else {
             return Err("no frame in a kept interval".into());
         };
+        let candidate_time = time;
+        // The first retained picture fills the gap from the cut to its
+        // timestamp. Probe the cut only for ambiguous sparse seeks where
+        // no predecessor was seen and an earlier mask could matter.
+        let is_first = |time| -> Result<bool, String> {
+            if time != candidate_time {
+                return Ok(false);
+            }
+            if lower == kept {
+                return Ok(true);
+            }
+            if !trial
+                .masks
+                .iter()
+                .any(|(span, _)| span.start < origin + time && span.end > segment.source.start)
+            {
+                return Ok(false);
+            }
+            let mut head = Frames::decode(from, width, true)?;
+            head.seek((kept - 1).max(0))?;
+            // Both picture slots may be occupied. Read only the timestamp
+            // without copying a third frame into an application buffer.
+            let (first_time, _) = head.next_sample(kept)?.ok_or("missing first frame")?;
+            if first_time > time {
+                return Err("inconsistent first frame".into());
+            }
+            Ok(first_time == time)
+        };
         let mut at = first;
-        let mut emit = |pixels, at, until, source_end| -> Result<(), String> {
+        let mut emit = |pixels, time: i64, at, until, source_end| -> Result<(), String> {
             if cancelled() {
                 return Err("preview superseded".into());
             }
-            let source_start = origin + start + (at - first);
+            let source_start = origin + if is_first(time)? { kept } else { time };
             let pixels = trial.picture(pixels, source, source_start..source_end)?;
-            if let Some(trace) = &mut video_trace {
-                use std::io::Write;
-                trace.write_all(&pixels).map_err(text)?;
+            // Redraw a lasting picture at a regular pace while a zoom
+            // moves, on the picture's own clock: a portion that starts in
+            // the middle frames it like the export.
+            let to_source = origin + start - first;
+            let grid = source_start.min(to_source + at);
+            let shown = to_source + at..to_source + until;
+            let moving = trial.zooms.iter().any(|zoom| zoom.moves(&shown));
+            let mut index = if moving {
+                i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
+            } else {
+                0
+            } as i64;
+            // Rounding can put a boundary one picture back.
+            while moving && grid + boundary(index + 1, fps) <= shown.start {
+                index += 1;
             }
-            writer.video_for(&pixels, at - offset, until - at)?;
-            if let Some(mix) = &mut mix {
-                sound.feed(&mut writer, mix, until, &cancelled)?;
+            let mut at = at;
+            while at < until {
+                let drawn = if moving {
+                    grid + boundary(index, fps)
+                } else {
+                    shown.start
+                };
+                index += 1;
+                let mut end = until;
+                let next = grid + boundary(index, fps) - to_source;
+                if moving && until - next >= SECOND / i64::from(fps) / 2 {
+                    end = next;
+                }
+                let crop = trial
+                    .zooms
+                    .iter()
+                    .find_map(|zoom| zoom.crop(drawn.max(segment.source.start), source));
+                let compose = || {
+                    // Unzoomed pictures keep the reader's pixels as they are.
+                    if trial.cropped().is_some() || (crop.is_none() && input == source) {
+                        return Ok(std::borrow::Cow::Borrowed(&pixels));
+                    }
+                    let whole = [0., 0., f64::from(source.0), f64::from(source.1)];
+                    magnify(&pixels, source, crop.unwrap_or(whole), input)
+                        .map(std::borrow::Cow::Owned)
+                };
+                match &mut sink {
+                    Sink::Movie(writer) => {
+                        let pixels = compose()?;
+                        #[cfg(test)]
+                        if let Some(trace) = &mut video_trace {
+                            use std::io::Write;
+                            trace.write_all(&pixels).map_err(text)?;
+                        }
+                        writer.video_for(&pixels, at - offset, end - at)?;
+                        if let Some(mix) = &mut mix {
+                            sound.feed(writer, mix, end, &cancelled)?;
+                        }
+                    }
+                    Sink::Gif(film) => {
+                        if film.due() < end - offset {
+                            // Shrink without copying the whole picture. Each
+                            // channel stays apart, whatever its order.
+                            let pixels = compose()?;
+                            let whole = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                                input.0,
+                                input.1,
+                                pixels.as_slice(),
+                            )
+                            .ok_or("truncated picture")?;
+                            let size = (film.gif.size.0.into(), film.gif.size.1.into());
+                            let small = image::imageops::thumbnail(&whole, size.0, size.1);
+                            let small = film_picture(small.into_raw(), size)?;
+                            film.replace(Some(small), film.due())?;
+                            while film.due() < end - offset {
+                                film.next += 1;
+                            }
+                        }
+                    }
+                    Sink::Still(image) => {
+                        **image = Some(film_picture(compose()?.into_owned(), input)?);
+                    }
+                }
+                at = end;
+                trial
+                    .progress
+                    .store(at - offset, std::sync::atomic::Ordering::Relaxed);
+                if cancelled() {
+                    return Err("preview superseded".into());
+                }
             }
             Ok(())
         };
@@ -1442,17 +2046,30 @@ pub(crate) fn render_portion(
             if next <= time {
                 return Err("video timestamps are out of order".into());
             }
+            if next <= start {
+                (time, pixels) = (next, image);
+                continue;
+            }
             let until = first + (next - start);
-            emit(pixels, at, until, origin + next)?;
+            emit(pixels, time, at, until, origin + next)?;
             (time, pixels, at) = (next, image, until);
         }
-        emit(pixels, at, last, source_end)?;
+        emit(pixels, time, at, last, source_end)?;
     }
+    #[cfg(test)]
     if let Some(trace) = &mut sound.trace {
         use std::io::Write;
         trace.flush().map_err(text)?;
     }
-    writer.finish()
+    match sink {
+        Sink::Movie(writer) => writer.finish()?,
+        Sink::Gif(mut film) => {
+            film.replace(None, portion.end - offset)?;
+            film.gif.finish()?;
+        }
+        Sink::Still(_) => {}
+    }
+    Ok(fps)
 }
 
 /// Writes the sound from frame `written` up to the moment `until`, in packets of 100 ms made `channels` at
@@ -1507,54 +2124,92 @@ pub struct GifOptions {
     pub quality: u8,
 }
 
-/// Makes a looping GIF of the video at `from`, silent.
-pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
-    let mut frames = Frames::open(from, Some(options.width))?;
-    let (width, height) = (frames.width, frames.height);
-    let (w, h) = (
-        width.min(u16::MAX as u32) as u16,
-        height.min(u16::MAX as u32) as u16,
-    );
-    let file = BufWriter::new(File::create(to).map_err(crate::text)?);
-    let mut encoder = gif::Encoder::new(file, w, h, &[]).map_err(crate::text)?;
-    encoder
-        .set_repeat(gif::Repeat::Infinite)
-        .map_err(crate::text)?;
-    let speed = (30 - (options.quality.clamp(1, 100) as i32 - 1) * 29 / 99).clamp(1, 30);
-    // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
-    let step = 100.0 / options.fps.max(1) as f64;
-    let (mut due, mut shown) = (0.0f64, 0u64);
-    // What the GIF shows so far, when optimized: a pixel is compared to it, not to the previous frame, or a
-    // slow fade would stay transparent frame after frame and never be painted.
-    let mut drawn: Vec<u8> = Vec::new();
-    let mut pending: Option<RgbaImage> = None;
-    let mut write = |image: RgbaImage, delay: u16, drawn: &mut Vec<u8>| -> Result<(), String> {
+/// A looping GIF under construction, one whole picture at a time.
+struct GifWriter {
+    encoder: gif::Encoder<BufWriter<File>>,
+    size: (u16, u16),
+    options: GifOptions,
+    /// What the GIF shows so far, when optimized: a pixel is compared to it, not to the previous frame, or a
+    /// slow fade would stay transparent frame after frame and never be painted.
+    drawn: Vec<u8>,
+}
+
+impl GifWriter {
+    fn create(to: &Path, (width, height): (u32, u32), options: GifOptions) -> Result<Self, String> {
+        let size = (
+            width.min(u16::MAX as u32) as u16,
+            height.min(u16::MAX as u32) as u16,
+        );
+        let file = BufWriter::new(File::create(to).map_err(text)?);
+        let mut encoder = gif::Encoder::new(file, size.0, size.1, &[]).map_err(text)?;
+        encoder.set_repeat(gif::Repeat::Infinite).map_err(text)?;
+        Ok(Self {
+            encoder,
+            size,
+            options,
+            drawn: Vec::new(),
+        })
+    }
+
+    /// `delay` in centiseconds, the GIF's unit.
+    fn write(&mut self, image: RgbaImage, delay: u64) -> Result<(), String> {
         let mut pixels = image.into_raw();
-        if options.optimize && drawn.is_empty() {
-            drawn.clone_from(&pixels);
-        } else if options.optimize {
+        if self.options.optimize && self.drawn.is_empty() {
+            self.drawn.clone_from(&pixels);
+        } else if self.options.optimize {
             for (pixel, old) in pixels
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .zip(drawn.as_chunks_mut::<4>().0)
+                .zip(self.drawn.as_chunks_mut::<4>().0)
             {
-                match pixel
-                    .iter()
-                    .zip(old.iter())
-                    .take(3)
-                    .all(|(a, b)| a.abs_diff(*b) <= 2)
+                // Pure black covers private pixels: never leave the shade it replaces on screen.
+                let black = pixel[..3] == [0; 3] && old[..3] != [0; 3];
+                match !black
+                    && pixel
+                        .iter()
+                        .zip(old.iter())
+                        .take(3)
+                        .all(|(a, b)| a.abs_diff(*b) <= 2)
                 {
                     true => pixel[3] = 0,
                     false => *old = *pixel,
                 }
             }
         }
+        let quality = self.options.quality.clamp(1, 100) as i32;
+        let speed = (30 - (quality - 1) * 29 / 99).clamp(1, 30);
+        let (w, h) = self.size;
         let mut frame = gif::Frame::from_rgba_speed(w, h, &mut pixels, speed);
-        frame.delay = delay.max(2);
+        let mut left = delay.max(2);
         frame.dispose = gif::DisposalMethod::Keep;
-        encoder.write_frame(&frame).map_err(crate::text)
-    };
+        // A longer pause than one frame can hold goes on under empty frames.
+        loop {
+            frame.delay = left.min(u16::MAX as u64) as u16;
+            self.encoder.write_frame(&frame).map_err(text)?;
+            left -= u64::from(frame.delay);
+            if left == 0 {
+                return Ok(());
+            }
+            frame = gif::Frame::from_rgba_speed(1, 1, &mut [0; 4], 30);
+            frame.dispose = gif::DisposalMethod::Keep;
+        }
+    }
+
+    fn finish(self) -> Result<(), String> {
+        finish_gif(self.encoder)
+    }
+}
+
+/// Makes a looping GIF of the video at `from`, silent.
+pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
+    let mut frames = Frames::open(from, Some(options.width))?;
+    let (width, height) = (frames.width, frames.height);
+    let mut writer = GifWriter::create(to, (width, height), options)?;
+    // Centiseconds, the GIF's unit; each frame's delay is rounded so that the total stays on time.
+    let step = 100.0 / options.fps.max(1) as f64;
+    let (mut due, mut shown) = (0.0f64, 0u64);
+    let mut pending: Option<RgbaImage> = None;
     // A frame counts for the time it is due when it shows less than half a centisecond before.
     while let Some((time, image)) = frames.next_from(((due - 0.5) * 100_000.0) as i64)? {
         // A frame shows at its own time: after a gap the recorder left, or in a video slower than the GIF, the one
@@ -1564,16 +2219,16 @@ pub fn gif(from: &Path, to: &Path, options: GifOptions) -> Result<(), String> {
             Some(before) => {
                 let delay = (at.round() as u64).saturating_sub(shown);
                 shown += delay;
-                write(before, delay as u16, &mut drawn)?;
+                writer.write(before, delay)?;
             }
             None => shown = at.round() as u64,
         }
         due = at + step;
     }
     if let Some(last) = pending {
-        write(last, step.round() as u16, &mut drawn)?;
+        writer.write(last, step.round() as u64)?;
     }
-    finish_gif(encoder)
+    writer.finish()
 }
 
 fn finish_gif<W: std::io::Write>(encoder: gif::Encoder<W>) -> Result<(), String> {
@@ -1748,6 +2403,23 @@ pub(crate) mod tests {
         mix.add(1, 0, &[0; 6]);
         let pcm = mix.take(5).unwrap();
         drop(mix);
+        // The last tick before a cut and the first tick of this window
+        // share one output sample, even though their source times differ.
+        let join = SECOND / 2 + 100;
+        let cut = join..SECOND + 52_300;
+        let edit = Timeline::from_cuts(2 * SECOND, &[cut]).unwrap();
+        let peaks = |trial: &ProjectTrial| {
+            trial
+                .peaks(&path, &edit, &levels, join + 1..join + 100_000, || false)
+                .unwrap()
+        };
+        let clear = peaks(&ProjectTrial::default());
+        assert!(clear[0] > 0 && clear[1] > 0);
+        trial.silence.clear();
+        trial.silence.push(join - 1..join);
+        let protected = peaks(&trial);
+        assert_eq!(protected[0], 0);
+        assert_eq!(protected[1..], clear[1..]);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(pcm, [0, 0, 50, 50, 100, 100, 50, 50, 0, 0]);
     }
@@ -1946,6 +2618,214 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// One second of a red secret in the bottom right corner, masked with a
+    /// margin, under a zoom on that corner that also crosses a cut.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_masked_secret_stays_out_of_every_zoomed_output() {
+        let dir = crate::video_project::tests::scratch("zoomed-mask");
+        let (path, movie) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let (size, fps) = ((320, 180), 30);
+        let mut writer =
+            Writer::open(&path, size, size, fps as u32, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..4 * fps {
+            let mut bgra = vec![200; 320 * 180 * 4];
+            for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % 320, i / 320);
+                if (fps..2 * fps).contains(&n) && x >= 240 && y >= 120 {
+                    *pixel = [0, 0, 255, 255];
+                } else if x < 40 && y < 40 {
+                    *pixel = [255, 0, 0, 255];
+                }
+            }
+            let (at, until) = (n * SECOND / fps, (n + 1) * SECOND / fps);
+            writer.video_for(&bgra, at, until - at).unwrap();
+        }
+        writer.finish().unwrap();
+        // The film keeps 1.0 to 1.4 s and 1.6 to 2.0 s of the secret.
+        let edit = Timeline::from_cuts(
+            4 * SECOND,
+            std::slice::from_ref(&(SECOND * 7 / 5..SECOND * 8 / 5)),
+        )
+        .unwrap();
+        let trial = |masked: bool| ProjectTrial {
+            masks: Vec::from_iter(masked.then_some((SECOND..2 * SECOND, [224., 104., 320., 180.]))),
+            zooms: vec![crate::timeline::Zoom {
+                span: SECOND / 2..5 * SECOND / 2,
+                center: [320., 180.],
+                factor: 2.,
+                enter: SECOND,
+                exit: SECOND / 2,
+                smooth: true,
+            }],
+            ..Default::default()
+        };
+        // Any reddish pixel counts, even blended at the edge of the mask.
+        let red = |pixels: &[u8], rgb: bool| {
+            let count = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| {
+                    let (r, b) = if rgb { (p[0], p[2]) } else { (p[2], p[0]) };
+                    r > p[1].saturating_add(40) && r > b.saturating_add(40)
+                })
+                .count();
+            count
+        };
+        let frames = |path: &Path, rgb: bool| -> Vec<(i64, usize, [u8; 3])> {
+            if rgb {
+                let mut options = gif::DecodeOptions::new();
+                options.set_color_output(gif::ColorOutput::RGBA);
+                let mut gif = options.read_info(File::open(path).unwrap()).unwrap();
+                let (w, h) = (usize::from(gif.width()), usize::from(gif.height()));
+                let mut screen = vec![0; w * h * 4];
+                let (mut at, mut all) = (0, Vec::new());
+                while let Some(frame) = gif.read_next_frame().unwrap() {
+                    // Every frame stays, under the opaque pixels of the next.
+                    assert_eq!(frame.dispose, gif::DisposalMethod::Keep);
+                    assert_eq!(frame.buffer.len(), screen.len());
+                    let pixels = screen.as_chunks_mut::<4>().0.iter_mut();
+                    for (old, new) in pixels.zip(frame.buffer.as_chunks::<4>().0) {
+                        if new[3] > 0 {
+                            *old = *new;
+                        }
+                    }
+                    let last = screen.as_chunks::<4>().0[(h - 2) * w + w - 2];
+                    all.push((at, red(&screen, true), [last[0], last[1], last[2]]));
+                    at += i64::from(frame.delay) * (SECOND / 100);
+                }
+                // The end of the animation, as a last entry.
+                all.push((at, 0, [0; 3]));
+                return all;
+            }
+            let mut reader = Frames::decode(path, None, true).unwrap();
+            let mut all = Vec::new();
+            while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                let (w, h) = (reader.width as usize, reader.height as usize);
+                let last = pixels.as_chunks::<4>().0[(h - 2) * w + w - 2];
+                all.push((at, red(&pixels, false), [last[2], last[1], last[0]]));
+            }
+            all
+        };
+        let options = |optimize| GifOptions {
+            fps: 15,
+            width: 200,
+            optimize,
+            quality: 90,
+        };
+        let secret = SECOND..SECOND * 9 / 5;
+        for (name, gif) in [
+            ("film.mp4", None),
+            ("plain.gif", Some(options(false))),
+            ("light.gif", Some(options(true))),
+        ] {
+            let out = dir.join(name);
+            for masked in [false, true] {
+                export_project(&path, &out, &edit, &[], &trial(masked), gif, || false).unwrap();
+                let mut shown = frames(&out, gif.is_some());
+                if gif.is_some() {
+                    let (end, ..) = shown.pop().unwrap();
+                    assert_eq!(end, SECOND * 19 / 5, "{name}");
+                }
+                let hidden: Vec<_> = shown.iter().filter(|f| secret.contains(&f.0)).collect();
+                assert!(hidden.len() >= 11, "{name} {}", hidden.len());
+                // Without the mask the same check does see the secret.
+                assert_eq!(hidden.iter().all(|f| f.1 > 100), !masked, "{name}");
+                if masked {
+                    assert!(shown.iter().all(|f| f.1 == 0), "{name} {shown:?}");
+                    for (at, _, last) in &shown {
+                        let black = last.iter().all(|&c| c < 24);
+                        assert_eq!(black, secret.contains(at), "{name} at {at}: {last:?}");
+                    }
+                }
+                std::fs::remove_file(&out).unwrap();
+            }
+        }
+        // The magnified corner fills the frame: the blue one has left it.
+        for zoomed in [true, false] {
+            let mut options = trial(true);
+            if !zoomed {
+                options.zooms.clear();
+            }
+            let at = SECOND * 8 / 5;
+            let (still, _) = project_still(&path, &edit, options, at, || false).unwrap();
+            assert_eq!(still.dimensions(), size);
+            assert_eq!(still.get_pixel(5, 5)[2] > 230, !zoomed);
+            assert_eq!(still.get_pixel(318, 178).0, [0, 0, 0, 255]);
+            assert_eq!(red(&still, true), 0);
+        }
+        // Portions of the preview, cut inside the ramp and at the mask's edge.
+        for range in [
+            SECOND * 9 / 10..SECOND * 11 / 10,
+            SECOND..SECOND * 3 / 2,
+            SECOND * 3 / 2..SECOND * 2,
+        ] {
+            let options = ProjectTrial {
+                preview: true,
+                preview_width: Some(160),
+                portion: Some(range.clone()),
+                ..trial(true)
+            };
+            render_trial(&path, &movie, &edit, &[], 0, &options).unwrap();
+            let shown = frames(&movie, false);
+            for (at, reds, last) in &shown {
+                let at = at + range.start;
+                assert_eq!(*reds, 0, "{at}");
+                // Rounded stamps of a portion are at most one tick early.
+                let black = secret.contains(&(at + 10));
+                assert_eq!(last.iter().all(|&c| c < 24), black, "{at} {last:?}");
+            }
+            std::fs::remove_file(&movie).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A still picture lasting a second keeps a smooth zoom, on time.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_zoom_moves_over_a_picture_that_stays() {
+        let dir = crate::video_project::tests::scratch("still-zoom");
+        let (path, film) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[], SCREEN_BPP * 8., true).unwrap();
+        let bgra: Vec<u8> = (0..180 * 320)
+            .flat_map(|i| [if i % 320 < 160 { 220 } else { 30 }; 4])
+            .collect();
+        for n in 0..2 {
+            writer.video_for(&bgra, n * SECOND, SECOND).unwrap();
+        }
+        writer.finish().unwrap();
+        let edit = Timeline::from_cuts(2 * SECOND, &[]).unwrap();
+        let trial = ProjectTrial {
+            zooms: vec![crate::timeline::Zoom {
+                span: 0..2 * SECOND,
+                center: [0., 0.],
+                factor: 2.,
+                enter: SECOND / 2,
+                exit: SECOND / 2,
+                smooth: false,
+            }],
+            ..Default::default()
+        };
+        render_trial(&path, &film, &edit, &[], 0, &trial).unwrap();
+        let mut reader = Frames::decode(&film, None, true).unwrap();
+        let mut edges = Vec::new();
+        while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+            let row = &pixels.as_chunks::<4>().0[320 * 90..320 * 91];
+            edges.push((at, row.iter().filter(|p| p[0] > 125).count()));
+        }
+        assert_eq!(edges.len(), 60);
+        for (n, (at, edge)) in (0..).zip(edges) {
+            assert!((at - boundary(n, 30)).abs() <= 10, "{at}");
+            // The bright half doubles in half a second, holds, then returns.
+            let ramp = (at as f64 / 5e6).min((2e7 - at as f64) / 5e6).min(1.);
+            let expected = 160. * 2_f64.powf(ramp);
+            assert!((edge as f64 - expected).abs() <= 2., "{at}: {edge}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Leave the joined reference for independent decoding by the local trial.
     #[test]
     #[ignore = "requires a local 30-second reference recording and a new output directory"]
@@ -2079,6 +2959,44 @@ pub(crate) mod tests {
             }
             assert_eq!(ids, [SECOND / 5]);
         }
+        // Start inside the final retained frame. The bright frame directly
+        // before the join in the source is excluded and must never be used.
+        let edge = ProjectTrial {
+            portion: Some(join - SECOND / 1000..join + SECOND / 5),
+            prime_audio: true,
+            ..trial
+        };
+        let tail = dir.join("tail.mp4");
+        render_trial(&input, &tail, &edit, &levels, origin, &edge).unwrap();
+        {
+            let mut reader = Frames::decode(&tail, None, true).unwrap();
+            let (_, before) = reader.next().unwrap().unwrap();
+            let (time, after) = reader.next().unwrap().unwrap();
+            assert_eq!(time, SECOND / 1000);
+            assert!(before.get_pixel(80, 45)[0] < 50);
+            assert!(after.get_pixel(80, 45)[0] > 200);
+        }
+        // The bright marker is held back to the cut, before its timestamp.
+        // A seek inside it must retain the mask from that earlier interval.
+        let kept = join + SECOND - 280_000;
+        let cut = join..kept;
+        let edit = Timeline::from_cuts(join + 2 * SECOND, &[cut]).unwrap();
+        let masked = ProjectTrial {
+            portion: Some(join + 350_000..join + SECOND / 5),
+            masks: vec![(kept + 50_000..kept + 150_000, [0., 0., 160., 180.])],
+            preview: true,
+            ..Default::default()
+        };
+        let seek = dir.join("seek.mp4");
+        render_trial(&input, &seek, &edit, &levels, origin, &masked).unwrap();
+        {
+            let mut reader = Frames::decode(&seek, None, true).unwrap();
+            let (_, first) = reader.next().unwrap().unwrap();
+            let (_, next) = reader.next().unwrap().unwrap();
+            assert!(first.get_pixel(120, 45)[0] > 200);
+            assert!(next.get_pixel(40, 45)[0] > 100);
+            assert!(first.get_pixel(40, 45)[0] < 10);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2088,11 +3006,25 @@ pub(crate) mod tests {
         let dir = std::path::PathBuf::from(std::env::var_os("KEENSHOT_VIDEO_OUTPUT").unwrap());
         std::fs::create_dir(&dir).unwrap();
         for fps in [30, 60] {
-            for (w, h) in [(320, 180), (1920, 1080)] {
-                let path = dir.join(format!("{w}-{fps}.mp4"));
-                let mut writer =
-                    Writer::open(&path, (w, h), (w / 2, h / 2), fps, &[2], SCREEN_BPP, true)
-                        .unwrap();
+            for (w, h, editor) in [(320, 180, false), (1920, 1080, false), (1920, 1080, true)] {
+                // The low-latency encoder rounds differently. Retain the
+                // original witnesses and generate an independent one for it.
+                let name = if editor { "editor-" } else { "" };
+                let path = dir.join(format!("{name}{w}-{fps}.mp4"));
+                let mut writer = Writer::encode(
+                    Destination::File(&path),
+                    (w, h),
+                    (w / 2, h / 2),
+                    fps,
+                    &[2],
+                    Encoding {
+                        bpp: SCREEN_BPP,
+                        preserve_timing: true,
+                        hardware: false,
+                        low_latency: editor,
+                    },
+                )
+                .unwrap();
                 // No input reader or masks. Compare with the decoded output
                 // of a fully redacted seek, including codec rounding.
                 let black = [0, 0, 0, 255].repeat((w * h) as usize);

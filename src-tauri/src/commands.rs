@@ -211,6 +211,17 @@ pub fn project_document(
     retouch::studio::document(&window, action)
 }
 
+#[tauri::command]
+pub fn project_player(
+    window: WebviewWindow,
+    preview: String,
+    id: u64,
+    order: retouch::studio::Order,
+    events: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<(i64, i64), String> {
+    retouch::studio::control(window, preview, id, order, events)
+}
+
 /// Starts recording the area chosen on the overlay `window`, in physical pixels of its screen, after `delay`
 /// seconds if the bar asks for them.
 #[tauri::command(async)]
@@ -393,7 +404,9 @@ pub fn editor_output(
         .ok_or("the project is missing")?;
     let (rgba, project) = body.split_at(at);
     let project = (!project.is_empty()).then(|| project.to_vec());
-    editor::output(&app, &window, output, pixels(&request, rgba)?, project)
+    let close = header(&request, "close") == "true";
+    let image = pixels(&request, rgba)?;
+    editor::output(&app, &window, output, image, project, close)
 }
 
 /// The box and the text of each word of the editor's image, raw RGBA in the body with its `width` header, line by
@@ -753,6 +766,10 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
                 shortcuts: current.shortcuts.clone(),
                 editor_keys: current.editor_keys.clone(),
                 autostart: current.autostart,
+                image_action: current.image_action,
+                image_close: current.image_close,
+                video_action: current.video_action,
+                video_close: current.video_close,
                 ..sent
             }
         }
@@ -1254,6 +1271,8 @@ mod tests {
             style_preset: Some("mine".into()),
             rec_gif: !before.rec_gif,
             counter: before.counter + 1,
+            image_close: !before.image_close,
+            video_close: Some(true),
             ..Settings::default()
         };
         for label in ["windows-2", "editor-0", "overlay-1", "menu", "thumbs"] {
@@ -1263,6 +1282,7 @@ mod tests {
             assert_eq!(current.links, before.links, "{label}");
             assert_eq!(current.agents, before.agents, "{label}");
             assert_eq!(current.counter, before.counter, "{label}");
+            assert_eq!(current.image_close, before.image_close, "{label}");
             let shows = |page: &str| label == page;
             assert_eq!(
                 current.window_shadow != before.window_shadow,
@@ -1285,6 +1305,9 @@ mod tests {
         assert_eq!(current.counter, before.counter);
         assert_eq!(current.project_folder, before.project_folder);
         assert_eq!(current.export_folder, before.export_folder);
+        // Only an action that worked changes what is offered next.
+        assert_eq!(current.image_close, before.image_close);
+        assert_eq!(current.video_close, before.video_close);
     }
 
     #[test]

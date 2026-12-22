@@ -65,6 +65,13 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     video_project: Option<String>,
+    /// The saved project the unsaved draft `video_project` was reopened from: what is left if it is discarded.
+    #[serde(
+        default,
+        rename = "videoSaved",
+        skip_serializing_if = "Option::is_none"
+    )]
+    video_saved: Option<String>,
 }
 
 impl Entry {
@@ -81,6 +88,7 @@ impl Entry {
             app,
             project: false,
             video_project: None,
+            video_saved: None,
         }
     }
 
@@ -447,6 +455,7 @@ fn rebuilt(folder: &Path, agents: Option<&Path>) -> Result<Vec<Entry>, String> {
                 app: String::new(),
                 project: false,
                 video_project: None,
+                video_saved: None,
             };
             bytes += fs::metadata(entry.project_path(folder)).map_or(0, |meta| meta.len());
             Some(Entry { bytes, ..entry })
@@ -1022,26 +1031,99 @@ pub fn copy_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     find(app, id).map(|(path, _)| path)
 }
 
+/// The video project a recording led to, by shelf id: its latest version, and the saved one an unsaved draft came from.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub fn video(app: &AppHandle, id: u64) -> Result<(PathBuf, Option<String>), String> {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Links {
+    pub project: Option<String>,
+    pub saved: Option<String>,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl Links {
+    /// `draft` was just reopened from the saved project `from`. An entry follows when it is on that project, or on
+    /// another draft of it that is still there.
+    pub fn reopened(&mut self, from: &str, draft: u128, drafted: impl Fn(u128) -> bool) -> bool {
+        let on = |link: &Option<String>| link.as_deref() == Some(from);
+        let pending = || self.project.as_ref().and_then(|id| id.parse().ok());
+        if !on(&self.project) && !(on(&self.saved) && pending().is_some_and(drafted)) {
+            return false;
+        }
+        *self = Self {
+            project: Some(draft.to_string()),
+            saved: Some(from.to_owned()),
+        };
+        true
+    }
+
+    /// `draft`, reopened from the project known as `origins`, is about to be saved. From here on, no entry leads to
+    /// that older version, even if KeenShot stops before the end.
+    pub fn publishing(&mut self, origins: &[String], draft: u128) -> bool {
+        let older = |link: &Option<String>| link.as_ref().is_some_and(|id| origins.contains(id));
+        let draft = Some(draft.to_string());
+        if self.project == draft {
+            return false;
+        }
+        if older(&self.project) {
+            self.saved = std::mem::replace(&mut self.project, draft);
+            return true;
+        }
+        let behind = older(&self.saved);
+        if behind {
+            self.saved = draft;
+        }
+        behind
+    }
+
+    /// `draft` is now a saved project, under the same id.
+    pub fn published(&mut self, draft: u128) -> bool {
+        self.project == Some(draft.to_string()) && self.saved.take().is_some()
+    }
+
+    /// The user discards `draft`: the only way back to the project it came from.
+    pub fn discarded(&mut self, draft: u128) -> bool {
+        let draft = Some(draft.to_string());
+        if self.project == draft {
+            self.project = self.saved.take();
+            return true;
+        }
+        self.saved == draft && self.saved.take().is_some()
+    }
+}
+
+/// The copy of a recording, and what it led to.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn video(app: &AppHandle, id: u64) -> Result<(PathBuf, Links), String> {
     let (path, entry) = find(app, id)?;
     if entry.kind != Kind::Video || outlived(app, id) {
         return Err("unavailable recording".into());
     }
-    Ok((path, entry.video_project))
+    Ok((
+        path,
+        Links {
+            project: entry.video_project,
+            saved: entry.video_saved,
+        },
+    ))
 }
 
+/// Lets `change` update the links of each entry, and writes the history when it says it did.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub fn associate(app: &AppHandle, id: u64, draft: u128) -> Result<(), String> {
+pub fn relink(app: &AppHandle, change: impl Fn(u64, &mut Links) -> bool) -> Result<(), String> {
     let _guard = COPIES.read().map_err(crate::text)?;
-    let linked = with(|entries| {
-        let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
-            return false;
-        };
-        entry.video_project = Some(draft.to_string());
-        true
+    let changed_any = with(|entries| {
+        let mut changed_any = false;
+        for entry in entries.iter_mut() {
+            let mut links = Links {
+                project: entry.video_project.take(),
+                saved: entry.video_saved.take(),
+            };
+            changed_any |= change(entry.id, &mut links);
+            (entry.video_project, entry.video_saved) = (links.project, links.saved);
+        }
+        changed_any
     });
-    if linked {
+    if changed_any {
         save(&folder(app)?)?;
         changed(app);
     }
@@ -1371,6 +1453,7 @@ pub(crate) mod tests {
             app: String::new(),
             project: false,
             video_project: None,
+            video_saved: None,
         }
     }
 

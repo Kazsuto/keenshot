@@ -194,6 +194,28 @@ pub(crate) fn project_preview(label: &str, request: &Request<Vec<u8>>) -> Respon
                 .insert("Access-Control-Allow-Origin", origin.clone());
         }
     }
+    if let Some(address) = request
+        .uri()
+        .path()
+        .strip_prefix("/project-")
+        .filter(|p| p.contains('/') && request.method() == "GET")
+    {
+        let portion = crate::retouch::studio::portion(label, address);
+        #[cfg(test)]
+        if let Err(error) = &portion {
+            eprintln!("preview portion failed: {error}");
+        }
+        if let Ok((bytes, mime)) = portion {
+            response
+                .headers_mut()
+                .insert("Content-Type", tauri::http::HeaderValue::from_static(mime));
+            response
+                .headers_mut()
+                .insert("Content-Length", bytes.len().into());
+            *response.body_mut() = bytes;
+            return response;
+        }
+    }
     let poster = request
         .uri()
         .path()

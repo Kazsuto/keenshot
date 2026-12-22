@@ -211,10 +211,49 @@ fn edit_and_reopen() {
             .collect();
         let start = Instant::now();
         store
-            .export(&root, &format!("{name}.mp4"), |path| {
+            .export(&root, &format!("{name}.mp4"), 0, |path| {
                 media::render_trial(&media, path, &edit, &levels, origin, &settings)
             })
             .unwrap();
         println!("render {name} {} ms", start.elapsed().as_millis());
     }
+    // The same edit with a zoom across a cut and a mask inside it.
+    let (w, h) = (f64::from(project.size.0), f64::from(project.size.1));
+    let zoom = |span, center, factor, enter, smooth| crate::timeline::Zoom {
+        span,
+        center,
+        factor,
+        enter,
+        exit: SECOND / 2,
+        smooth,
+    };
+    if simulated {
+        // The only bright picture is the first one after the late cut. The
+        // mask holds it alone, during a zoom that never rests: a frame of
+        // difference shows in the place or in the width of the black box.
+        let span = marker - 11 * SECOND / 10..marker + 9 * SECOND / 10;
+        let middle = [w / 2., h / 2.];
+        project
+            .zooms
+            .push(zoom(span, middle, 4., 6 * SECOND / 5, false));
+        let hidden = [w / 2. - 30., h / 2. - 30., w / 2. + 30., h / 2. + 30.];
+        project.masks.push((marker..marker + 1, hidden));
+    } else {
+        // Held on the lower right quarter, with one more mask in it.
+        let span = 3 * SECOND..10 * SECOND;
+        project.zooms.push(zoom(span, [w, h], 2., SECOND / 2, true));
+        let hidden = [w * 0.6, h * 0.6, w * 0.7, h * 0.7];
+        project.masks.push((8 * SECOND..9 * SECOND, hidden));
+    }
+    round_trip(&draft, &mut project, simulated);
+    let (options, levels) = project.render_settings(None);
+    let start = Instant::now();
+    let out = root.join("zoom.mp4");
+    if simulated {
+        media::render_trial(&media, &out, &edit, &levels, origin, &options).unwrap();
+    } else {
+        // The application's own export.
+        media::export_project(&media, &out, &edit, &levels, &options, None, || false).unwrap();
+    }
+    println!("render zoom {} ms", start.elapsed().as_millis());
 }

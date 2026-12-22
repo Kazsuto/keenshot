@@ -18,8 +18,8 @@ static DATE: AtomicU64 = AtomicU64::new(0);
 pub fn manual(window: &WebviewWindow) -> bool {
     window.label() == "overlay-0"
 }
-pub fn visible(_: &AppHandle, label: &str) -> bool {
-    label == "recbar-1" && BAR_VISIBLE.load(SeqCst)
+pub fn visible(bar: isize) -> bool {
+    bar != 0 && BAR_VISIBLE.load(SeqCst)
 }
 pub fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let root = app.state::<PathBuf>();
@@ -76,6 +76,10 @@ pub fn end(app: &AppHandle) {
 }
 pub fn failed(_: &AppHandle) {
     eprintln!("project error")
+}
+
+pub fn undeleted(app: &AppHandle) {
+    failed(app)
 }
 
 pub fn edit(app: &AppHandle, id: u128) {
@@ -307,6 +311,7 @@ fn studio_trial() {
         commands::project_open,
         commands::project_list,
         commands::project_document,
+        commands::project_player,
         commands::library_list,
         commands::history_list,
         commands::history_clear,
@@ -324,7 +329,12 @@ fn studio_trial() {
     tauri::Builder::default().any_thread().manage(dir.clone())
         .manage(settings::trial_store(initial()))
         .manage(crate::thumbs::Thumbs::default())
-        .register_uri_scheme_protocol("asset",|context, request|crate::library::project_preview(context.webview_label(),&request))
+        .register_asynchronous_uri_scheme_protocol("asset",|context, request, responder| {
+            let label=context.webview_label().to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(crate::library::project_preview(&label,&request));
+            });
+        })
         .register_asynchronous_uri_scheme_protocol("tile", |context, request, responder| {
             let app = context.app_handle().clone();
             let label = context.webview_label().to_owned();
@@ -386,4 +396,39 @@ fn studio_validates_the_frame_and_rejects_agent_fields() {
     }
     plan["agent"] = json!(5);
     assert!(serde_json::from_value::<Plan>(plan).is_err());
+}
+
+/// The bar is an ordinary window of the app: hidden, minimised or closed, it stops the take.
+#[test]
+fn a_bar_counts_only_while_it_is_on_screen() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, ShowWindow, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    let name = windows::core::w!("STATIC");
+    // SAFETY: a one-pixel window outside every screen, owned and destroyed by this thread.
+    let seen = unsafe {
+        let bar = CreateWindowExW(
+            style, name, None, WS_POPUP, -32000, -32000, 1, 1, None, None, None, None,
+        )
+        .unwrap();
+        let id = bar.0 as isize;
+        let mut seen = vec![shown(id)];
+        for order in [
+            SW_SHOWNOACTIVATE,
+            SW_SHOWMINNOACTIVE,
+            SW_SHOWNOACTIVATE,
+            SW_HIDE,
+        ] {
+            let _ = ShowWindow(bar, order);
+            seen.push(shown(id));
+        }
+        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+        DestroyWindow(bar).unwrap();
+        seen.push(shown(id));
+        seen
+    };
+    assert_eq!(seen, [false, true, false, true, false, false]);
+    assert!(!shown(0));
 }

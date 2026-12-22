@@ -1,6 +1,6 @@
 // The typed contract between the UI and the Rust core.
 // Keep it in sync with src-tauri/src/commands.rs: one entry per #[tauri::command].
-import { type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { type Channel, type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./i18n";
 
@@ -42,7 +42,9 @@ export type RetouchInfo = { path: string; name: string; bytes: number; width: nu
 export type VideoQuality = "high" | "medium" | "low";
 export type VideoSound = "keep" | "mono" | "off";
 /** The retouch's settings: the part kept, the share of the size (at most 1), the quality, the sound and its volume (1 keeps it), MP4 or GIF. */
-export type RetouchRequest = { startMs: number; endMs: number; scale: number; quality: VideoQuality; sound: VideoSound; volume: number; gif: boolean };
+export type RetouchRequest = { startMs: number; endMs: number; scale: number; quality: VideoQuality; sound: VideoSound; volume: number; gif: boolean;
+  /** Whether the window closes after a copy; null while the user has not chosen, which closes it. */
+  close?: boolean | null };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
@@ -135,6 +137,12 @@ export type Settings = {
   pinBorder: boolean;
   /** An editor goes down to the taskbar once its image is copied. */
   editorHideAfterCopy: boolean;
+  /** The last action that succeeded on an image and on a video, only offered again, and whether its window then
+   * closes. `videoClose` is null until the user chooses: the retouch closes and a project stays open. */
+  imageAction: ImageAction;
+  imageClose: boolean;
+  videoAction: "mp4" | "gif";
+  videoClose: boolean | null;
   /** What follows a recording. */
   afterRecording: After;
   editProject: boolean;
@@ -180,6 +188,7 @@ export type Settings = {
   gifKeepMp4: boolean;
 };
 
+export type ImageAction = "copy" | "save";
 export type TrayClick = "editor" | "area" | "menu" | "nothing";
 /** What a selection is for. */
 export type Start = "area" | "bar" | "editor" | "record" | "scroll";
@@ -277,19 +286,48 @@ export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "u
 export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null; store: boolean };
 
 export type ProjectEntry = { id: string; folder: string; bytes: number | null; interrupted: boolean };
-export type ProjectOpen = "pick" | { library: string } | { history: number } | { draft: string } | { recent: string } | { locate: string } | { forget: string };
+export type ProjectOpen = "pick" | { library: string } | { history: number } | { draft: string } | { recent: string } | { locate: string } | { forget: string } | { delete: string };
+export type Span = { start: number; end: number };
+export type AudioTrack = { stream: number; role: "microphone" | "system" | "mixed" | "unlabeled"; percent: number; shiftMs: number };
+export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span }
+  | { restore: { index: number; left: boolean; ticks: number } }
+  | { level: { stream: number; percent: number } } | { shift: { stream: number; ms: number } }
+  // Spans are on the edited clock. An index replaces that item, null adds one.
+  | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
+  | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
+  | { silence: { index: number | null; span: Span } } | { removeSilence: number };
+/** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
+export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
+/** Left, top, right, bottom in source pixels. */
+export type Rect = [number, number, number, number];
+/** What an export would give. */
+export type Outcome = { size: [number, number]; bytes: number };
 export type ProjectView = {
+  /** Zooms, masks and silences come with where they show, null once their whole passage is removed. */
+  edit: {
+    duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
+    zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[];
+    undo: boolean; redo: boolean;
+  };
   name: string;
   size: [number, number];
-  durationMs: number;
   tracks: number;
   recovered: boolean;
   readOnly: boolean;
   preview: string | null;
   destination: string | null;
   saved: string | null;
+  mp4: Outcome;
+  gif: Outcome;
+  /** The last file exported from this window. */
+  exported: string | null;
 };
-export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect";
+export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+  | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
+export type PlayerOrder = "clock" | "stop" | { start: number }
+  | { arm: { rect: number[]; solo?: number; running: boolean } }
+  | { clip: Span & { repeat: boolean; last: boolean } };
+export type PlayerEvent = `ready:${number}` | "buffered" | "failed" | "ended";
 
 type Commands = {
   quit: () => void;
@@ -320,6 +358,7 @@ type Commands = {
   project_list: () => ProjectEntry[];
   project_open: (args: { request: ProjectOpen }) => void;
   project_document: (args: { action: ProjectAction }) => ProjectView | null;
+  project_player: (args: { preview: string; id: number; order: PlayerOrder; events?: Channel<PlayerEvent> }) => [number, number];
   /** Records the whole screen under the pointer at once. */
   record_screen: () => void;
   record_do: (request: { action: RecordAction }) => void;
@@ -478,8 +517,9 @@ export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Comm
 export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
 
 /** Sends the editor's flat image, raw RGBA, where `action` says, followed by its `project` (FORMAT.md), which the
- * history keeps with the image `done` makes; resolves to the file written, if any. */
-export const editorOutput = (action: EditorOutput, image: ImageData, project = new Uint8Array()) => {
+ * history keeps with the image `done` makes; resolves to the file written, if any. `close`: the page closes after a
+ * copy or a save, a choice kept once it succeeded. */
+export const editorOutput = (action: EditorOutput, image: ImageData, close: boolean, project = new Uint8Array()) => {
   // Without a project the pixels go as they are, never copied: Copy, Save and Drag send a 4K image often.
   let body = new Uint8Array(image.data.buffer);
   if (project.length) {
@@ -488,7 +528,7 @@ export const editorOutput = (action: EditorOutput, image: ImageData, project = n
     body.set(project, image.data.length);
   }
   return invoke<string | null>("editor_output", body, {
-    headers: { action, width: String(image.width), project: String(project.length) },
+    headers: { action, width: String(image.width), project: String(project.length), close: String(close) },
   });
 };
 
@@ -569,6 +609,8 @@ export type Events = {
   /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;
+  /** Sent to one project: how far its export is, 0 to 100. */
+  "project:export": number;
   "overlay:reset": null;
   /** The bar's mode and delay, for the overlays of the other screens. */
   "overlay:mode": { mode: string; delay: number };

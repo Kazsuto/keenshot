@@ -36,6 +36,18 @@ pub struct Draft {
     pub recovered: bool,
 }
 
+/// The project with these contents, by its id when it is given, or where it was last seen. Moved without telling the
+/// shelf, it is the only one like it. A folder alone proves nothing: another project may have taken its name.
+fn identify(rows: &[Recent], folder: &Path, hash: [u8; 32], id: Option<&str>) -> Option<String> {
+    let same: Vec<_> = rows.iter().filter(|r| r.fingerprint == hash).collect();
+    let row = same
+        .iter()
+        .find(|r| Some(r.id.as_str()) == id)
+        .or_else(|| same.iter().find(|r| r.folder == folder))
+        .or_else(|| same.first().filter(|_| same.len() == 1))?;
+    Some(row.id.clone())
+}
+
 impl Storage<'_> {
     fn recents(&self) -> Result<Vec<Recent>, String> {
         let _dir = directory(self.data)?;
@@ -71,6 +83,42 @@ impl Storage<'_> {
             .map_err(text)
     }
 
+    /// The id under which the shelf knows the project in `folder`.
+    pub fn known(
+        &self,
+        folder: &Path,
+        project: &Project,
+        id: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let hash = fingerprint(project)?;
+        Ok(identify(&self.recents()?, folder, hash, id))
+    }
+
+    /// The ids of the saved project a draft was reopened from; none for another draft, or one from before this note.
+    pub fn origins(&self, id: u128) -> Result<Vec<String>, String> {
+        let note = recovery::read_note(&self.draft(id), recovery::ORIGIN)?;
+        Ok(note.lines().map(String::from).collect())
+    }
+
+    pub fn add_origin(&self, id: u128, origin: &str) -> Result<(), String> {
+        let mut ids = self.origins(id)?;
+        ids.retain(|id| id != origin);
+        ids.push(origin.to_owned());
+        recovery::write_note(&self.draft(id), recovery::ORIGIN, &ids.join("\n"))
+    }
+
+    /// Whether `id` is still a draft, readable or not.
+    pub fn drafted(&self, id: u128) -> Result<bool, String> {
+        let folder = self.draft(id);
+        Ok(occupied(&folder)? && !recovery::discarded(&folder)?)
+    }
+
+    /// Whether `id` is a saved project of the recent list.
+    pub fn listed(&self, id: u128) -> Result<bool, String> {
+        Ok(self.recents()?.iter().any(|r| r.id == id.to_string()))
+    }
+
+    /// Puts the project first in the recent list.
     pub fn remember(
         &self,
         folder: &Path,
@@ -80,19 +128,17 @@ impl Storage<'_> {
     ) -> Result<(), String> {
         let mut rows = self.recents()?;
         let hash = fingerprint(project)?;
-        let id = rows
-            .iter()
-            .find(|r| (r.folder == folder || Some(r.id.as_str()) == moved) && r.fingerprint == hash)
-            .map(|r| r.id.clone());
-        rows.retain(|r| r.folder != folder && Some(r.id.as_str()) != moved);
+        // Keep a history link valid when a draft becomes a saved project.
+        let id = published.map(|id| id.to_string());
+        let id = match id.or_else(|| identify(&rows, folder, hash, moved)) {
+            Some(id) => id,
+            None => format!("{:?}", windows::core::GUID::new().map_err(text)?),
+        };
+        rows.retain(|r| r.folder != folder && r.id != id);
         rows.insert(
             0,
             Recent {
-                // Keep a history link valid when a draft becomes a saved project.
-                id: match id.or_else(|| published.map(|id| id.to_string())) {
-                    Some(id) => id,
-                    None => format!("{:?}", windows::core::GUID::new().map_err(text)?),
-                },
+                id,
                 folder: folder.to_owned(),
                 fingerprint: hash,
             },
@@ -157,6 +203,18 @@ impl Storage<'_> {
         Ok(rows)
     }
 
+    /// What a history entry reopens: the project of this id, and nothing else. A missing one is no reason to open
+    /// something older, and a draft that is there but does not read is an error.
+    pub fn latest(&self, id: &str) -> Result<Option<Entry>, String> {
+        if let Some(row) = self.entries()?.into_iter().find(|row| row.id == id) {
+            return Ok(Some(row));
+        }
+        match id.parse() {
+            Ok(draft) if self.drafted(draft)? => self.entry(draft).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     fn entry(&self, id: u128) -> Result<Entry, String> {
         let folder = self.draft(id);
         let _lock = directory(&folder)?;
@@ -216,17 +274,50 @@ impl Storage<'_> {
         self.save_as(id, parent, name, |_| {})
     }
 
+    /// The draft to open for `id`: an interrupted take gives the copy already recovered from it, while
+    /// that copy is still a draft.
+    pub fn recovered(&self, id: u128) -> u128 {
+        let copy = || {
+            let copy = recovery::read_note(&self.draft(id), recovery::RECOVERED).ok()?;
+            let copy = copy.parse().ok()?;
+            self.entry(copy)
+                .is_ok_and(|e| !e.interrupted)
+                .then_some(copy)
+        };
+        copy().unwrap_or(id)
+    }
+
+    /// Whether `id` is a copy recovered from an interrupted take that is still there.
+    pub fn has_take(&self, id: u128) -> bool {
+        self.entries().is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                row.interrupted
+                    && row
+                        .id
+                        .parse()
+                        .is_ok_and(|take: u128| take != id && self.recovered(take) == id)
+            })
+        })
+    }
+
+    /// Deletes an interrupted take. The copies recovered from it are drafts of their own.
+    pub fn delete_take(&self, id: u128) -> Result<(), String> {
+        if !self.entry(id)?.interrupted {
+            return Err("not an interrupted take".into());
+        }
+        self.abandon(id)
+    }
+
     pub fn resume(&self, id: u128) -> Result<Draft, String> {
-        let (id, project, recovered) = match self.recovery_state(id)? {
-            Recovery::Current(project) => (id, project, false),
-            Recovery::TailLost { copy, .. } => {
-                (copy, Slot::Recovery.open(&self.draft(copy))?, true)
-            }
+        let id = self.recovered(id);
+        let (id, project) = match self.recovery_state(id)? {
+            Recovery::Current(project) => (id, project),
+            Recovery::TailLost { copy, .. } => (copy, Slot::Recovery.open(&self.draft(copy))?),
         };
         Ok(Draft {
             id,
             copy: WorkingCopy::resume(&self.draft(id), project)?,
-            recovered,
+            recovered: self.has_take(id),
         })
     }
 }

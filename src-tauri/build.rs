@@ -40,6 +40,7 @@ const COMMANDS: &[&str] = &[
     "project_list",
     "project_open",
     "project_document",
+    "project_player",
     "record_screen",
     "record_do",
     "record_state",

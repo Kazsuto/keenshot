@@ -113,6 +113,13 @@ pub struct Settings {
     pub pin_border: bool,
     /// An editor goes down to the taskbar once its image is copied.
     pub editor_hide_after_copy: bool,
+    /// The last action that worked on a photo and on a video, offered first next time, and whether its window
+    /// then closes. Written by `remember_image` and `remember_video` only. A video window whose user never chose
+    /// keeps its own habit: the quick retouch closes, a project stays open.
+    pub image_action: ImageAction,
+    pub image_close: bool,
+    pub video_action: VideoAction,
+    pub video_close: Option<bool>,
     /// What follows a recording.
     pub after_recording: After,
     /// Manual projects only. Both choices keep the source in its private draft.
@@ -169,6 +176,20 @@ pub enum KeysPosition {
     Center,
     Left,
     Right,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageAction {
+    Copy,
+    Save,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoAction {
+    Mp4,
+    Gif,
 }
 
 /// Largest size of a recorded video.
@@ -355,6 +376,10 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
+            image_action: ImageAction::Copy,
+            image_close: false,
+            video_action: VideoAction::Mp4,
+            video_close: None,
             after_recording: After {
                 thumbnail: true,
                 copy: false,
@@ -561,6 +586,38 @@ impl Settings {
                     == 0x0C
             }
         }
+    }
+}
+
+fn update_or_report(app: &AppHandle, change: impl FnOnce(&mut Settings)) {
+    // The image or the video is already out: a full disk only loses the habit.
+    if let Err(error) = update(app, change) {
+        eprintln!("remember the last action: {error}");
+    }
+}
+
+pub fn remember_image(app: &AppHandle, action: ImageAction, close: bool) {
+    let now = get(app);
+    if (now.image_action, now.image_close) != (action, close) {
+        update_or_report(app, |settings| {
+            (settings.image_action, settings.image_close) = (action, close)
+        });
+    }
+}
+
+/// `close` is `None` while the user left the window's own habit alone.
+pub fn remember_video(app: &AppHandle, gif: bool, close: Option<bool>) {
+    let now = get(app);
+    let action = if gif {
+        VideoAction::Gif
+    } else {
+        VideoAction::Mp4
+    };
+    let close = close.or(now.video_close);
+    if (now.video_action, now.video_close) != (action, close) {
+        update_or_report(app, |settings| {
+            (settings.video_action, settings.video_close) = (action, close)
+        });
     }
 }
 

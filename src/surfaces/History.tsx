@@ -9,6 +9,7 @@ import { t } from "../i18n";
 import { FILTERS } from "./Library";
 import { Choice, Seg } from "./Preferences";
 import { clock } from "./RecordBar";
+import { action as button } from "./ProjectFields";
 import { ProjectShelf } from "./VideoProjects";
 
 function VideoActions({ video, linked }: { video?: number; linked?: string }) {
@@ -41,7 +42,6 @@ function VideoActions({ video, linked }: { video?: number; linked?: string }) {
       setBusy(false);
     }
   };
-  const button = "rounded-lg bg-gc-fill px-3 py-1.5 font-medium hover:bg-gc-fill-h disabled:opacity-50";
   return (
     <div data-projects className="flex items-center gap-2 text-[13px]">
       <ProjectShelf />

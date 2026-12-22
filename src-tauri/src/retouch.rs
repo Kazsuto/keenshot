@@ -184,6 +184,9 @@ pub struct Request {
     sound: Sound,
     volume: f32,
     gif: bool,
+    /// Whether the window closes after a copy; `None` when the user did not choose. A replacement always closes it.
+    #[serde(default)]
+    close: Option<bool>,
 }
 
 /// The size of the result: `scale` of the video's, even sides.
@@ -200,11 +203,7 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
     let size = target((width, height), request.scale);
     let seconds = request.end_ms.saturating_sub(request.start_ms) as f64 / 1000.0;
     if request.gif {
-        let settings = settings::get(app);
-        // ponytail: bytes per pixel and frame measured on screen recordings; encode a second of it if the guess must be closer.
-        let per_pixel = if settings.gif_optimize { 0.1 } else { 0.45 };
-        let frames = seconds * settings.gif_fps as f64;
-        return Ok((size.0 as f64 * size.1 as f64 * frames * per_pixel) as u64);
+        return Ok(gif_weight(size, seconds, &settings::get(app)));
     }
     let video =
         media::bitrate(size, (fps.round() as u32).max(1), request.quality.bpp()) as f64 / 8.0;
@@ -214,6 +213,13 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
         (true, Sound::Keep) => media::aac_bytes(2),
     };
     Ok(((video + audio as f64) * seconds) as u64)
+}
+
+fn gif_weight((width, height): (u32, u32), seconds: f64, settings: &settings::Settings) -> u64 {
+    // ponytail: bytes per pixel and frame measured on screen recordings; encode a second of it if the guess must be closer.
+    let per_pixel = if settings.gif_optimize { 0.1 } else { 0.45 };
+    let frames = seconds * settings.gif_fps as f64;
+    (width as f64 * height as f64 * frames * per_pixel) as u64
 }
 
 /// Where the result goes: in place of the video, or next to it (beside its thumbnail for a recording).
@@ -322,6 +328,13 @@ pub fn output(
         delivered.display(),
         fs::metadata(&delivered).map_or(0, |meta| meta.len())
     ));
+    if matches!(place, Place::Beside) {
+        settings::remember_video(app, request.gif, request.close);
+        let close = request.close.or(settings::get(app).video_close);
+        if close == Some(false) {
+            return Ok(delivered);
+        }
+    }
     window.destroy().map_err(text)?;
     Ok(delivered)
 }
@@ -368,9 +381,6 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     let _ = fs::remove_file(from);
     Ok(())
 }
-
-#[cfg(test)]
-mod preview;
 
 #[cfg(test)]
 mod tests {

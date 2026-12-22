@@ -10,10 +10,11 @@ use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::media;
-use crate::timeline::Timeline;
+use crate::timeline::{Timeline, Zoom};
 use crate::{retouch, text};
 
 mod admission;
+pub(crate) mod editing;
 pub(crate) use admission::digest;
 pub(crate) mod gestures;
 mod mp4;
@@ -102,6 +103,12 @@ pub struct Project {
     pub masks: Vec<(Range<i64>, [f64; 4])>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
     pub silence: Vec<Range<i64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, MAX_EDITS>"
+    )]
+    pub zooms: Vec<Zoom>,
     pub output_scale: f64,
 }
 
@@ -110,6 +117,44 @@ fn valid_size((w, h): (u32, u32)) -> bool {
 }
 
 impl Project {
+    pub fn render_settings(
+        &self,
+        solo: Option<u32>,
+    ) -> (media::ProjectTrial, Vec<media::TrackLevel>) {
+        let options = media::ProjectTrial {
+            masks: self.masks.clone(),
+            silence: self.silence.clone(),
+            zooms: self.zooms.clone(),
+            shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
+            ..Default::default()
+        };
+        let levels = self
+            .audio
+            .iter()
+            .map(|t| media::TrackLevel {
+                stream: t.stream,
+                percent: if solo.is_none_or(|id| id == t.stream) {
+                    t.percent
+                } else {
+                    0
+                },
+            })
+            .collect();
+        (options, levels)
+    }
+
+    /// The preview's largest size. Protection and framing need every source
+    /// pixel, so only a film without them is shrunk while it is decoded.
+    pub fn preview_size(&self) -> (u32, u32) {
+        let (w, h) = self.size;
+        if !self.masks.is_empty() || !self.zooms.is_empty() {
+            return media::halved(self.size);
+        }
+        let width = ((w / 2) & !1).clamp(2, 640);
+        let height = u64::from(h) * u64::from(width) / u64::from(w);
+        (width, (height as u32 & !1).max(2))
+    }
+
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.gestures == other.gestures
@@ -130,7 +175,8 @@ impl Project {
             return Err("invalid video dimensions or scale".into());
         }
         if self.audio.len() > MAX_AUDIO
-            || self.cuts.len() + self.masks.len() + self.silence.len() > MAX_EDITS
+            || self.cuts.len() + self.masks.len() + self.silence.len() + self.zooms.len()
+                > MAX_EDITS
         {
             return Err("too many tracks or edits".into());
         }
@@ -154,6 +200,21 @@ impl Project {
                 .any(|(span, rect)| invalid(span) || !media::valid_mask(*rect, self.size))
         {
             return Err("invalid protection".into());
+        }
+        if self
+            .zooms
+            .iter()
+            .any(|zoom| !zoom.valid(self.size, self.duration))
+        {
+            return Err("invalid zoom".into());
+        }
+        // Sorted, so a neighbour is the only one that can overlap.
+        if self
+            .zooms
+            .windows(2)
+            .any(|pair| pair[1].span.start < pair[0].span.end)
+        {
+            return Err("overlapping zooms".into());
         }
         Timeline::from_cuts(self.duration, &self.cuts).ok_or_else(|| "invalid cuts".into())
     }
@@ -188,7 +249,10 @@ impl Project {
             return Err("video content has changed".into());
         }
         let frames = media::Frames::open(&path, None)?;
-        if (frames.width, frames.height) != self.size || frames.length(&path)? != self.duration {
+        if (frames.width, frames.height) != self.size
+            || (frames.length(&path)? != self.duration
+                && frames.project_length(&path)? != self.duration)
+        {
             return Err("video source has changed".into());
         }
         let levels = retouch::project_levels(&path)?;
@@ -286,6 +350,7 @@ pub(crate) mod tests {
             cuts: vec![5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND],
             masks: vec![(5..6, [0.25, 0., 10.5, 180.])],
             silence: std::iter::once(10..20).collect(),
+            zooms: Vec::new(),
             output_scale: 0.5,
         }
     }
@@ -424,6 +489,85 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn protection_over_a_cut_covers_what_a_restoration_brings_back() {
+        use editing::{Change, Editor};
+        let mut project = edit();
+        (project.masks, project.silence) = (vec![], vec![]);
+        project.audio.push(Track {
+            stream: 1,
+            role: Role::System,
+            percent: 100,
+            shift_ms: 0,
+        });
+        let mut editor = Editor::new(&project);
+        let rect = [10., 10., 20., 20.];
+        let zoom = |index, span| Change::Zoom {
+            index,
+            span,
+            center: [320., 180.],
+            factor: 2.,
+            enter: 0,
+            exit: 0,
+            smooth: true,
+        };
+        // Four to six seconds of the film hide the cut from five to seven.
+        let across = || 4 * SECOND..6 * SECOND;
+        for change in [
+            Change::Mask {
+                index: None,
+                span: across(),
+                rect,
+            },
+            Change::Silence {
+                index: None,
+                span: across(),
+            },
+            zoom(None, across()),
+        ] {
+            project = editor.apply(&project, change).unwrap();
+        }
+        let source = 4 * SECOND..8 * SECOND;
+        assert_eq!(project.masks, [(source.clone(), rect)]);
+        assert_eq!(project.silence, std::slice::from_ref(&source));
+        assert_eq!(project.zooms[0].span, source);
+        let protected = project.clone();
+        // A silence covers moments of the source: moving a track under it
+        // would let out what it hides.
+        let shift = || Change::Shift { stream: 1, ms: 40 };
+        assert_eq!(
+            editor.clone().apply(&project, shift()).unwrap_err(),
+            "review protected sound before shifting"
+        );
+        let mut freed = editor.clone();
+        let quiet = freed.apply(&project, Change::RemoveSilence(0)).unwrap();
+        let moved = freed.apply(&quiet, shift()).unwrap();
+        assert_eq!(moved.audio[0].shift_ms, 40);
+        assert!(editor
+            .clone()
+            .apply(&project, zoom(None, 5 * SECOND..8 * SECOND))
+            .is_err());
+
+        // Cut the start of the mask, then move only its visible end.
+        project = editor
+            .apply(&protected, Change::Remove(3 * SECOND..5 * SECOND))
+            .unwrap();
+        let change = Change::Mask {
+            index: Some(0),
+            span: 3 * SECOND..5 * SECOND,
+            rect,
+        };
+        project = editor.apply(&project, change).unwrap();
+        assert_eq!(project.masks[0].0, 4 * SECOND..9 * SECOND);
+        for _ in 0..2 {
+            project = editor.apply(&project, Change::Undo).unwrap();
+        }
+        assert_eq!(
+            (&project.masks, &project.silence, &project.zooms),
+            (&protected.masks, &protected.silence, &protected.zooms)
+        );
+    }
+
+    #[test]
     fn unsupported_invalid_and_oversized_descriptors_are_rejected() {
         let dir = scratch("limits");
         let path = dir.join("video.json");
@@ -446,6 +590,39 @@ pub(crate) mod tests {
             assert_ne!(json, invalid);
             fs::write(&path, invalid).unwrap();
             assert!(Project::read(&File::open(&path).unwrap()).is_err(), "{to}");
+        }
+        let mut zoomed = edit();
+        zoomed.zooms.push(crate::timeline::Zoom {
+            span: SECOND..3 * SECOND,
+            center: [320., 180.],
+            factor: 8.,
+            enter: SECOND,
+            exit: SECOND,
+            smooth: false,
+        });
+        type Spoil = fn(&mut crate::timeline::Zoom);
+        let read = |project: &Project| {
+            fs::write(&path, serde_json::to_vec(project).unwrap()).unwrap();
+            Project::read(&File::open(&path).unwrap())
+        };
+        assert_eq!(read(&zoomed).unwrap(), zoomed);
+        let bad: [(&str, Spoil); 9] = [
+            ("early", |z| z.span.start = -1),
+            ("empty", |z| {
+                (z.span, z.enter, z.exit) = (SECOND..SECOND, 0, 0)
+            }),
+            ("late", |z| z.span.end = 30 * SECOND + 1),
+            ("ramps", |z| z.exit += 1),
+            ("negative ramp", |z| z.enter = -1),
+            ("flat", |z| z.factor = 1.),
+            ("too close", |z| z.factor = 8.1),
+            ("right", |z| z.center[0] = 320.1),
+            ("above", |z| z.center[1] = -0.1),
+        ];
+        for (name, spoil) in bad {
+            let mut project = zoomed.clone();
+            spoil(&mut project.zooms[0]);
+            assert_eq!(read(&project).unwrap_err(), "invalid zoom", "{name}");
         }
         let mut invalid = edit();
         for n in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {

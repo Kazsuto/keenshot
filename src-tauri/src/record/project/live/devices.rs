@@ -33,11 +33,7 @@ pub fn watch_bar(window: &WebviewWindow) {
     });
 }
 
-pub fn visible(app: &AppHandle, label: &str) -> bool {
-    app.get_webview_window(label).is_some_and(|window| {
-        matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false))
-    })
-}
+pub use super::shown as visible;
 
 pub fn manual(window: &WebviewWindow) -> bool {
     surfaces::manual_overlay(window.label()) && matches!(window.is_visible(), Ok(true))
@@ -74,6 +70,10 @@ pub fn end(app: &AppHandle) {
 }
 pub fn failed(app: &AppHandle) {
     surfaces::toast(app, "recordFailed");
+}
+
+pub fn undeleted(app: &AppHandle) {
+    surfaces::toast(app, "historyDeleteFailed");
 }
 
 pub fn edit(app: &AppHandle, draft: u128) {

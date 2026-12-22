@@ -52,17 +52,17 @@ fn interrupted_save_and_export_preserve_the_last_readable_state() {
     let target = root.join("export.mp4");
     full_after(12);
     assert_eq!(
-        store.export(&root, "export.mp4", render).unwrap_err(),
+        store.export(&root, "export.mp4", 0, render).unwrap_err(),
         reason
     );
     assert!(!target.exists());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
-    store.export(&root, "export.mp4", render).unwrap();
+    store.export(&root, "export.mp4", 0, render).unwrap();
     assert!(decode(&target).unwrap() > 12);
     let exported = fs::read(&target).unwrap();
     let lock = member(&root, "export.mp4").unwrap();
     assert!(store
-        .export(&root, "export.mp4", |_| panic!("busy target"))
+        .export(&root, "export.mp4", 0, |_| panic!("busy target"))
         .is_err());
     assert_eq!(fs::read(&target).unwrap(), exported);
     drop(lock);
@@ -96,15 +96,27 @@ fn interrupted_discard_or_missing_manual_provenance_never_offers_a_take() {
     fs::copy(folder.join(SOURCE), neighbor.join(SOURCE)).unwrap();
     Slot::Recovery.save(&neighbor, &project).unwrap();
 
+    // What a stop inside `replace` and an alignment leaves, holding the edits and the recording.
+    for name in ["project.4321.part", "recovery.7.part", ALIGNED] {
+        fs::write(folder.join(name), b"private").unwrap();
+    }
     let lock = member(&folder, Slot::Saved.name()).unwrap();
     assert!(store.abandon(id).is_err());
+    assert!(!store.sweep());
     assert!(folder.join(DISCARD).exists());
     drop(lock);
     assert!(Slot::Saved.open(&folder).is_err());
     assert!(store.recover(id).is_err());
     assert!(store.save_as(id, &root, "revived", |_| panic!()).is_err());
     assert!(!root.join("revived").exists());
-    store.abandon(id).unwrap();
+    // The next launch finishes, except for a file the app did not name.
+    let unknown = folder.join("project.old.part");
+    fs::write(&unknown, b"keep").unwrap();
+    assert!(!store.sweep());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+    fs::remove_file(unknown).unwrap();
+    assert!(store.sweep());
     assert!(!folder.exists());
     assert!(store.recover(id).is_err());
     assert_eq!(store.recover(other).unwrap(), Recovery::Current(project));

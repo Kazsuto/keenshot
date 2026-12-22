@@ -165,6 +165,7 @@ export function Overlay() {
         const role = start === "area" || start === "editor" ? "trace" : !here ? "inert" : start === "record" ? "bar" : start;
         setRole(role);
         setProject(false);
+        frames.current.clear();
         setReturned(false);
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);

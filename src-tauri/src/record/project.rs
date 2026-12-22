@@ -925,6 +925,21 @@ mod tests {
             "Tail lost: {frames}/180 frames, {bytes}/{} bytes, draft {id} -> {copy}",
             before.len()
         );
+        // Asked again, it goes on with that copy, until the copy is discarded.
+        let drafts = || fs::read_dir(root.join("video-drafts")).unwrap().count();
+        let reopened = storage.resume(id).unwrap();
+        assert_eq!(reopened.id, copy);
+        assert!(reopened.recovered && storage.resume(copy).unwrap().recovered);
+        drop(reopened);
+        assert_eq!(drafts(), 2);
+        storage.abandon(copy).unwrap();
+        let again = storage.resume(id).unwrap().id;
+        assert!(again != copy && again != id);
+        assert_eq!(drafts(), 2);
+        assert!(storage.delete_take(again).is_err());
+        storage.delete_take(id).unwrap();
+        assert!(!storage.draft(id).exists());
+        assert!(!storage.resume(again).unwrap().recovered);
         if proof.is_none() {
             fs::remove_dir_all(root).unwrap();
         }

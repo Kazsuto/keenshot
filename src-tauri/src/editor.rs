@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub(super) mod file_drop;
 
 use crate::output::Format;
+use crate::settings::ImageAction;
 use crate::{settings, shell, surfaces, text, thumbs};
 
 /// The image an editor opens.
@@ -492,7 +493,8 @@ pub enum Output {
     Drag,
 }
 
-/// Sends the flat image of editor `window` where `output` says. `project`, the editor's project (`FORMAT.md`), is kept
+/// Sends the flat image of editor `window` where `output` says. `close`: its page closes it after a success, a
+/// choice remembered with the action. `project`, the editor's project (`FORMAT.md`), is kept
 /// in the history with the image that `Done` makes; nothing else takes it. Returns the file written, if any.
 pub fn output(
     app: &AppHandle,
@@ -500,6 +502,7 @@ pub fn output(
     output: Output,
     image: RgbaImage,
     project: Option<Vec<u8>>,
+    close: bool,
 ) -> Result<Option<PathBuf>, String> {
     let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
     crate::commands::trace(format_args!(
@@ -509,14 +512,23 @@ pub fn output(
         image.height()
     ));
     match output {
-        Output::Copy => shell::copy_image(&image, None).map(|_| None),
-        Output::Save => thumbs::save_new(app, &image, source).map(Some),
+        Output::Copy => {
+            shell::copy_image(&image, None)?;
+            settings::remember_image(app, ImageAction::Copy, close);
+            Ok(None)
+        }
+        Output::Save => {
+            let path = thumbs::save_new(app, &image, source)?;
+            settings::remember_image(app, ImageAction::Save, close);
+            Ok(Some(path))
+        }
         Output::SaveAs => {
             let name = crate::output::name_for(&settings::get(app), source);
             let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
                 return Ok(None);
             };
             thumbs::write(app, &image, &path)?;
+            settings::remember_image(app, ImageAction::Save, close);
             Ok(Some(path))
         }
         Output::Done => {

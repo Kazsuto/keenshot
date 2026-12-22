@@ -6,9 +6,17 @@ use storage::{occupied, Storage};
 
 pub(super) const MANUAL: &str = "manual-take.json";
 const DISCARD: &str = "discard";
+/// In an interrupted take: the id of the copy last recovered from it.
+pub(super) const RECOVERED: &str = "recovered";
+/// In a draft reopened from a saved project: the shelf ids of that project, one per line, the last one in force.
+/// Never part of a saved project.
+pub(super) const ORIGIN: &str = "origin";
+pub(super) const ALIGNED: &str = "aligned.part";
 const LIMIT: u64 = 512;
 
 #[derive(Debug, PartialEq)]
+// Returned once and matched at once: the unused bytes never pile up.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Recovery {
     Current(Project),
     // A separate draft. The interrupted original may contain a longer tail
@@ -39,11 +47,51 @@ pub(crate) fn check_write() -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn write_note(folder: &Path, name: &str, note: &str) -> Result<(), String> {
+    remove_note(folder, name)?;
+    let mut file = File::create_new(folder.join(name)).map_err(text)?;
+    file.write_all(note.as_bytes()).map_err(text)?;
+    file.sync_all().map_err(text)
+}
+
+pub(super) fn read_note(folder: &Path, name: &str) -> Result<String, String> {
+    let mut note = String::new();
+    if occupied(&folder.join(name))? {
+        member(folder, name)?
+            .take(MAX_BYTES)
+            .read_to_string(&mut note)
+            .map_err(text)?;
+    }
+    Ok(note)
+}
+
+pub(super) fn remove_note(folder: &Path, name: &str) -> Result<(), String> {
+    if occupied(&folder.join(name))? {
+        drop(member(folder, name)?);
+        fs::remove_file(folder.join(name)).map_err(text)?;
+    }
+    Ok(())
+}
+
+pub(super) fn discarded(folder: &Path) -> Result<bool, String> {
+    occupied(&folder.join(DISCARD))
+}
+
 pub(super) fn retained(folder: &Path) -> Result<(), String> {
-    if occupied(&folder.join(DISCARD))? {
+    if discarded(folder)? {
         return Err("discarded video draft".into());
     }
     Ok(())
+}
+
+// What a stop during `replace` or an alignment leaves. Only these names are ours.
+fn unfinished(name: &str) -> bool {
+    name == ALIGNED
+        || ["project.", "recovery."].iter().any(|slot| {
+            name.strip_prefix(slot)
+                .and_then(|rest| rest.strip_suffix(".part"))
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 fn copy_range(
@@ -170,6 +218,7 @@ impl Storage<'_> {
             let frames = decode(&path)?;
             drop(lock);
             self.recorded(copy, &roles, None)?;
+            write_note(&folder, RECOVERED, &copy.to_string())?;
             Ok(Recovery::TailLost {
                 copy,
                 bytes,
@@ -194,24 +243,73 @@ impl Storage<'_> {
                 .map_err(text)?;
         }
         let lock = member(&folder, DISCARD)?;
-        for name in [
+        let mut names = [
             MANUAL,
+            RECOVERED,
+            ORIGIN,
             Slot::Recovery.name(),
             Slot::Saved.name(),
             gestures::NAME,
             gestures::PENDING,
             SOURCE,
-        ] {
-            let path = folder.join(name);
+        ]
+        .map(String::from)
+        .to_vec();
+        for item in fs::read_dir(&folder).map_err(text)? {
+            let name = item.map_err(text)?.file_name();
+            names.extend(name.to_str().filter(|n| unfinished(n)).map(String::from));
+        }
+        for name in names {
+            let path = folder.join(&name);
             if occupied(&path)? {
-                drop(member(&folder, name)?);
+                drop(member(&folder, &name)?);
                 fs::remove_file(path).map_err(text)?;
             }
+        }
+        // An unknown file is not ours to delete: it stays, and so does the mark.
+        if fs::read_dir(&folder).map_err(text)?.count() != 1 {
+            return Err("unexpected draft contents".into());
         }
         drop(lock);
         fs::remove_file(marker).map_err(text)?;
         drop(dir);
         fs::remove_dir(folder).map_err(text)
+    }
+
+    /// At launch, before anything can open or record a draft: finishes the removals a stop or a busy file
+    /// left halfway, and drops the copies it left without a descriptor. False when one waits for next time.
+    pub fn sweep(&self) -> bool {
+        let mut done = self.sweep_exports();
+        // Keep the verified directory open while looking for pending removals.
+        let Ok(_root) = self.checked_drafts() else {
+            return done;
+        };
+        let Ok(items) = fs::read_dir(self.data.join("video-drafts")) else {
+            return false;
+        };
+        for item in items.flatten() {
+            let name = item.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.parse::<u128>().ok()) else {
+                continue;
+            };
+            if self.draft(id) == item.path() {
+                done &= self.finish_removal(id).is_ok();
+            }
+        }
+        done
+    }
+
+    fn finish_removal(&self, id: u128) -> Result<(), String> {
+        let folder = self.draft(id);
+        if !occupied(&folder.join(DISCARD))? {
+            // A take is noted before its first image, an import or a copy described after its last byte.
+            for name in [MANUAL, Slot::Saved.name(), Slot::Recovery.name()] {
+                if occupied(&folder.join(name))? {
+                    return self.retry_gesture_removal(id);
+                }
+            }
+        }
+        self.abandon(id)
     }
 }
 

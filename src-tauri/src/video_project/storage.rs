@@ -10,6 +10,14 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::*;
 
+/// One note per export in progress: the folder that holds its stage.
+const EXPORTS: &str = "video-exports";
+const RENDERED: &str = "output.mp4";
+
+fn export_stage(parent: &Path, stamp: u128) -> PathBuf {
+    parent.join(format!(".export-{stamp}.part"))
+}
+
 fn stamp() -> Result<u128, String> {
     Ok(std::time::UNIX_EPOCH.elapsed().map_err(text)?.as_nanos())
 }
@@ -246,7 +254,7 @@ impl Storage<'_> {
         let media = self.open_take(&draft)?;
         let ids: Vec<_> = roles.iter().map(|&(id, _)| id).collect();
         let size = mp4::finish_audio(&media, &ids)?;
-        let part = draft.join("aligned.part");
+        let part = draft.join(recovery::ALIGNED);
         let path = draft.join(SOURCE);
         let media = if let Some(file) = mp4::align_take(&media, &part)? {
             drop(media);
@@ -280,16 +288,39 @@ impl Storage<'_> {
 
     pub fn receive(&self, folder: &Path) -> Result<(u128, WorkingCopy), String> {
         let (id, work) = self.prepare(0)?;
-        Ok((id, WorkingCopy::receive(folder, &work)?))
+        if occupied(&work)? {
+            return Err("draft in use".into());
+        }
+        let copy = WorkingCopy::receive(folder, &work).inspect_err(|_| self.drop_refused(id))?;
+        Ok((id, copy))
+    }
+
+    // Nothing lists a draft without a descriptor. What cannot go now goes at the next launch.
+    fn drop_refused(&self, id: u128) {
+        if self.draft(id).exists() {
+            if let Err(error) = self.abandon(id) {
+                eprintln!("refused video copy: {error}");
+            }
+        }
     }
 
     pub fn import(&self, parent: &Path, name: &str) -> Result<u128, String> {
         let original = member(parent, name)?;
         let (size, tracks) = mp4::inspect(&original)?;
         let (id, folder) = self.begin(original.metadata().map_err(text)?.len())?;
+        Self::admit(&original, &folder, size, tracks).inspect_err(|_| self.drop_refused(id))?;
+        Ok(id)
+    }
+
+    fn admit(
+        original: &File,
+        folder: &Path,
+        size: (u32, u32),
+        tracks: usize,
+    ) -> Result<(), String> {
         let path = folder.join(SOURCE);
-        let sha256 = copy_media(&original, &path, |_| {})?;
-        let lock = admission::source(&folder)?;
+        let sha256 = copy_media(original, &path, |_| {})?;
+        let lock = admission::source(folder)?;
         if admission::digest(&lock)? != sha256 {
             return Err("import changed".into());
         }
@@ -306,8 +337,7 @@ impl Storage<'_> {
                 shift_ms: 0,
             })
             .collect();
-        Slot::Recovery.save(&folder, &Self::initial(&path, sha256, size, audio)?)?;
-        Ok(id)
+        Slot::Recovery.save(folder, &Self::initial(&path, sha256, size, audio)?)
     }
 
     fn initial(
@@ -322,12 +352,13 @@ impl Storage<'_> {
             source: SOURCE.into(),
             sha256,
             size,
-            duration: media::Frames::open(path, None)?.length(path)?,
+            duration: media::Frames::open(path, None)?.project_length(path)?,
             gestures: None,
             audio,
             cuts: vec![],
             masks: vec![],
             silence: vec![],
+            zooms: vec![],
             output_scale: 1.,
         })
     }
@@ -365,17 +396,32 @@ impl Storage<'_> {
 
     // A failed renderer can leave bytes behind. The public destination
     // appears only after the writer has closed and the file is synced.
-    #[cfg(test)]
     pub fn export(
         &self,
         parent: &Path,
         name: &str,
+        estimate: u64,
         render: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let _destination = self.destination(parent, name)?;
-        let stage = parent.join(format!(".export-{}.part", stamp()?));
+        check_space(parent, estimate)?;
+        let stamp = stamp()?;
+        let stage = export_stage(parent, stamp);
+        // A stopped export leaves its stage in the user's folder: note where, for the next launch.
+        let notes = self.data.join(EXPORTS);
+        if !occupied(&notes)? {
+            fs::create_dir(&notes).map_err(text)?;
+        }
+        let _notes = directory(&notes)?;
+        let note = notes.join(stamp.to_string());
+        File::create_new(&note)
+            .and_then(|mut f| {
+                f.write_all(parent.as_os_str().as_encoded_bytes())?;
+                f.sync_all()
+            })
+            .map_err(text)?;
         fs::create_dir(&stage).map_err(text)?;
-        let path = stage.join("output.mp4");
+        let path = stage.join(RENDERED);
         let result = (|| {
             let _lock = directory(&stage)?;
             render(&path)?;
@@ -389,8 +435,66 @@ impl Storage<'_> {
         if result.is_err() {
             let _ = fs::remove_file(path);
         }
-        let _ = fs::remove_dir(stage);
+        if fs::remove_dir(stage).is_ok() {
+            let _ = fs::remove_file(note);
+        }
         result
+    }
+
+    pub(super) fn sweep_exports(&self) -> bool {
+        let root = self.data.join(EXPORTS);
+        let (Ok(_lock), Ok(items)) = (directory(&root), fs::read_dir(&root)) else {
+            return true;
+        };
+        let mut done = true;
+        for item in items.flatten() {
+            let name = item.file_name();
+            let stamp = name.to_str().and_then(|s| s.parse::<u128>().ok());
+            if let Some(stamp) = stamp.filter(|n| *name == *n.to_string()) {
+                done &= Self::sweep_export(&root, stamp).is_ok();
+            }
+        }
+        done
+    }
+
+    fn sweep_export(root: &Path, stamp: u128) -> Result<(), String> {
+        let name = stamp.to_string();
+        let mut parent = String::new();
+        member(root, &name)?
+            .take(MAX_BYTES)
+            .read_to_string(&mut parent)
+            .map_err(text)?;
+        let parent = Path::new(&parent);
+        // An unplugged drive is no failure. Its note waits for it.
+        if !occupied(parent)? {
+            return Ok(());
+        }
+        let stage = export_stage(parent, stamp);
+        if occupied(&stage)? {
+            let lock = directory(&stage)?;
+            if occupied(&stage.join(RENDERED))? {
+                drop(member(&stage, RENDERED)?);
+                fs::remove_file(stage.join(RENDERED)).map_err(text)?;
+            }
+            drop(lock);
+            fs::remove_dir(stage).map_err(text)?;
+        }
+        fs::remove_file(root.join(name)).map_err(text)
+    }
+
+    /// A free name in the export folder. `export` checks it again when it
+    /// publishes, so a file that appears meanwhile is never replaced.
+    pub fn free_name(parent: &Path, stem: &str, extension: &str) -> Result<String, String> {
+        for n in 1..=9999 {
+            let name = match n {
+                1 => format!("{stem}.{extension}"),
+                n => format!("{stem}-{n}.{extension}"),
+            };
+            if !occupied(&parent.join(&name))? {
+                return Ok(name);
+            }
+        }
+        Err("destination in use".into())
     }
 
     pub fn save_as(
@@ -420,29 +524,37 @@ impl Storage<'_> {
         }
         let state = Snapshot::read(&work)?;
         // Never publish caches or silently discard unknown files.
-        let has_track = state.track.is_some();
-        if fs::read_dir(&work).map_err(text)?.count() != 3 + usize::from(has_track) {
+        let origin = recovery::read_note(&work, recovery::ORIGIN)?;
+        let extra = [gestures::NAME, recovery::ORIGIN].map(|name| occupied(&work.join(name)));
+        let [track, note] = extra;
+        if fs::read_dir(&work).map_err(text)?.count()
+            != 3 + usize::from(track?) + usize::from(note?)
+        {
             return Err("unexpected draft contents".into());
         }
         if resolved(&work)?.components().next() == resolved(parent)?.components().next() {
             drop(state);
             drop(workspace);
-            return move_new(&work, &target);
+            // The folder itself becomes the project: what only concerns the draft goes first.
+            recovery::remove_note(&work, recovery::ORIGIN)?;
+            return move_new(&work, &target).inspect_err(|_| {
+                if !origin.is_empty() {
+                    if let Err(error) = recovery::write_note(&work, recovery::ORIGIN, &origin) {
+                        eprintln!("video draft origin lost: {error}");
+                    }
+                }
+            });
         }
 
+        // Hold the checked destination open through retirement.
         let _published = state.publish(parent, &target, progress)?;
-
-        // Hold the checked destination open through retirement. Never recurse
-        // or delete any file selected by the received descriptor.
         drop(state);
-        if has_track {
-            fs::remove_file(work.join(gestures::NAME)).map_err(text)?;
-        }
-        for file in [Slot::Saved.name(), Slot::Recovery.name(), SOURCE] {
-            fs::remove_file(work.join(file)).map_err(text)?;
-        }
         drop(workspace);
-        fs::remove_dir(work).map_err(text)
+        // The project is saved. A draft that cannot go now is marked, and goes at the next launch.
+        if let Err(error) = self.abandon(id) {
+            eprintln!("saved video draft: {error}");
+        }
+        Ok(())
     }
 }
 
@@ -778,6 +890,72 @@ mod tests {
         result.unwrap();
     }
 
+    #[test]
+    fn a_refused_or_stopped_copy_leaves_nothing_and_a_stopped_export_goes_at_the_next_launch() {
+        let root = scratch("refused");
+        let (data, temp) = profile(&root);
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let received = root.join("received");
+        fs::create_dir(&received).unwrap();
+        let project = fixture(&received);
+        Slot::Saved.save(&received, &project).unwrap();
+        let drafts = data.join("video-drafts");
+        let count = || fs::read_dir(&drafts).unwrap().count();
+        // Both descriptors are written after the whole film.
+        recovery::full_after(0);
+        assert!(store.receive(&received).is_err());
+        assert_eq!(count(), 0);
+        recovery::full_after(0);
+        assert!(store.import(&received, SOURCE).is_err());
+        assert_eq!(count(), 0);
+
+        // Stopped before the descriptor. A take has its note, and is kept.
+        let film = received.join(SOURCE);
+        let (_, stopped) = store.begin(0).unwrap();
+        fs::copy(&film, stopped.join(SOURCE)).unwrap();
+        let (take, kept) = store.begin(0).unwrap();
+        fs::copy(&film, kept.join(SOURCE)).unwrap();
+        store.note_manual_take(take, &[]).unwrap();
+
+        let exports = root.join("exports");
+        fs::create_dir(&exports).unwrap();
+        let stage = |n: u128| export_stage(&exports, n);
+        // One noted here, one that belongs to another profile or program.
+        let mut held = None;
+        store
+            .export(&exports, "film.mp4", 0, |path| {
+                fs::write(path, b"film").map_err(text)?;
+                held = Some(File::open(path).unwrap());
+                let note = fs::read_dir(data.join(EXPORTS)).unwrap().next().unwrap();
+                let note = note.unwrap().path();
+                fs::copy(&note, note.with_file_name("5")).map_err(text)?;
+                Err("stopped".into())
+            })
+            .unwrap_err();
+        drop(held);
+        for n in [5, 6] {
+            fs::create_dir(stage(n)).unwrap();
+            fs::write(stage(n).join(RENDERED), b"half a film").unwrap();
+        }
+        let lock = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(stage(5).join(RENDERED))
+            .unwrap();
+        assert!(!store.sweep());
+        assert!(!stopped.exists() && kept.join(SOURCE).is_file());
+        assert!(stage(5).join(RENDERED).is_file());
+        drop(lock);
+        assert!(store.sweep());
+        assert!(!stage(5).exists() && stage(6).join(RENDERED).is_file());
+        assert_eq!(fs::read_dir(data.join(EXPORTS)).unwrap().count(), 0);
+        assert_eq!(Slot::Saved.open(&received).unwrap(), project);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn identity(path: &Path) -> (u32, u32, u32) {
         let file = File::open(path).unwrap();
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -841,7 +1019,7 @@ mod tests {
         };
         let target = root.join("video.mp4");
         assert!(store
-            .export(&root, "video.mp4", |output| {
+            .export(&root, "video.mp4", 0, |output| {
                 fs::write(output, b"rendered").unwrap();
                 fs::write(&target, b"other").unwrap();
                 Ok(())

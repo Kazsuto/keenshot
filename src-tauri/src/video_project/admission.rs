@@ -239,16 +239,6 @@ mod tests {
     use crate::video_project::tests::{fixture, scratch};
 
     #[test]
-    #[ignore = "writes a test project for the local hidden window trial"]
-    fn received_fixture() {
-        let dir =
-            PathBuf::from(std::env::var_os("KEENSHOT_PREVIEW_TRIAL").unwrap()).join("received");
-        fs::create_dir(&dir).unwrap();
-        let project = fixture(&dir);
-        Slot::Saved.save(&dir, &project).unwrap();
-    }
-
-    #[test]
     fn move_reconnect_and_replace_while_reading() {
         let dir = scratch("move");
         let received = dir.join("received");
