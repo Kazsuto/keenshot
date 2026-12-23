@@ -117,7 +117,7 @@ fn manual_chart() {
         MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(0.5 / f64::from(fps))),
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
-        (request.rect, latest.clone()),
+        (request.rect, false, latest.clone()),
     );
     let grab = Grabbing(Some(Grab::start_free_threaded(capture).unwrap()));
     let _ = first_frame(&latest);

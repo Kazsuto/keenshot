@@ -162,6 +162,24 @@ struct Encoding {
     low_latency: bool,
 }
 
+/// Who compresses the picture, when Windows tells.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+#[derive(serde::Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum Encoder {
+    Card,
+    Processor,
+}
+
+/// Opens with the graphics card allowed, then with the processor alone when that fails.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn card_or_processor<T>(mut open: impl FnMut(bool) -> Result<T, String>) -> Result<T, String> {
+    open(true).or_else(|card| {
+        eprintln!("graphics card encoder: {card}");
+        open(false)
+    })
+}
+
 enum Destination<'a> {
     File(&'a Path),
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -179,6 +197,64 @@ impl Writer {
         bpp: f64,
     ) -> Result<Writer, String> {
         Self::open(path, source, size, fps, tracks, bpp, false)
+    }
+
+    /// As `create`, on the processor when the graphics card cannot open its encoder.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub fn recording(
+        path: &Path,
+        source: (u32, u32),
+        size: (u32, u32),
+        fps: u32,
+        tracks: &[u32],
+    ) -> Result<Writer, String> {
+        card_or_processor(|hardware| {
+            Self::encode(
+                Destination::File(path),
+                source,
+                size,
+                fps,
+                tracks,
+                Encoding {
+                    bpp: SCREEN_BPP,
+                    preserve_timing: false,
+                    hardware,
+                    low_latency: false,
+                },
+            )
+        })
+    }
+
+    /// `None` when Windows does not say which one it chose.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub fn encoder(&self) -> Option<Encoder> {
+        let sink: IMFSinkWriterEx = self.sink.cast().ok()?;
+        // SAFETY: the live sink owns its transforms; both outputs live across each call, and the string
+        // length is only read.
+        unsafe {
+            for index in 0.. {
+                let (mut category, mut transform) = (GUID::zeroed(), None);
+                sink.GetTransformForStream(self.video, index, Some(&mut category), &mut transform)
+                    .ok()?;
+                if category != MFT_CATEGORY_VIDEO_ENCODER {
+                    continue;
+                }
+                let told = transform?.GetAttributes().ok()?;
+                // Only a hardware transform carries the link of its driver. An asynchronous one
+                // without it stays unknown.
+                return if told
+                    .GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute)
+                    .is_ok()
+                {
+                    Some(Encoder::Card)
+                } else if told.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 0 {
+                    Some(Encoder::Processor)
+                } else {
+                    None
+                };
+            }
+        }
+        None
     }
 
     fn open(
@@ -3040,6 +3116,53 @@ pub(crate) mod tests {
                 writer.finish().unwrap();
             }
         }
+    }
+
+    /// The card opens a file, then fails: the processor takes over the same file, and says so.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_failed_graphics_card_leaves_the_processor_encoding() {
+        let root = crate::video_project::tests::scratch("encoder");
+        let path = root.join("take.mp4");
+        let mut tried = Vec::new();
+        let mut writer = card_or_processor(|hardware| {
+            tried.push(hardware);
+            let writer = Writer::encode(
+                Destination::File(&path),
+                (320, 180),
+                (320, 180),
+                30,
+                &[],
+                Encoding {
+                    bpp: SCREEN_BPP,
+                    preserve_timing: false,
+                    hardware,
+                    low_latency: false,
+                },
+            )?;
+            println!("hardware allowed {hardware}: {:?}", writer.encoder());
+            if hardware {
+                return Err("simulated card failure".into());
+            }
+            Ok(writer)
+        })
+        .unwrap();
+        assert_eq!(tried, [true, false]);
+        assert_eq!(writer.encoder(), Some(Encoder::Processor));
+        for n in 0..10 {
+            writer
+                .video(&[120; 320 * 180 * 4], n * SECOND / 30)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let mut frames = Frames::open(&path, None).unwrap();
+        let mut count = 0;
+        while frames.next().unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 10);
+        drop(frames);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

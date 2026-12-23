@@ -13,10 +13,12 @@ use crate::video_project::{storage::Storage, Role, SOURCE};
 fn role(input: &Input) -> Role {
     match input {
         Input::Mic(_) => Role::Microphone,
-        Input::System => Role::System,
+        // Applications make up the PC's track: the format knows no other role for them.
+        Input::System | Input::App(_) => Role::System,
     }
 }
 
+/// One source. Those of the same role are written together, in one track.
 struct Track {
     input: Input,
     endpoint: Option<String>,
@@ -39,19 +41,45 @@ pub(crate) struct Take<'a> {
     previous: Option<Vec<u8>>,
     acquisition: Option<(u64, i64)>,
     armed: bool,
+    /// Its files cannot be written any more: nothing resumes, whatever else goes wrong later.
+    failed: bool,
     clock: ActiveTime,
     last: i64,
     pointer: pointer::Journal,
+    picture: studio::Picture,
+    /// The slots of the last second that got a new picture.
+    distinct: std::collections::VecDeque<i64>,
+    fresh: bool,
+}
+
+/// A refused write is remembered by the take, whoever asked for it and whatever is told next.
+fn noted<T>(failed: &mut bool, wrote: Result<T, String>) -> Result<T, String> {
+    *failed |= wrote.is_err();
+    wrote
 }
 
 impl<'a> Take<'a> {
-    // Pass Source::timed for live audio. A request never enables an input
-    // just because it was used in a previous recording.
+    #[cfg(test)]
     pub fn begin(
         storage: &'a Storage,
         request: &Request,
         settings: &Settings,
         estimate: u64,
+        start: impl FnMut(Input, Option<String>) -> Result<Source, String>,
+        missing: impl FnMut(Role, String) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let inputs = inputs(request.mic, request.system, settings);
+        Self::open(storage, request, settings, estimate, inputs, start, missing)
+    }
+
+    // Pass Source::timed for live audio. A request never enables an input
+    // just because it was used in a previous recording.
+    pub fn open(
+        storage: &'a Storage,
+        request: &Request,
+        settings: &Settings,
+        estimate: u64,
+        inputs: Vec<Input>,
         mut start: impl FnMut(Input, Option<String>) -> Result<Source, String>,
         mut missing: impl FnMut(Role, String) -> Result<(), String>,
     ) -> Result<Self, String> {
@@ -71,29 +99,42 @@ impl<'a> Take<'a> {
             .and_then(|n| n.checked_mul(4))
             .ok_or("invalid frame size")?;
         let sources = open_sources(
-            request.mic,
-            request.system,
-            settings,
+            inputs,
             |input| start(input, None),
             |input, error| missing(role(input), error),
         )?;
         let channels = if settings.audio_mono { 1 } else { 2 };
-        let tracks = track_layout(sources.len(), true, channels);
+        let mut written: Vec<_> = sources.iter().map(|pending| role(&pending.input)).collect();
+        written.dedup();
+        let tracks = track_layout(written.len(), true, channels);
         let (id, folder) = storage.begin(estimate)?;
-        let writer = Writer::create(
-            &folder.join(SOURCE),
+        let create = || {
+            let writer = Writer::recording(
+                &folder.join(SOURCE),
+                source,
+                size,
+                settings.video_fps.into(),
+                &tracks,
+            )?;
+            let roles = writer
+                .audio_ids()?
+                .into_iter()
+                .zip(written)
+                .collect::<Vec<_>>();
+            storage.note_manual_take(id, &roles)?;
+            Ok((writer, roles))
+        };
+        let (writer, roles) = create().inspect_err(|_: &String| {
+            // Nothing was recorded: no empty draft stays beside the others.
+            let _ = storage.abandon(id);
+        })?;
+        let picture = studio::Picture {
+            requested: settings.video_fps.into(),
+            obtained: None,
             source,
-            size,
-            settings.video_fps.into(),
-            &tracks,
-            media::SCREEN_BPP,
-        )?;
-        let roles = writer
-            .audio_ids()?
-            .into_iter()
-            .zip(sources.iter().map(|pending| role(&pending.input)))
-            .collect::<Vec<_>>();
-        storage.note_manual_take(id, &roles)?;
+            encoded: size,
+            encoder: writer.encoder(),
+        };
         Ok(Self {
             storage,
             id,
@@ -117,9 +158,13 @@ impl<'a> Take<'a> {
             previous: None,
             acquisition: None,
             armed: true,
+            failed: false,
             clock: ActiveTime::default(),
             last: -1,
             pointer: pointer::Journal::new(request.rect, source, size),
+            picture,
+            distinct: Default::default(),
+            fresh: false,
         })
     }
 
@@ -143,15 +188,17 @@ impl<'a> Take<'a> {
         while self.written < target && !self.sources.is_empty() {
             let next = target.min(self.written + i64::from(RATE / 10));
             let at = boundary(self.written, RATE);
-            for (index, track) in self.sources.iter_mut().enumerate() {
-                let samples = track.sound.take((next - self.written) as usize);
-                let pcm = if self.channels == 1 {
-                    mix(&[samples], 1)
-                } else {
-                    samples
-                };
-                self.writer
-                    .audio_for(index, &pcm, at, boundary(next, RATE) - at)?;
+            for (index, (_, shared)) in self.roles.iter().enumerate() {
+                let sources = self.sources.iter_mut();
+                let samples: Vec<_> = sources
+                    .filter(|track| role(&track.input) == *shared)
+                    .map(|track| track.sound.take((next - self.written) as usize))
+                    .collect();
+                let pcm = mix(&samples, self.channels);
+                let wrote = self
+                    .writer
+                    .audio_for(index, &pcm, at, boundary(next, RATE) - at);
+                noted(&mut self.failed, wrote)?;
             }
             self.written = next;
         }
@@ -219,13 +266,25 @@ impl<'a> Take<'a> {
             .ok_or("missing frame")?;
         while self.next < open {
             let start = boundary(self.next, self.fps);
-            self.writer
-                .video_for(current, start, boundary(self.next + 1, self.fps) - start)?;
+            let length = boundary(self.next + 1, self.fps) - start;
+            noted(
+                &mut self.failed,
+                self.writer.video_for(current, start, length),
+            )?;
+            if std::mem::take(&mut self.fresh) {
+                self.distinct.push_back(self.next);
+            }
             self.next += 1;
         }
+        let second = self.next - i64::from(self.fps);
+        while self.distinct.front().is_some_and(|slot| *slot < second) {
+            self.distinct.pop_front();
+        }
+        self.picture.obtained = (second >= 0).then_some(self.distinct.len() as u32);
         if pixels.is_some() {
             self.picture_slot = self.next;
             self.previous = pixels;
+            self.fresh = true;
             self.acquisition = Some((number, at));
         }
         self.poll(lost);
@@ -262,12 +321,13 @@ impl<'a> Take<'a> {
                 // gestures outside the movie. Complete the video slot. A resume
                 // already starts at the next slot, and audio keeps its exact end.
                 let end = boundary(self.next + 1, self.fps);
-                self.writer.video_for(&frame, start, end - start)?;
+                let wrote = self.writer.video_for(&frame, start, end - start);
+                noted(&mut self.failed, wrote)?;
                 self.next += 1;
             }
         }
-        self.pointer.leave(self.clock.elapsed)?;
-        self.write_to(self.clock.elapsed - SOUND_LAG)
+        let left = noted(&mut self.failed, self.pointer.leave(self.clock.elapsed));
+        left.and(self.write_to(self.clock.elapsed - SOUND_LAG))
     }
 
     pub fn resume(
@@ -277,6 +337,9 @@ impl<'a> Take<'a> {
     ) -> Result<(), String> {
         if self.armed {
             return Err("recording already armed".into());
+        }
+        if self.failed {
+            return Err("recording cannot be written".into());
         }
         for track in &mut self.sources {
             if let Some(id) = track.endpoint.clone() {
@@ -479,6 +542,157 @@ mod tests {
             }
             assert_eq!(events, expected);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two applications share the PC's track. One closes: its sound stops, the other goes on, and nothing ever
+    /// asks for the sound of the whole PC, not even after a pause.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_closed_application_leaves_silence_never_the_pc_sound() {
+        use crate::audio::apps::App;
+        let root = crate::video_project::tests::scratch("applications");
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let settings = Settings {
+            video_fps: 30,
+            ..Settings::default()
+        };
+        let feeds = [Feed::default(), Feed::default(), Feed::default()];
+        let mut asked = Vec::new();
+        let mut start = |input: Input, id: Option<String>| {
+            let index = match &input {
+                Input::Mic(_) => 0,
+                Input::App(app) if app.name == "music" => 1,
+                Input::App(_) => 2,
+                Input::System => panic!("the sound of the whole PC"),
+            };
+            asked.push((index, id.is_some()));
+            Ok(feeds[index].timed())
+        };
+        let inputs = vec![
+            Input::Mic(None),
+            Input::App(App::fixture("music")),
+            Input::App(App::fixture("game")),
+        ];
+        let mut take = Take::open(
+            &storage,
+            &request(),
+            &settings,
+            0,
+            inputs,
+            &mut start,
+            |_, e| Err(e),
+        )
+        .unwrap();
+        let latest = Latest::default();
+        let mut lost = Vec::new();
+        for n in 0..90 {
+            let at = SECOND + boundary(n, 30);
+            *latest.lock().unwrap() = (n as u64 + 1, vec![48; 320 * 180 * 4], Some(at));
+            for (feed, hz) in feeds.iter().zip([600., 1200., 2400.]) {
+                // The system would still give what it holds: once closed, nothing of it is read.
+                feed.push(at, n as u64 * 1600, &tone(hz, 30));
+            }
+            if n == 30 {
+                feeds[1].unplug();
+            }
+            take.frame(&latest, at, |role| lost.push(role)).unwrap();
+            if n == 60 {
+                take.pause(at, |_| panic!()).unwrap();
+                take.resume(&mut start, |_| panic!()).unwrap();
+            }
+        }
+        assert_eq!(lost, [Role::System]);
+        let id = take.finish(4 * SECOND, |_| panic!()).unwrap();
+        assert_eq!(
+            asked,
+            [(0, false), (1, false), (2, false), (0, true), (2, true)]
+        );
+        let folder = storage.draft(id);
+        let project = Slot::Recovery.open(&folder).unwrap();
+        let roles: Vec<_> = project.audio.iter().map(|track| track.role).collect();
+        assert_eq!(roles.len(), 2);
+        assert!(roles.contains(&Role::Microphone) && roles.contains(&Role::System));
+        let levels: Vec<_> = project
+            .audio
+            .iter()
+            .map(|track| TrackLevel {
+                stream: track.stream,
+                percent: if track.role == Role::System { 100 } else { 0 },
+            })
+            .collect();
+        let pcm = Mix::project(&folder.join(SOURCE), 0, 2 * SECOND, &levels)
+            .unwrap()
+            .unwrap()
+            .take(usize::MAX)
+            .unwrap();
+        let heard = |second: f64, hz| {
+            let from = (second * f64::from(RATE)) as usize * CHANNELS;
+            tone_strength(&pcm[from..from + 24000], hz) > 1e6
+        };
+        assert_eq!(
+            [600., 1200., 2400.].map(|hz| heard(0.4, hz)),
+            [false, true, true]
+        );
+        assert_eq!(
+            [600., 1200., 2400.].map(|hz| heard(1.4, hz)),
+            [false, false, true]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_take_tells_the_pictures_it_really_got_and_both_sizes() {
+        let root = crate::video_project::tests::scratch("real-rate");
+        let storage = Storage {
+            data: &root,
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.temp).unwrap();
+        let requested = Request {
+            mic: false,
+            system: false,
+            scale: 2.,
+            ..request()
+        };
+        let settings = Settings {
+            video_fps: 30,
+            video_downscale: true,
+            ..Settings::default()
+        };
+        let mut take = Take::begin(
+            &storage,
+            &requested,
+            &settings,
+            0,
+            |_, _| panic!(),
+            |_, _| panic!(),
+        )
+        .unwrap();
+        let latest = Latest::default();
+        // A second at full rate, then a source that only gives a third of the pictures.
+        for n in 0..90 {
+            let at = boundary(n, 30);
+            if n <= 40 || n % 3 == 0 {
+                *latest.lock().unwrap() = (n as u64 + 1, vec![64; take.bytes], Some(at));
+            }
+            take.frame(&latest, at, |_| panic!()).unwrap();
+            match n {
+                0..=28 => assert_eq!(take.picture.obtained, None),
+                40 => assert_eq!(take.picture.obtained, Some(30)),
+                _ => {}
+            }
+        }
+        assert_eq!(take.picture.requested, 30);
+        assert_eq!(take.picture.obtained, Some(10));
+        assert_eq!(take.picture.source, (320, 180));
+        assert_eq!(take.picture.encoded, (160, 90));
+        drop(take);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -708,7 +922,7 @@ mod tests {
                 |input, _| {
                     Ok(match input {
                         Input::Mic(_) => mic.timed(),
-                        Input::System => pc.timed(),
+                        _ => pc.timed(),
                     })
                 },
                 |_, e| Err(e),
@@ -805,7 +1019,7 @@ mod tests {
             |input, _| match input {
                 Input::Mic(_) if !kill => Err("offline".into()),
                 Input::Mic(_) => Ok(mic.timed()),
-                Input::System => Ok(pc.timed()),
+                _ => Ok(pc.timed()),
             },
             |role, _| {
                 assert_eq!(role, Role::Microphone);
@@ -997,7 +1211,7 @@ mod tests {
                             Ok(mic.timed())
                         }
                     }
-                    Input::System => Ok(pc.timed()),
+                    _ => Ok(pc.timed()),
                 },
                 |role, _| {
                     missing.push(role);

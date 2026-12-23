@@ -35,6 +35,8 @@ const MESSAGES = {
   micMissing: ["toast.micMissing", "toast.micMissingDetail", "error"],
   micStopped: ["toast.micStopped", "toast.micStoppedDetail", "error"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
+  projectNoWindow: ["project.noWindow", "project.noWindowDetail", "error"],
+  projectUnfinished: ["project.unfinished", "project.unfinishedDetail", "error"],
   projectOpenFailed: ["project.openFailed", "project.kept", "error"],
   settingsFailed: ["toast.settingsFailed", "toast.settingsFailedDetail", "error"],
   scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],

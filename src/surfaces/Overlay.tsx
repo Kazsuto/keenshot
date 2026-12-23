@@ -64,6 +64,8 @@ function screenSize() {
   return { width: Math.round(width * devicePixelRatio), height: Math.round(height * devicePixelRatio) };
 }
 
+const same = (a: Area, b?: Area) => !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
 /** The area a grip gives with the pointer at (px, py), in physical pixels, inside the screen, held to `ratio` when set. */
 function stretch({ from, fx, fy }: Grip, px: number, py: number, ratio: number | null): Area {
   const { width, height } = screenSize();
@@ -93,11 +95,15 @@ function resized(area: Area | undefined, ratio: number | null, side: "width" | "
   return fitArea(screen, area, width, height, !!ratio);
 }
 
+type Held = { id: number; from: Area; alone: boolean };
+
 /** Full-screen selection overlay, one per monitor. Kept hidden and empty between captures. */
 export function Overlay() {
   const [role, setRole] = useState<Role>();
   const [selection, setArea] = useState<Area>();
   const [fixed, setFixed] = useState(false);
+  /** The window whose exact place was the selection, and whether it is filmed alone while it still is. */
+  const [held, setHeld] = useState<Held>();
   const [limited, setLimited] = useState(false);
   const ratioButton = useRef<HTMLButtonElement>(null);
   const aim = appSettings();
@@ -114,7 +120,9 @@ export function Overlay() {
   const video = role === "bar" && mode === VIDEO;
   const [project, setProject] = useState(false);
   const [returned, setReturned] = useState(false);
-  const frames = useRef(new Map<boolean, { selection?: Area; ratio: number | null; fixed: boolean; limited: boolean }>());
+  const frames = useRef(new Map<boolean, { selection?: Area; ratio: number | null; fixed: boolean; limited: boolean; held?: Held }>());
+  const holds = video && project && fixed && !!held && same(held.from, selection);
+  const isolated = holds && held.alone;
   // Switching back to a photo restores even the last odd row or column.
   const area = video && selection ? recordingFrame(selection) : selection;
   const recordable = area && area.width >= 2 && area.height >= 2;
@@ -146,6 +154,7 @@ export function Overlay() {
     const clear = () => {
       setGrip(undefined);
       setArea(undefined);
+      setHeld(undefined);
       setPointer(undefined);
       setAway(false);
       setAlt(false);
@@ -171,6 +180,7 @@ export function Overlay() {
         setArea(given ? areaOf(given) : undefined);
         setRatio(null);
         setFixed(false);
+        setHeld(undefined);
         setLimited(false);
         setFollowed(undefined);
         setSession((count) => count + 1);
@@ -286,7 +296,7 @@ export function Overlay() {
   };
   const switchRecording = (next: boolean) => {
     if (project === next) return;
-    frames.current.set(project, { selection, ratio, fixed, limited });
+    frames.current.set(project, { selection, ratio, fixed, limited, held });
     const saved = frames.current.get(next);
     if (saved) {
       const box = saved.selection;
@@ -294,6 +304,7 @@ export function Overlay() {
       setRatio(saved.ratio);
       setFixed(saved.fixed);
       setLimited(saved.limited);
+      setHeld(saved.held);
     }
     setTyped({});
     setListing(undefined);
@@ -358,13 +369,21 @@ export function Overlay() {
   /** Starts recording the area, an MP4 or a GIF and with the sounds the bar's switches keep. */
   const record = () => {
     if (!area || area.width < 2 || area.height < 2) return;
-    if (project) return plan.start(area, delay);
+    if (project) return plan.start(area, delay, isolated ? held.id : null);
     const { recGif, recMic, recSystem } = appSettings();
     call("record_start", { ...area, gif: recGif, mic: recMic, system: recSystem, delay }).catch(console.error);
   };
 
   const sounds = useSounds(video && !project, returned, () => setReturned(false));
-  const plan = useProject(studio && video, project, session, output);
+  const plan = useProject(studio && video, project, session, output, isolated ? held.id : null, () => {
+    setArea(undefined);
+    setHeld(undefined);
+    setFixed(false);
+    call("overlay_windows").then(setWindows).catch(console.error);
+  });
+  // An isolated window is filmed whole, even what the screen cuts off: these are the sizes of the film.
+  const [film, encoded] = isolated ? [plan.framing?.source, plan.framing?.encoded].map((size) => size && { width: size[0], height: size[1] }) : [area, output];
+  const overflows = isolated && !!film && !!area && (film.width > area.width || film.height > area.height);
 
   if (!role) return null;
   // The bar and the scrolling capture's area hold an area with handles.
@@ -420,14 +439,20 @@ export function Overlay() {
     const empty = !selection || selection.width === 0 || selection.height === 0;
     const [px, py] = [event.clientX * devicePixelRatio, event.clientY * devicePixelRatio];
     // Released where it was pressed, off the handles: a click, whether a move was reported in between or not.
-    const click = grip.from.width === 0 && grip.from.height === 0 && Math.hypot(px - grip.from.x, py - grip.from.y) < 4;
+    const from = grip.move ?? grip.from;
+    const still = Math.hypot(px - from.x, py - from.y) < 4;
+    const click = still && grip.from.width === 0 && grip.from.height === 0;
+    // In a project, a click on the window already taken gives its choices back, even through the area over it.
+    const again = still && project && !!grip.move && !!held && (fixed || held.alone) && aimedAt(px, py)?.[0] === held.id;
     // In Video mode, a click takes the window under it; otherwise it gives back the area there was.
-    if (video && (click || empty) && !grip.resize) {
+    if (video && (click || empty || again) && !grip.resize) {
       const hit = aimedAt(px, py);
       if (hit) {
         setFixed(true);
         setRatio(null);
-        setArea(areaOf(hit.slice(1)));
+        const from = areaOf(hit.slice(1));
+        setArea(from);
+        setHeld({ id: hit[0], from, alone: held?.id === hit[0] && held.alone });
       } else setArea(grip.before);
     } else if (framed) {
       if (empty) setArea(grip.before);
@@ -450,7 +475,7 @@ export function Overlay() {
         aria-label={t(side === "width" ? "bar.width" : "bar.height")}
         inputMode="numeric"
         disabled={!sizing}
-        value={typed[side] ?? area?.[side] ?? ""}
+        value={typed[side] ?? film?.[side] ?? ""}
         onChange={(event) => {
           const text = event.target.value.replace(/\D/g, "").slice(0, 5);
           setTyped({ [side]: text });
@@ -505,7 +530,7 @@ export function Overlay() {
           <span
             className={`pointer-events-none absolute left-2 rounded-md bg-[rgba(13,13,17,.72)] px-[7px] py-px font-mono text-[11px] leading-[18px] font-medium whitespace-nowrap text-white tabular-nums ${inside ? "top-2" : "top-full mt-2"}`}
           >
-            {area.width} × {area.height}
+            {film && dimensions(film)}
           </span>
           {framed && HANDLES.map(([edges, cursor]) => <Handle key={edges} edges={edges} cursor={cursor} />)}
         </div>
@@ -525,11 +550,13 @@ export function Overlay() {
               {limited && <span className="text-gc-warn">{t("bar.limit")} · </span>}
               {video && !recordable ? t("record.minimum") : (
                 <>
-                  {video && fixed ? <strong>{t("record.fixed")}</strong> : t("bar.area")} {dimensions(area)}
-                  {output && <> · {t(!project && aim.recGif ? "record.gifFormat" : "record.mp4")} {dimensions(output)}</>}
+                  {video && fixed ? <strong>{t(isolated ? "project.window" : "record.fixed")}</strong> : t("bar.area")} {film && dimensions(film)}
+                  {encoded && <> · {t(!project && aim.recGif ? "record.gifFormat" : "record.mp4")} {dimensions(encoded)}</>}
                 </>
               )}
-              {video && fixed && <p>{t("record.fixedWarning")}</p>}
+              {video && fixed && <p>{t(isolated ? "project.windowHint" : "record.fixedWarning")}</p>}
+              {overflows && <p>{t("project.windowOverflow")}</p>}
+              {video && project && held?.alone && !holds && <p className="text-gc-warn">{t("project.windowLost")}</p>}
             </div>
           )}
           <Glass thickness="standard" className="rounded-[17px]">
@@ -652,6 +679,16 @@ export function Overlay() {
                 )}
               </div>
             </div>
+            {holds && (
+              <div data-studio role="group" aria-label={t("project.framing")} className="flex justify-center gap-1 border-t border-gc-line px-3 py-2 text-xs">
+                {[false, true].map((alone) => (
+                  <button key={String(alone)} aria-pressed={held.alone === alone} onClick={() => setHeld({ ...held, alone })}
+                    className="rounded-lg px-2.5 py-1.5 font-semibold hover:bg-gc-fill-h aria-pressed:bg-gc-fill-h">
+                    {t(alone ? "project.window" : "record.fixed")}
+                  </button>
+                ))}
+              </div>
+            )}
             {video && project && plan.panel}
           </Glass>
           <p data-hint className="pointer-events-none absolute top-full left-1/2 mt-2 -translate-x-1/2 rounded-md bg-[rgba(13,13,17,.72)] px-2 py-0.5 text-[12px] leading-[18px] font-medium whitespace-nowrap text-white">

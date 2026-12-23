@@ -698,6 +698,20 @@ pub fn start_recording(
     Ok(())
 }
 
+/// As `start_recording`, for a window filmed alone: it can move anywhere, so no overlay dims or frames the screen.
+/// `rect` is where it stands now, for the control bar.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn start_window_recording(
+    app: &AppHandle,
+    monitor: isize,
+    rect: capture::Rect,
+) -> Result<(), String> {
+    end_selection(app).map_err(crate::text)?;
+    *RECORDED.lock().unwrap() = Some((monitor, rect));
+    open_bar_under(app, monitor, rect, "recbar", record_bar_size())
+        .map_err(|error| format!("record bar: {error}"))
+}
+
 /// The selection ends and every overlay lets the pointer and the wheel through to the applications under it.
 /// Returns the overlay of `monitor`: `overlay` if given, the one the area was chosen on.
 fn let_through(app: &AppHandle, monitor: isize, overlay: Option<String>) -> Option<String> {
@@ -766,10 +780,12 @@ pub fn end_recording(app: &AppHandle) {
 static RECORDED: Mutex<Option<(isize, capture::Rect)>> = Mutex::new(None);
 
 fn record_bar_size() -> (f64, f64) {
-    if crate::record::state().project.is_some() {
-        (558., 88.)
-    } else {
-        RECORD_BAR
+    match crate::record::state().project {
+        Some(project) => match project.applications() {
+            0 => (558., 88.),
+            lines => (558., 92. + 16. * lines as f64),
+        },
+        None => RECORD_BAR,
     }
 }
 

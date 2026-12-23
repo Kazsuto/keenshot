@@ -76,6 +76,19 @@ fn candidates(id: Option<isize>) -> Vec<Listed> {
         .collect()
 }
 
+/// Whether `id` is still a window a click can aim at.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn filmable(id: isize) -> bool {
+    !candidates(Some(id)).is_empty() && !clicks_through(id)
+}
+
+/// An overlay of another application, which lets clicks through.
+fn clicks_through(id: isize) -> bool {
+    // SAFETY: reads a style of a window handle; a stale handle returns 0.
+    let style = unsafe { GetWindowLongW(HWND(id as *mut c_void), GWL_EXSTYLE) };
+    style & WS_EX_TRANSPARENT.0 as i32 != 0
+}
+
 /// A window a click can aim at: its handle, then the left, top, width and height of its visible frame.
 pub type Aim = (isize, i32, i32, i32, i32);
 
@@ -85,13 +98,23 @@ pub type Aim = (isize, i32, i32, i32, i32);
 pub fn rects(screen: RECT) -> Vec<Aim> {
     list()
         .into_iter()
-        // SAFETY: reads a style of a window handle; a stale handle returns 0.
-        .filter(|listed| unsafe { GetWindowLongW(HWND(listed.id as *mut c_void), GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as i32 == 0)
+        .filter(|listed| !clicks_through(listed.id))
         .filter_map(|listed| {
             let frame = capture::frame_bounds(HWND(listed.id as *mut c_void))?;
             let (left, top) = (frame.left.max(screen.left), frame.top.max(screen.top));
-            let (right, bottom) = (frame.right.min(screen.right), frame.bottom.min(screen.bottom));
-            (right > left && bottom > top).then(|| (listed.id, left - screen.left, top - screen.top, right - left, bottom - top))
+            let (right, bottom) = (
+                frame.right.min(screen.right),
+                frame.bottom.min(screen.bottom),
+            );
+            (right > left && bottom > top).then(|| {
+                (
+                    listed.id,
+                    left - screen.left,
+                    top - screen.top,
+                    right - left,
+                    bottom - top,
+                )
+            })
         })
         .collect()
 }

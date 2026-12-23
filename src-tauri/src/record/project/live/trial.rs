@@ -1,7 +1,7 @@
 //! An isolated Tauri application. Device injection is below the command
 //! handlers and transport. No ordinary startup, input hooks or desktop reads.
 use super::*;
-use crate::audio::tests::Feed;
+use crate::audio::{apps::App, tests::Feed};
 use crate::{
     commands,
     video_project::gestures::{Motion, Shape},
@@ -11,6 +11,21 @@ use std::io::BufRead;
 
 static BAR_VISIBLE: AtomicBool = AtomicBool::new(true);
 static MIC_PRESENT: AtomicBool = AtomicBool::new(true);
+// "Musique" closes, and comes back as another application.
+static MUSIC: AtomicU64 = AtomicU64::new(1);
+// The browser starts another program during the take.
+static PROGRAM_OPENED: AtomicBool = AtomicBool::new(false);
+// What the applications contain cannot be read.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
+static SCREEN_PRESENT: AtomicBool = AtomicBool::new(true);
+// "Musique" runs, but its sound does not open, or it has none left.
+static MUSIC_MUTE: AtomicBool = AtomicBool::new(false);
+static WEB_SILENT: AtomicBool = AtomicBool::new(false);
+static MUSIC_SILENT: AtomicBool = AtomicBool::new(false);
+// At the next picture, the draft can no longer be written, like a full disk; `STALE`: with no picture either.
+static FULL: AtomicBool = AtomicBool::new(false);
+static STALE: AtomicBool = AtomicBool::new(false);
+static LOCKED: Mutex<Vec<fs::File>> = Mutex::new(Vec::new());
 static VIDEO_PRESENT: AtomicBool = AtomicBool::new(true);
 static SIGNALS: Mutex<Vec<(Feed, i16)>> = Mutex::new(Vec::new());
 static DATE: AtomicU64 = AtomicU64::new(0);
@@ -54,7 +69,30 @@ fn initial() -> Settings {
 pub fn screen(_: &WebviewWindow) -> Result<(isize, f64, (u32, u32)), String> {
     Ok((0, 1., (1920, 1080)))
 }
-pub fn show(_: &WebviewWindow, request: &Request, settings: &Settings) -> Result<(), String> {
+
+/// A window of the fixture alone, moved by the injected events.
+#[derive(Clone)]
+pub struct Target;
+static WINDOW: Mutex<(Seen, (u32, u32))> = Mutex::new((Seen::Shown, (400, 300)));
+impl Target {
+    pub fn open(id: isize) -> Result<Self, String> {
+        (id == 7).then_some(Target).ok_or("unknown window".into())
+    }
+    pub fn seen(&mut self) -> Seen {
+        WINDOW.lock().unwrap().0
+    }
+    pub fn size(&self) -> Option<(u32, u32)> {
+        Some(WINDOW.lock().unwrap().1)
+    }
+}
+
+pub fn show(
+    _: &WebviewWindow,
+    request: &Request,
+    isolated: bool,
+    settings: &Settings,
+) -> Result<(), String> {
+    eprintln!("isolated window {isolated}");
     assert!(settings.rec_bar && !settings.rec_keys && !settings.rec_clicks);
     assert!(!request.gif && request.agent.is_none());
     if !BAR_VISIBLE.load(SeqCst) {
@@ -74,12 +112,12 @@ pub fn end(app: &AppHandle) {
     SIGNALS.lock().unwrap().clear();
     eprintln!("project ended");
 }
-pub fn failed(_: &AppHandle) {
-    eprintln!("project error")
+pub fn failed(_: &AppHandle, error: &str) {
+    eprintln!("project error {error}")
 }
 
 pub fn undeleted(app: &AppHandle) {
-    failed(app)
+    failed(app, "undeleted")
 }
 
 pub fn edit(app: &AppHandle, id: u128) {
@@ -102,10 +140,16 @@ pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, 
     }
     let feed = Feed::default();
     let source = feed.timed();
-    let level = if matches!(input, Input::Mic(_)) {
-        4700
-    } else {
-        10200
+    let level = match &input {
+        Input::Mic(_) => 4700,
+        Input::System => 10200,
+        Input::App(app) if app.name == "Musique" => {
+            if MUSIC_MUTE.load(SeqCst) || app.id != format!("music-{}", MUSIC.load(SeqCst)) {
+                return Err("closed".into());
+            }
+            MUSIC_LEVEL
+        }
+        Input::App(_) => 6100,
     };
     feed.push(DATE.load(SeqCst) as i64, 0, &[level; 960]);
     let mut signals = SIGNALS.lock().unwrap();
@@ -114,8 +158,92 @@ pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, 
     Ok(source)
 }
 
-pub struct Video(Latest, u64);
-pub fn video(_: &AppHandle, request: &Request, _: &Settings) -> Result<Video, String> {
+const MUSIC_LEVEL: i16 = 8200;
+
+pub fn apps() -> Result<Vec<apps::Heard>, String> {
+    let music = format!("music-{}", MUSIC.load(SeqCst));
+    let one = |id: &str, name: &str, level, related: &[&str], contains: &[&str]| {
+        let mut app = App::fixture(id);
+        app.name = name.into();
+        apps::Heard {
+            app,
+            level,
+            related: related.iter().map(|id| id.to_string()).collect(),
+            contains: contains.iter().map(|name| name.to_string()).collect(),
+            stale: false,
+        }
+    };
+    let mut all = vec![
+        one("web", "Navigateur", 0.2, &["web-helper"], &["Assistant"]),
+        one("web-helper", "Assistant", 0., &["web"], &[]),
+    ];
+    if !music.ends_with("-0") && !MUSIC_SILENT.load(SeqCst) {
+        all.push(one(&music, "Musique", 0.5, &[], &[]));
+    }
+    all.retain(|heard| heard.app.id != "web" || !WEB_SILENT.load(SeqCst));
+    Ok(all)
+}
+
+pub fn included(chosen: &[App]) -> Result<(Vec<Vec<String>>, bool), String> {
+    if UNREADABLE.load(SeqCst) {
+        return Err("unreadable".into());
+    }
+    let started: &[&str] = if PROGRAM_OPENED.load(SeqCst) {
+        &["Assistant", "Lecteur"]
+    } else {
+        &["Assistant"]
+    };
+    let of = |app: &App| {
+        let web = app.id == "web";
+        started
+            .iter()
+            .filter(|_| web)
+            .map(|name| name.to_string())
+            .collect()
+    };
+    Ok((chosen.iter().map(of).collect(), true))
+}
+
+pub fn closed(id: &str) -> bool {
+    id.starts_with("music-") && id != format!("music-{}", MUSIC.load(SeqCst))
+}
+
+/// Holds every file of the drafts against any other handle: writing to them really fails.
+fn lock_drafts(root: &std::path::Path) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+    for draft in fs::read_dir(root.join("drafts/video-drafts")).unwrap() {
+        for name in ["source.mp4", "gestures.jsonl"] {
+            let Ok(file) = fs::File::open(draft.as_ref().unwrap().path().join(name)) else {
+                continue;
+            };
+            let mut from = windows::Win32::System::IO::OVERLAPPED::default();
+            // SAFETY: `file` is open and `from` lives through the call.
+            unsafe {
+                LockFileEx(
+                    HANDLE(file.as_raw_handle()),
+                    LOCKFILE_EXCLUSIVE_LOCK,
+                    None,
+                    u32::MAX,
+                    u32::MAX,
+                    &mut from,
+                )
+            }
+            .unwrap();
+            eprintln!("fixture locks {name}");
+            LOCKED.lock().unwrap().push(file);
+        }
+    }
+}
+
+pub struct Video(Latest, u64, PathBuf);
+pub fn video(
+    app: &AppHandle,
+    request: &Request,
+    _: &Settings,
+    _: Option<&Target>,
+) -> Result<Video, String> {
     if !VIDEO_PRESENT.load(SeqCst) {
         eprintln!("no fresh frame");
         return Err("video unavailable".into());
@@ -123,7 +251,12 @@ pub fn video(_: &AppHandle, request: &Request, _: &Settings) -> Result<Video, St
     let (x, y, r, b) = request.rect;
     let bytes = ((r - x) * (b - y) * 4) as usize;
     eprintln!("fixture video");
-    Ok(Video(Arc::new(Mutex::new((0, vec![64; bytes], None))), 0))
+    let root = app.state::<PathBuf>().inner().clone();
+    Ok(Video(
+        Arc::new(Mutex::new((0, vec![64; bytes], None))),
+        0,
+        root,
+    ))
 }
 
 impl Video {
@@ -142,12 +275,22 @@ impl Video {
             feed.push(at, self.1, &data);
         }
         self.1 += 480;
+        if FULL.swap(false, SeqCst) {
+            lock_drafts(&self.2);
+            if STALE.swap(false, SeqCst) {
+                frame.2 = None;
+            }
+        }
         Ok((&self.0, at + 99_999))
     }
 }
 pub struct Pointer(u32, u32);
 impl Pointer {
-    pub fn start(req: &Request) -> Result<Self, String> {
+    pub fn start(req: &Request, target: Option<&Target>) -> Result<Self, String> {
+        // Its number is of no screen here, as when the screen of the start is gone.
+        if !SCREEN_PRESENT.load(SeqCst) {
+            window::origin(req.monitor, target.is_some())?;
+        }
         eprintln!("gesture input on");
         Ok(Self(req.rect.0 + 1, req.rect.1 + 1))
     }
@@ -263,6 +406,38 @@ fn inject(app: &AppHandle, event: &str) {
         "wake" => system_event(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC),
         "absent" => MIC_PRESENT.store(false, SeqCst),
         "present" => MIC_PRESENT.store(true, SeqCst),
+        "window-hidden" => WINDOW.lock().unwrap().0 = Seen::Hidden,
+        "window-shown" => WINDOW.lock().unwrap().0 = Seen::Shown,
+        "window-closed" => WINDOW.lock().unwrap().0 = Seen::Closed,
+        "window-larger" => WINDOW.lock().unwrap().1 = (800, 600),
+        // The screen of the start is unplugged: Windows moves the window to another one, at another scale.
+        "screen-lost" => {
+            SCREEN_PRESENT.store(false, SeqCst);
+            WINDOW.lock().unwrap().1 = (600, 450);
+            system_event(WM_DISPLAYCHANGE, 0);
+        }
+        "screen-back" => SCREEN_PRESENT.store(true, SeqCst),
+        "program-opened" => PROGRAM_OPENED.store(true, SeqCst),
+        "programs-unreadable" => UNREADABLE.store(true, SeqCst),
+        "programs-readable" => UNREADABLE.store(false, SeqCst),
+        "music-closed" => {
+            MUSIC.store(0, SeqCst);
+            for (feed, level) in SIGNALS.lock().unwrap().iter() {
+                if *level == MUSIC_LEVEL {
+                    feed.unplug();
+                }
+            }
+        }
+        "music-again" => MUSIC.store(2, SeqCst),
+        "music-mute" => MUSIC_MUTE.store(true, SeqCst),
+        "web-silent" => WEB_SILENT.store(true, SeqCst),
+        "music-silent" => MUSIC_SILENT.store(true, SeqCst),
+        "disk-full" => FULL.store(true, SeqCst),
+        "disk-full-stale" => {
+            STALE.store(true, SeqCst);
+            FULL.store(true, SeqCst);
+        }
+        "disk-free" => LOCKED.lock().unwrap().clear(),
         "video-off" => VIDEO_PRESENT.store(false, SeqCst),
         "video-on" => VIDEO_PRESENT.store(true, SeqCst),
         "agent" => modes::expect(modes::Then::Agent),
@@ -349,7 +524,7 @@ fn studio_trial() {
             let command=invoke.message.command();
             let reply=match command {
                 "record_microphones"=>json!({"default":"fixture","list":[{"id":"fixture","name":"Mic A","muted":false}]}),
-                "overlay_windows"=>json!([]),
+                "overlay_windows"=>json!([[7,100,100,400,300]]),
                 "overlay_ready"|"overlay_mode"|"overlay_text"=>{eprintln!("{command}");json!(null)}
                 "updates_state"=>json!({"current":env!("CARGO_PKG_VERSION"),"available":null,"store":false}),
                 "glass_backdrop"=>{invoke.resolver.reject("solid trial");return true}
@@ -394,6 +569,19 @@ fn studio_validates_the_frame_and_rejects_agent_fields() {
         let parsed: Plan = serde_json::from_value(plan.clone()).unwrap();
         assert_eq!(rectangle(&parsed, (320, 180)).is_ok(), x == 0);
     }
+    // An empty or useless choice of applications is never read as the whole PC.
+    plan["x"] = json!(0);
+    for (system, apps, valid) in [
+        (true, json!(null), true),
+        (true, json!(["a"]), true),
+        (true, json!([]), false),
+        (false, json!(["a"]), false),
+        (true, json!(["a", "b", "c", "d"]), false),
+    ] {
+        plan["inputs"] = json!({"mic":false,"system":system,"device":null,"apps":apps});
+        let parsed: Plan = serde_json::from_value(plan.clone()).unwrap();
+        assert_eq!(rectangle(&parsed, (320, 180)).is_ok(), valid, "{plan}");
+    }
     plan["agent"] = json!(5);
     assert!(serde_json::from_value::<Plan>(plan).is_err());
 }
@@ -407,10 +595,12 @@ fn a_bar_counts_only_while_it_is_on_screen() {
     };
     let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     let name = windows::core::w!("STATIC");
-    // SAFETY: a one-pixel window outside every screen, owned and destroyed by this thread.
+    let (_, screen) = crate::capture::tests::test_monitor();
+    let (x, y) = (screen.right - 360, screen.top + 600);
+    // SAFETY: a one-pixel window on the test monitor, owned and destroyed by this thread.
     let seen = unsafe {
         let bar = CreateWindowExW(
-            style, name, None, WS_POPUP, -32000, -32000, 1, 1, None, None, None, None,
+            style, name, None, WS_POPUP, x, y, 1, 1, None, None, None, None,
         )
         .unwrap();
         let id = bar.0 as isize;

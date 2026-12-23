@@ -17,6 +17,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, S
 use crate::media::{init_thread, RATE};
 use crate::text;
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) mod apps;
+
 /// Every source gives stereo.
 pub const CHANNELS: usize = 2;
 
@@ -34,11 +37,14 @@ pub struct Microphones {
     pub default: Option<String>,
 }
 
-/// What can be recorded: a microphone (`None`: the one Windows uses by default), or the PC's own sound.
+/// What can be recorded: a microphone (`None`: the one Windows uses by default), the PC's own sound, or one
+/// application alone, which never turns into the PC's sound.
 #[derive(Clone, Debug)]
 pub enum Input {
     Mic(Option<String>),
     System,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    App(apps::App),
 }
 
 /// # Safety
@@ -265,6 +271,44 @@ impl Drop for Source {
     }
 }
 
+/// The sound to read, and the identity a project opens it again with (`dated`).
+///
+/// # Safety
+/// COM is initialized on the calling thread (`init_thread`).
+unsafe fn open_client(
+    input: &Input,
+    endpoint: Option<String>,
+    dated: bool,
+) -> Result<(IAudioClient, String), String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if let Input::App(app) = input {
+        // SAFETY: COM is initialized on this thread (caller).
+        return Ok((unsafe { apps::client(app) }?, app.id.clone()));
+    }
+    // SAFETY: COM is initialized on this thread (caller); `GetId` returns a CoTaskMem string, which `take` frees.
+    unsafe {
+        let enumerator = enumerator().map_err(text)?;
+        let device = match (input, &endpoint) {
+            (_, Some(id)) | (Input::Mic(Some(id)), None) => {
+                enumerator.GetDevice(&HSTRING::from(id.as_str()))
+            }
+            (Input::Mic(None), None) => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
+            (_, None) => enumerator.GetDefaultAudioEndpoint(eRender, eConsole),
+        }
+        .map_err(|_| "absent".to_string())?;
+        let id = if dated {
+            let id = take(device.GetId().map_err(text)?);
+            if id.is_empty() {
+                return Err("missing endpoint identity".into());
+            }
+            id
+        } else {
+            String::new()
+        };
+        Ok((device.Activate(CLSCTX_ALL, None).map_err(text)?, id))
+    }
+}
+
 fn capture(
     input: Input,
     endpoint: Option<String>,
@@ -277,27 +321,9 @@ fn capture(
     // SAFETY: `init_thread` initialized COM on this thread. `GetBuffer` returns `frames` frames of
     // `CHANNELS` i16 samples (the format set below), valid until the matching `ReleaseBuffer`.
     unsafe {
-        let enumerator = enumerator().map_err(text)?;
-        let device = match (&input, &endpoint) {
-            (_, Some(id)) | (Input::Mic(Some(id)), None) => {
-                enumerator.GetDevice(&HSTRING::from(id.as_str()))
-            }
-            (Input::Mic(None), None) => enumerator.GetDefaultAudioEndpoint(eCapture, eConsole),
-            (Input::System, None) => enumerator.GetDefaultAudioEndpoint(eRender, eConsole),
-        }
-        .map_err(|_| "absent".to_string())?;
         // A resumed project must reopen the original endpoint even if the default changed.
         let dated = into.lock().unwrap().dated();
-        let id = if dated {
-            let id = take(device.GetId().map_err(text)?);
-            if id.is_empty() {
-                return Err("missing endpoint identity".into());
-            }
-            id
-        } else {
-            String::new()
-        };
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(text)?;
+        let (client, id) = open_client(&input, endpoint, dated)?;
         let block = (CHANNELS * 2) as u16;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -311,7 +337,7 @@ fn capture(
         // Windows converts from the device's format to this one.
         let mut flags =
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        if matches!(input, Input::System) {
+        if !matches!(input, Input::Mic(_)) {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
         client
@@ -327,8 +353,13 @@ fn capture(
             .and_then(|seconds| seconds.parse().ok())
             .filter(|_| cfg!(debug_assertions) && matches!(input, Input::Mic(_)))
             .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        let mut read = 0;
         while !stop.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(10));
+            // Asked before the last packets are read, so none of them is left behind.
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            let ended = matches!(&input, Input::App(app) if app.ended());
             if fail_at.is_some_and(|at| Instant::now() >= at) {
                 return Err("stopped (KEENSHOT_DEV_MIC_STOP)".into());
             }
@@ -344,6 +375,12 @@ fn capture(
                         dated.then_some(&mut at),
                     )
                     .map_err(text)?;
+                // Windows leaves the position of an application at zero.
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                if matches!(input, Input::App(_)) {
+                    position = read;
+                    read += u64::from(frames);
+                }
                 let count = frames as usize * CHANNELS;
                 let mut samples = into.lock().unwrap();
                 if state & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
@@ -365,6 +402,11 @@ fn capture(
                 }
                 drop(samples);
                 reader.ReleaseBuffer(frames).map_err(text)?;
+            }
+            // Windows would go on with silence, and says nothing.
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            if ended {
+                return Err("the application closed".into());
             }
         }
         let _ = client.Stop();

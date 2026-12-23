@@ -21,7 +21,8 @@ use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as CaptureSettings,
+    GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings,
+    Settings as CaptureSettings,
 };
 
 use crate::audio::{self, Input, Source, CHANNELS};
@@ -426,6 +427,8 @@ pub fn output_size((width, height): (u32, u32), scale: f64, settings: &Settings)
 pub(crate) struct Grab {
     rect: Rect,
     latest: Latest,
+    /// A window can change size: what `rect` asks and the frame does not have is black.
+    margins: bool,
     scratch: Vec<u8>,
 }
 
@@ -490,23 +493,69 @@ impl Grab {
         cursor: bool,
         interval: Option<Duration>,
     ) -> Result<(Grabbing, Latest), String> {
+        Self::grab(
+            Monitor::from_raw_hmonitor(monitor as *mut c_void),
+            SecondaryWindowSettings::Default,
+            rect,
+            false,
+            cursor,
+            interval,
+        )
+    }
+
+    /// As `open`, for one window alone, its separate menus and dialogs left out: a picture of `size`, the
+    /// window at its top left corner whatever its own size becomes.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub(crate) fn window(
+        window: isize,
+        size: (u32, u32),
+        cursor: bool,
+        interval: Option<Duration>,
+    ) -> Result<(Grabbing, Latest), String> {
+        use windows_capture::graphics_capture_api::GraphicsCaptureApi;
+        // A Windows without this setting never adds them.
+        let secondary = match GraphicsCaptureApi::is_secondary_windows_supported() {
+            Ok(true) => SecondaryWindowSettings::Exclude,
+            _ => SecondaryWindowSettings::Default,
+        };
+        Self::grab(
+            windows_capture::window::Window::from_raw_hwnd(window as *mut c_void),
+            secondary,
+            (0, 0, size.0, size.1),
+            true,
+            cursor,
+            interval,
+        )
+    }
+
+    fn grab<T>(
+        item: T,
+        secondary: SecondaryWindowSettings,
+        rect: Rect,
+        margins: bool,
+        cursor: bool,
+        interval: Option<Duration>,
+    ) -> Result<(Grabbing, Latest), String>
+    where
+        T: TryInto<GraphicsCaptureItemType> + Send + 'static,
+    {
         let latest = Latest::default();
         let capture = CaptureSettings::new(
-            Monitor::from_raw_hmonitor(monitor as *mut c_void),
+            item,
             if cursor {
                 CursorCaptureSettings::WithCursor
             } else {
                 CursorCaptureSettings::WithoutCursor
             },
             DrawBorderSettings::WithoutBorder,
-            SecondaryWindowSettings::Default,
+            secondary,
             interval.map_or(
                 MinimumUpdateIntervalSettings::Default,
                 MinimumUpdateIntervalSettings::Custom,
             ),
             DirtyRegionSettings::Default,
             ColorFormat::Bgra8,
-            (rect, latest.clone()),
+            (rect, margins, latest.clone()),
         );
         Ok((
             Grabbing(Some(
@@ -518,14 +567,15 @@ impl Grab {
 }
 
 impl GraphicsCaptureApiHandler for Grab {
-    type Flags = (Rect, Latest);
+    type Flags = (Rect, bool, Latest);
     type Error = Error;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Error> {
-        let (rect, latest) = context.flags;
+        let (rect, margins, latest) = context.flags;
         Ok(Grab {
             rect,
             latest,
+            margins,
             scratch: Vec::new(),
         })
     }
@@ -535,7 +585,11 @@ impl GraphicsCaptureApiHandler for Grab {
         frame: &mut Frame,
         _: InternalCaptureControl,
     ) -> Result<(), Error> {
-        let (left, top, right, bottom) = self.rect;
+        let (left, top, mut right, mut bottom) = self.rect;
+        let size = (right - left, bottom - top);
+        if self.margins {
+            (right, bottom) = (right.min(frame.width()), bottom.min(frame.height()));
+        }
         if right > frame.width() || bottom > frame.height() {
             self.latest.lock().unwrap().2 = None;
             return Ok(()); // the screen changed size: keep the last frame
@@ -548,8 +602,7 @@ impl GraphicsCaptureApiHandler for Grab {
         let buffer = frame.buffer_crop(left, top, right, bottom)?;
         let rows = buffer.as_nopadding_buffer(&mut self.scratch);
         let mut latest = self.latest.lock().unwrap();
-        latest.1.clear();
-        latest.1.extend_from_slice(rows);
+        place(rows, (right - left, bottom - top), size, &mut latest.1);
         latest.0 += 1;
         latest.2 = at;
         Ok(())
@@ -558,6 +611,19 @@ impl GraphicsCaptureApiHandler for Grab {
     fn on_closed(&mut self) -> Result<(), Error> {
         self.latest.lock().unwrap().2 = None;
         Ok(())
+    }
+}
+
+/// BGRA rows of `got` pixels at the top left corner of a picture of `size`, never smaller. The rest is black.
+fn place(rows: &[u8], got: (u32, u32), size: (u32, u32), into: &mut Vec<u8>) {
+    into.clear();
+    if got == size {
+        return into.extend_from_slice(rows);
+    }
+    into.resize(size.0 as usize * size.1 as usize * 4, 0);
+    let (from, to) = (got.0 as usize * 4, size.0 as usize * 4);
+    for (row, out) in rows.chunks_exact(from).zip(into.chunks_exact_mut(to)) {
+        out[..from].copy_from_slice(row);
     }
 }
 
@@ -607,6 +673,13 @@ fn video_trial() -> bool {
     false
 }
 
+fn inputs(mic: bool, system: bool, settings: &Settings) -> Vec<Input> {
+    let mic = mic.then(|| Input::Mic(settings.rec_mic_device.clone()));
+    mic.into_iter()
+        .chain(system.then_some(Input::System))
+        .collect()
+}
+
 /// The sound of one source waiting to be written, interleaved stereo.
 struct Pending {
     source: Source,
@@ -617,18 +690,12 @@ struct Pending {
 // Keep the successful opens in writer order. A lost source keeps its
 // slot: give() fills the gap with silence without rerouting its neighbour.
 fn open_sources(
-    mic: bool,
-    system: bool,
-    settings: &Settings,
+    inputs: Vec<Input>,
     mut start: impl FnMut(Input) -> Result<Source, String>,
     mut missing: impl FnMut(&Input, String) -> Result<(), String>,
 ) -> Result<Vec<Pending>, String> {
     let mut sources = Vec::new();
-    let inputs = [
-        mic.then(|| Input::Mic(settings.rec_mic_device.clone())),
-        system.then_some(Input::System),
-    ];
-    for input in inputs.into_iter().flatten() {
+    for input in inputs {
         match start(input.clone()) {
             Ok(source) => sources.push(Pending {
                 source,
@@ -823,14 +890,12 @@ fn take(
 
     let channels = if settings.audio_mono { 1 } else { 2 };
     let mut sources = open_sources(
-        mic,
-        request.system && !request.gif,
-        settings,
+        inputs(mic, request.system && !request.gif, settings),
         Source::start,
         |input, error| {
             match input {
                 Input::Mic(_) => eprintln!("microphone: {error}"),
-                Input::System => eprintln!("PC sound: {error}"),
+                _ => eprintln!("PC sound: {error}"),
             }
             Ok(())
         },
@@ -1183,6 +1248,17 @@ pub fn level() -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A window that shrank leaves none of its older, larger picture in the margins.
+    #[test]
+    fn margins_of_a_smaller_window_are_black() {
+        let mut film = vec![9; 7];
+        super::place(&[5; 4 * 3 * 4], (4, 3), (4, 3), &mut film);
+        assert_eq!(film, [5; 48]);
+        super::place(&[7; 2 * 2 * 4], (2, 2), (4, 3), &mut film);
+        let row = [[7; 8], [0; 8]].concat();
+        assert_eq!(film, [row.clone(), row, vec![0; 16]].concat());
+    }
+
     #[test]
     fn explicit_delay_replaces_the_default_countdown() {
         let mut settings = crate::settings::Settings::default();

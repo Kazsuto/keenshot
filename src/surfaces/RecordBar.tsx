@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { InputLevel } from "./ProjectRecording";
+import { Contained, InputLevel } from "./ProjectRecording";
 import { type RecordAction, type RecordState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
@@ -36,11 +36,20 @@ export function RecordBar() {
   useOn("record:state", setState);
   useEffect(() => void call("record_state").then(setState), []);
 
+  const live = !!state?.recording && !state.paused;
+  const apps = project?.levels.apps ?? [];
+  const picture = project?.picture;
+  // Without the window, or once nothing can be written, the take can only be kept: the line below says why.
+  const stuck = project?.interrupted === "closed" || project?.interrupted === "failed";
+  const kept = !!project && (!state?.recording || stuck || project.interrupted === "hidden");
+  useEffect(() => {
+    if (kept) setAsking((asked) => (asked === "restart" ? undefined : asked));
+  }, [kept]);
   const act = (action: RecordAction) => {
     setAsking(undefined);
     call("record_do", { action }).catch(console.error);
   };
-  const ctl = "grid size-[30px] place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink";
+  const ctl = "grid size-[30px] place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink disabled:pointer-events-none disabled:opacity-40";
 
   return (
     <div className="h-full p-(--gc-margin)">
@@ -74,14 +83,14 @@ export function RecordBar() {
               </button>
               <button
                 className={ctl}
-                disabled={!!project && !state?.recording}
+                disabled={!!project && (!state?.recording || stuck)}
                 aria-label={t(state?.paused ? "record.resume" : "record.pause")}
                 title={t(state?.paused ? "record.resume" : "record.pause")}
                 onClick={() => act("pause")}
               >
                 {state?.paused ? icons.play : icons.pause}
               </button>
-              <button disabled={!!project && !state?.recording} className={ctl} aria-label={t("record.restart")} title={t("record.restart")} onClick={() => setAsking("restart")}>
+              <button disabled={kept} className={ctl} aria-label={t("record.restart")} title={t("record.restart")} onClick={() => setAsking("restart")}>
                 {icons.restart}
               </button>
               <button className={ctl} aria-label={t("record.abandon")} title={t("record.abandon")} onClick={() => setAsking("abandon")}>
@@ -105,7 +114,7 @@ export function RecordBar() {
           )}
         </div>
         {project && !state?.converting && (
-          <div className="flex h-11 flex-col items-center justify-center gap-0.5 text-xs" role="status">
+          <div className={`flex ${["h-11", "h-16", "h-20", "h-24"][apps.length]} flex-col items-center justify-center gap-0.5 text-xs`} role="status">
             {confirm ? (
               <div className="flex items-center gap-2" onKeyDown={(e) => {
                 if (e.key === "Escape") { setConfirm(false); erase.current?.focus(); }
@@ -119,15 +128,31 @@ export function RecordBar() {
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 max-w-full px-3">
                   <strong>{t("project.title")}</strong>
-                  {project.mic && <InputLevel name={t("record.mic")} value={project.levels.mic} missing={!!state?.recording && !state.paused} />}
-                  {project.system && <InputLevel name={t("record.system")} value={project.levels.system} missing={!!state?.recording && !state.paused} />}
+                  {project.mic && <InputLevel name={t("record.mic")} value={project.levels.mic} missing={live} compact={apps.length > 0} />}
+                  {project.system && !apps.length && <InputLevel name={t("record.system")} value={project.levels.system} missing={live} />}
+                  {apps.map((app, index) => <InputLevel key={index} name={app.name} value={app.level} missing={live} compact />)}
                   {!project.mic && !project.system && t("project.silent")}
-                  {t(project.gestures ? "project.on" : "project.off")}
+                  {!apps.length && t(project.gestures ? "project.on" : "project.off")}
                 </div>
-                {project.interrupted && <span role="alert" className="text-gc-warn">{t("project.paused")}</span>}
-                {project.eraseFailed && <span role="alert" className="text-gc-warn">{t("project.eraseFailed")}</span>}
+                {apps.map((app, index) => <Contained key={index} app={app} />)}
+                {/* One line: what asks for an action takes the place of the measures. */}
+                {project.interrupted ? <span role="alert" className="text-gc-warn">{t(`project.paused.${project.interrupted}`)}</span>
+                  : project.eraseFailed ? <span role="alert" className="text-gc-warn">{t("project.eraseFailed")}</span>
+                  : project.cropped ? <span role="alert" className="text-gc-warn">{t("project.cropped")}</span>
+                  : !picture ? project.isolated && <span className="text-gc-ink-2">{t("project.window")}</span>
+                  : (
+                    // Changes all the time: read on demand, never announced.
+                    <span aria-live="off" className="text-gc-ink-2 tabular-nums">
+                      {[
+                        project.isolated && t("project.window"),
+                        [picture.source, picture.encoded].map((size) => size.join(" × ")).filter((size, index, all) => size !== all[index - 1]).join(" → "),
+                        (picture.obtained == null ? t("project.rate") : t("project.obtained").replace("{o}", String(picture.obtained))).replace("{n}", String(picture.requested)),
+                        t(picture.encoder === "card" ? "project.card" : picture.encoder === "processor" ? "project.processor" : "project.encoder"),
+                      ].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
               </>
             )}
           </div>

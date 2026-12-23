@@ -16,13 +16,31 @@ export type ThumbsState = {
 export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean; editable: boolean };
 /** What the recording's control bar shows. `converting`: stopped, its file being made. */
 export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean; project?: ProjectStatus };
-export type ProjectInputs = { mic: boolean; system: boolean; device: string | null };
-export type ProjectLevels = { folder?: string; mic: number | null; system: number | null };
+/** `apps`: with `system`, these applications alone; `null`, the whole PC. */
+export type ProjectInputs = { mic: boolean; system: boolean; device: string | null; apps: string[] | null };
+/** A source without a level is not open. `choices`: those that can be chosen, `related` ones never together. */
+export type ProjectLevels = {
+  folder?: string; mic: number | null; system: number | null;
+  /** `contains`: the other programs open now whose sound comes with it, the last ones first; `stale`: there may be
+   *  more. `closed`: it has no level because it ended. */
+  apps: { name: string; level: number | null; contains: string[]; stale: boolean; closed: boolean }[];
+  choices?: { id: string; name: string; level: number; related: string[]; contains: string[]; stale: boolean }[];
+  /** Among the applications asked about, those that ended. */
+  closed?: string[];
+  /** The film an isolated window would give now. */
+  window?: ProjectFraming;
+};
+export type ProjectFraming = { source: [number, number]; encoded: [number, number] };
+/** What the film gets. `obtained`: the new pictures of the last second. */
+export type ProjectPicture = {
+  requested: number; obtained: number | null; source: [number, number]; encoded: [number, number]; encoder: "card" | "processor" | null;
+};
 export type ProjectStatus = {
-  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: boolean;
+  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "restart" | "failed" | null;
+  picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
   mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
 };
-export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs };
+export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs; window: number | null };
 export const studio = new URLSearchParams(location.search).get("studio") === "1";
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 /** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
@@ -352,7 +370,7 @@ type Commands = {
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
   /** `delay`: seconds counted down first, instead of the settings' countdown. */
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
-  project_probe: (request: { probe: "inspect" | "levels" | "close" | { test: ProjectInputs } }) => ProjectLevels;
+  project_probe: (request: { probe: "inspect" | "levels" | "close" | { apps: string[] } | { test: ProjectInputs } | { window: number } }) => ProjectLevels;
   project_start: (request: { plan: ProjectPlan }) => void;
   project_control: (request: { action: "ready" | "disable" | "erase" }) => void;
   project_list: () => ProjectEntry[];

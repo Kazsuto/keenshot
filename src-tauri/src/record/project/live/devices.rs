@@ -34,6 +34,8 @@ pub fn watch_bar(window: &WebviewWindow) {
 }
 
 pub use super::shown as visible;
+use super::window::Film;
+pub use super::window::Target;
 
 pub fn manual(window: &WebviewWindow) -> bool {
     surfaces::manual_overlay(window.label()) && matches!(window.is_visible(), Ok(true))
@@ -56,7 +58,20 @@ pub fn screen(window: &WebviewWindow) -> Result<(isize, f64, (u32, u32)), String
         ),
     ))
 }
-pub fn show(window: &WebviewWindow, request: &Request, settings: &Settings) -> Result<(), String> {
+pub fn show(
+    window: &WebviewWindow,
+    request: &Request,
+    isolated: bool,
+    settings: &Settings,
+) -> Result<(), String> {
+    if isolated {
+        // Nothing marks the area: the window can leave it.
+        return surfaces::start_window_recording(
+            window.app_handle(),
+            request.monitor,
+            request.rect,
+        );
+    }
     surfaces::start_recording(
         window.app_handle(),
         request.monitor,
@@ -68,8 +83,15 @@ pub fn show(window: &WebviewWindow, request: &Request, settings: &Settings) -> R
 pub fn end(app: &AppHandle) {
     crate::record::end(app)
 }
-pub fn failed(app: &AppHandle) {
-    surfaces::toast(app, "recordFailed");
+pub fn failed(app: &AppHandle, error: &str) {
+    let message = if error == NO_WINDOW {
+        "projectNoWindow"
+    } else if error.starts_with(UNFINISHED) {
+        "projectUnfinished"
+    } else {
+        "recordFailed"
+    };
+    surfaces::toast(app, message);
 }
 
 pub fn undeleted(app: &AppHandle) {
@@ -96,6 +118,18 @@ pub fn audio(_: &AppHandle, input: Input, id: Option<String>) -> Result<Source, 
     Source::timed(input, id)
 }
 
+pub fn apps() -> Result<Vec<audio::apps::Heard>, String> {
+    audio::apps::heard()
+}
+
+pub fn included(apps: &[audio::apps::App]) -> Result<(Vec<Vec<String>>, bool), String> {
+    audio::apps::included(apps)
+}
+
+pub fn closed(id: &str) -> bool {
+    audio::apps::closed(id)
+}
+
 fn date() -> Option<i64> {
     let (mut counter, mut rate) = (0, 0);
     // SAFETY: both output pointers are writable local i64s.
@@ -106,30 +140,59 @@ fn date() -> Option<i64> {
     (rate > 0).then(|| (i128::from(counter) * i128::from(SECOND) / i128::from(rate)) as i64)
 }
 
+enum Shots {
+    Area { latest: Latest, _grab: Grabbing },
+    Window(Film),
+}
+
+impl Shots {
+    fn latest(&mut self) -> &Latest {
+        match self {
+            Shots::Area { latest, .. } => latest,
+            Shots::Window(film) => film.latest(),
+        }
+    }
+}
+
 pub struct Video {
-    _grab: Grabbing,
-    latest: Latest,
+    shots: Shots,
     current: Latest,
 }
 
-pub fn video(_: &AppHandle, request: &Request, settings: &Settings) -> Result<Video, String> {
-    let (grab, latest) = Grab::open(
-        request.monitor,
-        request.rect,
-        settings.rec_cursor,
-        Some(Duration::from_secs_f64(0.5 / f64::from(settings.video_fps))),
-    )?;
-    first_frame(&latest).ok_or("missing first frame")?;
+pub fn video(
+    _: &AppHandle,
+    request: &Request,
+    settings: &Settings,
+    target: Option<&Target>,
+) -> Result<Video, String> {
+    let interval = Some(Duration::from_secs_f64(0.5 / f64::from(settings.video_fps)));
+    let (_, _, right, bottom) = request.rect;
+    let mut shots = match target {
+        Some(target) => Shots::Window(Film::open(
+            target,
+            (right, bottom),
+            settings.rec_cursor,
+            interval,
+        )?),
+        None => {
+            let (grab, latest) =
+                Grab::open(request.monitor, request.rect, settings.rec_cursor, interval)?;
+            Shots::Area {
+                latest,
+                _grab: grab,
+            }
+        }
+    };
+    first_frame(shots.latest()).ok_or("missing first frame")?;
     Ok(Video {
-        _grab: grab,
-        latest,
+        shots,
         current: Default::default(),
     })
 }
 
 impl Video {
     pub fn tick(&mut self) -> Result<(&Latest, i64), String> {
-        let mut next = self.latest.lock().map_err(text)?;
+        let mut next = self.shots.latest().lock().map_err(text)?;
         let mut current = self.current.lock().map_err(text)?;
         if (next.0, next.2) != (current.0, current.2) {
             std::mem::swap(&mut current.1, &mut next.1);
@@ -146,6 +209,8 @@ impl Video {
 struct Accepted {
     origin: (i32, i32),
     rect: Rect,
+    /// Points are then counted from its corner, wherever it is.
+    target: Option<Target>,
     epoch: u64,
     pressed: Option<Button>,
     queue: std::collections::VecDeque<(i64, Sample)>,
@@ -154,10 +219,16 @@ static EVENTS: Mutex<Option<Accepted>> = Mutex::new(None);
 
 impl Accepted {
     fn sample(&mut self, point: windows::Win32::Foundation::POINT, message: u32) -> Sample {
-        let (x, y) = (
-            point.x.wrapping_sub(self.origin.0) as u32,
-            point.y.wrapping_sub(self.origin.1) as u32,
-        );
+        let (x, y) = match &self.target {
+            Some(target) => match target.local(point) {
+                Some(local) => local,
+                None => return Sample::Outside,
+            },
+            None => (
+                point.x.wrapping_sub(self.origin.0) as u32,
+                point.y.wrapping_sub(self.origin.1) as u32,
+            ),
+        };
         let (l, t, r, b) = self.rect;
         if !(l..r).contains(&x) || !(t..b).contains(&y) {
             return Sample::Outside;
@@ -241,12 +312,13 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    pub fn start(request: &Request) -> Result<Self, String> {
-        let screen = crate::capture::monitor_rect(request.monitor)?;
+    pub fn start(request: &Request, target: Option<&Target>) -> Result<Self, String> {
+        let origin = super::window::origin(request.monitor, target.is_some())?;
         let listener = crate::marks::Listener::start(false, Some(mouse))?;
         *EVENTS.lock().map_err(text)? = Some(Accepted {
-            origin: (screen.left, screen.top),
+            origin,
             rect: request.rect,
+            target: target.cloned(),
             epoch: EPOCH.load(SeqCst),
             pressed: None,
             queue: Default::default(),

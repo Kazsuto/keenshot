@@ -1,8 +1,11 @@
 //! Manual takes share the recording lock and transport with Quick. No
 //! thumbnail, title, Marks, agent result or output action on this path.
 use super::*;
+use crate::audio::apps::{self, Heard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use studio::{Control, Inputs, Levels, Plan, Probe, Status};
+use studio::{
+    AppChoice, AppLevel, Control, Framing, Inputs, Interruption, Levels, Plan, Probe, Status,
+};
 use tauri::{Manager, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,6 +21,13 @@ mod devices;
 mod devices;
 #[cfg(not(test))]
 pub use devices::{watch_bar, watch_session};
+mod window;
+use window::Seen;
+
+/// What the page and the messages tell apart from any other failure.
+const NO_WINDOW: &str = "window unavailable";
+/// The take stopped, but its file could not be closed: it stays among the interrupted ones.
+const UNFINISHED: &str = "unfinished take";
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -100,9 +110,76 @@ struct Preview {
     inputs: Inputs,
     mic: Option<Source>,
     system: Option<Source>,
+    apps: Vec<Heard>,
+    /// Theirs, in the same order.
+    sounds: Vec<Option<Source>>,
+    /// When what they contain was last read.
+    read: Instant,
     last: Instant,
     opened: Instant,
     epoch: u64,
+}
+
+/// Reads again what the chosen applications contain, from their own processes: they need no sound of their own.
+fn refresh(chosen: &mut [Heard]) {
+    let apps: Vec<_> = chosen.iter().map(|heard| heard.app.clone()).collect();
+    let read = devices::included(&apps);
+    if let Err(error) = &read {
+        eprintln!("programs included: {error}");
+    }
+    let (names, complete) = read.map_or((None, false), |(names, all)| (Some(names), all));
+    for (index, heard) in chosen.iter_mut().enumerate() {
+        heard.stale = !complete;
+        if let Some(now) = names.as_ref().and_then(|names| names.get(index)) {
+            // The new ones first: the control bar has little room.
+            let known = std::mem::take(&mut heard.contains);
+            let new = now.iter().filter(|name| !known.contains(name));
+            let old = known.iter().filter(|name| now.contains(name));
+            heard.contains = new.chain(old).cloned().collect();
+        }
+    }
+}
+
+fn level_of(heard: &Heard, level: Option<f32>) -> AppLevel {
+    AppLevel {
+        name: heard.app.name.clone(),
+        level,
+        contains: heard.contains.clone(),
+        stale: heard.stale,
+        closed: level.is_none() && devices::closed(&heard.app.id),
+    }
+}
+
+/// The chosen applications and when what they contain was last read, by a thread of its own.
+type Chosen = Arc<Mutex<(Vec<Heard>, Instant)>>;
+
+/// As they are now, or marked when nothing was read for too long.
+fn latest(chosen: &Chosen) -> Vec<Heard> {
+    let (mut apps, read) = chosen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if read.elapsed() > Duration::from_secs(4) {
+        apps.iter_mut().for_each(|heard| heard.stale = true);
+    }
+    apps
+}
+
+/// Away from the capture loop: reading every process takes several milliseconds.
+fn watch(chosen: &Chosen) {
+    let watched = Arc::downgrade(chosen);
+    thread::spawn(move || {
+        while let Some(chosen) = watched.upgrade() {
+            let (mut apps, _) = chosen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            refresh(&mut apps);
+            *chosen.lock().unwrap_or_else(PoisonError::into_inner) = (apps, Instant::now());
+            drop(chosen);
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
 }
 
 static PROBE: Mutex<Option<Preview>> = Mutex::new(None);
@@ -123,11 +200,18 @@ fn manual(window: &WebviewWindow) -> bool {
         && !crate::scroll::busy()
 }
 
+/// As many as the control bar can name.
+const MAX_APPS: usize = 3;
+
 impl Inputs {
     fn valid(&self) -> bool {
         self.device
             .as_ref()
             .is_none_or(|id| !id.is_empty() && id.len() <= 1024 && !id.contains('\0'))
+            && self
+                .apps
+                .as_ref()
+                .is_none_or(|ids| self.system && (1..=MAX_APPS).contains(&ids.len()))
     }
 }
 
@@ -149,6 +233,35 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
             ..Default::default()
         });
     }
+    if let Probe::Apps(ids) = probe {
+        let choices = devices::apps()?.into_iter().map(|heard| AppChoice {
+            id: heard.app.id,
+            name: heard.app.name,
+            level: heard.level,
+            related: heard.related,
+            contains: heard.contains,
+            stale: heard.stale,
+        });
+        return Ok(Levels {
+            choices: Some(choices.collect()),
+            closed: ids.into_iter().filter(|id| devices::closed(id)).collect(),
+            ..Default::default()
+        });
+    }
+    if let Probe::Window(id) = probe {
+        let (_, scale, _) = devices::screen(&window)?;
+        let (_, _, right, bottom) = devices::Target::open(id)
+            .and_then(|mut target| frame_of(&mut target))
+            .map_err(no_window)?;
+        let source = (right, bottom);
+        return Ok(Levels {
+            window: Some(Framing {
+                source,
+                encoded: output_size(source, scale, &devices::settings(app)),
+            }),
+            ..Default::default()
+        });
+    }
     if let Probe::Test(inputs) = probe {
         slot.take();
         if !inputs.valid() {
@@ -161,11 +274,19 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
         } else {
             None
         };
-        let system = if inputs.system {
+        let system = if inputs.system && inputs.apps.is_none() {
             open(Input::System)
         } else {
             None
         };
+        let apps = match &inputs.apps {
+            Some(ids) => apps::choose(devices::apps()?, ids, devices::closed)?,
+            None => Vec::new(),
+        };
+        let sounds = apps
+            .iter()
+            .map(|heard| open(Input::App(heard.app.clone())))
+            .collect();
         if !manual(&window) || epoch != EPOCH.load(SeqCst) {
             return Err("interrupted".into());
         }
@@ -175,6 +296,9 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
             inputs,
             mic,
             system,
+            apps,
+            sounds,
+            read: opened,
             last: opened,
             opened,
             epoch,
@@ -198,6 +322,10 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
         .filter(|p| p.owner == window.label() && p.epoch == EPOCH.load(SeqCst))
         .ok_or("test ended")?;
     p.last = Instant::now();
+    if !p.apps.is_empty() && p.read.elapsed() > Duration::from_secs(1) {
+        refresh(&mut p.apps);
+        p.read = Instant::now();
+    }
     let level = |source: &mut Option<Source>| {
         if source.as_ref().is_some_and(Source::lost) {
             source.take();
@@ -210,9 +338,19 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
     let levels = Levels {
         mic: level(&mut p.mic),
         system: level(&mut p.system),
-        folder: None,
+        apps: p
+            .apps
+            .iter()
+            .zip(&mut p.sounds)
+            .map(|(heard, source)| level_of(heard, level(source)))
+            .collect(),
+        ..Default::default()
     };
-    if p.inputs.mic && levels.mic.is_none() || p.inputs.system && levels.system.is_none() {
+    let whole = p.inputs.system && p.inputs.apps.is_none();
+    if p.inputs.mic && levels.mic.is_none()
+        || whole && levels.system.is_none()
+        || levels.apps.iter().any(|app| app.level.is_none())
+    {
         slot.take();
     }
     Ok(levels)
@@ -222,6 +360,7 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
 struct Endpoints {
     mic: Option<String>,
     system: Option<String>,
+    apps: Vec<Heard>,
 }
 
 fn endpoints(window: &WebviewWindow, inputs: &Inputs) -> Result<Endpoints, String> {
@@ -242,7 +381,13 @@ fn endpoints(window: &WebviewWindow, inputs: &Inputs) -> Result<Endpoints, Strin
     };
     Ok(Endpoints {
         mic: endpoint(p.mic, inputs.mic)?,
-        system: endpoint(p.system, inputs.system)?,
+        system: endpoint(p.system, inputs.system && inputs.apps.is_none())?,
+        apps: p
+            .apps
+            .into_iter()
+            .zip(p.sounds)
+            .map(|(heard, source)| endpoint(source, true).map(|_| heard))
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -263,6 +408,24 @@ fn rectangle(plan: &Plan, screen: (u32, u32)) -> Result<Rect, String> {
     Ok((x, y, x + w, y + h))
 }
 
+fn no_window(error: String) -> String {
+    eprintln!("window: {error}");
+    NO_WINDOW.into()
+}
+
+/// The film of an isolated window: its size now, for the whole take.
+fn frame_of(target: &mut devices::Target) -> Result<Rect, String> {
+    if target.seen() != Seen::Shown {
+        return Err("the window is gone".into());
+    }
+    let (w, h) = target.size().ok_or("the window has no size")?;
+    let (w, h) = (w & !1, h & !1);
+    if w < 2 || h < 2 || u64::from(w) * u64::from(h) > 8192 * 4096 {
+        return Err("invalid window size".into());
+    }
+    Ok((0, 0, w, h))
+}
+
 pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
     let app = window.app_handle().clone();
     if !manual(&window) {
@@ -279,6 +442,14 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         agent: None,
         delay: plan.delay,
     };
+    let target = plan
+        .window
+        .map(|id| {
+            let mut target = devices::Target::open(id)?;
+            frame_of(&mut target).map(|_| target)
+        })
+        .transpose()
+        .map_err(no_window)?;
     let targets = endpoints(&window, &plan.inputs)?;
     let settings = Settings {
         rec_bar: true,
@@ -293,9 +464,14 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
     let delay = crate::record::countdown(request.delay, &settings);
     let status = Status {
         gestures: plan.gestures,
+        isolated: target.is_some(),
         countdown: delay,
         mic: request.mic,
         system: request.system,
+        levels: Levels {
+            apps: unheard(&targets.apps),
+            ..Default::default()
+        },
         ..Default::default()
     };
     if !manual(&window) {
@@ -319,11 +495,15 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
             abandon: false,
         });
     }
-    if let Err(e) = devices::show(&window, &request, &settings) {
+    if let Err(e) = devices::show(&window, &request, target.is_some(), &settings) {
         cleanup(&app);
         return Err(e);
     }
     set_state(&app, |_| {});
+    let chosen = Arc::new(Mutex::new((targets.apps.clone(), Instant::now())));
+    if !targets.apps.is_empty() {
+        watch(&chosen);
+    }
     let task = app.clone();
     if let Err(error) = thread::Builder::new().spawn(move || {
         let app = task;
@@ -338,6 +518,8 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
                 settings,
                 storage,
                 targets,
+                chosen,
+                target,
                 rx,
                 status,
                 epoch,
@@ -348,13 +530,18 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         cleanup(&app);
         if let Err(error) = result {
             eprintln!("project: {error}");
-            devices::failed(&app);
+            devices::failed(&app, &error);
         }
     }) {
         cleanup(&app);
         return Err(crate::text(error));
     }
     Ok(())
+}
+
+/// The chosen applications before they are listened to.
+fn unheard(apps: &[Heard]) -> Vec<AppLevel> {
+    apps.iter().map(|heard| level_of(heard, None)).collect()
 }
 
 fn cleanup(app: &AppHandle) {
@@ -381,6 +568,9 @@ struct Session<'a> {
     settings: Settings,
     storage: Storage<'a>,
     targets: Endpoints,
+    /// The applications of `targets`, with what they contain now.
+    chosen: Chosen,
+    target: Option<devices::Target>,
     rx: mpsc::Receiver<Action>,
     status: Status,
     epoch: u64,
@@ -409,12 +599,21 @@ impl Session<'_> {
             if !ready() || self.epoch != EPOCH.load(SeqCst) {
                 return Err(NO_BAR.into());
             }
+            // A window closed now is never replaced by another that takes its handle.
+            if self
+                .target
+                .as_mut()
+                .is_some_and(|t| t.seen() == Seen::Closed)
+            {
+                return Err(NO_WINDOW.into());
+            }
             let seconds = countdown
                 .saturating_duration_since(Instant::now())
                 .as_secs()
                 + 1;
             if self.status.countdown != seconds as u8 {
                 self.status.countdown = seconds as u8;
+                self.status.levels.apps = unheard(&latest(&self.chosen));
                 set_state(self.app, |s| s.project = Some(self.status.clone()));
             }
             if self.cancelled() {
@@ -422,149 +621,321 @@ impl Session<'_> {
             }
         }
         self.status.countdown = 0;
+        let storage = Storage {
+            data: self.storage.data,
+            temp: self.storage.temp,
+        };
+        self.request = self.framed()?;
+        let mut take = self.open(&storage, &self.request)?;
+        let mut film = None;
         loop {
-            if !ready() || self.epoch != EPOCH.load(SeqCst) {
-                return Err(NO_BAR.into());
-            }
-            let app = self.app;
-            let targets = &self.targets;
-            let storage = Storage {
-                data: self.storage.data,
-                temp: self.storage.temp,
-            };
-            let mut take = Take::begin(
-                &storage,
-                &self.request,
-                &self.settings,
-                0,
-                |input, _| {
-                    let endpoint = match input {
-                        Input::Mic(_) => targets.mic.clone(),
-                        Input::System => targets.system.clone(),
-                    };
-                    devices::audio(app, input, Some(endpoint.ok_or("untested source")?))
-                },
-                |_, e| Err(e),
-            )?;
-            if !self.status.gestures {
-                take.stop_gestures()?
-            }
-            let id = take.id;
-            let action = drive(self, &mut take)?;
-            match action {
-                Action::Restart | Action::Abandon => {
-                    drop(take);
-                    self.storage.abandon(id)?;
-                    if action == Action::Abandon {
-                        return Ok(());
+            match drive(self, &mut take, film.take()) {
+                Action::Restart => {
+                    // Its sources are released first, but the take goes only once the next one films.
+                    if take.armed {
+                        halt(&mut take);
+                    }
+                    match self.replacement(&storage) {
+                        Ok((next, video)) => {
+                            film = Some(video);
+                            self.status.interrupted = None;
+                            self.discard(&storage, std::mem::replace(&mut take, next));
+                        }
+                        Err(error) => {
+                            eprintln!("restart: {error}");
+                            self.status.interrupted = Some(Interruption::Restart);
+                        }
                     }
                 }
+                Action::Abandon => {
+                    self.discard(&storage, take);
+                    return Ok(());
+                }
                 _ => {
-                    set_state(app, |s| {
+                    set_state(self.app, |s| {
                         s.recording = false;
                         s.converting = true;
                     });
                     let last = take.last;
-                    let draft = take.finish(last, |_| {})?;
+                    let draft = take
+                        .finish(last, |_| {})
+                        .map_err(|error| format!("{UNFINISHED}: {error}"))?;
                     if self.settings.edit_project {
-                        devices::edit(app, draft);
+                        devices::edit(self.app, draft);
                     }
                     return Ok(());
                 }
             }
         }
     }
+
+    fn discard(&self, storage: &Storage, take: Take<'_>) {
+        let id = take.id;
+        drop(take);
+        if let Err(error) = storage.abandon(id) {
+            eprintln!("take not removed: {error}");
+            devices::undeleted(self.app);
+        }
+    }
+
+    /// The request of a take that starts now: an isolated window can have another size.
+    fn framed(&mut self) -> Result<Request, String> {
+        if !ready() || self.epoch != EPOCH.load(SeqCst) {
+            return Err(NO_BAR.into());
+        }
+        let mut request = self.request;
+        if let Some(target) = &mut self.target {
+            request.rect = frame_of(target).map_err(no_window)?;
+        }
+        Ok(request)
+    }
+
+    /// Another take that already films: its picture and its sources are open, and its first picture is in.
+    /// Refused, it leaves nothing behind, and the request of the current take is the same.
+    fn replacement<'s>(
+        &mut self,
+        storage: &'s Storage<'s>,
+    ) -> Result<(Take<'s>, devices::Video), String> {
+        let request = self.framed()?;
+        let target = self.target.as_ref();
+        let mut video = devices::video(self.app, &request, &self.settings, target)?;
+        let mut take = self.open(storage, &request)?;
+        let mut lost = false;
+        let first = video
+            .tick()
+            .and_then(|(latest, now)| take.frame(latest, now, |_| lost = true));
+        let checked = first.and_then(|()| match lost {
+            true => Err("source lost".into()),
+            false => self.framed(),
+        });
+        if let Err(error) = checked {
+            self.discard(storage, take);
+            return Err(error);
+        }
+        self.request = request;
+        Ok((take, video))
+    }
+
+    fn open<'s>(&self, storage: &'s Storage<'s>, request: &Request) -> Result<Take<'s>, String> {
+        let (app, targets) = (self.app, &self.targets);
+        let mut inputs = inputs(
+            request.mic,
+            request.system && targets.apps.is_empty(),
+            &self.settings,
+        );
+        inputs.extend(targets.apps.iter().map(|one| Input::App(one.app.clone())));
+        let mut take = Take::open(
+            storage,
+            request,
+            &self.settings,
+            0,
+            inputs,
+            |input, _| {
+                let endpoint = match &input {
+                    Input::Mic(_) => targets.mic.clone(),
+                    Input::System => targets.system.clone(),
+                    Input::App(app) => Some(app.id.clone()),
+                };
+                devices::audio(app, input, Some(endpoint.ok_or("untested source")?))
+            },
+            |_, e| Err(e),
+        )?;
+        if !self.status.gestures {
+            take.stop_gestures()?
+        }
+        Ok(take)
+    }
 }
 
-fn drive(session: &mut Session<'_>, take: &mut Take<'_>) -> Result<Action, String> {
+/// Stops filming and listening, whatever fails. A take that cannot be closed cannot be written either.
+fn halt(take: &mut Take<'_>) {
+    if let Err(error) = take.pause(take.last.max(0), |_| {}) {
+        eprintln!("project pause: {error}");
+        take.failed = true;
+        take.armed = false;
+        for track in &mut take.sources {
+            track.source = None;
+        }
+    }
+}
+
+/// Returns only what the user asked for: a failure suspends the take and says why, it never ends it.
+/// `frames`: the pictures of a take that already films.
+fn drive(
+    session: &mut Session<'_>,
+    take: &mut Take<'_>,
+    mut frames: Option<devices::Video>,
+) -> Action {
     let app = session.app;
-    let mut frames = None;
     let mut pointer = None;
     let mut publish = Instant::now();
-    let mut starting = true;
+    let mut starting = take.armed && frames.is_none();
+    let mut refresh = true;
     loop {
         let order = session.rx.recv_timeout(Duration::from_millis(6)).ok();
         let epoch = EPOCH.load(SeqCst);
         let safe = ready();
-        let interrupted = !safe || epoch != session.epoch;
+        let hidden = session
+            .target
+            .as_mut()
+            .and_then(|target| match target.seen() {
+                Seen::Shown => None,
+                Seen::Hidden => Some(Interruption::Hidden),
+                Seen::Closed => Some(Interruption::Closed),
+            });
+        let interrupted = if !safe || epoch != session.epoch {
+            Some(Interruption::Session)
+        } else {
+            hidden
+        };
         session.epoch = epoch;
         let status = &mut session.status;
-        let mut refresh = order.is_some() || starting;
+        refresh |= order.is_some();
         match order {
+            // The take is kept: there is no window to start again with, or nothing can be written.
+            Some(Action::Restart) if hidden.is_some() || take.failed => {}
             Some(action @ (Action::Stop | Action::Abandon | Action::Restart)) => {
                 if action == Action::Stop && take.previous.is_none() && take.next == 0 {
-                    return Ok(Action::Abandon);
+                    return Action::Abandon;
                 }
-                return Ok(action);
+                return action;
             }
             Some(Action::GesturesOff | Action::Erase) => {
                 pointer.take();
                 status.gestures = false;
+                // What suspended the take is out of the way.
+                if status.interrupted == Some(Interruption::Gestures) {
+                    status.interrupted = None;
+                }
                 if order == Some(Action::Erase) {
                     status.erase_failed = take.erase_gestures().is_err();
                     status.erased = !status.erase_failed;
-                } else {
-                    take.stop_gestures()?;
+                } else if let Err(error) = take.stop_gestures() {
+                    // Nothing follows the pointer any more. A write that failed suspends the take below.
+                    eprintln!("gestures: {error}");
                 }
             }
             _ => {}
         }
         let toggle = order == Some(Action::Pause);
-        if take.armed && (interrupted || toggle) {
+        if take.armed && (interrupted.is_some() || toggle) {
             pointer.take();
             frames.take();
-            take.pause(take.last.max(0), |_| {})?;
+            halt(take);
             status.interrupted = interrupted;
             refresh = true;
-        } else if !interrupted && (starting || (toggle && !take.armed)) {
-            let opened = devices::video(app, &session.request, &session.settings);
-            if let Ok(source) = opened {
-                if !take.armed {
-                    take.resume(|input, id| devices::audio(app, input, id), |_| {})?;
+        } else if toggle && take.failed {
+        } else if toggle && interrupted.is_some() {
+            status.interrupted = interrupted;
+        } else if starting || toggle {
+            let opened = devices::video(
+                app,
+                &session.request,
+                &session.settings,
+                session.target.as_ref(),
+            );
+            match opened {
+                Ok(source) => {
+                    if !take.armed {
+                        if let Err(error) =
+                            take.resume(|input, id| devices::audio(app, input, id), |_| {})
+                        {
+                            eprintln!("resume: {error}");
+                        }
+                    }
+                    if take.armed && epoch == EPOCH.load(SeqCst) && ready() {
+                        frames = Some(source);
+                        status.interrupted = None;
+                    }
                 }
-                if epoch == EPOCH.load(SeqCst) && ready() {
-                    frames = Some(source);
-                    status.interrupted = false;
-                }
+                Err(error) => eprintln!("project picture: {error}"),
             }
             if frames.is_none() {
                 if take.armed {
-                    take.pause(take.last.max(0), |_| {})?;
+                    halt(take);
                 }
-                status.interrupted = true;
+                status.interrupted = Some(Interruption::Picture);
             }
         }
         starting = false;
         if let Some(video) = frames.as_mut() {
-            let (latest, now) = video.tick()?;
-            if epoch != EPOCH.load(SeqCst) {
-                continue;
+            // A picture taken while the window was leaving the screen is never written.
+            let mut gone = || {
+                let target = session.target.as_mut();
+                epoch != EPOCH.load(SeqCst) || target.is_some_and(|t| t.seen() != Seen::Shown)
+            };
+            let filmed = match video.tick() {
+                Ok(_) if gone() => continue,
+                Ok((latest, now)) => take.frame(latest, now, |_| {}).map(|()| now),
+                Err(error) => Err(error),
             }
-            if let Err(e) = take.frame(latest, now, |_| {}) {
-                if take.armed {
-                    return Err(e);
+            .map_err(|error| (Interruption::Picture, error));
+            let followed = filmed.and_then(|now| {
+                if !status.gestures {
+                    return Ok(());
                 }
+                if pointer.is_none() {
+                    pointer = Some(
+                        devices::Pointer::start(&session.request, session.target.as_ref())
+                            .map_err(|error| (Interruption::Gestures, error))?,
+                    );
+                }
+                match &mut pointer {
+                    Some(listener) => listener.flush(take, now),
+                    None => Ok(()),
+                }
+                .map_err(|error| (Interruption::Gestures, error))
+            });
+            if let Err((why, error)) = followed {
+                eprintln!("project suspended: {error}");
                 pointer.take();
                 frames.take();
-                status.interrupted = true;
+                if take.armed {
+                    halt(take);
+                }
+                status.interrupted = Some(why);
                 refresh = true;
-            } else if status.gestures {
-                if pointer.is_none() {
-                    pointer = Some(devices::Pointer::start(&session.request)?);
-                }
-                if let Some(listener) = &mut pointer {
-                    listener.flush(take, now)?;
-                }
             }
         }
+        if take.failed {
+            // Above any other reason, and for good: what the take holds can only be kept.
+            pointer.take();
+            frames.take();
+            if take.armed {
+                halt(take);
+            }
+            refresh |= status.interrupted != Some(Interruption::Failed);
+            status.interrupted = Some(Interruption::Failed);
+        } else if !take.armed {
+            // Paused, the bar still says what became of the window.
+            let now = match (hidden, status.interrupted) {
+                (Some(why), _) => Some(why),
+                (None, Some(Interruption::Hidden)) => Some(Interruption::Back),
+                (None, same) => same,
+            };
+            refresh |= now != status.interrupted;
+            status.interrupted = now;
+        }
         if refresh || publish.elapsed() >= Duration::from_millis(100) {
+            let chosen = latest(&session.chosen);
             status.levels = Levels::default();
             for track in &take.sources {
                 let level = track.source.as_ref().map(Source::level);
-                match track.input {
+                match &track.input {
                     Input::Mic(_) => status.levels.mic = level,
                     Input::System => status.levels.system = level,
+                    Input::App(app) => status.levels.apps.extend(
+                        chosen
+                            .iter()
+                            .find(|heard| heard.app.id == app.id)
+                            .map(|heard| level_of(heard, level)),
+                    ),
                 }
+            }
+            status.picture = Some(take.picture.clone());
+            if let Some((w, h)) = session.target.as_ref().and_then(|target| target.size()) {
+                let (_, _, right, bottom) = session.request.rect;
+                status.cropped = w & !1 > right || h & !1 > bottom;
             }
             let elapsed = take.active_at(take.last).unwrap_or(take.clock.elapsed);
             set_state(app, |s| {
@@ -574,6 +945,7 @@ fn drive(session: &mut Session<'_>, take: &mut Take<'_>) -> Result<Action, Strin
                 s.project = Some(status.clone());
             });
             publish = Instant::now();
+            refresh = false;
         }
     }
 }

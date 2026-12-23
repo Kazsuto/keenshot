@@ -1,5 +1,5 @@
 //! Samples arrive only after filtering by the recording adapter.
-use super::{Rect, Take};
+use super::{noted, Rect, Take};
 use crate::text;
 use crate::video_project::gestures::{Event, Motion, Shape, NAME};
 use std::fs::File;
@@ -75,6 +75,11 @@ impl Take<'_> {
         if !self.pointer.enabled || at >= self.last {
             return Ok(());
         }
+        let wrote = self.follow(at, sample);
+        noted(&mut self.failed, wrote)
+    }
+
+    fn follow(&mut self, at: i64, sample: Sample) -> Result<(), String> {
         let Some(time) = self.active_at(at) else {
             return Ok(());
         };
@@ -104,7 +109,7 @@ impl Take<'_> {
     pub fn stop_gestures(&mut self) -> Result<(), String> {
         self.pointer.enabled = false;
         if let Some(time) = self.active_at(self.last) {
-            self.pointer.leave(time)?;
+            noted(&mut self.failed, self.pointer.leave(time))?;
         }
         Ok(())
     }
