@@ -201,16 +201,22 @@ fn desktop_view() -> Result<(IFolderView2, Option<Apartment>), String> {
 }
 
 pub fn icons_shown() -> bool {
-    let flags =
-        // SAFETY: `view` is a live interface on the thread that made it.
-        desktop_view().and_then(|view| unsafe { view.0.GetCurrentFolderFlags() }.map_err(text));
-    flags.is_ok_and(|flags| flags & FWF_NOICONS.0 as u32 == 0)
+    icons().unwrap_or(false)
+}
+
+/// Whether the desktop icons show, or why that cannot be read.
+pub fn icons() -> Result<bool, String> {
+    let view = desktop_view()?;
+    // SAFETY: `view` is a live interface on the thread that made it.
+    let flags = unsafe { view.0.GetCurrentFolderFlags() }.map_err(text)?;
+    Ok(flags & FWF_NOICONS.0 as u32 == 0)
 }
 
 /// Shows or hides the desktop icons without moving them, as the desktop's "Show desktop icons" entry does.
 /// File Explorer remembers it: should KeenShot stop while they are hidden, that entry of the desktop's
 /// right-click menu (View) shows them again. Hiding the icons' window instead does not hold, desktop
 /// tools show it again within a second.
+#[cfg_attr(test, allow(dead_code))]
 pub fn show_icons(show: bool) {
     let flags = if show { FOLDERFLAGS(0) } else { FWF_NOICONS };
     if let Err(error) = desktop_view().and_then(|view| {
@@ -731,13 +737,47 @@ fn save_as(name: &str, extensions: &[&str], index: usize) -> Option<PathBuf> {
 
 /// Asks for a folder, opening on `start`, the dialog held by the window `owner`. `None` when the user
 /// cancels.
-pub fn pick_folder(owner: isize, start: PathBuf) -> Result<Option<PathBuf>, String> {
-    pick(owner, Some(start), false)
+#[cfg(not(test))]
+pub fn pick_folder(
+    owner: &tauri::WebviewWindow,
+    start: PathBuf,
+) -> Result<Option<PathBuf>, String> {
+    pick(
+        owner.hwnd().map_err(text)?.0 as isize,
+        Some(start),
+        false,
+        false,
+    )
+}
+
+#[cfg(test)]
+pub fn pick_folder(owner: &tauri::WebviewWindow, _: PathBuf) -> Result<Option<PathBuf>, String> {
+    trial_selection(owner, "save.txt")
+}
+
+#[cfg(test)]
+pub(crate) fn trial_selection(
+    window: &tauri::WebviewWindow,
+    name: &str,
+) -> Result<Option<PathBuf>, String> {
+    use tauri::Manager;
+    Ok(
+        std::fs::read_to_string(window.state::<PathBuf>().join(name))
+            .map_err(text)?
+            .lines()
+            .next()
+            .map(PathBuf::from),
+    )
 }
 
 /// Asks for an image file to open, or a video and a KeenShot project too when `videos`. `None` when the user cancels.
 pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
-    pick(0, None, videos)
+    pick(0, None, videos, false)
+}
+
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn pick_video_project(owner: isize) -> Result<Option<PathBuf>, String> {
+    pick(owner, None, false, true)
 }
 
 /// The image files KeenShot opens, by extension: those the editor's web view decodes.
@@ -760,7 +800,12 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 /// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
-fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<PathBuf>, String> {
+fn pick(
+    owner: isize,
+    start: Option<PathBuf>,
+    videos: bool,
+    studio: bool,
+) -> Result<Option<PathBuf>, String> {
     // SAFETY: COM is joined on this thread, single-threaded as the dialog needs; the display name is a CoTaskMem string, freed once after being read.
     std::thread::spawn(move || unsafe {
         let _com = Apartment::join(COINIT_APARTMENTTHREADED)?.ok_or("the dialog needs an STA")?;
@@ -779,15 +824,21 @@ fn pick(owner: isize, start: Option<PathBuf>, videos: bool) -> Result<Option<Pat
         // The editor's opener (the one that takes videos) takes projects too.
         let projects: &[&str] = if videos.is_empty() {
             &[]
+        } else if cfg!(all(debug_assertions, feature = "studio")) {
+            &[crate::editor::PROJECT, "json"]
         } else {
             &[crate::editor::PROJECT]
         };
-        let extensions: Vec<&str> = IMAGES
-            .iter()
-            .chain(videos)
-            .chain(projects)
-            .copied()
-            .collect();
+        let extensions: Vec<&str> = if studio {
+            vec!["mp4", "json"]
+        } else {
+            IMAGES
+                .iter()
+                .chain(videos)
+                .chain(projects)
+                .copied()
+                .collect()
+        };
         let name = HSTRING::from(
             extensions
                 .iter()

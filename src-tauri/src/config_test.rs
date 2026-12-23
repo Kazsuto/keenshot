@@ -120,15 +120,27 @@ fn the_csp_allows_no_remote_or_inline_script() {
         "windows are made by the core"
     );
     assert!(
-        security["assetProtocol"]["scope"]
-            .as_array()
-            .is_none_or(|scope| scope.is_empty()),
+        no_static_grants(&security["assetProtocol"]),
         "no static scope: grant a file at runtime"
     );
 }
 
+fn no_static_grants(protocol: &Value) -> bool {
+    serde_json::from_value::<tauri::utils::config::AssetProtocolConfig>(protocol.clone())
+        .is_ok_and(|config| config.scope.allowed_paths().is_empty())
+}
+
 #[test]
 fn the_checks_catch_what_they_promise() {
+    for scope in [
+        serde_json::json!(["example.png"]),
+        serde_json::json!({"allow": ["example.png"]}),
+    ] {
+        assert!(
+            !no_static_grants(&serde_json::json!({"scope": scope})),
+            "{scope}"
+        );
+    }
     let bad = std::env::temp_dir().join(format!("keenshot-capabilities-{}", std::process::id()));
     std::fs::create_dir_all(&bad).unwrap();
     std::fs::write(
@@ -177,6 +189,12 @@ fn review_window_permissions_are_scoped() {
     assert!(allowed("editor-2", "window", "is_maximized"));
     assert!(allowed("library", "window", "start_dragging"));
     assert!(allowed("preferences", "window", "internal_toggle_maximize"));
+    // The private document has a draggable title bar. Only the Rust
+    // document command may destroy it after a close decision.
+    assert!(allowed("project-1", "window", "start_dragging"));
+    assert!(allowed("project-2", "window", "internal_toggle_maximize"));
+    assert!(!allowed("project-3", "window", "destroy"));
+    assert!(!allowed("project-4", "window", "close"));
     assert!(allowed("overlay-1", "event", "listen"));
     assert!(!allowed("menu", "window", "destroy"));
     assert!(!allowed("overlay-2", "event", "emit"));
@@ -207,6 +225,8 @@ fn review_window_permissions_are_scoped() {
         "library",
         "pin-*",
         "preferences",
+        "project-*",
+        "prompter-*",
         "recbar-*",
         "retouch-*",
         "welcome",
@@ -216,7 +236,7 @@ fn review_window_permissions_are_scoped() {
         serde_json::json!({
             "core:event:allow-listen": ["*"],
             "core:event:allow-unlisten": ["*"],
-            "core:window:allow-close": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
+            "core:window:allow-close": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "prompter-*", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
             "core:window:allow-destroy": ["editor-*"],
             "core:window:allow-is-maximized": ["editor-*"],
             "core:window:allow-start-dragging": drag,

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-draw",
+  "description": "The commands the Draw page sends (`src/surfaces/Draw.tsx` and what it imports).",
+  "windows": [
+    "draw-*"
+  ],
+  "permissions": [
+    "allow-project-draw",
+    "allow-project-drawing",
+    "allow-project-paste",
+    "allow-record-state"
+  ]
+}

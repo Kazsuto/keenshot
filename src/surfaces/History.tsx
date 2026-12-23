@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { type HistoryAction, type HistoryHit, type HistoryView, type Kind, call, tileUrl } from "../commands";
+import { type HistoryAction, type HistoryHit, type HistoryView, type Kind, type ProjectOpen, call, studio, tileUrl } from "../commands";
 import { Glass } from "../components/Glass";
 import { CloseButton } from "../components/icon";
 import { age, weight } from "../files";
@@ -9,6 +9,51 @@ import { t } from "../i18n";
 import { FILTERS } from "./Library";
 import { Choice, Seg } from "./Preferences";
 import { clock } from "./RecordBar";
+import { action as button } from "./ProjectFields";
+import { ProjectShelf } from "./VideoProjects";
+
+function VideoActions({ video, linked }: { video?: number; linked?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [hover, setHover] = useState(false);
+  const [resume, setResume] = useState(false);
+  useOn("editor:hover", setHover);
+  useOn("history:drop", (opened) => setFailed(!opened));
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      if (linked) void call("project_list").then((rows) => {
+        if (active) setResume(rows.some((row) => row.id === linked));
+      }).catch(() => setFailed(true));
+    };
+    setResume(false);
+    refresh();
+    const off = getCurrentWindow().onFocusChanged(({ payload }) => payload && refresh());
+    return () => { active = false; void off.then((stop) => stop()); };
+  }, [linked]);
+  const open = async (request: ProjectOpen) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await call("project_open", { request });
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-projects className="flex items-center gap-2 text-[13px]">
+      <ProjectShelf />
+      <button disabled={busy} className={button} onClick={() => open("pick")}>{t("project.openFile")}</button>
+      {video !== undefined && <button disabled={busy} className={button} onClick={() => open({ history: video })}>
+        {t(resume ? "project.resume" : "project.editVideo")}
+      </button>}
+      {failed && !hover ? <span role="alert" className="text-gc-record">{t("project.dropFailed")}</span> :
+        <span role="status" className={hover ? "text-gc-primary" : "text-gc-muted"}>{t(busy ? "project.working" : "project.drop")}</span>}
+    </div>
+  );
+}
 
 /** Characters of a found line kept before its bold word, fewer for a long word: a tile's width shows about `FITS`. */
 const LEAD = 3;
@@ -42,6 +87,9 @@ export function History() {
       setUnavailable(true);
     });
   useOn("history:changed", load);
+  useOn("settings:changed", ({ historyDays }) => {
+    setView((current) => current && { ...current, enabled: historyDays > 0 });
+  });
   useEffect(() => {
     load();
     root.current!.focus();
@@ -93,6 +141,7 @@ export function History() {
       .catch(console.error);
 
   const onKey = (event: KeyboardEvent) => {
+    if ((event.target as Element).closest("dialog")) return;
     if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if ((event.ctrlKey && event.key.toLowerCase() === "f") || (event.key === "/" && event.target !== field.current)) field.current!.focus();
@@ -152,6 +201,7 @@ export function History() {
               <CloseButton title={`${t("window.close")} · ${t("key.escape")}`} />
             </div>
           </header>
+          {studio && <VideoActions video={current?.kind === "video" ? current.id : undefined} linked={current?.videoProject} />}
 
           {unavailable ? (
             <Empty text={t("history.unavailable")}>

@@ -1,6 +1,7 @@
 // The annotations of the editor: their model, their geometry and how they are drawn.
 // The canvas on screen and every output draw through `render`, so what leaves is what was shown.
 
+import type { CSSProperties } from "react";
 import type { AfterArea } from "../commands";
 
 export type Point = { x: number; y: number };
@@ -285,7 +286,7 @@ export function textLayout(item: Item, scale: number) {
   return { lines, widths, width, size, baseline, mono, family, wrap, pad, box: { x, y, w, h } };
 }
 
-const extent = (points: Point[]): Box => {
+export const extent = (points: Point[]): Box => {
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   const [x, y] = [Math.min(...xs), Math.min(...ys)];
@@ -331,6 +332,29 @@ export const turn = (p: Point, o: Point, angle: number): Point => {
   const [c, s] = [Math.cos(angle), Math.sin(angle)];
   return { x: o.x + (p.x - o.x) * c - (p.y - o.y) * s, y: o.y + (p.x - o.x) * s + (p.y - o.y) * c };
 };
+
+/** Where the text field sits over a text or a bubble being typed, and how it looks. `k`: pixels of the page for one of the image. */
+export function fieldStyle(item: Item, scale: number, k: number): CSSProperties {
+  const layout = textLayout(item, scale);
+  const c = centre(layout.box);
+  const [left, top] = [(layout.box.x + layout.pad.x) * k, (layout.box.y + layout.pad.y) * k];
+  const color = item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color;
+  return {
+    left,
+    top,
+    minWidth: item.size * scale * k * 0.34,
+    // Given a width, the field wraps its lines as the canvas does: at the spaces, or inside a word too long.
+    ...(layout.wrap ? { width: layout.wrap * k, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
+    color,
+    caretColor: color,
+    font: font(layout.size * k, layout.mono, item.bold, item.italic, layout.family),
+    textAlign: item.align,
+    textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
+    lineHeight: LINE,
+    transform: item.rot ? `rotate(${item.rot}rad)` : undefined,
+    transformOrigin: `${c.x * k - left}px ${c.y * k - top}px`,
+  };
+}
 
 /** The rectangle an annotation covers on the image, its stroke, its turn and a bubble's tail included. */
 export function bounds(item: Item, scale: number): Box {
@@ -385,7 +409,7 @@ const insidePolygon = (p: Point, points: Point[]) => {
   return inside;
 };
 /** The points of an arrow's curve, close enough to stand for it. */
-const curvePoints = (item: Item) => {
+export const curvePoints = (item: Item) => {
   const c = control(item);
   return Array.from({ length: 21 }, (_, i) => {
     const t = i / 20;

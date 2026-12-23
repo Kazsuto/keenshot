@@ -1,0 +1,69 @@
+// The geometry of the zooms and masks of a video project. It imports only types, so `node --test` reads it.
+import type { Rect, Span } from "../commands";
+
+export type Size = [number, number];
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
+/** The zoom factors `timeline.rs` accepts. */
+export const FACTOR = { min: 1.01, max: 8 };
+const SMALLEST = 4;
+
+/** The part of the picture a zoom holds: it stays inside, as in `Zoom::crop`. */
+export function zoomRect([w, h]: Size, [x, y]: [number, number], factor: number): Rect {
+  const [width, height] = [w / factor, h / factor];
+  const left = clamp(x - width / 2, 0, w - width);
+  const top = clamp(y - height / 2, 0, h - height);
+  return [left, top, left + width, top + height];
+}
+
+export const zoomOf = ([w]: Size, [left, top, right, bottom]: Rect) => ({
+  center: [(left + right) / 2, (top + bottom) / 2] as [number, number],
+  factor: clamp(w / (right - left), FACTOR.min, FACTOR.max),
+});
+
+/** The rectangle from a fixed corner to a dragged one. `zoom` keeps the film's proportions and its limits. */
+export function drawn([w, h]: Size, [ax, ay]: [number, number], [bx, by]: [number, number], zoom: boolean): Rect {
+  const [right, down] = [bx >= ax, by >= ay];
+  const room = [right ? w - ax : ax, down ? h - ay : ay];
+  let [width, height] = [Math.abs(bx - ax), Math.abs(by - ay)];
+  if (zoom) {
+    const least = w / FACTOR.max;
+    const most = Math.min(room[0], (room[1] * w) / h, w / FACTOR.min);
+    width = clamp(Math.max(width, (height * w) / h), least, Math.max(least, most));
+    height = (width * h) / w;
+  } else {
+    width = clamp(width, Math.min(SMALLEST, w), Math.max(SMALLEST, room[0]));
+    height = clamp(height, Math.min(SMALLEST, h), Math.max(SMALLEST, room[1]));
+  }
+  // Too near an edge for the smallest size, it slides back inside.
+  return moved([w, h], [right ? ax : ax - width, down ? ay : ay - height, right ? ax + width : ax, down ? ay + height : ay], 0, 0);
+}
+
+export function moved([w, h]: Size, [left, top, right, bottom]: Rect, dx: number, dy: number): Rect {
+  const [width, height] = [right - left, bottom - top];
+  const x = clamp(left + dx, 0, Math.max(0, w - width));
+  const y = clamp(top + dy, 0, Math.max(0, h - height));
+  return [x, y, Math.min(w, x + width), Math.min(h, y + height)];
+}
+
+/** Room for a copy of `length` after `from`, between the spans already there. */
+export function gap(spans: Span[], from: number, length: number, duration: number) {
+  const starts = [from, ...spans.map((s) => s.end)].filter((s) => s >= from).sort((a, b) => a - b);
+  return starts.find((start) => start + length <= duration && spans.every((s) => start + length <= s.start || start >= s.end));
+}
+
+/** The free room around span `index`, which its neighbours limit. */
+export function room(spans: Span[], index: number, duration: number): Span {
+  const { start, end } = spans[index];
+  const others = spans.filter((_, i) => i !== index);
+  return {
+    start: Math.max(0, ...others.filter((s) => s.end <= start).map((s) => s.end)),
+    end: Math.min(duration, ...others.filter((s) => s.start >= end).map((s) => s.start)),
+  };
+}
+
+/** Ramps that no longer fit `length` shrink together. */
+export function ramps(length: number, enter: number, exit: number) {
+  const share = Math.min(1, length / Math.max(1, enter + exit));
+  return { enter: Math.floor(enter * share), exit: Math.floor(exit * share) };
+}

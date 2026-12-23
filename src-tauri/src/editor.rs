@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub(super) mod file_drop;
 
 use crate::output::Format;
+use crate::settings::ImageAction;
 use crate::{settings, shell, surfaces, text, thumbs};
 
 /// The image an editor opens.
@@ -123,12 +124,22 @@ pub fn open_empty(app: &AppHandle) -> Result<(), String> {
 
 /// What the empty editor opens, by its extension: an image, a project or a video.
 fn opens(path: &Path) -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if crate::retouch::studio::descriptor(path) {
+        return true;
+    }
     shell::is_image(path) || is_project(path) || crate::retouch::is_video(path)
 }
 
 /// A file dropped on empty editor `label` opens in an editor of its own, which takes its place. One on a network
 /// share is refused unread, as on the command line; a file KeenShot does not open is refused in the page.
 fn dropped(app: &AppHandle, label: &str, path: Option<PathBuf>) {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if label == "history" {
+        let opened = path.is_some_and(|path| crate::retouch::studio::open_file(app, path).is_ok());
+        let _ = app.emit_to(label, "history:drop", opened);
+        return;
+    }
     let Some(path) = path else {
         let _ = app.emit_to(label, "editor:refused", ());
         return;
@@ -418,6 +429,10 @@ pub fn file_arg(args: &[String]) -> Option<&String> {
         Some(at) => args.get(at + 1),
         None => args.iter().skip(1).find(|arg| {
             let path = Path::new(arg);
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            if crate::retouch::studio::descriptor(path) {
+                return path.is_absolute();
+            }
             match crate::links::on_this_pc(path) {
                 true => path.is_file(),
                 false => path.is_absolute(),
@@ -449,6 +464,10 @@ pub fn from_args(app: &AppHandle, args: &[String]) -> bool {
 
 /// Opens a file: an image or a project in the editor, a video in the retouch.
 pub fn open_path(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if crate::retouch::studio::descriptor(&path) {
+        return crate::retouch::studio::open_file(app, path);
+    }
     match crate::retouch::is_video(&path) {
         true => crate::retouch::open(app, path, None),
         false => open(
@@ -474,7 +493,8 @@ pub enum Output {
     Drag,
 }
 
-/// Sends the flat image of editor `window` where `output` says. `project`, the editor's project (`FORMAT.md`), is kept
+/// Sends the flat image of editor `window` where `output` says. `close`: its page closes it after a success, a
+/// choice remembered with the action. `project`, the editor's project (`FORMAT.md`), is kept
 /// in the history with the image that `Done` makes; nothing else takes it. Returns the file written, if any.
 pub fn output(
     app: &AppHandle,
@@ -482,6 +502,7 @@ pub fn output(
     output: Output,
     image: RgbaImage,
     project: Option<Vec<u8>>,
+    close: bool,
 ) -> Result<Option<PathBuf>, String> {
     let (thumb, source) = with(window.label(), |doc| (doc.thumb, doc.source.clone()))?;
     crate::commands::trace(format_args!(
@@ -491,14 +512,23 @@ pub fn output(
         image.height()
     ));
     match output {
-        Output::Copy => shell::copy_image(&image, None).map(|_| None),
-        Output::Save => thumbs::save_new(app, &image, source).map(Some),
+        Output::Copy => {
+            shell::copy_image(&image, None)?;
+            settings::remember_image(app, ImageAction::Copy, close);
+            Ok(None)
+        }
+        Output::Save => {
+            let path = thumbs::save_new(app, &image, source)?;
+            settings::remember_image(app, ImageAction::Save, close);
+            Ok(Some(path))
+        }
         Output::SaveAs => {
             let name = crate::output::name_for(&settings::get(app), source);
             let Some(path) = shell::save_dialog(&name, Format::of(Path::new(&name))) else {
                 return Ok(None);
             };
             thumbs::write(app, &image, &path)?;
+            settings::remember_image(app, ImageAction::Save, close);
             Ok(Some(path))
         }
         Output::Done => {

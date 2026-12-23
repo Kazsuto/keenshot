@@ -615,19 +615,31 @@ pub fn add(
     id
 }
 
+fn auto_save(
+    after: settings::After,
+    save: impl FnOnce() -> Result<PathBuf, String>,
+    reveal: impl FnOnce(&Path) -> Result<(), String>,
+) -> Option<PathBuf> {
+    if !after.save {
+        return None;
+    }
+    let path = save()
+        .inspect_err(|error| eprintln!("save: {error}"))
+        .ok()?;
+    if after.reveal {
+        if let Err(error) = reveal(&path) {
+            eprintln!("reveal: {error}");
+        }
+    }
+    Some(path)
+}
+
 /// Saves then copies a new thumbnail as `after` says, saved first so the file on the clipboard is the
 /// saved one. A capture without a thumbnail says what became of it in a message; a folder that refuses
 /// the file is said either way. `early` is the clipboard's sequence number after its pixels were copied
 /// alone, and their bytes: the copy with the file replaces them only if nothing else was copied since.
 fn deliver(app: &AppHandle, id: u64, after: settings::After, early: Option<(u32, shell::Clip)>) {
-    let saved = after
-        .save
-        .then(|| {
-            save_told(app, id)
-                .inspect_err(|error| eprintln!("save: {error}"))
-                .ok()
-        })
-        .flatten();
+    let saved = auto_save(after, || save_told(app, id), shell::reveal);
     let copied = after.copy
         && match &early {
             Some((sequence, _)) if shell::clipboard_sequence() != *sequence => {
@@ -1236,6 +1248,30 @@ pub fn drag(app: &AppHandle, id: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reveal_uses_only_the_successfully_saved_capture() {
+        let mut after = crate::settings::After {
+            reveal: true,
+            ..crate::settings::After::NONE
+        };
+        assert!(super::auto_save(after, || panic!(), |_| panic!()).is_none());
+        after.save = true;
+        assert!(super::auto_save(after, || Err("disk full".into()), |_| panic!()).is_none());
+        let path = std::path::PathBuf::from("chosen-2.mp4");
+        let mut opened = Vec::new();
+        let saved = super::auto_save(
+            after,
+            || Ok(path.clone()),
+            |file| {
+                opened.push(file.to_owned());
+                Err("Explorer unavailable".into())
+            },
+        );
+        assert_eq!(opened, std::slice::from_ref(&path));
+        assert_eq!(saved, Some(path));
+        after.reveal = false;
+        assert!(super::auto_save(after, || Ok("photo.png".into()), |_| panic!()).is_some());
+    }
     use super::*;
 
     #[test]

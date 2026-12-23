@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "check": "pnpm check:lint && pnpm check:test",
-    "check:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && tsc --noEmit",
+    "check:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --bin keenshot --features studio --locked -- -D warnings && tsc --noEmit",
+    "check:media": "cargo test --manifest-path src-tauri/Cargo.toml --locked --bin keenshot -- --ignored media_e2e_",
     "check:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked && node --test \"src/**/*.test.mjs\" \"scripts/*.test.mjs\"",
     "licenses:check": "node scripts/licenses.mjs",
     "pack:msix": "node scripts/pack-msix.mjs"

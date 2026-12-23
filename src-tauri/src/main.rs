@@ -35,7 +35,10 @@ mod shortcuts;
 mod style;
 mod surfaces;
 mod thumbs;
+pub mod timeline;
 mod updates;
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+mod video_project;
 
 use std::thread;
 
@@ -117,6 +120,10 @@ fn whole(
 /// the folder is then always named by its real path (`packaged_data`). Found once per launch: the choice between
 /// the two folders must not change while KeenShot runs.
 pub fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<std::path::PathBuf>() {
+        return Ok(root.join("drafts"));
+    }
     static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     if let Some(found) = FOUND.get() {
         return Ok(found.clone());
@@ -201,6 +208,11 @@ fn open_args(
     let args: Vec<String> = args
         .iter()
         .map(|arg| match cwd.join(arg) {
+            // Metadata probes can follow junctions before project admission.
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            path if !arg.starts_with('-') && retouch::studio::descriptor(&path) => {
+                path.to_string_lossy().into_owned()
+            }
             path if !arg.starts_with('-') && links::on_this_pc(&path) && path.is_file() => {
                 path.to_string_lossy().into_owned()
             }
@@ -256,6 +268,10 @@ fn main() {
             let app = context.app_handle().clone();
             let label = context.webview_label().to_owned();
             tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                if label.starts_with("project-") {
+                    return responder.respond(library::project_preview(&label, &request));
+                }
                 let response = library::preview(&request, |path| {
                     preview_allowed(&label, path, || settings::folder(&app))
                 });
@@ -317,6 +333,17 @@ fn main() {
             commands::retouch_output,
             commands::selection_capture,
             commands::record_start,
+            commands::project_probe,
+            commands::project_start,
+            commands::project_control,
+            commands::project_prompter,
+            commands::project_draw,
+            commands::project_drawing,
+            commands::project_paste,
+            commands::project_list,
+            commands::project_open,
+            commands::project_document,
+            commands::project_player,
             commands::record_screen,
             commands::record_do,
             commands::record_state,
@@ -583,7 +610,7 @@ fn main() {
                 api, code: None, ..
             } => api.prevent_exit(),
             RunEvent::Exit => {
-                modes::restore_icons();
+                modes::release_icons();
                 agent::clean(app);
             }
             _ => {}
@@ -592,7 +619,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-
     #[test]
     fn review_preview_is_not_shared_with_unrelated_windows() {
         let folder = std::env::temp_dir();

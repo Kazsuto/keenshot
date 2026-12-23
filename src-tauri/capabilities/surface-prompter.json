@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "surface-prompter",
+  "description": "The commands the Prompter page sends (`src/surfaces/Prompter.tsx` and what it imports).",
+  "windows": [
+    "prompter-*"
+  ],
+  "permissions": [
+    "allow-project-prompter",
+    "allow-record-state",
+    "allow-settings-set"
+  ]
+}

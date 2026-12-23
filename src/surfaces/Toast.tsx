@@ -35,6 +35,24 @@ const MESSAGES = {
   micMissing: ["toast.micMissing", "toast.micMissingDetail", "error"],
   micStopped: ["toast.micStopped", "toast.micStoppedDetail", "error"],
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
+  projectNoWindow: ["project.noWindow", "project.noWindowDetail", "error"],
+  projectUnfinished: ["project.unfinished", "project.unfinishedDetail", "error"],
+  projectIconsKept: ["project.iconsKept", "project.iconsKeptDetail", "error"],
+  projectIconsLeft: ["project.iconsLeft", "project.iconsLeftDetail", "error"],
+  projectExposed: ["project.exposed", "project.exposedDetail", "error"],
+  projectPrompterExposed: ["project.prompterExposed", "project.prompterExposedDetail", "error"],
+  projectPrompterFailed: ["project.prompterExposed", "project.prompterFailedDetail", "error"],
+  projectPrompterEmpty: ["project.prompterExposed", "project.prompterEmptyDetail", "error"],
+  projectMarkUsed: ["project.markTaken", "project.markUsedDetail", "notice"],
+  projectKeysTaken: ["project.keysTaken", "project.keysTakenDetail", "notice"],
+  projectDrawExposed: ["project.drawExposed", "project.drawExposedDetail", "error"],
+  projectDrawFailed: ["project.drawExposed", "project.drawFailedDetail", "error"],
+  projectDrawFull: ["project.drawFull", "project.drawFullDetail", "error"],
+  projectDrawLost: ["project.drawLost", "project.drawLostDetail", "error"],
+  projectMarkTaken: ["project.markTaken", "project.markTakenDetail", "notice"],
+  projectFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
+  projectUndeleted: ["toast.historyDeleteFailed", "toast.historyDeleteFailedDetail", "error"],
+  projectOpenFailed: ["project.openFailed", "project.kept", "error"],
   settingsFailed: ["toast.settingsFailed", "toast.settingsFailedDetail", "error"],
   scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],
   linksOff: ["toast.linksOff", "toast.linksOffDetail", "error"],
@@ -98,7 +116,8 @@ export function Toast() {
             </button>
           )}
           {tone === "error" && (
-            <CloseButton title={t("window.close")} />
+            // Without a `title`: its tip is a window of its own, which a take would film.
+            <CloseButton />
           )}
           {tone === "ask" && (
             <>

@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, type DragEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type EditorOutput, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorSensitive, editorWords, on as onEvent } from "../commands";
+import { type EditorOutput, type ImageAction, type NoteChange, call, editorFeedback, editorOutput, editorProject, editorSensitive, editorWords, on as onEvent } from "../commands";
 import { GLASS, Glass, anchoredBelow } from "../components/Glass";
 import { WindowButtons, icons } from "../components/icon";
 import {
@@ -13,7 +13,7 @@ import {
   type HandleKey,
   type Item,
   type Kind,
-  LINE,
+  fieldStyle,
   MASK_MODES,
   type Point,
   SETTINGS,
@@ -32,7 +32,6 @@ import {
   dragged,
   drawn,
   flatten,
-  font,
   fontOf,
   frame,
   handlesOf,
@@ -353,6 +352,9 @@ export function Editor() {
   const copiedSrcs = useRef(new Set<number>());
   /** Saves in progress that read the pictures. */
   const saving = useRef(0);
+  /** The last action that succeeded, offered again but never run by itself, and whether the window then closes. */
+  const [last, setLast] = useState<ImageAction>(appSettings().imageAction);
+  const [closes, setCloses] = useState(appSettings().imageClose);
   /** The feedback folder the project's notes went to, kept from the project it opened. */
   const feedback = useRef(0);
   /** How many agents wait for feedback: the main button of the notes then sends to them. */
@@ -1497,17 +1499,21 @@ export function Editor() {
         action === "done" && appSettings().historyDays > 0 && (items.length > 0 || look)
           ? await encode(scene.pixels, scale, items, pictures.current, look, lookScale, feedback.current)
           : undefined;
-      const file = await editorOutput(action, image, project);
+      const file = await editorOutput(action, image, closes, project);
       if (action === "done") return;
       if (action === "copy") {
+        setLast("copy");
         setStatus({ text: t("thumb.copied") });
-        if (appSettings().editorHideAfterCopy) getCurrentWindow().minimize();
+        if (appSettings().editorHideAfterCopy && !closes) getCurrentWindow().minimize();
       }
       if (action === "save" || action === "save_as") {
         if (!file) return; // the dialog was cancelled
+        setLast("save");
         setStatus({ text: t("thumb.saved") });
       }
       clean.current = { items, base: scene.base, look };
+      // What changed while the image left is not in it: the window stays.
+      if (closes && action !== "drag" && !dirty.current()) await getCurrentWindow().close();
     } catch (error) {
       if (action === "done") root.inert = false;
       fail(action)(error);
@@ -1916,28 +1922,6 @@ export function Editor() {
         {part}
       </span>
     ));
-  };
-
-  /** Where the text field sits over a text or a bubble being typed, and how it looks. */
-  const fieldStyle = (item: Item): CSSProperties => {
-    const layout = textLayout(item, scale);
-    const c = centre(layout.box);
-    const [left, top] = [(layout.box.x + layout.pad.x) * k, (layout.box.y + layout.pad.y) * k];
-    return {
-      left,
-      top,
-      minWidth: item.size * scale * k * 0.34,
-      // Given a width, the field wraps its lines as the canvas does: at the spaces, or inside a word too long.
-      ...(layout.wrap ? { width: layout.wrap * k, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
-      color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      font: font(layout.size * k, layout.mono, item.bold, item.italic, layout.family),
-      textAlign: item.align,
-      textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
-      lineHeight: LINE,
-      transform: item.rot ? `rotate(${item.rot}rad)` : undefined,
-      transformOrigin: `${c.x * k - left}px ${c.y * k - top}px`,
-    };
   };
 
   const history = (
@@ -2463,7 +2447,7 @@ export function Editor() {
                     }}
                     onBlur={endTyping}
                     className="absolute resize-none overflow-hidden border-0 bg-transparent p-0 whitespace-pre outline outline-1 outline-(--gc-primary-h) [field-sizing:content]"
-                    style={fieldStyle(typed)}
+                    style={fieldStyle(typed, scale, k)}
                   />
                 )}
                 {noting && noteBox && (
@@ -2720,6 +2704,26 @@ export function Editor() {
               <button aria-label={t("thumb.save")} title={`${t("thumb.save")} · Ctrl S`} disabled={!base} onClick={() => out("save")} className={round}>
                 {icons.save}
               </button>
+              <span className="flex h-8 items-center rounded-full bg-gc-fill" style={{ anchorName: "--last-action" } as CSSProperties}>
+                <button disabled={!base} onClick={() => out(last)} className="h-8 rounded-l-full pr-2 pl-3 text-[12.5px] font-[550] text-gc-ink enabled:hover:bg-gc-fill-h disabled:opacity-40">
+                  {t(closes ? (last === "copy" ? "editor.copyClose" : "editor.saveClose") : last === "copy" ? "thumb.copy" : "thumb.save")}
+                </button>
+                <button aria-label={t("editor.lastAction")} title={t("editor.lastAction")} popoverTarget="last-action" className="grid h-8 w-7 place-items-center rounded-r-full text-gc-ink-2 hover:bg-gc-fill-h">
+                  {icons.chevron}
+                </button>
+              </span>
+              <div id="last-action" popover="auto" style={anchoredBelow("--last-action")} className={`w-[220px] ${menu}`}>
+                {(["copy", "save"] as const).map((action) => (
+                  <label key={action} className={row}>
+                    <input type="radio" name="last-action" checked={last === action} onChange={() => setLast(action)} className="accent-(--gc-primary-h)" />
+                    {t(action === "copy" ? "thumb.copy" : "thumb.save")}
+                  </label>
+                ))}
+                <label className={`mt-1 border-t border-gc-line ${row}`}>
+                  <input type="checkbox" checked={closes} onChange={(event) => setCloses(event.target.checked)} className="accent-(--gc-primary-h)" />
+                  {t("editor.closeAfter")}
+                </label>
+              </div>
               </>
             )}
           </div>

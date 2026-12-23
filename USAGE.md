@@ -32,12 +32,16 @@ Press `Esc` to cancel. To hide or show desktop icons, press `Ctrl+Alt+D`.
 
 Press `Ctrl+Shift+5`, drag around the content, then adjust the handles or enter a width and height. Choose **Delay** if you need 3, 5 or 10 seconds to open a menu before the shot.
 
+Open **Quick settings** beside the size controls to hide desktop icons, show the pointer or change what happens after capture. Press `Esc` to return to the same selection, or choose **Preferences** for all settings. A frozen image keeps the original desktop. For photos, the pointer setting applies to full-screen and timed shots.
+
 <img src=".github/readme/capture.png" width="480" alt="A chart selected for capture. The bar below the selection shows the size fields and the blue Capture button.">
 
 <details>
 <summary>Window backgrounds, precise selections and extra shortcuts</summary>
 
-- Press `1` through `6` to switch modes. In **Window** or **Screen**, click the highlighted target. You can also lock the selection's aspect ratio.
+- Press `1` through `6` to switch modes. **Area** (`1`) and **Video** (`6`) share the same selection. In **Window** or **Screen**, click the highlighted target.
+- Open **Sizes and aspect ratios** beside the dimensions. Choose **720p**, **1080p**, **Square** or **Portrait** to set a size and lock its proportions. If it won't fit, KeenShot shows the smaller area available. Choose **Free** to adjust each side independently.
+- Drag a handle with `Shift` to keep the starting proportions or `Ctrl` for 10-pixel steps. Hold both to step one side and scale the other. Release to resume normal resizing. Press `Enter` in a size field to finish typing.
 - Window captures can include wallpaper, a margin and a shadow. Hold `Shift` when you click for transparency without a preset, `Alt` to skip the shadow or `Ctrl` to copy only.
 - In **Preferences › Captures**, enable the crosshair and magnifier to check coordinates and colours. Use arrow keys for one-pixel adjustments. Freeze the screen to keep a menu or hover effect visible.
 - In **Preferences › Shortcuts**, assign keys to **Previous area**, **Timer** (5 seconds by default), **Scrolling capture**, or an area capture that only copies, saves or pins. Clear a shortcut to disable it. KeenShot flags conflicts.
@@ -65,6 +69,8 @@ Windows reads text on your PC using optical character recognition (OCR). In **Pr
 ## After a capture
 
 Paste into a document to insert the image, or into File Explorer to paste a file. To change what happens automatically, open **Preferences › After capture**. Set images and recordings separately. You can also open the editor, pin images or turn off **Show the thumbnail**.
+
+Enable **Save to the folder**, then **Open the folder after saving** to see the new file selected in File Explorer. The folder opens only if the save succeeds.
 
 ### Thumbnails
 
@@ -114,6 +120,8 @@ Press `Ctrl+Shift+2` to capture directly into the editor. For a saved image, cho
 | Choose a folder or image format | `Ctrl+Shift+S` |
 | Keep each annotation editable | `Ctrl+Alt+S` (**Save the project**) |
 | Print | `Ctrl+P` |
+
+The button at the bottom right repeats your last successful **Copy** or **Save**. Open its arrow to switch action or turn on **Close after success**, which applies to every copy and save. Choosing there runs nothing. The editor stays open if the action fails, you cancel it or you change the image meanwhile.
 
 Double-click a [`.keenshot` project](FORMAT.md) to continue editing. To share the result, export an image. **Projects contain the original pixels under any masks.**
 
@@ -202,8 +210,10 @@ Images and masks stay below other annotations. Counters and notes stay above the
 
 ## Recording
 
-1. Press `Ctrl+Alt+R` and drag over an area or click a window.
-2. Choose **MP4** for video with optional sound, or **GIF** for a silent animation.
+**A window selects a fixed area.** Moving or covering it can reveal the desktop or another app in the recording.
+
+1. Press `Ctrl+Alt+R` and drag over an area, click a window or choose **Whole screen**. You can also [choose an exact size](#use-the-capture-bar).
+2. Choose **MP4** for video with optional sound, or **GIF** for a silent animation. Check the area and file dimensions above the bar. The frame drops the last row or column if the size is odd. Recording preferences can reduce the output further.
 3. For MP4, turn on your microphone, PC audio or both. Right-click the microphone to choose a device.
 4. Choose **Record** or press `Enter`. Press `Ctrl+Alt+P` to pause or resume.
 5. Press `Ctrl+Alt+R` again to stop and save.
@@ -215,7 +225,7 @@ For an immediate full-screen recording, move the pointer to the screen and press
 <details>
 <summary>Recording quality, sound and recovery</summary>
 
-In **Preferences › Recording**, adjust the countdown, click rings and keystroke display. For MP4, choose 30 or 60 frames per second, maximum size, mono sound or separate audio tracks. For GIF, set frame rate, width and quality, and choose whether to keep the MP4.
+Choose the recording countdown in **Quick settings**. A **Delay** on the bar replaces the countdown. In **Preferences › Recording**, adjust click rings and keystroke display. For MP4, choose 30 or 60 frames per second, maximum size, mono sound or separate audio tracks. For GIF, set frame rate, width and quality, and choose whether to keep the MP4.
 
 If KeenShot crashes during your recording, reopen it to check for a recovery prompt. Agent recordings can't be recovered.
 
@@ -227,7 +237,7 @@ Hover over the recording thumbnail and press `Ctrl+E`, or open a video from the 
 
 1. Drag the two handles around the part to keep. Arrow keys move a handle by 0.1 seconds, or 1 second with `Shift`.
 2. Press `Space` to preview the selection on repeat.
-3. Choose MP4 or GIF. Check the estimated file size and save a copy beside the original.
+3. Choose MP4 or GIF. Check the estimated file size and save a copy beside the original. Clear **Close after a copy** to keep the window open for another export. KeenShot remembers this choice and the format of your last copy.
 
 **Replace the original** moves the old file to the Recycle Bin. If the final move fails, the error message gives the location of the finished edit.
 
@@ -251,6 +261,51 @@ Open MP4, M4V, MOV, WMV, AVI, MKV or WebM. MP4 export offers three quality level
 
 Double-click an image to edit it. If you used **Done** with annotations or a background and history was enabled, **Annotate** reopens the editable project when available. **Restore** gives you the finished image.
 
+### Prepare a demonstration (Studio development builds only)
+
+1. On the capture bar, choose **Video**, **Project**, then **Demonstration**. The profile stays on for your next Project takes and leaves **Quick** recordings as they are.
+2. Open **Quick settings** to set its countdown, proportions, desktop icons and **Control bar**: **Full**, **Compact** or **Vertical**. Hidden icons come back as they were when the take ends, or the next time KeenShot starts if it was interrupted.
+3. To read a text while you record, turn on **Show the prompter** and fill in **Text to read**. KeenShot keeps it in memory until it closes and never saves it. If you close the prompter with **×**, it comes back on the next take.
+4. Press `Ctrl+Alt+M` or choose **Mark this moment** during the take. Find the marks again on the timeline, where **Remove the mark** deletes one.
+
+**The bar and the prompter stay out of the film.** If Windows can't leave the prompter out, KeenShot doesn't show it and says so. If it can't leave the bar out of a screen area, the take is cancelled.
+
+### Draw during a take (Studio development builds only)
+
+1. During a **Project** take, press `Ctrl+Alt+B` or choose **Show the drawing tools** on the control bar.
+2. Choose a tool and draw over what you film. A drawing enters the film once it is finished. Hold `Shift` for a straight end with the pencil or the highlighter, a square, a circle, or to keep the direction of an arrow while you set its length. Release it to go on freely.
+3. Press `Ctrl+Alt+G`, or the button that says **Drawing** or **Using the application**, to switch between drawing and clicking in the application. The drawings stay on screen. A blue edge shows that the pointer draws.
+4. Choose **Move or change a drawing** to drag one, pull a corner, turn it or give it another colour or size. **Paste the clipboard image** adds a picture, reduced to the size of the film if it is larger. For a text, press `Ctrl+Enter` or `Esc` when it is done.
+5. **Undo**, **Delete** and **Clear all the drawings** end a drawing at that moment of the film. It still shows before.
+
+You can draw while the take is paused. **Restart** clears the drawings. If Windows can't leave the drawing window out of the film, the tools stay closed and the take goes on. **Quick** recordings have no drawing tools.
+
+To change the shortcuts, open **Preferences › Shortcuts**. If one is already in use, the buttons still work.
+
+In **Preferences › Recording**, **Project: bar and frame** changes the place and opacity of the bar and the look of the frame.
+
+If the disk is almost full, a Project take pauses while it can still be saved. Free up space and resume, or stop to keep it.
+
+### Resume a video project (Studio development builds only)
+
+In **History**, select a recording and choose **Edit** to make a private working copy. Choose **Resume** to return to it. You can also drop one local MP4 or `project.json` onto History, or choose **Open MP4 or project.json…**. Use **Video projects** in History or Library to locate a moved project or reopen a draft.
+
+**Drafts and video projects contain the original video.** They stay available when copies expire or you clear or turn off history. Removing a recent project only removes its shortcut.
+
+An interrupted recording appears in **Video projects**. **Recover a copy** opens what could be saved and leaves the take unchanged. Opening it again returns to the same copy while that draft exists. To delete the take itself, choose **Delete the take…**, then confirm.
+
+1. Click the timeline or enter **Position** in seconds or as `hh:mm:ss.fffffff`. Arrow keys move the playhead or a handle by 0.1 seconds, or 1 second with `Shift`. Use **+** and **−** to zoom, then **‹** and **›** to see the previous or next part. **Snap** aligns drags with whole seconds and edit points.
+2. Choose **Split** to select the next section, or set **Start** and **End** directly. **Loop** repeats the selection during playback. Check the duration kept before choosing **Remove**. Click a join or choose it under **Cuts**, enter the duration to restore and choose **From left** or **From right**. Use `Ctrl+Z` to undo and `Ctrl+Y` to redo.
+3. Select a waveform. **Solo preview** isolates one track for listening. **Mute** and **Mix level (%)** change the saved mix. A positive **Shift (ms)** delays the track before cuts, a negative value advances it. **Reset** clears the delay. Set the shift first: a cut or a silenced passage locks it, because moving the sound could bring back what you removed.
+4. Select a passage and choose **Zoom**. Draw the target on the picture, move it or pull a corner, then choose **Apply**. Drag the block under the timeline to move it, or its edges to change its length. Set **Magnification**, **Entry** and **Exit** beside the picture. **Duplicate** copies the zoom after itself, and **Same magnification for all** applies its value to every zoom. Zooms can't overlap.
+5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. A mask also hides the drawings under it. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
+6. Choose **Draw** to change the drawings of the film or add new ones, which last for the whole selection. Pick one on the picture or under **Drawings**, then drag it, use the arrow keys, `Shift` and the arrow keys for its size, or `Delete`. Set when it shows with **Start** and **End**, then choose **Done**.
+7. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks, drawings and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+
+**Masks and silences protect the preview and the exports only.** The project folder and its draft still contain the original picture and sound. Share the exported file, never the project.
+
+Close the window to keep the draft or save a new project folder. Split marks and solo listening last only for this editing session.
+
 ### Manage saved files
 
 Open **Library** from the tray menu to sort, search, convert or drag out files. It only lists the top level of your captures folder.
@@ -268,7 +323,7 @@ If Windows can't recycle a file, it asks before deleting it permanently.
 
 Open **Preferences › Files and history**. The default is one week. Choose a day to a month, turn history off or select **Clear history**.
 
-**Shortening retention removes older copies immediately.** Clearing history also removes associated projects, agent captures and feedback. Files you saved separately stay in place.
+**Shortening retention removes older copies immediately.** Clearing history also removes associated image projects, agent captures and feedback. Files you saved separately stay in place.
 
 <details>
 <summary>What history stores and how to retry a cleanup</summary>
@@ -297,7 +352,9 @@ Right-click the tray icon and choose **Preferences**. Changes apply immediately.
 | Save folder, filenames, retention or link commands | **Files and history** |
 | Agent access and sensitive information | **AI agents** |
 
-Choose PNG, JPEG, WebP or AVIF. Preview filenames with dates, app names or window titles. If a name is taken, KeenShot adds a number such as ` (2)`. Choose a folder outside KeenShot's private and temporary folders.
+Choose PNG, JPEG, WebP or AVIF. Preview filenames with dates, app names or window titles. If a name is taken, KeenShot adds a number such as ` (2)`. Choose a folder outside KeenShot's private and temporary folders. If the folder you chose disappears, KeenShot doesn't recreate it: choose another.
+
+In Studio development builds, choose **Captures folder**, **Saved projects** and **Video exports** separately under **Files and history**. Choose local folders outside existing projects. Changes leave files and open projects in place. If a saved project is missing from recent projects, reopen the `project.json` shown after saving.
 
 ### Updates
 

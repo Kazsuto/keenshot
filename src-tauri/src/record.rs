@@ -21,7 +21,8 @@ use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as CaptureSettings,
+    GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings,
+    Settings as CaptureSettings,
 };
 
 use crate::audio::{self, Input, Source, CHANNELS};
@@ -30,6 +31,10 @@ use crate::marks::Marks;
 use crate::media::{self, GifOptions, Writer, RATE, SECOND};
 use crate::settings::{self, Settings, VideoMax};
 use crate::{modes, shell, surfaces, thumbs};
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) mod project;
+pub(crate) mod studio;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -47,6 +52,27 @@ pub enum Action {
     /// An agent's recording reached its longest time; never sent by the bar.
     #[serde(skip)]
     Limit,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    GesturesOff,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Erase,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Mark,
+    /// Shows or hides the drawing tools of a project's take.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Tools,
+    /// Draws on the film, or uses the application under it.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Draw,
+    /// The drawings, or what they are made with, changed.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Drawn,
 }
 
 /// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -76,6 +102,8 @@ pub struct State {
     pub gif: bool,
     /// The recording stopped and its file is being made (a GIF takes a while).
     pub converting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<studio::Status>,
 }
 
 /// How an agent's last recording ended, as `get_recording` tells it.
@@ -141,6 +169,15 @@ fn abandoned() -> bool {
         .is_some_and(|live| live.abandon)
 }
 
+/// A delay chosen on the bar replaces the saved countdown for this take.
+fn countdown(delay: u8, settings: &Settings) -> u8 {
+    if delay == 0 && settings.rec_countdown {
+        settings.rec_countdown_seconds
+    } else {
+        delay
+    }
+}
+
 /// True from the start of a recording (its countdown included) until its file is delivered.
 pub fn busy() -> bool {
     LIVE.lock().unwrap().is_some()
@@ -203,11 +240,26 @@ pub fn act(app: &AppHandle, action: Action) {
         Some(Some(controls)) => {
             let _ = controls.send(action);
         }
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        Some(None) if matches!(action, Action::Tools | Action::Draw | Action::Drawn) => {}
         // During the countdown, every action but pause cancels it.
         Some(None) if action != Action::Pause => {
             modes::cancel_timer(app);
         }
         _ => {}
+    }
+}
+
+fn quick_screen(settings: &Settings, monitor: isize, scale: f64, rect: Rect) -> Request {
+    Request {
+        monitor,
+        rect,
+        scale,
+        gif: settings.rec_gif,
+        mic: settings.rec_mic,
+        system: settings.rec_system,
+        delay: 0,
+        agent: None,
     }
 }
 
@@ -227,16 +279,7 @@ pub fn toggle_screen(app: &AppHandle) {
             (screen.right - screen.left) as u32,
             (screen.bottom - screen.top) as u32,
         );
-        let request = Request {
-            monitor,
-            rect,
-            scale,
-            gif: settings.rec_gif,
-            mic: settings.rec_mic,
-            system: settings.rec_system,
-            delay: 0,
-            agent: None,
-        };
+        let request = quick_screen(&settings, monitor, scale, rect);
         start(app, request, None)
     };
     if let Err(error) = start() {
@@ -332,10 +375,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     }
     let app = app.clone();
     thread::spawn(move || {
-        let seconds = match request.delay {
-            0 if settings.rec_countdown => settings.rec_countdown_seconds,
-            delay => delay,
-        };
+        let seconds = countdown(request.delay, &settings);
         // A panic still ends the recording below: otherwise `busy()` would refuse every capture until a restart.
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             match seconds == 0 || modes::count_down(&app, seconds) {
@@ -401,11 +441,40 @@ pub fn output_size((width, height): (u32, u32), scale: f64, settings: &Settings)
 pub(crate) struct Grab {
     rect: Rect,
     latest: Latest,
+    /// A window can change size: what `rect` asks and the frame does not have is black.
+    margins: bool,
     scratch: Vec<u8>,
 }
 
 /// The newest frame a `Grab` keeps, and how many it has seen.
-pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>)>>;
+pub(crate) type Latest = Arc<Mutex<Newest>>;
+type Newest = (u64, Vec<u8>, Option<i64>);
+
+/// Takes a newer picture without copying it: the capture gets the spare buffer.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn advance(current: &mut Newest, next: &mut Newest) {
+    if (next.0, next.2) != (current.0, current.2) {
+        std::mem::swap(&mut current.1, &mut next.1);
+        (current.0, current.2) = (next.0, next.2);
+    }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn capture_frame(
+    latest: &Latest,
+    bytes: usize,
+    now: i64,
+    previous: Option<(u64, i64)>,
+) -> Option<(u64, i64, Option<Vec<u8>>)> {
+    let frame = latest.lock().unwrap();
+    frame
+        .2
+        .filter(|&at| at >= 0 && at <= now && frame.0 > 0 && frame.1.len() == bytes)
+        .map(|at| {
+            let changed = Some((frame.0, at)) != previous;
+            (frame.0, at, changed.then(|| frame.1.clone()))
+        })
+}
 
 /// The newest frame and its number, if it is newer than `seen`.
 pub(crate) fn take_new(latest: &Latest, seen: u64) -> Option<(u64, Vec<u8>)> {
@@ -448,23 +517,69 @@ impl Grab {
         cursor: bool,
         interval: Option<Duration>,
     ) -> Result<(Grabbing, Latest), String> {
+        Self::grab(
+            Monitor::from_raw_hmonitor(monitor as *mut c_void),
+            SecondaryWindowSettings::Default,
+            rect,
+            false,
+            cursor,
+            interval,
+        )
+    }
+
+    /// As `open`, for one window alone, its separate menus and dialogs left out: a picture of `size`, the
+    /// window at its top left corner whatever its own size becomes.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub(crate) fn window(
+        window: isize,
+        size: (u32, u32),
+        cursor: bool,
+        interval: Option<Duration>,
+    ) -> Result<(Grabbing, Latest), String> {
+        use windows_capture::graphics_capture_api::GraphicsCaptureApi;
+        // A Windows without this setting never adds them.
+        let secondary = match GraphicsCaptureApi::is_secondary_windows_supported() {
+            Ok(true) => SecondaryWindowSettings::Exclude,
+            _ => SecondaryWindowSettings::Default,
+        };
+        Self::grab(
+            windows_capture::window::Window::from_raw_hwnd(window as *mut c_void),
+            secondary,
+            (0, 0, size.0, size.1),
+            true,
+            cursor,
+            interval,
+        )
+    }
+
+    fn grab<T>(
+        item: T,
+        secondary: SecondaryWindowSettings,
+        rect: Rect,
+        margins: bool,
+        cursor: bool,
+        interval: Option<Duration>,
+    ) -> Result<(Grabbing, Latest), String>
+    where
+        T: TryInto<GraphicsCaptureItemType> + Send + 'static,
+    {
         let latest = Latest::default();
         let capture = CaptureSettings::new(
-            Monitor::from_raw_hmonitor(monitor as *mut c_void),
+            item,
             if cursor {
                 CursorCaptureSettings::WithCursor
             } else {
                 CursorCaptureSettings::WithoutCursor
             },
             DrawBorderSettings::WithoutBorder,
-            SecondaryWindowSettings::Default,
+            secondary,
             interval.map_or(
                 MinimumUpdateIntervalSettings::Default,
                 MinimumUpdateIntervalSettings::Custom,
             ),
             DirtyRegionSettings::Default,
             ColorFormat::Bgra8,
-            (rect, latest.clone()),
+            (rect, margins, latest.clone()),
         );
         Ok((
             Grabbing(Some(
@@ -476,14 +591,15 @@ impl Grab {
 }
 
 impl GraphicsCaptureApiHandler for Grab {
-    type Flags = (Rect, Latest);
+    type Flags = (Rect, bool, Latest);
     type Error = Error;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Error> {
-        let (rect, latest) = context.flags;
+        let (rect, margins, latest) = context.flags;
         Ok(Grab {
             rect,
             latest,
+            margins,
             scratch: Vec::new(),
         })
     }
@@ -493,17 +609,45 @@ impl GraphicsCaptureApiHandler for Grab {
         frame: &mut Frame,
         _: InternalCaptureControl,
     ) -> Result<(), Error> {
-        let (left, top, right, bottom) = self.rect;
+        let (left, top, mut right, mut bottom) = self.rect;
+        let size = (right - left, bottom - top);
+        if self.margins {
+            (right, bottom) = (right.min(frame.width()), bottom.min(frame.height()));
+        }
         if right > frame.width() || bottom > frame.height() {
+            self.latest.lock().unwrap().2 = None;
             return Ok(()); // the screen changed size: keep the last frame
         }
+        let at = if cfg!(any(test, all(debug_assertions, feature = "studio"))) {
+            frame.timestamp().ok().map(|time| time.Duration)
+        } else {
+            None
+        };
         let buffer = frame.buffer_crop(left, top, right, bottom)?;
         let rows = buffer.as_nopadding_buffer(&mut self.scratch);
         let mut latest = self.latest.lock().unwrap();
-        latest.1.clear();
-        latest.1.extend_from_slice(rows);
+        place(rows, (right - left, bottom - top), size, &mut latest.1);
         latest.0 += 1;
+        latest.2 = at;
         Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Error> {
+        self.latest.lock().unwrap().2 = None;
+        Ok(())
+    }
+}
+
+/// BGRA rows of `got` pixels at the top left corner of a picture of `size`, never smaller. The rest is black.
+fn place(rows: &[u8], got: (u32, u32), size: (u32, u32), into: &mut Vec<u8>) {
+    into.clear();
+    if got == size {
+        return into.extend_from_slice(rows);
+    }
+    into.resize(size.0 as usize * size.1 as usize * 4, 0);
+    let (from, to) = (got.0 as usize * 4, size.0 as usize * 4);
+    for (row, out) in rows.chunks_exact(from).zip(into.chunks_exact_mut(to)) {
+        out[..from].copy_from_slice(row);
     }
 }
 
@@ -524,7 +668,11 @@ impl Clock {
     }
 
     fn active(&self) -> i64 {
-        let end = self.paused_at.unwrap_or_else(Instant::now);
+        self.active_at(Instant::now())
+    }
+
+    fn active_at(&self, now: Instant) -> i64 {
+        let end = self.paused_at.unwrap_or(now);
         let active = end
             .duration_since(self.started)
             .saturating_sub(self.paused_for);
@@ -532,20 +680,63 @@ impl Clock {
     }
 
     /// Pauses, or resumes.
-    fn toggle(&mut self) {
+    fn toggle_at(&mut self, now: Instant) {
         match self.paused_at.take() {
-            Some(at) => self.paused_for += at.elapsed(),
-            None => self.paused_at = Some(Instant::now()),
+            Some(at) => self.paused_for += now.duration_since(at),
+            None => self.paused_at = Some(now),
         }
     }
+}
+
+fn inputs(mic: bool, system: bool, settings: &Settings) -> Vec<Input> {
+    let mic = mic.then(|| Input::Mic(settings.rec_mic_device.clone()));
+    mic.into_iter()
+        .chain(system.then_some(Input::System))
+        .collect()
 }
 
 /// The sound of one source waiting to be written, interleaved stereo.
 struct Pending {
     source: Source,
-    /// The microphone, which says when it stops.
-    mic: bool,
+    input: Input,
     samples: Vec<i16>,
+}
+
+// Keep the successful opens in writer order. A lost source keeps its
+// slot: give() fills the gap with silence without rerouting its neighbour.
+fn open_sources(
+    inputs: Vec<Input>,
+    mut start: impl FnMut(Input) -> Result<Source, String>,
+    mut missing: impl FnMut(&Input, String) -> Result<(), String>,
+) -> Result<Vec<Pending>, String> {
+    let mut sources = Vec::new();
+    for input in inputs {
+        match start(input.clone()) {
+            Ok(source) => sources.push(Pending {
+                source,
+                input,
+                samples: Vec::new(),
+            }),
+            Err(error) => missing(&input, error)?,
+        }
+    }
+    Ok(sources)
+}
+
+fn poll_sources(sources: &mut [Pending], paused: bool, mut lost: impl FnMut(&Input)) {
+    for pending in sources {
+        if pending.source.lost() {
+            lost(&pending.input);
+        }
+        let taken = pending.source.take();
+        if !paused {
+            pending.samples.extend(taken);
+        }
+    }
+}
+
+fn track_layout(count: usize, separate: bool, channels: u32) -> Vec<u32> {
+    vec![channels; if separate { count } else { count.min(1) }]
 }
 
 /// Exactly `frames` frames of `samples`: what came, then silence if the source gave less (the PC's sound
@@ -713,37 +904,23 @@ fn take(
     let mut grabbing = Some(grabbing);
 
     let channels = if settings.audio_mono { 1 } else { 2 };
-    let mut sources = Vec::new();
-    if mic {
-        match Source::start(Input::Mic(settings.rec_mic_device.clone())) {
-            Ok(source) => sources.push(Pending {
-                source,
-                mic: true,
-                samples: Vec::new(),
-            }),
-            Err(error) => eprintln!("microphone: {error}"),
-        }
-    }
-    if request.system && !request.gif {
-        match Source::start(Input::System) {
-            Ok(source) => sources.push(Pending {
-                source,
-                mic: false,
-                samples: Vec::new(),
-            }),
-            Err(error) => eprintln!("PC sound: {error}"),
-        }
-    }
+    let mut sources = open_sources(
+        inputs(mic, request.system && !request.gif, settings),
+        Source::start,
+        |input, error| {
+            match input {
+                Input::Mic(_) => eprintln!("microphone: {error}"),
+                _ => eprintln!("PC sound: {error}"),
+            }
+            Ok(())
+        },
+    )?;
     let separate = settings.audio_separate && sources.len() == 2;
-    let tracks: Vec<u32> = match (separate, sources.is_empty()) {
-        (true, _) => vec![channels, channels],
-        (false, false) => vec![channels],
-        (false, true) => vec![],
-    };
+    let tracks = track_layout(sources.len(), separate, channels);
     let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
     // Time starts with the first frame.
-    first_frame(&latest);
+    let _ = first_frame(&latest);
     for pending in &mut sources {
         pending.source.take();
     }
@@ -762,7 +939,7 @@ fn take(
         };
         match orders.recv_timeout(Duration::from_nanos(wait as u64 * 100)) {
             Ok(Action::Pause) => {
-                clock.toggle();
+                clock.toggle_at(Instant::now());
                 let paused = clock.paused_at.is_some();
                 // Paused, the screen is not grabbed at all: its frames would only be copied for nothing. Resumed, a
                 // new grab gives a fresh frame, and the one from before the pause is never written again.
@@ -799,17 +976,11 @@ fn take(
             told = Instant::now();
             set_state(app, |state| state.elapsed_ms = (now / 10_000) as u64);
         }
-        for pending in &mut sources {
-            // An unplugged microphone: the picture goes on, without the voice.
-            if pending.mic && pending.source.lost() {
+        poll_sources(&mut sources, clock.paused_at.is_some(), |input| {
+            if matches!(input, Input::Mic(_)) {
                 surfaces::toast(app, "micStopped");
             }
-            let taken = pending.source.take();
-            // What the sources hear during a pause is not recorded.
-            if clock.paused_at.is_none() {
-                pending.samples.extend(taken);
-            }
-        }
+        });
         if clock.paused_at.is_some() {
             continue;
         }
@@ -1016,6 +1187,11 @@ fn discard(work: &Path) -> Result<(), String> {
 /// At launch: a recording that a crash interrupted is offered for recovery. An agent's is deleted unasked, not put
 /// in the recycle bin: it is no recording of the user's, and no agent's file outlives the history.
 pub fn init(app: &AppHandle) {
+    #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+    {
+        project::live::retry_removals(app);
+        project::live::recover_desktop(app);
+    }
     let (mine, discarded) = leftovers(app);
     for work in discarded {
         abandon_take(&work);
@@ -1078,7 +1254,109 @@ pub fn level() -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A window that shrank leaves none of its older, larger picture in the margins.
+    #[test]
+    fn margins_of_a_smaller_window_are_black() {
+        let mut film = vec![9; 7];
+        super::place(&[5; 4 * 3 * 4], (4, 3), (4, 3), &mut film);
+        assert_eq!(film, [5; 48]);
+        super::place(&[7; 2 * 2 * 4], (2, 2), (4, 3), &mut film);
+        let row = [[7; 8], [0; 8]].concat();
+        assert_eq!(film, [row.clone(), row, vec![0; 16]].concat());
+    }
+
+    #[test]
+    fn explicit_delay_replaces_the_default_countdown() {
+        let mut settings = crate::settings::Settings::default();
+        assert_eq!(super::countdown(0, &settings), 0);
+        settings.rec_countdown = true;
+        assert_eq!(super::countdown(0, &settings), 3);
+        assert_eq!(super::countdown(5, &settings), 5);
+    }
+    #[test]
+    fn quick_screen_retains_manual_switches_and_excludes_project_actions() {
+        for gif in [false, true] {
+            for mic in [false, true] {
+                let quick = super::Settings {
+                    rec_gif: gif,
+                    rec_mic: mic,
+                    rec_system: !mic,
+                    rec_keys: true,
+                    ..Default::default()
+                };
+                let request = super::quick_screen(&quick, 123, 1.5, (0, 0, 640, 360));
+                assert_eq!((request.gif, request.mic, request.system), (gif, mic, !mic));
+                assert!(request.agent.is_none() && request.delay == 0);
+            }
+        }
+        for command in ["erase", "gestures_off", "limit"] {
+            assert!(serde_json::from_value::<super::Action>(serde_json::json!(command)).is_err());
+        }
+    }
     use super::*;
+
+    #[test]
+    fn project_recording_needs_pixels_and_a_valid_capture_date() {
+        let latest = Latest::default();
+        assert!(capture_frame(&latest, 4, 9, None).is_none());
+        *latest.lock().unwrap() = (1, vec![1; 4], Some(10));
+        assert!(capture_frame(&latest, 4, 9, None).is_none());
+        assert!(capture_frame(&latest, 8, 10, None).is_none());
+        assert_eq!(
+            capture_frame(&latest, 4, 11, None),
+            Some((1, 10, Some(vec![1; 4])))
+        );
+        assert_eq!(
+            capture_frame(&latest, 4, 11, Some((1, 10))),
+            Some((1, 10, None))
+        );
+        latest.lock().unwrap().2 = Some(11);
+        assert_eq!(
+            capture_frame(&latest, 4, 11, Some((1, 10))),
+            Some((1, 11, Some(vec![1; 4])))
+        );
+        latest.lock().unwrap().2 = None;
+        assert!(capture_frame(&latest, 4, 12, None).is_none());
+        assert_eq!(take_new(&latest, 0), Some((1, vec![1; 4])));
+    }
+
+    #[test]
+    fn quick_tracks_still_honor_the_mix_setting() {
+        let mut settings = Settings::default();
+        assert_eq!(track_layout(2, settings.audio_separate, 2), [2]);
+        settings.audio_separate = true;
+        assert_eq!(track_layout(2, settings.audio_separate, 1), [1, 1]);
+        for separate in [false, true] {
+            assert_eq!(track_layout(1, separate, 2), [2]);
+            assert!(track_layout(0, separate, 2).is_empty());
+        }
+    }
+
+    #[test]
+    fn video_trial_clock_spans_pauses_and_long_captures() {
+        for seconds in [1800, 7202] {
+            let mut clock = Clock::new();
+            let started = clock.started;
+            let mut paused = 0;
+            // Skip directly to the markers, including both sides of each hour.
+            for second in [1, 900, 1799, 1800, 3599, 3600, 7199, 7200, 7201, 7202] {
+                if second > seconds {
+                    break;
+                }
+                let now = started + Duration::from_secs(second + paused);
+                let at = clock.active_at(now);
+                assert_eq!(at, second as i64 * 10_000_000);
+                if seconds == 1800 && matches!(second, 1 | 900) {
+                    clock.toggle_at(now);
+                    let resume = now + Duration::from_secs(3);
+                    assert_eq!(clock.active_at(resume), at);
+                    clock.toggle_at(resume);
+                    paused += 3;
+                    assert_eq!(clock.active_at(resume + Duration::from_nanos(100)), at + 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn files_locked_abandoned_takes_skip_recovery_until_removed() {

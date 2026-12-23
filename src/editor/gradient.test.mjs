@@ -18,7 +18,7 @@ globalThis.OffscreenCanvas ??= class {
     return {};
   }
 };
-const { DEFAULT_STYLE, KEPT_GRADIENTS, SHAPES, geometryOf, gradientCss, loadSaved, paintGradient, sanitizeStyle } = await import("./style.ts");
+const { DEFAULT_STYLE, SHAPES, geometryOf, gradientCss, loadSaved, paintGradient, sanitizeStyle } = await import("./style.ts");
 
 const custom = (shape, stops) => ({ kind: "custom", shape, stops });
 
@@ -82,12 +82,10 @@ test("a project keeps a valid custom gradient and drops a broken one for the def
 });
 
 test("my gradients read back from storage keep only valid custom ones, 24 at most", () => {
-  const good = custom("mesh", ["#101010", "#ff0000"]);
-  const stored = { presets: [], gradients: [good, custom("spiral", ["#000000", "#ffffff"]), { kind: "gradient", index: 2 }, ...Array(30).fill(good)] };
+  const good = Array.from({ length: 25 }, (_, i) => custom("mesh", [`#1010${String(i).padStart(2, "0")}`, "#ff0000"]));
+  const stored = { presets: [], gradients: [custom("spiral", ["#000000", "#ffffff"]), { kind: "gradient", index: 2 }, ...good] };
   globalThis.localStorage = { getItem: () => JSON.stringify(stored) };
-  const { gradients } = loadSaved();
-  assert.equal(gradients.length, KEPT_GRADIENTS);
-  assert.ok(gradients.every((fill) => JSON.stringify(fill) === JSON.stringify(good)));
+  assert.deepEqual(loadSaved().gradients, good.slice(0, 24));
   globalThis.localStorage = { getItem: () => null };
   assert.deepEqual(loadSaved().gradients, []);
 });

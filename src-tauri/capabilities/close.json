@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "close",
   "description": "Windows with a close button or an explicit close action.",
-  "windows": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
+  "windows": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "prompter-*", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
   "permissions": ["core:window:allow-close"]
 }

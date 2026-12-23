@@ -8,6 +8,7 @@
   "permissions": [
     "allow-glass-backdrop",
     "allow-record-do",
+    "allow-project-control",
     "allow-record-state"
   ]
 }

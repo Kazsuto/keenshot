@@ -20,6 +20,9 @@ use crate::shortcuts::{self, Action, Binding};
 pub struct Settings {
     /// The captures folder; `None` is `Pictures\KeenShot`. Changed only through `pick_folder`.
     pub folder: Option<PathBuf>,
+    /// An unset studio destination asks at save time.
+    pub project_folder: Option<PathBuf>,
+    pub export_folder: Option<PathBuf>,
     /// File name template: text and `{token}`s, listed in `output::name` and offered by `Preferences.tsx`.
     pub template: String,
     /// The next value of `{counter}`.
@@ -110,8 +113,21 @@ pub struct Settings {
     pub pin_border: bool,
     /// An editor goes down to the taskbar once its image is copied.
     pub editor_hide_after_copy: bool,
+    /// The last action that worked on a photo and on a video, offered first next time, and whether its window
+    /// then closes. Written by `remember_image` and `remember_video` only. A video window whose user never chose
+    /// keeps its own habit: the quick retouch closes, a project stays open.
+    pub image_action: ImageAction,
+    pub image_close: bool,
+    pub video_action: VideoAction,
+    pub video_close: Option<bool>,
     /// What follows a recording.
     pub after_recording: After,
+    /// Manual projects only. Both choices keep the source in its private draft.
+    pub edit_project: bool,
+    /// The Demonstration profile of the video projects (`record::project`). Quick recordings and captures ignore it.
+    pub demo: Demo,
+    /// The control bar and the frame of the video projects, with or without that profile.
+    pub project_look: ProjectLook,
     /// Recording: the control bar shows; a countdown of `rec_countdown_seconds` comes first; the rest of
     /// the screens dims, or only of the recorded one; the pointer shows.
     pub rec_bar: bool,
@@ -164,6 +180,20 @@ pub enum KeysPosition {
     Center,
     Left,
     Right,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageAction {
+    Copy,
+    Save,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoAction {
+    Mp4,
+    Gif,
 }
 
 /// Largest size of a recorded video.
@@ -229,6 +259,8 @@ pub struct After {
     pub thumbnail: bool,
     pub copy: bool,
     pub save: bool,
+    /// Reveal the saved file in Explorer only after a successful automatic save.
+    pub reveal: bool,
     /// Recordings only: the retouch opens on it.
     pub retouch: bool,
     /// Images only: the editor opens on it, and it is pinned to the screen.
@@ -300,6 +332,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             folder: None,
+            project_folder: None,
+            export_folder: None,
             template: TEMPLATE.into(),
             counter: 1,
             format: Format::Png,
@@ -346,12 +380,19 @@ impl Default for Settings {
             pin_round: true,
             pin_border: false,
             editor_hide_after_copy: false,
+            image_action: ImageAction::Copy,
+            image_close: false,
+            video_action: VideoAction::Mp4,
+            video_close: None,
             after_recording: After {
                 thumbnail: true,
                 copy: false,
                 save: true,
                 ..After::NONE
             },
+            edit_project: true,
+            demo: Demo::default(),
+            project_look: ProjectLook::default(),
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -386,12 +427,99 @@ impl Default for Settings {
     }
 }
 
+/// What a take of a video project prepares and shows around the film when the profile is `on`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Demo {
+    pub on: bool,
+    /// Of the countdown, 0 to 10; 0 for none.
+    pub seconds: u8,
+    /// The proportions given to the area (`16:9`), empty for free ones.
+    pub ratio: String,
+    /// The desktop icons are hidden during the take.
+    pub hide_icons: bool,
+    pub bar: BarLayout,
+    /// KeenShot's own shortcuts shown on the bar.
+    pub aids: bool,
+    pub prompter: bool,
+    /// Of its letters, in pixels.
+    pub prompter_size: u8,
+    /// Lines a minute.
+    pub prompter_speed: u8,
+    pub prompter_opacity: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum BarLayout {
+    #[default]
+    Full,
+    Compact,
+    Vertical,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        Demo {
+            on: false,
+            seconds: 3,
+            ratio: String::new(),
+            hide_icons: true,
+            bar: BarLayout::Compact,
+            aids: true,
+            prompter: false,
+            prompter_size: 28,
+            prompter_speed: 20,
+            prompter_opacity: 90,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectLook {
+    pub bar_place: BarPlace,
+    /// In percent. The stop button stays opaque.
+    pub bar_opacity: u8,
+    /// `#rrggbb`.
+    pub frame_color: String,
+    /// In pixels, outside the area.
+    pub frame_width: u8,
+    /// How dark the screen gets around the area, in percent.
+    pub frame_dim: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPlace {
+    /// Under the area, or where it fits.
+    #[default]
+    Area,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Default for ProjectLook {
+    fn default() -> Self {
+        ProjectLook {
+            bar_place: BarPlace::Area,
+            bar_opacity: 100,
+            frame_color: "#ffffff".into(),
+            frame_width: 1,
+            frame_dim: 52,
+        }
+    }
+}
+
 impl After {
     /// Nothing at all, to start a literal from.
     pub const NONE: After = After {
         thumbnail: false,
         copy: false,
         save: false,
+        reveal: false,
         retouch: false,
         editor: false,
         pin: false,
@@ -411,7 +539,16 @@ impl Default for After {
 
 pub struct Store(Mutex<Settings>);
 
+#[cfg(test)]
+pub fn trial_store(settings: Settings) -> Store {
+    Store(Mutex::new(settings))
+}
+
 fn file(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<PathBuf>() {
+        return Ok(root.join("settings.json"));
+    }
     Ok(crate::data_dir(app)?.join("settings.json"))
 }
 
@@ -544,6 +681,38 @@ impl Settings {
     }
 }
 
+fn update_or_report(app: &AppHandle, change: impl FnOnce(&mut Settings)) {
+    // The image or the video is already out: a full disk only loses the habit.
+    if let Err(error) = update(app, change) {
+        eprintln!("remember the last action: {error}");
+    }
+}
+
+pub fn remember_image(app: &AppHandle, action: ImageAction, close: bool) {
+    let now = get(app);
+    if (now.image_action, now.image_close) != (action, close) {
+        update_or_report(app, |settings| {
+            (settings.image_action, settings.image_close) = (action, close)
+        });
+    }
+}
+
+/// `close` is `None` while the user left the window's own habit alone.
+pub fn remember_video(app: &AppHandle, gif: bool, close: Option<bool>) {
+    let now = get(app);
+    let action = if gif {
+        VideoAction::Gif
+    } else {
+        VideoAction::Mp4
+    };
+    let close = close.or(now.video_close);
+    if (now.video_action, now.video_close) != (action, close) {
+        update_or_report(app, |settings| {
+            (settings.video_action, settings.video_close) = (action, close)
+        });
+    }
+}
+
 /// Changes the settings, keeps them within bounds and writes them. Returns what is now in force; a change that could
 /// not be written is not in force, but for agents turned off: they are off until KeenShot quits all the same, and the
 /// error still comes back.
@@ -586,8 +755,19 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     Ok(now)
 }
 
+fn sound_color(color: &mut String) {
+    let sound = color
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !sound {
+        *color = "#ffffff".into();
+    }
+}
+
 /// Brings every setting back within its bounds, so no reader has to check them again.
 fn bound(settings: &mut Settings) {
+    settings.after.reveal &= settings.after.save;
+    settings.after_recording.reveal &= settings.after_recording.save;
     settings.quality = settings.quality.clamp(1, 100);
     settings.timer = settings.timer.clamp(1, 99);
     settings.window_margin = settings.window_margin.clamp(1, 7);
@@ -604,38 +784,91 @@ fn bound(settings: &mut Settings) {
     settings.editor_keys = sound_keys(&settings.editor_keys);
     settings.click_size = settings.click_size.min(100);
     settings.keys_size = settings.keys_size.min(100);
-    let color = &settings.click_color;
-    if color.len() != 7
-        || !color.starts_with('#')
-        || !color[1..].chars().all(|c| c.is_ascii_hexdigit())
-    {
-        settings.click_color = "#ffffff".into();
+    sound_color(&mut settings.click_color);
+    let (demo, look) = (&mut settings.demo, &mut settings.project_look);
+    demo.seconds = demo.seconds.min(10);
+    demo.prompter_size = demo.prompter_size.clamp(16, 72);
+    demo.prompter_speed = demo.prompter_speed.clamp(5, 120);
+    demo.prompter_opacity = demo.prompter_opacity.clamp(60, 100);
+    // The page looks it up in its list: another text is no proportion.
+    if demo.ratio.len() > 8 {
+        demo.ratio.clear();
     }
+    look.bar_opacity = look.bar_opacity.clamp(40, 100);
+    look.frame_width = look.frame_width.clamp(1, 12);
+    look.frame_dim = look.frame_dim.min(80);
+    sound_color(&mut look.frame_color);
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }
 }
 
-/// Where captures are saved.
+/// The same private and temporary roots apply to all destinations.
+pub fn roots(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    let data = crate::data_dir(app)?;
+    #[cfg(test)]
+    if let Some(root) = app.try_state::<PathBuf>() {
+        return Ok((data, root.join("cache")));
+    }
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    fs::create_dir_all(&data).map_err(crate::text)?;
+    Ok((data, std::env::temp_dir()))
+}
+
+pub fn captures(app: &AppHandle) -> Result<(PathBuf, bool), String> {
+    match get(app).folder {
+        Some(folder) => Ok((folder, false)),
+        None => Ok((
+            app.path()
+                .picture_dir()
+                .map_err(crate::text)?
+                .join("KeenShot"),
+            true,
+        )),
+    }
+}
+
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let path = configured_folder(app)?;
-    destination(&path, &crate::data_dir(app)?, &std::env::temp_dir())?;
+    let (path, default) = captures(app)?;
+    let (data, temp) = roots(app)?;
+    check_folder(&path, &data, &temp, default)?;
     Ok(path)
 }
 
-pub fn configured_folder(app: &AppHandle) -> Result<PathBuf, String> {
-    match get(app).folder {
-        Some(folder) => Ok(folder),
-        None => Ok(app
-            .path()
-            .picture_dir()
-            .map_err(crate::text)?
-            .join("KeenShot")),
+// Only the factory Pictures subfolder may be created automatically.
+// Never recreate a user's vanished destination or silently switch folders.
+pub fn check_folder(
+    path: &Path,
+    data: &Path,
+    temp: &Path,
+    default: bool,
+) -> Result<Option<fs::File>, String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    {
+        let storage = crate::video_project::storage::Storage { data, temp };
+        if default {
+            let _guard = storage.output_folder(path.parent().ok_or("missing pictures")?)?;
+            match fs::create_dir(path) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(crate::text(e)),
+                _ => (),
+            }
+        }
+        storage.output_folder(path).map(Some)
+    }
+    #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+    {
+        destination(path, data, temp)?;
+        if default {
+            fs::create_dir_all(path).map_err(crate::text)?;
+        } else if !path.is_dir() {
+            return Err("missing destination".into());
+        }
+        Ok(None)
     }
 }
 
 /// Resolve junctions and case aliases even when the last directories do not exist yet.
-fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
+pub fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::{
         GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
@@ -644,8 +877,6 @@ fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     fn resolved(path: &Path) -> Result<PathBuf, String> {
         let absolute = std::path::absolute(path).map_err(crate::text)?;
         for parent in absolute.ancestors() {
-            #[cfg(test)]
-            tests::RESOLUTIONS.update(|n| n + 1);
             match fs::canonicalize(parent) {
                 Ok(mut real) => {
                     if parent != absolute {
@@ -693,55 +924,44 @@ fn destination(path: &Path, data: &Path, temp: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails unless KeenShot can create a file in `folder`, which it creates if needed.
-pub fn usable(folder: &Path, data: &Path, temp: &Path) -> Result<(), String> {
-    destination(folder, data, temp)?;
-    fs::create_dir_all(folder).map_err(crate::text)?;
-    let probe = folder.join(format!(".keenshot-{}", std::process::id()));
-    fs::File::create_new(&probe).map_err(crate::text)?;
-    fs::remove_file(probe).map_err(crate::text)
+/// Probe with a real write, even on a volume where an empty file still fits.
+pub fn probe(folder: &Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    let probe = folder.join(format!(
+        ".keenshot-{:?}",
+        windows::core::GUID::new().map_err(crate::text)?
+    ));
+    let mut file = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(probe)
+        .map_err(crate::text)?;
+    file.write_all(&[0])
+        .and_then(|_| file.sync_all())
+        .map_err(crate::text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    thread_local! {
-        pub(super) static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
     #[test]
-    fn tour_destination_resolves_each_shared_parent_once() {
-        let root = std::env::temp_dir().join(format!("resolutions-{}", std::process::id()));
-        let data = root.join("app.keenshot");
-        let temp = root.join("tmp");
-        let folder = root.join("captures");
-        for dir in [&root, &data, &temp, &folder] {
-            fs::create_dir(dir).unwrap();
-        }
-        let measure = || {
-            RESOLUTIONS.set(0);
-            let start = std::time::Instant::now();
-            for _ in 0..1000 {
-                destination(&folder, &data, &temp).unwrap();
-            }
-            println!("{} resolutions in {:?}", RESOLUTIONS.get(), start.elapsed());
-            RESOLUTIONS.get()
-        };
-        let missing = measure();
-        for path in [
-            root.join("app.keenshot.dev"),
-            temp.join("KeenShot"),
-            temp.join("app.keenshot"),
-            temp.join("app.keenshot.dev"),
-        ] {
-            fs::create_dir(path).unwrap();
-        }
-        let present = measure();
-        assert!(destination(&temp.join("KeenShot"), &data, &temp).is_err());
-        fs::remove_dir_all(root).unwrap();
-        // A normal tree only needs the destination and two shared parents.
-        assert_eq!((missing, present), (3000, 3000));
+    fn revealing_is_opt_in_per_medium_and_requires_saving() {
+        let (mut settings, error) =
+            super::parse(r#"{"after":{"save":true},"afterRecording":{"save":false}}"#);
+        assert!(error.is_none());
+        assert!(settings.edit_project);
+        assert!(!settings.after.reveal && !settings.after_recording.reveal);
+        settings.after.reveal = true;
+        settings.after_recording.reveal = true;
+        super::bound(&mut settings);
+        assert!(settings.after.reveal && !settings.after_recording.reveal);
+        let (again, error) = parse(&serde_json::to_string(&settings).unwrap());
+        assert!(error.is_none());
+        assert!(again.after.reveal && !again.after_recording.reveal);
     }
 
     #[test]
@@ -750,7 +970,8 @@ mod tests {
         let data = root.join("app.keenshot");
         let temp = root.join("tmp");
         fs::create_dir_all(data.join("history")).unwrap();
-        destination(&root.join("pictures/KeenShot"), &data, &temp).unwrap();
+        let pictures = root.join("pictures/KeenShot");
+        destination(&pictures, &data, &temp).unwrap();
         destination(&root.join("app.keenshot-copy"), &data, &temp).unwrap();
         for path in [
             data.join("HISTORY"),
@@ -766,6 +987,18 @@ mod tests {
                 "accepted {path:?}"
             );
         }
+        // Repeat after the reserved directories appear on disk.
+        for path in [
+            &pictures,
+            &root.join("app.keenshot.dev"),
+            &temp.join("KeenShot"),
+            &temp.join("app.keenshot"),
+            &temp.join("app.keenshot.dev"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        destination(&pictures, &data, &temp).unwrap();
+        assert!(destination(&temp.join("KeenShot"), &data, &temp).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -13,11 +13,26 @@ use tauri::{AppHandle, WebviewWindow};
 use crate::media::{self, Cut, GifOptions, Sound, SCREEN_BPP, SECOND};
 use crate::{settings, shell, surfaces, text, thumbs};
 
+pub(crate) mod studio;
+
 /// The video files the retouch opens: those Media Foundation reads on Windows 11.
 pub const VIDEOS: [&str; 7] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
 
 pub fn is_video(path: &Path) -> bool {
     shell::has_extension(path, &VIDEOS)
+}
+
+/// Imports have no trusted recording roles. Keep the reader's stream IDs
+/// even if the editor reorders tracks or the file has only one mixed track.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn project_levels(path: &Path) -> Result<Vec<media::TrackLevel>, String> {
+    Ok(media::project_streams(path)?
+        .into_iter()
+        .map(|stream| media::TrackLevel {
+            stream,
+            percent: 100,
+        })
+        .collect())
 }
 
 struct Doc {
@@ -169,6 +184,9 @@ pub struct Request {
     sound: Sound,
     volume: f32,
     gif: bool,
+    /// Whether the window closes after a copy; `None` when the user did not choose. A replacement always closes it.
+    #[serde(default)]
+    close: Option<bool>,
 }
 
 /// The size of the result: `scale` of the video's, even sides.
@@ -185,11 +203,7 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
     let size = target((width, height), request.scale);
     let seconds = request.end_ms.saturating_sub(request.start_ms) as f64 / 1000.0;
     if request.gif {
-        let settings = settings::get(app);
-        // ponytail: bytes per pixel and frame measured on screen recordings; encode a second of it if the guess must be closer.
-        let per_pixel = if settings.gif_optimize { 0.1 } else { 0.45 };
-        let frames = seconds * settings.gif_fps as f64;
-        return Ok((size.0 as f64 * size.1 as f64 * frames * per_pixel) as u64);
+        return Ok(gif_weight(size, seconds, &settings::get(app)));
     }
     let video =
         media::bitrate(size, (fps.round() as u32).max(1), request.quality.bpp()) as f64 / 8.0;
@@ -199,6 +213,13 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
         (true, Sound::Keep) => media::aac_bytes(2),
     };
     Ok(((video + audio as f64) * seconds) as u64)
+}
+
+fn gif_weight((width, height): (u32, u32), seconds: f64, settings: &settings::Settings) -> u64 {
+    // ponytail: bytes per pixel and frame measured on screen recordings; encode a second of it if the guess must be closer.
+    let per_pixel = if settings.gif_optimize { 0.1 } else { 0.45 };
+    let frames = seconds * settings.gif_fps as f64;
+    (width as f64 * height as f64 * frames * per_pixel) as u64
 }
 
 /// Where the result goes: in place of the video, or next to it (beside its thumbnail for a recording).
@@ -307,6 +328,13 @@ pub fn output(
         delivered.display(),
         fs::metadata(&delivered).map_or(0, |meta| meta.len())
     ));
+    if matches!(place, Place::Beside) {
+        settings::remember_video(app, request.gif, request.close);
+        let close = request.close.or(settings::get(app).video_close);
+        if close == Some(false) {
+            return Ok(delivered);
+        }
+    }
     window.destroy().map_err(text)?;
     Ok(delivered)
 }
@@ -357,6 +385,47 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_audio_offers_only_the_tracks_present() {
+        let dir = std::env::temp_dir().join(format!("track-trial-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for count in [0, 1] {
+            let path = dir.join(format!("{count}.mp4"));
+            let size = (160, 90);
+            let mut writer =
+                media::Writer::create(&path, size, size, 10, &vec![2; count], SCREEN_BPP).unwrap();
+            for n in 0..5 {
+                let at = n * SECOND / 10;
+                writer.video(&[0; 160 * 90 * 4], at).unwrap();
+                if count == 1 {
+                    writer.audio(0, &[5000; 9600], at).unwrap();
+                }
+            }
+            writer.finish().unwrap();
+            let mut levels = project_levels(&path).unwrap();
+            assert_eq!(levels.len(), count);
+            let read = |levels: &[media::TrackLevel]| {
+                media::Mix::project(&path, 0, SECOND / 2, levels)
+                    .unwrap()
+                    .map(|mut mix| mix.take(usize::MAX).unwrap())
+            };
+            if count == 0 {
+                assert!(read(&levels).is_none());
+                continue;
+            }
+            assert_eq!(levels[0].percent, 100);
+            let full = read(&levels).unwrap();
+            assert!(full.iter().any(|s| s.unsigned_abs() > 1000));
+            levels[0].percent = 50;
+            let half = read(&levels).unwrap();
+            assert_eq!(half.len(), full.len());
+            for (s, t) in full.iter().zip(half) {
+                assert!((i32::from(*s) - 2 * i32::from(t)).abs() <= 1);
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tour_refused_move_after_recycling_keeps_a_durable_edit() {

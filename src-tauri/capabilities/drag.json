@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "drag",
   "description": "Move or double-click a window by its drag region.",
-  "windows": ["editor-*", "retouch-*", "pin-*", "library", "preferences", "welcome", "recbar-*"],
+  "windows": ["editor-*", "retouch-*", "pin-*", "library", "preferences", "welcome", "recbar-*", "prompter-*"],
   "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
 }

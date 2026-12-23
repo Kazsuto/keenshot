@@ -2,6 +2,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type Format, type Kind, type LibraryAction, type LibraryFile, type Listing, call, fileUrl, libraryImage, tileUrl } from "../commands";
 import { Glass } from "../components/Glass";
+import { studio } from "../commands";
+import { ProjectShelf } from "./VideoProjects";
 import { CloseButton, icons } from "../components/icon";
 import { FORMATS, age, decode, weight, when } from "../files";
 import { useAfter } from "../hooks";
@@ -58,7 +60,14 @@ export function Library() {
   const files = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number; name: string }>(undefined);
 
-  const load = () => call("library_list").then(setListing).catch(console.error);
+  const [unavailable, setUnavailable] = useState(false);
+  const load = () => call("library_list").then((next) => {
+    setListing(next);
+    setUnavailable(false);
+  }).catch(() => {
+    setListing(undefined);
+    setUnavailable(true);
+  });
   useEffect(() => {
     load();
     // The folder changes behind the library's back: read it again whenever the window comes forward.
@@ -101,6 +110,7 @@ export function Library() {
     });
 
   const onKey = (event: KeyboardEvent) => {
+    if ((event.target as Element).closest("[data-projects]")) return;
     if ((event.target as Element).matches("input, select")) return;
     const columns = layout === "grid" && files.current ? getComputedStyle(files.current).gridTemplateColumns.split(" ").length : 1;
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
@@ -138,6 +148,7 @@ export function Library() {
             <h1 data-tauri-drag-region className="flex-1 pl-2 text-[20px] leading-[26px] font-semibold tracking-[-0.01em]">
               {t("library.title")}
             </h1>
+            {studio && <ProjectShelf />}
             <CloseButton />
           </header>
 
@@ -191,8 +202,8 @@ export function Library() {
                 </div>
               </div>
 
-              {listing && all.length === 0 ? (
-                <Empty text={t("library.empty")}>
+              {unavailable || (listing && all.length === 0) ? (
+                <Empty text={t(unavailable ? "prefs.folderUnusable" : "library.empty")}>
                   <button
                     className={button}
                     onClick={run(async () => {
@@ -269,6 +280,12 @@ export function Library() {
               {current && listing && <Detail key={current.name} file={current} url={url(current.name)} />}
               {current && (
                 <div className="grid gap-1.5">
+                  {studio && current.kind === "video" && /\.mp4$/i.test(current.name) && (
+                    <button data-projects className={button} onClick={run(() => call("project_open", { request: { library: current.name } }))}>
+                      {icons.video}
+                      {t("project.import")}
+                    </button>
+                  )}
                   {current.kind === "video" && (
                     <button className={button} onClick={() => act("annotate")}>
                       {icons.video}

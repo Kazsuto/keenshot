@@ -1,0 +1,380 @@
+use super::*;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Change {
+    Split(i64),
+    Remove(Range<i64>),
+    Restore {
+        index: usize,
+        left: bool,
+        ticks: i64,
+    },
+    Level {
+        stream: u32,
+        percent: u16,
+    },
+    Shift {
+        stream: u32,
+        ms: i32,
+    },
+    // Spans use the edited clock. An index replaces that item, none adds one.
+    Zoom {
+        index: Option<usize>,
+        span: Range<i64>,
+        center: [f64; 2],
+        factor: f64,
+        enter: i64,
+        exit: i64,
+        smooth: bool,
+    },
+    ZoomFactor(f64),
+    RemoveZoom(usize),
+    Mask {
+        index: Option<usize>,
+        span: Range<i64>,
+        rect: [f64; 4],
+    },
+    RemoveMask(usize),
+    Silence {
+        index: Option<usize>,
+        span: Range<i64>,
+    },
+    RemoveSilence(usize),
+    RemoveMark(usize),
+    /// `picture` is a record the page has just added.
+    Drawing {
+        index: Option<usize>,
+        span: Range<i64>,
+        picture: String,
+    },
+    RemoveDrawing(usize),
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditView {
+    duration: i64,
+    audio: Vec<Track>,
+    cuts: Vec<(i64, Range<i64>)>,
+    splits: Vec<i64>,
+    // Where each item shows, or nowhere once its passage is all cut.
+    zooms: Vec<(Option<Range<i64>>, Zoom)>,
+    masks: Vec<(Option<Range<i64>>, [f64; 4])>,
+    silence: Vec<Option<Range<i64>>>,
+    marks: Vec<Option<i64>>,
+    drawings: Vec<(Option<Range<i64>>, String)>,
+    undo: bool,
+    redo: bool,
+}
+
+#[derive(Clone, Default)]
+struct State {
+    cuts: Vec<Range<i64>>,
+    audio: Vec<Track>,
+    // Split marks are selection aids and do not alter the rendered movie.
+    splits: Vec<i64>,
+    zooms: Vec<Zoom>,
+    masks: Vec<(Range<i64>, [f64; 4])>,
+    silence: Vec<Range<i64>>,
+    marks: Vec<i64>,
+    drawings: Vec<drawings::Drawing>,
+}
+
+/// The source span for a span on the edited clock. A side the user did not
+/// move keeps its own source time, even inside a removed passage.
+fn placed(
+    timeline: &Timeline,
+    span: &Range<i64>,
+    old: Option<&Range<i64>>,
+) -> Result<Range<i64>, String> {
+    let mut source = timeline.covered(span).ok_or("invalid selection")?;
+    if let Some((old, shown)) = old.and_then(|old| Some((old, timeline.shown(old)?))) {
+        if shown.start == span.start {
+            source.start = old.start;
+        }
+        if shown.end == span.end {
+            source.end = old.end;
+        }
+    }
+    Ok(source)
+}
+
+fn put<T>(items: &mut Vec<T>, index: Option<usize>, item: T) -> Result<(), String> {
+    match index {
+        Some(index) => *items.get_mut(index).ok_or("unknown item")? = item,
+        None => items.push(item),
+    }
+    Ok(())
+}
+
+fn take<T>(items: &mut Vec<T>, index: usize) -> Result<(), String> {
+    if index >= items.len() {
+        return Err("unknown item".into());
+    }
+    items.remove(index);
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct Editor {
+    state: Arc<State>,
+    undo: VecDeque<Arc<State>>,
+    redo: Vec<Arc<State>>,
+}
+
+impl Editor {
+    pub fn new(project: &Project) -> Self {
+        Self {
+            state: Arc::new(State {
+                cuts: project.cuts.clone(),
+                audio: project.audio.clone(),
+                zooms: project.zooms.clone(),
+                masks: project.masks.clone(),
+                silence: project.silence.clone(),
+                marks: project.marks.clone(),
+                drawings: project.drawings.clone(),
+                ..Default::default()
+            }),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    /// The drawings an undo or a redo can bring back, and those of now.
+    pub fn pictures(&self) -> impl Iterator<Item = &str> {
+        let past = self.undo.iter().chain(&self.redo).chain([&self.state]);
+        past.flat_map(|state| state.drawings.iter().map(|d| d.picture.as_str()))
+    }
+
+    pub fn view(&self, project: &Project) -> Result<EditView, String> {
+        let timeline = project.timeline()?;
+        // Never send a rounded position through the JS bridge.
+        if project.duration > (1_i64 << 53) - 1 {
+            return Err("unsupported time precision".into());
+        }
+        let mut removed = 0;
+        Ok(EditView {
+            duration: timeline.duration(),
+            audio: project.audio.clone(),
+            cuts: project
+                .cuts
+                .iter()
+                .map(|cut| {
+                    let position = cut.start - removed;
+                    removed += cut.end - cut.start;
+                    (position, cut.clone())
+                })
+                .collect(),
+            splits: self
+                .state
+                .splits
+                .iter()
+                .filter_map(|&t| timeline.output_at(t))
+                .collect(),
+            zooms: project
+                .zooms
+                .iter()
+                .map(|zoom| (timeline.shown(&zoom.span), zoom.clone()))
+                .collect(),
+            masks: project
+                .masks
+                .iter()
+                .map(|(span, rect)| (timeline.shown(span), *rect))
+                .collect(),
+            silence: project.silence.iter().map(|s| timeline.shown(s)).collect(),
+            marks: project
+                .marks
+                .iter()
+                .map(|&at| timeline.output_at(at))
+                .collect(),
+            drawings: project
+                .drawings
+                .iter()
+                .map(|d| (timeline.shown(&d.span), d.picture.clone()))
+                .collect(),
+            undo: !self.undo.is_empty(),
+            redo: !self.redo.is_empty(),
+        })
+    }
+
+    // Work on a snapshot. Publish its history only after the recovery write succeeds.
+    pub fn apply(&mut self, current: &Project, change: Change) -> Result<Project, String> {
+        let timeline = current.timeline()?;
+        let mut next = (*self.state).clone();
+        match change {
+            Change::Undo => {
+                self.redo.push(self.state.clone());
+                self.state = self.undo.pop_back().ok_or("no undo")?;
+            }
+            Change::Redo => {
+                self.undo.push_back(self.state.clone());
+                self.state = self.redo.pop().ok_or("no redo")?;
+            }
+            _ => {
+                match change {
+                    Change::Split(at) => {
+                        let time = timeline.source_at(at).ok_or("outside movie")?;
+                        if at == 0
+                            || timeline.segments().iter().any(|s| s.output.start == at)
+                            || next.splits.len() >= MAX_EDITS
+                        {
+                            return Err("invalid split".into());
+                        }
+                        let i = next
+                            .splits
+                            .binary_search(&time)
+                            .err()
+                            .ok_or("already split")?;
+                        next.splits.insert(i, time);
+                    }
+                    Change::Remove(span) => {
+                        if span.is_empty() || span.start < 0 || span.end > timeline.duration() {
+                            return Err("invalid selection".into());
+                        }
+                        for s in timeline.segments() {
+                            let a = span.start.max(s.output.start);
+                            let b = span.end.min(s.output.end);
+                            if a < b {
+                                let start = s.source.start + (a - s.output.start);
+                                next.cuts.push(start..start + (b - a));
+                            }
+                        }
+                        next.cuts.sort_by_key(|s| s.start);
+                    }
+                    Change::Restore { index, left, ticks } => {
+                        let cut = next.cuts.get_mut(index).ok_or("unknown cut")?;
+                        if ticks <= 0 || ticks > cut.end - cut.start {
+                            return Err("invalid restoration".into());
+                        }
+                        if left {
+                            cut.start += ticks;
+                        } else {
+                            cut.end -= ticks;
+                        }
+                        if cut.is_empty() {
+                            next.cuts.remove(index);
+                        }
+                    }
+                    Change::Level { stream, percent } => {
+                        next.audio
+                            .iter_mut()
+                            .find(|t| t.stream == stream)
+                            .ok_or("missing track")?
+                            .percent = percent;
+                    }
+                    Change::Shift { stream, ms } => {
+                        // Both follow the picture: a sound moved under them would let out what they take away.
+                        if !current.silence.is_empty() || !current.cuts.is_empty() {
+                            return Err("review protected sound before shifting".into());
+                        }
+                        next.audio
+                            .iter_mut()
+                            .find(|t| t.stream == stream)
+                            .ok_or("missing track")?
+                            .shift_ms = ms;
+                    }
+                    Change::Zoom {
+                        index,
+                        span,
+                        center,
+                        factor,
+                        enter,
+                        exit,
+                        smooth,
+                    } => {
+                        let old = index.and_then(|i| next.zooms.get(i)).map(|z| &z.span);
+                        let zoom = Zoom {
+                            span: placed(&timeline, &span, old)?,
+                            center,
+                            factor,
+                            enter,
+                            exit,
+                            smooth,
+                        };
+                        put(&mut next.zooms, index, zoom)?;
+                        next.zooms.sort_by_key(|z| z.span.start);
+                    }
+                    Change::ZoomFactor(factor) => {
+                        next.zooms.iter_mut().for_each(|z| z.factor = factor);
+                    }
+                    Change::RemoveZoom(index) => take(&mut next.zooms, index)?,
+                    Change::Mask { index, span, rect } => {
+                        let old = index.and_then(|i| next.masks.get(i)).map(|(s, _)| s);
+                        let mask = (placed(&timeline, &span, old)?, rect);
+                        put(&mut next.masks, index, mask)?;
+                    }
+                    Change::RemoveMask(index) => take(&mut next.masks, index)?,
+                    Change::Silence { index, span } => {
+                        let old = index.and_then(|i| next.silence.get(i));
+                        let span = placed(&timeline, &span, old)?;
+                        put(&mut next.silence, index, span)?;
+                    }
+                    Change::RemoveSilence(index) => take(&mut next.silence, index)?,
+                    Change::RemoveMark(index) => take(&mut next.marks, index)?,
+                    Change::Drawing {
+                        index,
+                        span,
+                        picture,
+                    } => {
+                        let old = index.and_then(|i| next.drawings.get(i)).map(|d| &d.span);
+                        let span = placed(&timeline, &span, old)?;
+                        put(
+                            &mut next.drawings,
+                            index,
+                            drawings::Drawing { span, picture },
+                        )?;
+                    }
+                    Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
+                    Change::Undo | Change::Redo => return Err("invalid change".into()),
+                }
+                self.redo.clear();
+                self.undo.push_back(self.state.clone());
+                if self.undo.len() > 64 {
+                    self.undo.pop_front();
+                }
+                self.state = Arc::new(next);
+            }
+        }
+        let mut p = current.clone();
+        p.audio.clone_from(&self.state.audio);
+        p.cuts.clone_from(&self.state.cuts);
+        p.zooms.clone_from(&self.state.zooms);
+        p.masks.clone_from(&self.state.masks);
+        p.silence.clone_from(&self.state.silence);
+        p.marks.clone_from(&self.state.marks);
+        p.drawings.clone_from(&self.state.drawings);
+        p.revision = current
+            .revision
+            .checked_add(1)
+            .ok_or("revision exhausted")?;
+        p.timeline()?;
+        Ok(p)
+    }
+
+    // The source is still locked by WorkingCopy. Do not hash a long video on every drag.
+    pub fn checkpoint(
+        copy: &WorkingCopy,
+        store: &storage::Storage<'_>,
+        id: u128,
+        current: &Project,
+        next: &Project,
+    ) -> Result<(), String> {
+        let folder = store.draft(id);
+        let _dir = admission::directory(&folder)?;
+        if copy.source != folder.join(SOURCE)
+            || !matches!(store.recovery_state(id)?, recovery::Recovery::Current(ref p) if p == current)
+        {
+            return Err("stale draft".into());
+        }
+        replace(
+            &folder.join(Slot::Recovery.name()),
+            next,
+            &serde_json::to_vec(next).map_err(text)?,
+        )
+    }
+}

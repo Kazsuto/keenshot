@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { followSettings } from "./settings";
 import "./style/tokens.css";
 import { Countdown } from "./surfaces/Countdown";
+import { Draw } from "./surfaces/Draw";
 import { Editor } from "./surfaces/Editor";
 import { History } from "./surfaces/History";
 import { Library } from "./surfaces/Library";
@@ -10,6 +11,7 @@ import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Pin } from "./surfaces/Pin";
 import { Preferences } from "./surfaces/Preferences";
+import { Prompter } from "./surfaces/Prompter";
 import { RecordBar } from "./surfaces/RecordBar";
 import { Retouch } from "./surfaces/Retouch";
 import { ScrollBar } from "./surfaces/ScrollBar";
@@ -22,6 +24,7 @@ import { Windows } from "./surfaces/Windows";
 // One route per surface: the core opens index.html?surface=<name> in each window.
 const surfaces: Record<string, ComponentType> = {
   countdown: Countdown,
+  draw: Draw,
   editor: Editor,
   history: History,
   library: Library,
@@ -29,6 +32,7 @@ const surfaces: Record<string, ComponentType> = {
   overlay: Overlay,
   pin: Pin,
   preferences: Preferences,
+  prompter: Prompter,
   recbar: RecordBar,
   retouch: Retouch,
   scrollbar: ScrollBar,

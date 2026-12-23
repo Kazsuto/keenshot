@@ -357,17 +357,20 @@ fn typed(key: VIRTUAL_KEY, scan: u32, keys: &Keys) -> Option<String> {
 }
 
 /// The hooks' thread; dropping it removes them.
-struct Listener {
+pub(crate) struct Listener {
     thread: u32,
     handle: Option<JoinHandle<()>>,
 }
 
 impl Listener {
-    fn start(keys: bool) -> Result<Listener, String> {
+    pub(crate) fn start(
+        keys: bool,
+        mouse_hook: windows::Win32::UI::WindowsAndMessaging::HOOKPROC,
+    ) -> Result<Listener, String> {
         let (sender, receiver) = std::sync::mpsc::channel();
         // SAFETY: the hooks are set and removed on this thread, which pumps the messages they need; `mouse` and `keyboard` match HOOKPROC.
         let handle = thread::spawn(move || unsafe {
-            let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0);
+            let mouse = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook, None, 0);
             let keyboard = keys.then(|| SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), None, 0));
             let started = match (&mouse, &keyboard) {
                 (Err(error), _) | (_, Some(Err(error))) => Err(error.to_string()),
@@ -469,7 +472,7 @@ impl Marks {
             },
             fake_ctrl: false,
         });
-        let listener = match Listener::start(settings.rec_keys) {
+        let listener = match Listener::start(settings.rec_keys, Some(mouse)) {
             Ok(listener) => listener,
             Err(error) => {
                 eprintln!("marks: {error}");

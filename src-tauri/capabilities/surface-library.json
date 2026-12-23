@@ -12,6 +12,8 @@
     "allow-library-do",
     "allow-library-image",
     "allow-library-list",
+    "allow-project-list",
+    "allow-project-open",
     "allow-preferences-open"
   ]
 }

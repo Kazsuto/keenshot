@@ -1,0 +1,1654 @@
+use crate::history::Links;
+use crate::retouch::*;
+pub use crate::video_project::shelf::Entry;
+use crate::video_project::{
+    drawings,
+    editing::{Change, EditView, Editor},
+    shelf::Draft,
+    storage::Storage,
+    Project, WorkingCopy,
+};
+mod playback;
+mod player;
+pub use playback::portion;
+pub use player::{control, Order};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+use windows::core::GUID;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Open {
+    Pick,
+    Library(String),
+    History(u64),
+    Draft(String),
+    Recent(String),
+    Locate(String),
+    Forget(String),
+    Delete(String),
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Info,
+    Edit { preview: String, change: Change },
+    Save,
+    SaveAs,
+    Keep,
+    Discard,
+    Reconnect,
+    Export { gif: bool, close: Option<bool> },
+    CancelExport,
+    Reveal,
+}
+
+/// What an export makes: dimensions and approximate weight in bytes.
+#[derive(Serialize, Clone, Copy, Default)]
+struct Outcome {
+    size: (u32, u32),
+    bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    edit: EditView,
+    name: String,
+    size: (u32, u32),
+    tracks: usize,
+    recovered: bool,
+    /// It opened without some of its drawings: they were gone.
+    lost: bool,
+    /// Its last edits could not be read: an older version opened.
+    older: bool,
+    undrawn: bool,
+    read_only: bool,
+    preview: Option<String>,
+    destination: Option<PathBuf>,
+    saved: Option<PathBuf>,
+    mp4: Outcome,
+    gif: Outcome,
+    exported: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct Session {
+    label: String,
+    origin: Option<PathBuf>,
+    draft: u128,
+    project: Arc<Project>,
+    editor: Arc<Editor>,
+    source: Arc<RwLock<Option<WorkingCopy>>>,
+    playback: Arc<playback::Playback>,
+    screen: Arc<player::Screen>,
+    png: Arc<Vec<u8>>,
+    // The number of the export allowed to publish. Anything that changes
+    // the document takes the next one first.
+    export: Arc<AtomicU64>,
+    view: View,
+}
+
+// Serialize admission, index changes and retirement on background threads.
+// Destruction and tile reads must never wait for I/O on the UI thread.
+static OPERATIONS: Mutex<()> = Mutex::new(());
+static WINDOWS: Mutex<Vec<Session>> = Mutex::new(Vec::new());
+
+fn profile<T>(
+    app: &AppHandle,
+    run: impl FnOnce(Storage<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let (data, temp) = settings::roots(app)?;
+    let _operation = OPERATIONS.lock().map_err(text)?;
+    run(Storage {
+        data: &data,
+        temp: &temp,
+    })
+}
+
+fn choose(window: &WebviewWindow, save: bool) -> Result<Option<PathBuf>, String> {
+    if save {
+        return shell::pick_folder(
+            window,
+            window.app_handle().path().video_dir().map_err(text)?,
+        );
+    }
+    #[cfg(not(test))]
+    return shell::pick_video_project(window.hwnd().map_err(text)?.0 as isize);
+    #[cfg(test)]
+    shell::trial_selection(window, "pick.txt")
+}
+
+pub fn descriptor(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("project.json"))
+}
+
+fn folder(path: &Path) -> Result<&Path, String> {
+    path.parent()
+        .filter(|_| descriptor(path))
+        .ok_or_else(|| "select project.json".into())
+}
+
+pub fn list(app: &AppHandle) -> Result<Vec<Entry>, String> {
+    profile(app, |store| store.entries())
+}
+
+pub fn open(window: &WebviewWindow, request: Open) -> Result<(), String> {
+    let app = window.app_handle();
+    match request {
+        Open::Pick => {
+            if let Some(path) = choose(window, false)? {
+                open_file(app, path)?
+            }
+        }
+        Open::Library(name) if window.label() == "library" => {
+            if name.contains(['/', '\\', ':']) || !shell::has_extension(Path::new(&name), &["mp4"])
+            {
+                return Err("invalid library video".into());
+            }
+            open_file(app, settings::folder(app)?.join(name))?;
+        }
+        Open::Library(_) => return Err("library only".into()),
+        Open::History(id) if window.label() == "history" => {
+            if crate::record::busy() {
+                return Err("recording".into());
+            }
+            profile(app, |store| {
+                let (path, links) = crate::history::video(app, id)?;
+                let latest = links.project.map(|project| store.latest(&project));
+                if let Some(entry) = latest.transpose()?.flatten() {
+                    if entry.bytes.is_some() {
+                        return resume(app, &store, entry.id.parse().map_err(text)?);
+                    }
+                    let (source, _lock) = store.recent(&entry.id, None)?;
+                    return receive(app, &store, &source, Some(&entry.id));
+                }
+                let folder = path.parent().ok_or("missing history")?;
+                let draft = import(&store, folder, id, &history(app))?;
+                present(app, store.resume(draft)?, None, format!("{id}.mp4"))
+            })?;
+        }
+        Open::History(_) => return Err("history only".into()),
+        Open::Draft(id) => {
+            if crate::record::busy() {
+                return Err("recording".into());
+            }
+            take(app, id.parse().map_err(text)?)?;
+        }
+        Open::Forget(id) => profile(app, |store| store.forget(&id))?,
+        Open::Delete(id) => {
+            // The take being recorded looks interrupted too.
+            if crate::record::busy() {
+                return Err("recording".into());
+            }
+            profile(app, |store| {
+                let id = id.parse().map_err(text)?;
+                let copy = store.recovered(id);
+                store.delete_take(id)?;
+                // An open copy no longer has a take behind it.
+                let mut windows = WINDOWS.lock().map_err(text)?;
+                for session in windows.iter_mut().filter(|s| s.draft == copy) {
+                    session.view.recovered = false;
+                }
+                Ok(())
+            })?;
+        }
+        Open::Recent(id) => recent(app, &id, None)?,
+        Open::Locate(id) => {
+            if let Some(path) = choose(window, false)? {
+                recent(app, &id, Some(folder(&path)?))?
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recent(app: &AppHandle, id: &str, moved: Option<&Path>) -> Result<(), String> {
+    profile(app, |store| {
+        let (source, _lock) = store.recent(id, moved)?;
+        receive(app, &store, &source, Some(id))
+    })
+}
+
+pub fn open_file(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    profile(app, |store| {
+        if descriptor(&path) {
+            return receive(app, &store, folder(&path)?, None);
+        }
+        if !shell::has_extension(&path, &["mp4"]) {
+            return Err("unsupported import".into());
+        }
+        let parent = path.parent().ok_or("missing video folder")?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid video name")?;
+        let id = store.import(parent, name)?;
+        present(app, store.resume(id)?, None, name.to_string())
+    })
+}
+
+/// Every way to reopen a saved project goes through here: whatever the way, the history goes on with the draft.
+fn receive(
+    app: &AppHandle,
+    store: &Storage<'_>,
+    source: &Path,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    if let Some(session) = existing(|s| {
+        s.origin
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(source.as_os_str()))
+    })? {
+        return show(app, session);
+    }
+    let (id, copy) = admit(store, source, previous, &history(app))?;
+    let name = source
+        .file_name()
+        .ok_or("invalid folder")?
+        .to_string_lossy()
+        .into_owned();
+    present(
+        app,
+        Draft {
+            id,
+            copy,
+            recovered: false,
+            older: false,
+        },
+        Some(source.to_owned()),
+        name,
+    )
+}
+
+type Relink<'a> = &'a dyn Fn(u64, &mut Links) -> bool;
+type History<'a> = &'a dyn Fn(Relink) -> Result<(), String>;
+
+fn history(app: &AppHandle) -> impl Fn(Relink) -> Result<(), String> + '_ {
+    move |change| crate::history::relink(app, change)
+}
+
+/// The links hold until KeenShot quits even when they cannot be written, and no project waits for them.
+fn link(history: History, change: Relink) {
+    if let Err(error) = history(change) {
+        eprintln!("video history update failed: {error}");
+    }
+}
+
+/// A private draft of the recording of a history entry.
+fn import(
+    store: &Storage<'_>,
+    folder: &Path,
+    entry: u64,
+    history: History,
+) -> Result<u128, String> {
+    let draft = store.import(folder, &format!("{entry}.mp4"))?;
+    link(history, &|id, links| {
+        id == entry && {
+            *links = Links {
+                project: Some(draft.to_string()),
+                saved: None,
+            };
+            true
+        }
+    });
+    Ok(draft)
+}
+
+/// A private draft of a saved project.
+fn admit(
+    store: &Storage<'_>,
+    source: &Path,
+    previous: Option<&str>,
+    history: History,
+) -> Result<(u128, WorkingCopy), String> {
+    let (id, copy) = store.receive(source)?;
+    if let Some(from) = enlist(store, source, &copy.read, previous) {
+        if let Err(error) = store.add_origin(id, &from) {
+            drop(copy);
+            store.abandon(id)?;
+            return Err(error);
+        }
+        let drafted = |id| store.drafted(id).unwrap_or(false);
+        link(history, &|_, links| links.reopened(&from, id, drafted));
+    }
+    Ok((id, copy))
+}
+
+/// Puts a saved project first on the shelf, and returns its id there.
+fn enlist(
+    store: &Storage<'_>,
+    source: &Path,
+    project: &Project,
+    previous: Option<&str>,
+) -> Option<String> {
+    // Opening a checked descriptor is also the recovery path when the
+    // recent index is unavailable. The private copy is already durable.
+    store
+        .remember(source, project, previous, None)
+        .inspect_err(|error| eprintln!("video recent update failed: {error}"))
+        .ok();
+    store
+        .known(source, project, previous)
+        .inspect_err(|error| eprintln!("video recent list unavailable: {error}"))
+        .ok()
+        .flatten()
+}
+
+fn reconnect(
+    store: &Storage<'_>,
+    id: u128,
+    source: &Path,
+    project: &Project,
+    history: History,
+) -> Result<(), String> {
+    if let Some(from) = enlist(store, source, project, None) {
+        store.add_origin(id, &from)?;
+        // Only the entry on this very draft: the project it came from is now at `source`.
+        link(history, &|_, links| {
+            links.project == Some(id.to_string()) && {
+                links.saved = Some(from.clone());
+                true
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Saves a draft as a project of its own. The history leaves the older version first, so that a stop at any point
+/// cannot bring it back.
+fn publish(
+    store: &Storage<'_>,
+    id: u128,
+    project: &Project,
+    parent: &Path,
+    history: History,
+) -> Result<Option<PathBuf>, String> {
+    let origins = store.origins(id)?;
+    link(history, &|_, links| links.publishing(&origins, id));
+    let unlisted = save(store, id, project, parent)?;
+    link(history, &|_, links| links.published(id));
+    Ok(unlisted)
+}
+
+/// The history first: a stop in between leaves the entry on the saved project, and the draft in Video projects.
+fn discard(store: &Storage<'_>, id: u128, history: History) -> Result<(), String> {
+    let before = std::cell::RefCell::new(Vec::new());
+    // A draft already saved under its id gives way to that project.
+    if !store.listed(id).unwrap_or(false) {
+        link(history, &|entry, links| {
+            let old = links.clone();
+            let changed = links.discarded(id);
+            if changed {
+                before.borrow_mut().push((entry, old));
+            }
+            changed
+        });
+    }
+    let result = store.abandon(id);
+    if result.is_err() && store.drafted(id).unwrap_or(true) {
+        // Refused before it began: the draft is still the latest version.
+        let before = before.into_inner();
+        link(history, &|entry, links| {
+            let old = before.iter().find(|(id, _)| *id == entry);
+            old.is_some_and(|(_, old)| {
+                *links = old.clone();
+                true
+            })
+        });
+    }
+    result
+}
+
+pub fn take(app: &AppHandle, id: u128) -> Result<(), String> {
+    profile(app, |store| resume(app, &store, id))
+}
+
+fn resume(app: &AppHandle, store: &Storage<'_>, id: u128) -> Result<(), String> {
+    let id = store.recovered(id);
+    if let Some(session) = existing(|s| s.draft == id)? {
+        return show(app, session);
+    }
+    present(app, store.resume(id)?, None, id.to_string())
+}
+
+fn existing(matches: impl Fn(&Session) -> bool) -> Result<Option<Session>, String> {
+    let mut session = WINDOWS
+        .lock()
+        .map_err(text)?
+        .iter()
+        .find(|s| !s.view.read_only && matches(s))
+        .cloned();
+    if let Some(other) = &mut session {
+        other.view.read_only = true;
+    }
+    Ok(session)
+}
+
+/// The film's first picture as the export shows it, the film's frame rate, and whether the picture lacks the drawings.
+type Poster = (Vec<u8>, u32, bool);
+
+fn poster_for(copy: &WorkingCopy, project: &Project) -> Result<Poster, String> {
+    poster_within(copy, project, POSTER)
+}
+
+/// Every project waits for this picture. A received one can hold a thousand drawings of the whole film: past `limit`,
+/// the poster does without them, and the film keeps them.
+const POSTER: Duration = Duration::from_secs(5);
+
+fn poster_within(copy: &WorkingCopy, project: &Project, limit: Duration) -> Result<Poster, String> {
+    let mut options = project.render_settings(None).0;
+    if !options.drawings.is_empty() {
+        let start = std::cell::OnceCell::new();
+        let late = || start.get_or_init(Instant::now).elapsed() > limit;
+        match picture(copy, project, options, 0, 960., late) {
+            Err(error) if error == media::SUPERSEDED => {}
+            other => return other.map(|(png, fps)| (png, fps, false)),
+        }
+        options = project.render_settings(None).0;
+        options.drawings.clear();
+        let (png, fps) = picture(copy, project, options, 0, 960., || false)?;
+        return Ok((png, fps.max(media::MOVING), true));
+    }
+    let (png, fps) = picture(copy, project, options, 0, 960., || false)?;
+    Ok((png, fps, false))
+}
+
+// The renderer itself composes stills, so protection cannot differ.
+fn picture(
+    copy: &WorkingCopy,
+    project: &Project,
+    options: media::ProjectTrial,
+    at: i64,
+    side: f64,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Vec<u8>, u32), String> {
+    let timeline = project.timeline()?;
+    let (image, fps) = media::project_still(&copy.source, &timeline, options, at, cancelled)?;
+    let scale = side / f64::from(image.width().max(image.height()));
+    let png = crate::output::encode(
+        &thumbs::scaled(&image, scale),
+        crate::output::Format::Png,
+        100,
+    )?;
+    Ok((png, fps))
+}
+
+fn present(
+    app: &AppHandle,
+    draft: Draft,
+    origin: Option<PathBuf>,
+    name: String,
+) -> Result<(), String> {
+    let (png, fps, undrawn) = poster_for(&draft.copy, &draft.copy.project)?;
+    let p = draft.copy.project.clone();
+    let editor = Editor::new(&p);
+    let view = View {
+        edit: editor.view(&p)?,
+        name,
+        size: p.size,
+        tracks: p.audio.len(),
+        recovered: draft.recovered,
+        lost: draft.copy.lost,
+        older: draft.older,
+        undrawn,
+        read_only: false,
+        preview: None,
+        // Changing preferences must never redirect an open document.
+        destination: settings::get(app).project_folder,
+        saved: None,
+        mp4: Outcome::default(),
+        gif: Outcome::default(),
+        exported: None,
+    };
+    show(
+        app,
+        Session {
+            label: String::new(),
+            origin,
+            draft: draft.id,
+            project: Arc::new(p),
+            editor: Arc::new(editor),
+            source: Arc::new(RwLock::new(Some(draft.copy))),
+            playback: Arc::default(),
+            screen: Arc::new(player::Screen::new(fps)),
+            png: Arc::new(png),
+            export: Arc::default(),
+            view,
+        },
+    )
+}
+
+fn token() -> Result<String, String> {
+    Ok(format!("{:?}", GUID::new().map_err(text)?))
+}
+
+fn show(app: &AppHandle, mut session: Session) -> Result<(), String> {
+    let label = format!("project-{}", token()?);
+    session.label = label.clone();
+    if session.view.read_only {
+        session.screen = Arc::default();
+        session.source = Arc::new(RwLock::new(None));
+        session.playback = Arc::default();
+        session.export = Arc::default();
+    }
+    if !session.png.is_empty() {
+        session.view.preview = Some(token()?);
+    }
+    WINDOWS.lock().map_err(text)?.push(session);
+    create(app, &label).inspect_err(|_| closed(app, &label))
+}
+
+#[cfg(not(test))]
+fn create(app: &AppHandle, label: &str) -> Result<(), String> {
+    surfaces::open_plain(
+        app,
+        label,
+        "retouch&project=1",
+        SMALLEST,
+        false,
+        |_, room| {
+            (
+                SIZE.0.min(room.0).max(SMALLEST.0),
+                SIZE.1.min(room.1).max(SMALLEST.1),
+            )
+        },
+        closed,
+    )
+    .map_err(text)
+}
+
+#[cfg(test)]
+fn create(app: &AppHandle, label: &str) -> Result<(), String> {
+    let url = tauri::WebviewUrl::App(
+        format!("index.html?surface=retouch&project=1&studio=1&id={label}").into(),
+    );
+    let window = tauri::WebviewWindowBuilder::new(app, label, url)
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .resizable(false)
+        .disable_drag_drop_handler()
+        .data_directory(app.state::<PathBuf>().join("profile"))
+        .inner_size(SIZE.0, SIZE.1)
+        .build()
+        .map_err(text)?;
+    eprintln!("hidden {label} {}", window.hwnd().map_err(text)?.0 as isize);
+    let (app, label) = (app.clone(), label.to_owned());
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            closed(&app, &label)
+        }
+    });
+    Ok(())
+}
+
+fn closed(_: &AppHandle, label: &str) {
+    WINDOWS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|s| s.label != label);
+}
+
+pub fn poster(label: &str, token: &str) -> Result<Vec<u8>, String> {
+    // The asset handler runs off the UI thread. A grant must not be read
+    // between a successful checkpoint and retirement of the old revision.
+    let _operation = OPERATIONS.lock().map_err(text)?;
+    let sessions = WINDOWS.lock().map_err(text)?;
+    let s = sessions
+        .iter()
+        .find(|s| s.label == label && s.view.preview.as_deref() == Some(token))
+        .ok_or("expired preview")?;
+    if s.view.read_only
+        && sessions.iter().any(|owner| {
+            !owner.view.read_only && owner.draft == s.draft && owner.project != s.project
+        })
+    {
+        return Err("expired project revision".into());
+    }
+    Ok(s.png.as_ref().clone())
+}
+
+fn with_session<T>(label: &str, run: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+    let mut windows = WINDOWS.lock().map_err(text)?;
+    let session = windows
+        .iter_mut()
+        .find(|s| s.label == label)
+        .ok_or("closed project")?;
+    Ok(run(session))
+}
+
+// The read-only window has its own decoded canvas. Retire that too, even
+// when a decode or the initial info request is still in flight.
+fn clear_posters(app: &AppHandle, draft: u128) -> Result<(), String> {
+    let labels: Vec<_> = WINDOWS
+        .lock()
+        .map_err(text)?
+        .iter_mut()
+        .filter(|s| s.view.read_only && s.draft == draft)
+        .map(|s| {
+            s.png = Arc::default();
+            s.view.preview = None;
+            s.label.clone()
+        })
+        .collect();
+    for label in labels {
+        // A window can disappear during the write. Never skip the remaining
+        // recipients or roll back an already committed edit on delivery error.
+        if app.emit_to(label.as_str(), "poster-expired", ()).is_err() {
+            if let Some(window) = app.get_webview_window(&label) {
+                crate::report("close expired preview", window.destroy());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn save(
+    store: &Storage<'_>,
+    id: u128,
+    project: &Project,
+    parent: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let name = format!("KeenShot-{id}");
+    store.save_current(id, project, parent, &name)?;
+    // Publishing the folder commits the save. The private shelf is only
+    // a convenience: if it fails, give the owner the durable entry point.
+    let saved = parent.join(name);
+    Ok(store
+        .remember(&saved, project, None, Some(id))
+        .err()
+        .map(|_| saved.join("project.json")))
+}
+
+// The page also shows what an export would give with today's settings.
+fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
+    let settings = settings::get(app);
+    with_session(label, |s| {
+        let seconds = s.project.timeline().ok()?.duration() as f64 / SECOND as f64;
+        let size = (
+            (s.project.size.0 & !1).max(2),
+            (s.project.size.1 & !1).max(2),
+        );
+        let sound = if s.project.audio.is_empty() {
+            0
+        } else {
+            media::aac_bytes(2)
+        };
+        let rate = media::bitrate(size, s.screen.fps.load(Ordering::SeqCst).max(1), SCREEN_BPP) / 8
+            + sound;
+        s.view.mp4 = Outcome {
+            size,
+            bytes: (f64::from(rate) * seconds) as u64,
+        };
+        let options = gif_options(&settings);
+        let size = media::fitted_width(s.project.size, options.width);
+        s.view.gif = Outcome {
+            size,
+            bytes: gif_weight(size, seconds, &settings),
+        };
+        Some(s.view.clone())
+    })
+}
+
+fn gif_options(settings: &settings::Settings) -> GifOptions {
+    GifOptions {
+        fps: settings.gif_fps.into(),
+        width: settings.gif_width.into(),
+        optimize: settings.gif_optimize,
+        quality: settings.gif_quality,
+    }
+}
+
+/// Renders the edited film next to its destination, then publishes it under
+/// a free name. The document stays open and nothing marks it as saved.
+fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<(), String> {
+    let (app, label) = (window.app_handle(), window.label());
+    let settings = settings::get(app);
+    let (data, temp) = settings::roots(app)?;
+    let storage = Storage {
+        data: &data,
+        temp: &temp,
+    };
+    // A folder that disappeared or is refused is chosen again.
+    let configured = settings
+        .export_folder
+        .clone()
+        .filter(|folder| storage.output_folder(folder).is_ok());
+    let parent = match configured {
+        Some(folder) => folder,
+        None => match choose(window, true)? {
+            Some(folder) => folder,
+            None => return Err("cancelled".into()),
+        },
+    };
+    let view = current(app, label)?.ok_or("closed project")?;
+    let bytes = if gif { view.gif } else { view.mp4 }.bytes;
+    let kind = gif.then(|| gif_options(&settings));
+    // Only a display: a lost event does not concern the file.
+    let progress = |percent| drop(app.emit_to(label, "project:export", percent));
+    produce(label, &storage, &parent, kind, bytes, progress)?;
+    settings::remember_video(app, gif, close);
+    Ok(())
+}
+
+fn produce(
+    label: &str,
+    storage: &Storage<'_>,
+    parent: &Path,
+    gif: Option<GifOptions>,
+    bytes: u64,
+    progress: impl Fn(i64),
+) -> Result<(), String> {
+    let (session, ticket) = with_session(label, |s| {
+        let ticket = s.export.fetch_add(1, Ordering::SeqCst) + 1;
+        (s.clone(), ticket)
+    })?;
+    if session.view.preview.is_none() {
+        return Err("review protections".into());
+    }
+    let locked = session.source.read().map_err(text)?;
+    let copy = locked.as_ref().ok_or("missing source")?;
+    let (project, timeline) = (&session.project, session.project.timeline()?);
+    let (options, levels) = project.render_settings(None);
+    let stale = || {
+        session.export.load(Ordering::SeqCst) != ticket
+            || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
+    };
+    let last = std::cell::Cell::new((Instant::now(), -1));
+    let tick = || {
+        let percent = options.progress.load(Ordering::Relaxed) * 100 / timeline.duration();
+        let (at, before) = last.get();
+        if before < 0 || (percent != before && at.elapsed().as_millis() >= 100) {
+            last.set((Instant::now(), percent));
+            progress(percent);
+        }
+        stale()
+    };
+    let name = Storage::free_name(
+        parent,
+        &stem(&session.view.name),
+        if gif.is_some() { "gif" } else { "mp4" },
+    )?;
+    storage
+        .export(parent, &name, bytes, |path| {
+            media::export_project(&copy.source, path, &timeline, &levels, &options, gif, tick)?;
+            if gif.is_none() {
+                // Read the file back before it gets its public name.
+                let length = media::Frames::open(path, None)?.length(path)?;
+                let sound = media::project_streams(path)?.len();
+                if (length - timeline.duration()).abs() > SECOND / 10
+                    || sound != usize::from(!levels.is_empty())
+                {
+                    return Err("export verification failed".into());
+                }
+            }
+            // An edit waits for this source, so none can land after this check.
+            if stale() {
+                return Err("cancelled".into());
+            }
+            Ok(())
+        })
+        .map_err(|error| if stale() { "cancelled".into() } else { error })?;
+    with_session(label, |s| s.view.exported = Some(parent.join(name)))
+}
+
+/// The export's name: the film's without its extension, the project folder's whole, or a number when it
+/// never had one.
+fn stem(name: &str) -> String {
+    let stem = match name
+        .len()
+        .checked_sub(4)
+        .and_then(|at| name.split_at_checked(at))
+    {
+        Some((stem, end)) if end.eq_ignore_ascii_case(".mp4") => stem,
+        _ => name,
+    }
+    .to_owned();
+    if stem.is_empty() || stem.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("KeenShot-{stem}");
+    }
+    stem
+}
+
+/// Keeps a drawing in the draft of the calling window. An edit then says where it shows.
+pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
+    profile(window.app_handle(), |store| {
+        let session = with_session(window.label(), |s| s.clone())?;
+        if session.view.read_only {
+            return Err("read only".into());
+        }
+        // The saved document can still show what an older edit took away.
+        let saved = store.saved_drawings(session.draft)?;
+        let used = || {
+            Ok(session
+                .editor
+                .pictures()
+                .map(Into::into)
+                .chain(saved)
+                .collect())
+        };
+        let folder = store.draft(session.draft);
+        drawings::keep(&folder, record, session.project.size, used)
+    })
+}
+
+pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
+    with_session(window.label(), |s| s.project.size)
+}
+
+/// Applies one edit of the page: the draft on disk first, then the open
+/// document, under a new grant that ends every older picture and sound.
+fn revise<T>(
+    label: &str,
+    store: &Storage<'_>,
+    preview: &str,
+    change: Change,
+    suspend: impl FnOnce() -> Result<T, String>,
+    retire: impl FnOnce(u128) -> Result<(), String>,
+) -> Result<(), String> {
+    let session = with_session(label, |s| s.clone())?;
+    if session.view.read_only || session.view.preview.as_deref() != Some(preview) {
+        return Err("expired project".into());
+    }
+    let mut editor = (*session.editor).clone();
+    let current = &session.project;
+    if let Change::Drawing { picture, .. } = &change {
+        drawings::read(&store.draft(session.draft), picture)?;
+    }
+    let next = editor.apply(current, change)?;
+    let view = editor.view(&next)?;
+    // Cancel pending playback and release its decoder before probing
+    // joins. Never keep two full-resolution readers across an edit.
+    let _suspended = suspend()?;
+    // A running export reads this source. Refuse its result first.
+    session.export.fetch_add(1, Ordering::SeqCst);
+    let mut source = session.source.write().map_err(text)?;
+    let copy = source.as_mut().ok_or("missing source")?;
+    if current.cuts != next.cuts {
+        let old = current.timeline()?;
+        // Only timestamps are needed to prove each kept interval
+        // has an image. Avoid buffering full-resolution RGB here.
+        let mut frames = media::Frames::decode(&copy.source, Some(320), true)?;
+        for segment in next.timeline()?.segments() {
+            if old.segments().iter().any(|s| s.source == segment.source) {
+                continue;
+            }
+            let range = &segment.source;
+            frames.seek((range.start - 1).max(0))?;
+            frames
+                .next_bgra(range.start)?
+                .filter(|(at, _)| *at < range.end)
+                .ok_or("no frame in a kept interval")?;
+        }
+    }
+    // A film that moves for a zoom has its own rate.
+    let (png, fps, undrawn) = if current.timeline()?.source_at(0) == next.timeline()?.source_at(0)
+        && current.masks == next.masks
+        && current.zooms == next.zooms
+        && current.drawings == next.drawings
+    {
+        let fps = session.screen.fps.load(Ordering::SeqCst);
+        (session.png, fps, session.view.undrawn)
+    } else {
+        let (png, fps, undrawn) = poster_for(copy, &next)?;
+        (Arc::new(png), fps, undrawn)
+    };
+    let grant = token()?;
+    let playback = Arc::default();
+    Editor::checkpoint(copy, store, session.draft, current, &next)?;
+    retire(session.draft)?;
+    copy.project.clone_from(&next);
+    with_session(label, |s| {
+        s.view.edit = view;
+        s.view.undrawn = undrawn;
+        s.view.preview = Some(grant);
+        s.png = png;
+        s.screen.fps.store(fps, Ordering::SeqCst);
+        s.project = Arc::new(next);
+        s.playback = playback;
+        s.editor = Arc::new(editor);
+    })
+}
+
+pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, String> {
+    let label = window.label();
+    let app = window.app_handle();
+    if action == Action::Info {
+        return current(app, label);
+    }
+    if action != Action::Keep && with_session(label, |s| s.view.read_only)? {
+        return Err("read only".into());
+    }
+    match action {
+        Action::Export { gif, close } => {
+            export(window, gif, close)?;
+            return current(app, label);
+        }
+        Action::CancelExport => {
+            with_session(label, |s| s.export.fetch_add(1, Ordering::SeqCst))?;
+            return current(app, label);
+        }
+        Action::Reveal => {
+            let path = with_session(label, |s| s.view.exported.clone())?;
+            shell::reveal(&path.ok_or("nothing exported")?)?;
+            return current(app, label);
+        }
+        _ => {}
+    }
+    if let Action::Edit { preview, change } = action {
+        profile(app, |store| {
+            revise(
+                label,
+                &store,
+                &preview,
+                change,
+                || player::suspend(window),
+                |draft| clear_posters(app, draft),
+            )
+        })?;
+        return current(app, label);
+    }
+    let path = match action {
+        Action::Save => with_session(label, |s| s.view.destination.clone())?,
+        _ => None,
+    };
+    let path =
+        if path.is_none() && matches!(action, Action::Save | Action::SaveAs | Action::Reconnect) {
+            match choose(window, action != Action::Reconnect)? {
+                Some(path) => Some(path),
+                None => return current(app, label),
+            }
+        } else {
+            path
+        };
+    let mut report_save = false;
+    profile(app, |store| {
+        let _suspended = player::suspend(window)?;
+        let session = with_session(label, |s| {
+            if action == Action::Reconnect {
+                s.view.preview = None;
+                s.png = Arc::default();
+            }
+            s.clone()
+        })?;
+        if action != Action::Keep && session.view.read_only {
+            return Err("read only".into());
+        }
+        let id = session.draft;
+        if matches!(action, Action::Reconnect | Action::Discard) {
+            clear_posters(app, id)?;
+        }
+        // Release the locked source only for operations that move or retire it.
+        // Exclude readers until the file is either retired or revalidated.
+        session.export.fetch_add(1, Ordering::SeqCst);
+        let mut locked = session.source.write().map_err(text)?;
+        if matches!(action, Action::Save | Action::SaveAs | Action::Discard) {
+            *locked = None;
+        }
+        let result = (|| match action {
+            Action::Save | Action::SaveAs => {
+                if session.view.preview.is_none() {
+                    return Err("review protections".into());
+                }
+                let parent = path.as_deref().ok_or("missing destination")?;
+                if let Some(saved) = publish(&store, id, &session.project, parent, &history(app))? {
+                    report_save = true;
+                    with_session(label, |s| {
+                        s.view.saved = Some(saved);
+                        s.view.read_only = true;
+                    })?;
+                }
+                Ok(())
+            }
+            Action::Discard => discard(&store, id, &history(app)),
+            Action::Reconnect => {
+                let source = folder(path.as_deref().ok_or("missing project")?)?;
+                let draft = store.resume(id)?;
+                if draft.copy.project != *session.project {
+                    return Err("stale draft".into());
+                }
+                let project = draft.copy.verify_location(source)?;
+                let (png, _, undrawn) = poster_for(&draft.copy, &draft.copy.project)?;
+                let next = token()?;
+                reconnect(&store, id, source, &project, &history(app))?;
+                *locked = Some(draft.copy);
+                with_session(label, |s| {
+                    s.view.preview = Some(next);
+                    s.view.undrawn = undrawn;
+                    s.png = Arc::new(png);
+                    s.origin = Some(source.to_owned());
+                })
+            }
+            Action::Keep => Ok(()),
+            _ => Err("invalid operation".into()),
+        })();
+        if result.is_err() && locked.is_none() {
+            match WorkingCopy::resume(&store.draft(id), (*session.project).clone()) {
+                Ok(copy) => *locked = Some(copy),
+                Err(_) => with_session(label, |s| s.view.preview = None)?,
+            }
+        }
+        result?;
+        if action != Action::Reconnect && !report_save {
+            closed(app, label);
+        }
+        Ok(())
+    })?;
+    if report_save || action == Action::Reconnect {
+        return current(app, label);
+    }
+    window.destroy().map_err(text)?;
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video_project::tests::{fixture, scratch};
+    use crate::video_project::Slot;
+
+    fn owner(root: &Path, label: &str, draft: u128) -> Session {
+        let mut project = fixture(root);
+        project.cuts.clear();
+        let editor = Editor::new(&project);
+        Session {
+            label: label.into(),
+            origin: None,
+            draft,
+            view: View {
+                edit: editor.view(&project).unwrap(),
+                name: String::new(),
+                size: project.size,
+                tracks: project.audio.len(),
+                recovered: false,
+                lost: false,
+                older: false,
+                undrawn: false,
+                read_only: false,
+                preview: Some("initial".into()),
+                destination: None,
+                saved: None,
+                mp4: Outcome::default(),
+                gif: Outcome::default(),
+                exported: None,
+            },
+            project: Arc::new(project),
+            editor: Arc::new(editor),
+            source: Arc::default(),
+            playback: Arc::default(),
+            screen: Arc::default(),
+            png: Arc::new(vec![1]),
+            export: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn rejected_portions_do_not_cancel_valid_requests() {
+        let root = scratch("portion-grant");
+        let mut session = owner(&root, "portions", 712);
+        let record = drawings::tests::sample("rect", [0, 0, 40, 40], [255, 0, 0, 255]);
+        let picture = drawings::add(&root, &record, session.project.size).unwrap();
+        let mut drawn = (*session.project).clone();
+        drawn.drawings.push(drawings::Drawing {
+            span: 0..SECOND,
+            picture: picture.clone(),
+        });
+        session.project = Arc::new(drawn);
+        let track = session.project.audio[0].stream;
+        let film = session.project.duration;
+        let copy = WorkingCopy::resume(&root, (*session.project).clone()).unwrap();
+        // The poster shows the drawings, unless they take too long.
+        let posters = [Duration::from_secs(60), Duration::ZERO]
+            .map(|limit| poster_within(&copy, &session.project, limit).unwrap().0);
+        *session.source.write().unwrap() = Some(copy);
+        WINDOWS.lock().unwrap().push(session);
+        let read = |kind, id: u64, stream: &str| {
+            portion(
+                "portions",
+                &format!("initial/{kind}/{id}/0/2000000/{stream}"),
+            )
+        };
+        let track = track.to_string();
+        let missing = read("wave", 9, "mix");
+        let wave = read("wave", 1, &track);
+        let zero = read("play", 0, "mix");
+        let oversized = read("play", 1 << 53, "mix");
+        // One tick of the film, never a passage, a place outside it or a track.
+        for (range, stream) in [
+            (0..2, "mix"),
+            (0..0, "mix"),
+            (-1..0, "mix"),
+            (film..film + 1, "mix"),
+            (0..1, track.as_str()),
+        ] {
+            for kind in ["still", "bare", "frame"] {
+                let address = format!("initial/{kind}/9/{}/{}/{stream}", range.start, range.end);
+                let refused = portion("portions", &address).map(|_| ());
+                assert_eq!(refused.unwrap_err(), "invalid preview", "{address}");
+            }
+        }
+        // A window that lost its rights gets nothing, even with its grant.
+        let stale = portion("portions", "older/play/9/0/2000000/mix");
+        with_session("portions", |s| s.view.read_only = true).unwrap();
+        let locked = read("play", 9, "mix");
+        with_session("portions", |s| s.view.read_only = false).unwrap();
+        let still = portion("portions", "initial/still/1/0/1/mix");
+        let bare = portion("portions", "initial/bare/2/0/1/mix");
+        let shape = |grant: &str, picture: &str| {
+            portion("portions", &format!("{grant}/drawing/4/0/1/{picture}"))
+        };
+        let shapes = [
+            shape("initial", &picture),
+            shape("older", &picture),
+            shape("initial", &"0".repeat(64)),
+        ];
+        let end = format!("initial/frame/3/{}/{film}/mix", film - 1);
+        let end = portion("portions", &end);
+        let play = read("play", 1, "mix");
+        WINDOWS.lock().unwrap().retain(|s| s.draft != 712);
+        fs::remove_dir_all(root).unwrap();
+        assert!(missing.is_err());
+        assert!(wave.is_ok(), "{:?}", wave.err());
+        assert!(zero.is_err() && oversized.is_err());
+        assert_eq!(stale.unwrap_err(), "invalid preview");
+        assert_eq!(locked.unwrap_err(), "invalid preview");
+        // The page draws over the picture without its drawings, and gets the shape of those of the film alone.
+        let red = |picture: &Vec<u8>| {
+            let image = image::load_from_memory(picture).unwrap();
+            let pixel = image.into_rgb8().get_pixel(20, 20).0;
+            pixel[0] > pixel[1].saturating_add(100)
+        };
+        assert_eq!([still, bare].map(|one| red(&one.unwrap().0)), [true, false]);
+        assert_eq!(posters.each_ref().map(red), [true, false]);
+        assert_eq!(
+            shapes.map(|shape| shape.is_ok_and(|(bytes, _)| bytes.get(4..) == Some(&record[..]))),
+            [true, false, false]
+        );
+        assert!(end.is_ok(), "{:?}", end.err());
+        assert!(play.is_ok(), "{:?}", play.err());
+    }
+
+    #[test]
+    fn an_edit_needs_the_current_grant_and_the_draft_it_was_made_on() {
+        let root = scratch("edit-grant");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, draft) = store.begin(0).unwrap();
+        let session = owner(&draft, "edits", id);
+        let first = session.project.clone();
+        Slot::Recovery.save(&draft, &first).unwrap();
+        *session.source.write().unwrap() =
+            Some(WorkingCopy::resume(&draft, (*first).clone()).unwrap());
+        session.screen.fps.store(12, Ordering::SeqCst);
+        WINDOWS.lock().unwrap().push(session);
+        let zoom = || Change::Zoom {
+            index: None,
+            span: 0..SECOND,
+            center: [160., 90.],
+            factor: 2.,
+            enter: 0,
+            exit: 0,
+            smooth: false,
+        };
+        let retired = std::cell::Cell::new(0);
+        let edit = |grant: &str, change| {
+            revise(
+                "edits",
+                &store,
+                grant,
+                change,
+                || Ok(()),
+                |_| {
+                    retired.set(retired.get() + 1);
+                    Ok(())
+                },
+            )
+        };
+        let grant = || with_session("edits", |s| s.view.preview.clone().unwrap()).unwrap();
+        let rate = || with_session("edits", |s| s.screen.fps.load(Ordering::SeqCst)).unwrap();
+        let old = edit("older", zoom());
+        let absent = edit(
+            "initial",
+            Change::Drawing {
+                index: None,
+                span: 0..SECOND,
+                picture: "0".repeat(64),
+            },
+        );
+        with_session("edits", |s| s.view.read_only = true).unwrap();
+        let locked = edit("initial", zoom());
+        with_session("edits", |s| s.view.read_only = false).unwrap();
+        let untouched = Slot::Recovery.open(&draft).unwrap() == *first && retired.get() == 0;
+        let made = edit("initial", zoom());
+        let (zoomed, fps) = (Slot::Recovery.open(&draft).unwrap(), rate());
+        let replayed = edit("initial", Change::Undo);
+        // Another writer moved the draft on: its state is not overwritten.
+        let mut other = zoomed.clone();
+        other.revision += 1;
+        other.masks.push((0..1, [0., 0., 10., 10.]));
+        Slot::Recovery.save(&draft, &other).unwrap();
+        let current = grant();
+        let stale = edit(&current, Change::Undo);
+        let kept = with_session("edits", |s| *s.project == zoomed).unwrap();
+        with_session("edits", |s| s.view.preview = None).unwrap();
+        // Protections to review again: nothing leaves, not even a file name.
+        let folder = root.join("exports");
+        fs::create_dir(&folder).unwrap();
+        let export = produce("edits", &store, &folder, None, 0, |_| ());
+        WINDOWS.lock().unwrap().retain(|s| s.label != "edits");
+        let disk = Slot::Recovery.open(&draft).unwrap();
+        let written = fs::read_dir(&folder).unwrap().count();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(old, Err("expired project".into()));
+        assert_eq!(locked, Err("expired project".into()));
+        assert!(absent.is_err());
+        assert!(untouched);
+        assert_eq!(made, Ok(()));
+        assert_eq!((zoomed.zooms.len(), fps), (1, 30));
+        assert_eq!(replayed, Err("expired project".into()));
+        assert_eq!(stale, Err("stale draft".into()));
+        assert!(kept && disk == other && retired.get() == 1);
+        assert_eq!(export, Err("review protections".into()));
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_an_export_never_replaces_a_file_and_an_edit_refuses_its_result() {
+        let root = scratch("film-export");
+        let (data, temp, work) = (root.join("data"), root.join("temp"), root.join("work"));
+        let folder = root.join("exports");
+        for dir in [&data, &temp, &work, &folder] {
+            fs::create_dir(dir).unwrap();
+        }
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let mut session = owner(&work, "exporting", 713);
+        session.view.name = "film.mp4".into();
+        let original = fs::read(work.join(crate::video_project::SOURCE)).unwrap();
+        *session.source.write().unwrap() =
+            Some(WorkingCopy::resume(&work, (*session.project).clone()).unwrap());
+        let export = session.export.clone();
+        WINDOWS.lock().unwrap().push(session);
+        fs::write(folder.join("film.mp4"), b"another film").unwrap();
+        let gif = GifOptions {
+            fps: 10,
+            width: 160,
+            optimize: true,
+            quality: 50,
+        };
+        let run =
+            |gif, progress: &dyn Fn(i64)| produce("exporting", &store, &folder, gif, 0, progress);
+        let made = [run(None, &|_| ()), run(Some(gif), &|_| ())];
+        // An edit takes the next number before it waits for the source.
+        let edited = run(None, &|_| {
+            export.fetch_add(1, Ordering::SeqCst);
+        });
+        WINDOWS.lock().unwrap().retain(|s| s.draft != 713);
+        let closed = run(None, &|_| ());
+        let mut names: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(made, [Ok(()), Ok(())]);
+        assert_eq!(edited, Err("cancelled".into()));
+        assert!(closed.is_err());
+        assert_eq!(names, ["film-2.mp4", "film.gif", "film.mp4"]);
+        assert_eq!(fs::read(folder.join("film.mp4")).unwrap(), b"another film");
+        assert_eq!(
+            fs::read(work.join(crate::video_project::SOURCE)).unwrap(),
+            original
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_poster_expires_when_its_owner_cuts_the_start() {
+        let root = scratch("poster-grant");
+        let session = owner(&root, "owner", 711);
+        WINDOWS.lock().unwrap().push(session);
+        let mut duplicate = existing(|s| s.label == "owner").unwrap().unwrap();
+        duplicate.label = "duplicate".into();
+        duplicate.view.preview = Some("copy".into());
+        WINDOWS.lock().unwrap().push(duplicate);
+        assert_eq!(poster("duplicate", "copy").unwrap(), [1]);
+        with_session("owner", |s| {
+            let next = Arc::make_mut(&mut s.editor)
+                .apply(&s.project, Change::Remove(0..SECOND))
+                .unwrap();
+            s.project = Arc::new(next);
+            s.png = Arc::new(vec![2]);
+            s.view.preview = Some("current".into());
+        })
+        .unwrap();
+        assert_eq!(poster("owner", "current").unwrap(), [2]);
+        let expired = poster("duplicate", "copy");
+        WINDOWS.lock().unwrap().retain(|s| s.draft != 711);
+        fs::remove_dir_all(root).unwrap();
+        assert!(expired.is_err());
+    }
+
+    #[test]
+    fn a_history_entry_follows_the_latest_version_and_only_a_discarded_draft_gives_way() {
+        let root = scratch("history-links");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let folder = |id: u128| root.join(format!("KeenShot-{id}"));
+        let entry = |project: &str, saved: Option<&str>| Links {
+            project: Some(project.into()),
+            saved: saved.map(String::from),
+        };
+        // The history in memory: what `relink` changes even when its file cannot be written.
+        let links = std::cell::RefCell::new(vec![Links::default()]);
+        let locked = std::cell::Cell::new(false);
+        let history: History = &|change| {
+            for (id, links) in links.borrow_mut().iter_mut().enumerate() {
+                change(id as u64, links);
+            }
+            if locked.get() {
+                return Err("locked index".into());
+            }
+            Ok(())
+        };
+        let set = |to: Links| links.borrow_mut()[0] = to;
+        let at = || links.borrow()[0].clone();
+        // What Resume opens: nothing means the recording itself.
+        let latest = || {
+            let project = at().project?;
+            store.latest(&project).unwrap().map(|entry| entry.folder)
+        };
+        let open = |source: &Path, previous: Option<&str>| {
+            admit(&store, source, previous, history).unwrap().0
+        };
+        // Closed, then resumed: only what the draft holds is left.
+        let save = |id| {
+            let project = store.resume(id).unwrap().copy.project.clone();
+            publish(&store, id, &project, &root, history).unwrap();
+            let left = fs::read_dir(folder(id)).unwrap().count();
+            assert_eq!(left, 3, "a private note left with the project");
+            assert!(at().project != Some(id.to_string()) || at().saved.is_none());
+        };
+        let edit = |id: u128| {
+            let mut project = store.resume(id).unwrap().copy.project.clone();
+            project.revision += 1;
+            project.silence.push(100..200);
+            Slot::Recovery.save(&store.draft(id), &project).unwrap();
+        };
+        let start = || {
+            let (id, draft) = store.begin(0).unwrap();
+            Slot::Recovery.save(&draft, &fixture(&draft)).unwrap();
+            edit(id);
+            set(entry(&id.to_string(), None));
+            id
+        };
+
+        // A draft from before the note opens and saves; then from the recent list, and back once discarded.
+        let first = start();
+        save(first);
+        assert_eq!(latest(), Some(folder(first)));
+        let second = open(&folder(first), Some(&first.to_string()));
+        assert_eq!(latest(), Some(store.draft(second)));
+        // Neither a draft that does not read for a moment nor a refused discard gives way.
+        let slot = store.draft(second).join("project.json");
+        fs::rename(&slot, root.join("aside")).unwrap();
+        assert!(store.latest(&second.to_string()).is_err());
+        fs::rename(root.join("aside"), &slot).unwrap();
+        let before = at();
+        use std::os::windows::fs::OpenOptionsExt;
+        let busy = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS, to hold a folder
+            .open(store.draft(second))
+            .unwrap();
+        assert!(discard(&store, second, history).is_err());
+        drop(busy);
+        assert_eq!(at(), before);
+        discard(&store, second, history).unwrap();
+        assert_eq!(latest(), Some(folder(first)));
+
+        // Two drafts of one project, moved and opened by its file. The first is closed, resumed and saved.
+        let moved = root.join("moved");
+        fs::rename(folder(first), &moved).unwrap();
+        let third = open(&moved, None);
+        let other = open(&moved, None);
+        assert_eq!(latest(), Some(store.draft(other)));
+        edit(third);
+        save(third);
+        assert_eq!(latest(), Some(store.draft(other)));
+        discard(&store, other, history).unwrap();
+        assert_eq!(latest(), Some(folder(third)));
+        // The other way round: the second is discarded before the first is saved.
+        let fourth = open(&folder(third), Some(&third.to_string()));
+        let other = open(&folder(third), None);
+        discard(&store, other, history).unwrap();
+        assert_eq!(latest(), Some(folder(third)));
+        edit(fourth);
+        save(fourth);
+        assert_eq!(latest(), Some(folder(fourth)));
+        store.forget(&fourth.to_string()).unwrap();
+        assert_eq!(latest(), None);
+
+        // Stopped once published, before the shelf knows: the recording, never the version before.
+        let base = start();
+        save(base);
+        let index = store.data.join("video-recent.json");
+        for discarded in [false, true] {
+            set(entry(&base.to_string(), None));
+            let stopped = open(&folder(base), None);
+            let other = discarded.then(|| open(&folder(base), None));
+            edit(stopped);
+            let rows = fs::read(&index).unwrap();
+            save(stopped);
+            fs::write(&index, rows).unwrap();
+            if let Some(other) = other {
+                discard(&store, other, history).unwrap();
+            }
+            assert_eq!(latest(), None);
+            // Nor does opening the older version bring the entry back to it.
+            set(entry(&stopped.to_string(), Some(&base.to_string())));
+            let older = open(&folder(base), None);
+            assert_eq!(latest(), None);
+            discard(&store, older, history).unwrap();
+            assert_eq!(latest(), None);
+        }
+
+        // Another disk, and a film still read when the draft should go: saved all the same.
+        let disk = std::env::current_exe().unwrap();
+        let disk = disk
+            .parent()
+            .unwrap()
+            .join(format!("links-{}", std::process::id()));
+        let volume = |path: &Path| {
+            path.canonicalize()
+                .unwrap()
+                .components()
+                .next()
+                .map(|c| c.as_os_str().to_owned())
+        };
+        if volume(disk.parent().unwrap()) != volume(&root) {
+            fs::create_dir(&disk).unwrap();
+            set(entry(&base.to_string(), None));
+            let kept = open(&folder(base), None);
+            edit(kept);
+            let project = store.resume(kept).unwrap().copy.project.clone();
+            let film = fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .open(store.draft(kept).join("source.mp4"))
+                .unwrap();
+            let saved = publish(&store, kept, &project, &disk, history);
+            let found = latest();
+            drop(film);
+            assert!(store.sweep() && !store.draft(kept).exists());
+            let public = disk.join(format!("KeenShot-{kept}"));
+            let files = fs::read_dir(&public).unwrap().count();
+            fs::remove_dir_all(&disk).unwrap();
+            assert_eq!((saved, found, files), (Ok(None), Some(public), 3));
+        } else {
+            println!("One volume only: the move to another disk was not exercised.");
+        }
+
+        // Another film under the name of the first folder: its draft is not the entry's.
+        set(entry(&base.to_string(), None));
+        fs::rename(folder(base), root.join("elsewhere")).unwrap();
+        fs::create_dir(folder(base)).unwrap();
+        Slot::Saved
+            .save(&folder(base), &fixture(&folder(base)))
+            .unwrap();
+        let stranger = open(&folder(base), None);
+        assert_eq!((at(), latest()), (entry(&base.to_string(), None), None));
+        discard(&store, stranger, history).unwrap();
+        // Links written by an earlier version, on a discarded draft: the recording again.
+        set(entry(&stranger.to_string(), Some(&fourth.to_string())));
+        assert_eq!(latest(), None);
+
+        // An index that cannot be written stops nothing, and the next try finds the same draft.
+        let films = root.join("films");
+        fs::create_dir(&films).unwrap();
+        fs::copy(root.join("elsewhere/source.mp4"), films.join("0.mp4")).unwrap();
+        locked.set(true);
+        let draft = import(&store, &films, 0, history).unwrap();
+        assert_eq!(latest(), Some(store.draft(draft)));
+        let project = store.resume(draft).unwrap().copy.project.clone();
+        reconnect(&store, draft, &folder(base), &project, history).unwrap();
+        assert!(at().saved.is_some() && latest() == Some(store.draft(draft)));
+        save(draft);
+        let again = open(&folder(draft), None);
+        assert_eq!(latest(), Some(store.draft(again)));
+
+        // A drawing of a saved project is damaged: opened or found again, that project keeps its place and its entry.
+        let drawn = start();
+        let work = store.draft(drawn);
+        let picture = drawings::tests::lay(&work, "rect", [0, 0, 9, 9], [255, 0, 0, 255]);
+        let mut project = store.resume(drawn).unwrap().copy.project.clone();
+        project.revision += 1;
+        let span = 0..100;
+        project.drawings.push(drawings::Drawing { span, picture });
+        Slot::Recovery.save(&work, &project).unwrap();
+        publish(&store, drawn, &project, &root, history).unwrap();
+        let path = folder(drawn).join(drawings::NAME);
+        let mut bytes = fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(path, bytes).unwrap();
+        for again in ["opened", "reconnected"] {
+            let id = open(&folder(drawn), None);
+            let copy = store.resume(id).unwrap().copy;
+            assert!(copy.lost && copy.project.drawings.is_empty());
+            if again == "reconnected" {
+                let found = copy.verify_location(&folder(drawn)).unwrap();
+                reconnect(&store, id, &folder(drawn), &found, history).unwrap();
+            }
+            drop(copy);
+            assert!(store.recent(&drawn.to_string(), None).is_ok(), "{again}");
+            assert_eq!(latest(), Some(store.draft(id)), "{again}");
+            discard(&store, id, history).unwrap();
+            assert_eq!(latest(), Some(folder(drawn)), "{again}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_export_takes_the_whole_name_of_its_project() {
+        for (name, expected) in [
+            ("Demo v1.2 final", "Demo v1.2 final"),
+            ("film.MP4", "film"),
+            ("1797969.mp4", "KeenShot-1797969"),
+            ("été", "été"),
+        ] {
+            assert_eq!(stem(name), expected);
+        }
+    }
+
+    #[test]
+    fn saved_descriptor_survives_a_failed_recent_update() {
+        let root = scratch("missing-recent");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, draft) = store.begin(0).unwrap();
+        let project = fixture(&draft);
+        Slot::Recovery.save(&draft, &project).unwrap();
+        let index = store.data.join("video-recent.json");
+        fs::create_dir(&index).unwrap();
+        let result = save(&store, id, &project, &root);
+        let saved = root.join(format!("KeenShot-{id}"));
+        assert!(!draft.exists() && index.is_dir());
+        assert_eq!(Slot::Saved.open(&saved).unwrap(), project);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(result, Ok(Some(saved.join("project.json"))));
+    }
+
+    /// A film with drawings goes at 30 pictures a second at least, however few its source has.
+    #[test]
+    fn a_poster_without_its_drawings_still_says_the_rate_of_the_film() {
+        let root = scratch("poster-rate");
+        let mut project = fixture(&root);
+        let source = root.join(crate::video_project::SOURCE);
+        let mut writer =
+            media::Writer::create(&source, project.size, project.size, 12, &[1, 1], SCREEN_BPP)
+                .unwrap();
+        for i in 0..24 {
+            let time = i * SECOND / 12;
+            writer.video(&vec![40; 320 * 180 * 4], time).unwrap();
+            for track in 0..2 {
+                writer.audio(track, &[0; 4000], time).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        let film = fs::File::open(&source).unwrap();
+        project.sha256 = crate::video_project::digest(&film).unwrap();
+        let record = drawings::tests::sample("rect", [0, 0, 40, 40], [255, 0, 0, 255]);
+        let picture = drawings::add(&root, &record, project.size).unwrap();
+        let rate = |project: &Project, limit| {
+            let copy = WorkingCopy::resume(&root, project.clone()).unwrap();
+            let (_, fps, undrawn) = poster_within(&copy, project, limit).unwrap();
+            (fps, undrawn)
+        };
+        assert_eq!(rate(&project, Duration::ZERO), (12, false));
+        project.drawings.push(drawings::Drawing {
+            span: 0..SECOND,
+            picture,
+        });
+        let rates = [Duration::from_secs(60), Duration::ZERO].map(|limit| rate(&project, limit));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(rates, [(30, false), (30, true)]);
+    }
+
+    #[test]
+    fn preview_masks_the_whole_frame_across_a_cut_and_refuses_a_mismatched_address() {
+        let root = scratch("poster");
+        let mut project = fixture(&root);
+        project.masks.push((21..22, [30., 0., 40., 180.]));
+        let draft = WorkingCopy::resume(&root, project).unwrap();
+        let poster = image::load_from_memory(&poster_for(&draft, &draft.project).unwrap().0)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(poster.get_pixel(1, 1).0, [0, 0, 0, 255]);
+        assert!(poster.get_pixel(20, 1).0[0] > 20);
+        assert_eq!(poster.get_pixel(31, 1).0, [0, 0, 0, 255]);
+        assert!(super::poster("library", "unknown").is_err());
+        drop(draft);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

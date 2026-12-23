@@ -97,20 +97,24 @@ fn local_file(attributes: u32, tag: u32) -> bool {
 }
 
 fn open_regular(path: &Path) -> Result<(fs::File, u64), String> {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let file = fs::File::options()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
         .map_err(crate::text)?;
+    let len = regular_size(&file)?;
+    Ok((file, len))
+}
+
+pub(crate) fn regular_size(file: &fs::File) -> Result<u64, String> {
+    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO,
+    };
     let meta = file.metadata().map_err(crate::text)?;
     let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
@@ -128,7 +132,7 @@ fn open_regular(path: &Path) -> Result<(fs::File, u64), String> {
     if !meta.is_file() || !local_file(meta.file_attributes(), info.ReparseTag) {
         return Err("not a regular file".into());
     }
-    Ok((file, meta.len()))
+    Ok(meta.len())
 }
 
 fn compatible_mp4(header: &[u8]) -> bool {
@@ -171,6 +175,63 @@ fn open_media(path: &Path) -> Result<(fs::File, String), String> {
         return Err("unexpected media type".into());
     }
     Ok((file, mime))
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn project_preview(label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let mut response = Response::new(Vec::new());
+    response.headers_mut().insert(
+        "Cache-Control",
+        tauri::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(origin) = request.headers().get("Origin") {
+        if origin == "http://tauri.localhost"
+            || origin == "https://tauri.localhost"
+            || (cfg!(debug_assertions) && origin == "http://localhost:1420")
+        {
+            response
+                .headers_mut()
+                .insert("Access-Control-Allow-Origin", origin.clone());
+        }
+    }
+    if let Some(address) = request
+        .uri()
+        .path()
+        .strip_prefix("/project-")
+        .filter(|p| p.contains('/') && request.method() == "GET")
+    {
+        let portion = crate::retouch::studio::portion(label, address);
+        #[cfg(test)]
+        if let Err(error) = &portion {
+            eprintln!("preview portion failed: {error}");
+        }
+        if let Ok((bytes, mime)) = portion {
+            response
+                .headers_mut()
+                .insert("Content-Type", tauri::http::HeaderValue::from_static(mime));
+            response
+                .headers_mut()
+                .insert("Content-Length", bytes.len().into());
+            *response.body_mut() = bytes;
+            return response;
+        }
+    }
+    let poster = request
+        .uri()
+        .path()
+        .strip_prefix("/project-")
+        .filter(|_| request.method() == "GET")
+        .and_then(|token| crate::retouch::studio::poster(label, token).ok());
+    if let Some(bytes) = poster {
+        response.headers_mut().insert(
+            "Content-Type",
+            tauri::http::HeaderValue::from_static("image/png"),
+        );
+        *response.body_mut() = bytes;
+    } else {
+        *response.status_mut() = tauri::http::StatusCode::FORBIDDEN;
+    }
+    response
 }
 
 pub(crate) fn preview(
@@ -462,6 +523,14 @@ fn convert_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regular_size_uses_the_open_handle() {
+        let exe = fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let len = exe.metadata().unwrap().len();
+        assert!(len > 0);
+        assert_eq!(regular_size(&exe).unwrap(), len);
+    }
 
     #[test]
     fn tour_local_cloud_markers_do_not_authorize_redirects() {

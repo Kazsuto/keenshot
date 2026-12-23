@@ -1,6 +1,7 @@
 // The typed contract between the UI and the Rust core.
 // Keep it in sync with src-tauri/src/commands.rs: one entry per #[tauri::command].
-import { type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { Pen } from "./editor/board";
+import { type Channel, type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./i18n";
 
@@ -15,7 +16,44 @@ export type ThumbsState = {
  * (an MP4, or a GIF whose MP4 is kept). */
 export type RecordingInfo = { durationMs: number; bytes: number; gif: boolean; editable: boolean };
 /** What the recording's control bar shows. `converting`: stopped, its file being made. */
-export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean };
+export type RecordState = { recording: boolean; paused: boolean; elapsedMs: number; gif: boolean; converting: boolean; project?: ProjectStatus };
+/** `apps`: with `system`, these applications alone; `null`, the whole PC. */
+export type ProjectInputs = { mic: boolean; system: boolean; device: string | null; apps: string[] | null };
+/** A source without a level is not open. `choices`: those that can be chosen, `related` ones never together. */
+export type ProjectLevels = {
+  folder?: string; mic: number | null; system: number | null;
+  /** `contains`: the other programs open now whose sound comes with it, the last ones first; `stale`: there may be
+   *  more. `closed`: it has no level because it ended. */
+  apps: { name: string; level: number | null; contains: string[]; stale: boolean; closed: boolean }[];
+  choices?: { id: string; name: string; level: number; related: string[]; contains: string[]; stale: boolean }[];
+  /** Among the applications asked about, those that ended. */
+  closed?: string[];
+  /** The film an isolated window would give now. */
+  window?: ProjectFraming;
+};
+export type ProjectFraming = { source: [number, number]; encoded: [number, number] };
+/** What the film gets. `obtained`: the new pictures of the last second. */
+export type ProjectPicture = {
+  requested: number; obtained: number | null; source: [number, number]; encoded: [number, number]; encoder: "card" | "processor" | null;
+};
+export type ProjectStatus = {
+  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "space" | "restart" | "failed" | null;
+  picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
+  mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
+  layout: Demo["bar"]; marks: number; board: ProjectBoard;
+  /** KeenShot's own shortcuts that work now, for the bar to recall. */
+  aids: [Action, string][];
+};
+/** What the bar asks of the drawings on screen. */
+export type DrawOrder = "undo" | "redo" | "delete" | "clear" | "paste";
+/** What an order of the bar can act on now. */
+export type DrawHeld = { undo: boolean; redo: boolean; picked: boolean; any: boolean };
+/** The drawing tools of a take. `active`: the pointer draws instead of going to the application. `round` changes when
+ * the take starts again; `film` is its size in pixels; `full`: no other drawing fits. */
+export type ProjectBoard = { open: boolean; active: boolean; pen: Pen; held: DrawHeld; round: number; film: [number, number]; full: boolean };
+export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs; window: number | null };
+export const studio = new URLSearchParams(location.search).get("studio") === "1";
+export type ProjectOrder = "ready" | "disable" | "erase" | "mark" | "tools" | "draw" | "release" | { pen: Pen } | { order: DrawOrder };
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 /** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
  * `long` past the length most applications take whole, `full` at the limit, where nothing more is added. */
@@ -27,14 +65,16 @@ export type Mics = { list: Microphone[]; default: string | null };
 export type VideoMax = "origin" | "p1080" | "p720";
 export type KeysPosition = "center" | "left" | "right";
 /** What follows a capture or a recording; `retouch`, for a recording only, opens the retouch on it. */
-export type After = { thumbnail: boolean; copy: boolean; save: boolean; retouch: boolean; editor: boolean; pin: boolean };
+export type After = { thumbnail: boolean; copy: boolean; save: boolean; reveal: boolean; retouch: boolean; editor: boolean; pin: boolean };
 
 /** What the retouch shows of its video. `thumb`: it came from a thumbnail, where the result goes back. */
 export type RetouchInfo = { path: string; name: string; bytes: number; width: number; height: number; fps: number; durationMs: number; sound: boolean; thumb: boolean };
 export type VideoQuality = "high" | "medium" | "low";
 export type VideoSound = "keep" | "mono" | "off";
 /** The retouch's settings: the part kept, the share of the size (at most 1), the quality, the sound and its volume (1 keeps it), MP4 or GIF. */
-export type RetouchRequest = { startMs: number; endMs: number; scale: number; quality: VideoQuality; sound: VideoSound; volume: number; gif: boolean };
+export type RetouchRequest = { startMs: number; endMs: number; scale: number; quality: VideoQuality; sound: VideoSound; volume: number; gif: boolean;
+  /** Whether the window closes after a copy; null while the user has not chosen, which closes it. */
+  close?: boolean | null };
 
 export type Format = "png" | "jpeg" | "webp" | "avif";
 export type Crosshair = "off" | "always" | "alt";
@@ -48,6 +88,8 @@ export type Mode = "fullscreen" | "previous" | "window" | "timer" | "icons";
 export type Settings = {
   /** `null` is the Pictures\KeenShot folder. Changed through `folder_pick` only. */
   folder: string | null;
+  projectFolder: string | null;
+  exportFolder: string | null;
   /** File name template: text and `{token}`s. */
   template: string;
   /** The next value of `{counter}`. */
@@ -125,8 +167,17 @@ export type Settings = {
   pinBorder: boolean;
   /** An editor goes down to the taskbar once its image is copied. */
   editorHideAfterCopy: boolean;
+  /** The last action that succeeded on an image and on a video, only offered again, and whether its window then
+   * closes. `videoClose` is null until the user chooses: the retouch closes and a project stays open. */
+  imageAction: ImageAction;
+  imageClose: boolean;
+  videoAction: "mp4" | "gif";
+  videoClose: boolean | null;
   /** What follows a recording. */
   afterRecording: After;
+  editProject: boolean;
+  demo: Demo;
+  projectLook: ProjectLook;
   /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), pointer shown. */
   recBar: boolean;
   recCountdown: boolean;
@@ -169,11 +220,28 @@ export type Settings = {
   gifKeepMp4: boolean;
 };
 
+export type ImageAction = "copy" | "save";
 export type TrayClick = "editor" | "area" | "menu" | "nothing";
 /** What a selection is for. */
 export type Start = "area" | "bar" | "editor" | "record" | "scroll";
 /** What a capture does instead of what the settings want. */
 export type Then = "copy" | "save" | "annotate" | "pin" | "text";
+/** The Demonstration profile of the video projects: what a take prepares and shows around the film while it is `on`. */
+export type Demo = {
+  on: boolean; seconds: number;
+  /** `16:9`, empty for free proportions. */
+  ratio: string;
+  hideIcons: boolean; bar: "full" | "compact" | "vertical"; aids: boolean; prompter: boolean;
+  prompterSize: number;
+  /** Lines a minute. */
+  prompterSpeed: number;
+  prompterOpacity: number;
+};
+/** The control bar and the frame of the video projects. Opacity and dimming in percent. */
+export type ProjectLook = {
+  barPlace: "area" | "top" | "bottom" | "left" | "right"; barOpacity: number;
+  frameColor: string; frameWidth: number; frameDim: number;
+};
 export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
 /** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
 export type Action =
@@ -195,20 +263,24 @@ export type Action =
   | "recordScreen"
   | "recordArea"
   | "recordPause"
+  | "recordMark"
+  | "recordTools"
+  | "recordDraw"
   | "closeAll"
   | "pinsHide";
 /** Keys as the core reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty for none; `on` false gives them back. */
 export type Binding = { keys: string; on: boolean };
-/** Each action's shortcut; `refused` when Windows or another application holds its keys. */
+/** Each action's shortcut; `refused` when Windows or another application holds its keys, `holder` the
+ *  action of KeenShot that has them. */
 export type ShortcutsView = {
-  rows: (Binding & { action: Action; refused: boolean })[];
+  rows: (Binding & { action: Action; refused: boolean; holder: Action | null })[];
   /** Windows opens its own capture tool on Print Screen. */
   printScreenReserved: boolean;
 };
 
 export type Kind = "image" | "video" | "gif";
 /** A capture the history keeps: `id` is when it was taken (ms since 1970) and names its copy, `<id>.png`. */
-export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean; app?: string };
+export type HistoryEntry = { id: number; name: string; kind: Kind; bytes: number; durationMs?: number | null; agent?: boolean; app?: string; videoProject?: string };
 /** An entry the history search found: the line read in it where the first word is, and that word's place in the line,
  * in characters ([start, end)). Both are left out (empty line, no bold) when only the program was asked for. */
 export type HistoryHit = { id: number; line: string; bold?: [number, number] | null };
@@ -233,6 +305,7 @@ export type Listed = { id: number; title: string };
 
 /** The captures folder, and whether KeenShot can write to it. */
 export type Folder = { path: string; usable: boolean };
+export type Destination = "projects" | "exports";
 /** An AI agent KeenShot can connect itself to: found on this PC or not, whether its command can say if it is connected
  *  (`checkable`), and connected or not (`null`: it cannot say, or was not asked). */
 export type AgentClient = { id: "claude" | "codex" | "opencode"; found: boolean; checkable: boolean; connected: boolean | null; add: string; remove: string | null };
@@ -264,6 +337,61 @@ export type PinAction = "copy" | "copy_text" | "save" | "annotate" | "lock" | "u
  * update check and no PATH option. */
 export type UpdateState = { current: string; available: { version: string; notes: string[]; french: string[] } | null; store: boolean };
 
+export type ProjectEntry = { id: string; folder: string; bytes: number | null; interrupted: boolean };
+export type ProjectOpen = "pick" | { library: string } | { history: number } | { draft: string } | { recent: string } | { locate: string } | { forget: string } | { delete: string };
+export type Span = { start: number; end: number };
+export type AudioTrack = { stream: number; role: "microphone" | "system" | "mixed" | "unlabeled"; percent: number; shiftMs: number };
+export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span }
+  | { restore: { index: number; left: boolean; ticks: number } }
+  | { level: { stream: number; percent: number } } | { shift: { stream: number; ms: number } }
+  // Spans are on the edited clock. An index replaces that item, null adds one.
+  | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
+  | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
+  | { silence: { index: number | null; span: Span } } | { removeSilence: number }
+  | { removeMark: number }
+  // `picture` is the name `projectDrawing` gave.
+  | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number };
+/** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
+export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
+/** Left, top, right, bottom in source pixels. */
+export type Rect = [number, number, number, number];
+/** What an export would give. */
+export type Outcome = { size: [number, number]; bytes: number };
+export type ProjectView = {
+  /** Zooms, masks, silences and drawings come with where they show, null once their whole passage is removed. */
+  edit: {
+    duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
+    zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
+    /** From the back to the front, by the name of their record. */
+    drawings: [Span | null, string][];
+    undo: boolean; redo: boolean;
+  };
+  name: string;
+  size: [number, number];
+  tracks: number;
+  recovered: boolean;
+  /** It opened without some of its drawings: they were gone. */
+  lost: boolean;
+  /** Its last edits could not be read: an older version opened. */
+  older: boolean;
+  /** The poster leaves the drawings aside: they take too long to lay. The film has them. */
+  undrawn: boolean;
+  readOnly: boolean;
+  preview: string | null;
+  destination: string | null;
+  saved: string | null;
+  mp4: Outcome;
+  gif: Outcome;
+  /** The last file exported from this window. */
+  exported: string | null;
+};
+export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+  | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
+export type PlayerOrder = "clock" | "stop" | { start: number }
+  | { arm: { rect: number[]; solo?: number; running: boolean } }
+  | { clip: Span & { repeat: boolean; last: boolean } };
+export type PlayerEvent = `ready:${number}` | "buffered" | "failed" | "ended";
+
 type Commands = {
   quit: () => void;
   toast_act: (request: { key: string }) => void;
@@ -287,6 +415,17 @@ type Commands = {
   /** Starts recording this rectangle of the calling overlay's screen, in physical pixels. */
   /** `delay`: seconds counted down first, instead of the settings' countdown. */
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
+  project_probe: (request: { probe: "inspect" | "levels" | "close" | { apps: string[] } | { test: ProjectInputs } | { window: number } }) => ProjectLevels;
+  project_start: (request: { plan: ProjectPlan }) => void;
+  project_control: (request: { action: ProjectOrder }) => void;
+  /** From the page over the film: the names of the drawings on screen, from the back, or the keyboard for a text. */
+  project_draw: (request: { change: { show: { round: number; shown: string[]; past: string[]; state: DrawHeld } } | { keyboard: boolean } }) => void;
+  /** The text of the prompter, after `text` took its place when there is one. In memory alone. */
+  project_prompter: (request: { text: string | null }) => string;
+  project_list: () => ProjectEntry[];
+  project_open: (args: { request: ProjectOpen }) => void;
+  project_document: (args: { action: ProjectAction }) => ProjectView | null;
+  project_player: (args: { preview: string; id: number; order: PlayerOrder; events?: Channel<PlayerEvent> }) => [number, number];
   /** Records the whole screen under the pointer at once. */
   record_screen: () => void;
   record_do: (request: { action: RecordAction }) => void;
@@ -426,9 +565,9 @@ type Commands = {
   settings_set: (request: { settings: Settings }) => Settings;
   /** The file name the template would give a capture taken now. */
   name_preview: (request: { template: string }) => string;
-  folder_info: () => Folder;
+  folder_info: (args?: { destination?: Destination }) => Folder | null;
   /** Asks for a new captures folder; an unusable one comes back refused. `null` when cancelled. */
-  folder_pick: () => Folder | null;
+  folder_pick: (args?: { destination?: Destination }) => Folder | null;
   /** The capture the core asks to dress: width and height as little-endian u32, then RGBA pixels. */
   style_source: (job: { id: number }) => ArrayBuffer;
   /** The desktop's wallpaper: width and height as little-endian u32, then RGBA pixels. */
@@ -445,8 +584,9 @@ export const call = <K extends keyof Commands>(name: K, ...args: Parameters<Comm
 export type EditorOutput = "copy" | "save" | "save_as" | "done" | "drag";
 
 /** Sends the editor's flat image, raw RGBA, where `action` says, followed by its `project` (FORMAT.md), which the
- * history keeps with the image `done` makes; resolves to the file written, if any. */
-export const editorOutput = (action: EditorOutput, image: ImageData, project = new Uint8Array()) => {
+ * history keeps with the image `done` makes; resolves to the file written, if any. `close`: the page closes after a
+ * copy or a save, a choice kept once it succeeded. */
+export const editorOutput = (action: EditorOutput, image: ImageData, close: boolean, project = new Uint8Array()) => {
   // Without a project the pixels go as they are, never copied: Copy, Save and Drag send a 4K image often.
   let body = new Uint8Array(image.data.buffer);
   if (project.length) {
@@ -455,7 +595,7 @@ export const editorOutput = (action: EditorOutput, image: ImageData, project = n
     body.set(project, image.data.length);
   }
   return invoke<string | null>("editor_output", body, {
-    headers: { action, width: String(image.width), project: String(project.length) },
+    headers: { action, width: String(image.width), project: String(project.length), close: String(close) },
   });
 };
 
@@ -475,6 +615,19 @@ export const editorSensitive = (image: ImageData) =>
 /** Saves the calling editor's project (the bytes of its file, FORMAT.md) where the user chooses; resolves to the
  * file written, or `null` when the dialog was cancelled. */
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);
+
+/** Keeps a drawing of the calling take or project (its record, FORMAT.md); resolves to its name. */
+export const projectDrawing = (record: Uint8Array) => invoke<string>("project_drawing", record);
+
+/** The picture on the clipboard, read when the user asks to lay it over a film. The project keeps it, once and no larger
+ * than its film: the name of its record, and its PNG. */
+export const projectPaste = async () => {
+  const bytes = await invoke<ArrayBuffer>("project_paste");
+  return { name: new TextDecoder().decode(new Uint8Array(bytes, 0, 64)), png: new Uint8Array(bytes, 64) };
+};
+
+/** What the core answers when a project has no room for another drawing. */
+export const DRAW_FULL = "no room for this drawing";
 
 /** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */
 export type NoteState = "open" | "done";
@@ -531,11 +684,15 @@ export type Events = {
    * bar (in Video mode for `record`), opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
   "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null; link: boolean };
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
-  "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
+  "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean; project: boolean };
   "record:state": RecordState;
+  /** To the drawings of a take, from its bar. */
+  "draw:order": DrawOrder;
   /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;
+  /** Sent to one project: how far its export is, 0 to 100. */
+  "project:export": number;
   "overlay:reset": null;
   /** The bar's mode and delay, for the overlays of the other screens. */
   "overlay:mode": { mode: string; delay: number };
@@ -551,6 +708,8 @@ export type Events = {
   "pin:state": { locked: boolean };
   /** An entry entered or left the history. */
   "history:changed": null;
+  "history:drop": boolean;
+  "editor:hover": boolean;
   /** A link asks the open preferences for one of their pages. */
   "preferences:page": string;
   /** The settings changed; every surface follows. */

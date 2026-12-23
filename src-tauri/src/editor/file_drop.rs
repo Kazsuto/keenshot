@@ -1,4 +1,4 @@
-//! Explorer drops on the empty editor. Only take names from OLE: Tauri's default handler
+//! Explorer drops on the empty editor and Studio history. Only take names from OLE: Tauri's default handler
 //! inspects paths and grants access to directories before delivering its event.
 use std::ffi::OsString;
 use std::os::windows::{ffi::OsStringExt, fs::MetadataExt};
@@ -48,7 +48,7 @@ struct Target {
 
 pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     unsafe extern "system" fn clear_child(hwnd: HWND, _: LPARAM) -> BOOL {
-        // SAFETY: EnumChildWindows supplied a descendant of this editor. Let OLE find the parent.
+        // SAFETY: EnumChildWindows supplied a descendant of this window. Let OLE find the parent.
         let _ = unsafe { RevokeDragDrop(hwnd) };
         true.into()
     }
@@ -158,5 +158,29 @@ impl IDropTarget_Impl for Target_Impl {
             std::thread::Builder::new().spawn(move || super::dropped(&app, &label, path))?;
         }
         Ok(())
+    }
+}
+
+/// Exercise the Explorer data format on the hidden history window without
+/// starting a system drag, activating a window or moving the pointer.
+#[cfg(test)]
+pub(crate) fn trial_drop(window: WebviewWindow, path: PathBuf) {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+    let target: IDropTarget = Target {
+        app: window.app_handle().clone(),
+        label: window.label().to_owned(),
+    }
+    .into();
+    let mut effect = DROPEFFECT_COPY;
+    // SAFETY: the window thread has OLE initialized by install. Only the
+    // trial's own local files are used. The data and effect outlive Drop.
+    unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None).unwrap();
+        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+        target
+            .Drop(&data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut effect)
+            .unwrap();
     }
 }

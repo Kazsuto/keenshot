@@ -7,7 +7,7 @@ targets = ["x86_64-pc-windows-msvc"]
 unmaintained = "workspace"
 
 [licenses]
-# Permissive licences only, the list of AGENTS.md. MPL-2.0 is allowed while the code is used unmodified.
+# Permissive licences only, the same list as `scripts/licenses.mjs`. MPL-2.0 is allowed while the code is used unmodified.
 allow = [
     "MIT",
     "Apache-2.0",
