@@ -4,7 +4,6 @@ use crate::text;
 use crate::video_project::gestures::{Button, Motion, Shape};
 use pointer::Sample;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
@@ -218,16 +217,6 @@ pub fn included(apps: &[audio::apps::App]) -> Result<(Vec<Vec<String>>, bool), S
 
 pub fn closed(id: &str) -> bool {
     audio::apps::closed(id)
-}
-
-fn date() -> Option<i64> {
-    let (mut counter, mut rate) = (0, 0);
-    // SAFETY: both output pointers are writable local i64s.
-    unsafe {
-        QueryPerformanceCounter(&mut counter).ok()?;
-        QueryPerformanceFrequency(&mut rate).ok()?;
-    }
-    (rate > 0).then(|| (i128::from(counter) * i128::from(SECOND) / i128::from(rate)) as i64)
 }
 
 enum Shots {
