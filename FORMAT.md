@@ -117,6 +117,12 @@ A recording can keep where the pointer went in `gestures.jsonl`, beside `source.
 | `gestures` | array | The SHA-256 of `gestures.jsonl`, as 32 numbers. Left out when there is no such file. |
 | `pointer` | object | Only in a film whose picture has no pointer. It needs `gestures`. Left out otherwise. |
 | `pointer.scale` | number | Pixels of the film for one pixel of the screen at 100 %, from 0.01 to 10: `1.5` for a screen at 150 % filmed at its own size. |
+| `pointer.look` | object | What the edit changed. Left out when nothing did. A field missing from it takes its default. |
+| `pointer.look.light` | boolean | A light body with a dark edge, instead of the opposite. `false` by default. |
+| `pointer.look.size` | number | In percent of its size on the screen, 25 to 400. `100` by default. |
+| `pointer.look.steady` | boolean | One speed along the same path between two clicks or two rests. `false` by default. |
+| `pointer.look.smoothing` | number | In percent, 0 (the default) to 100: how much the path is averaged. |
+| `pointer.look.hide` | boolean | Faded out after 2 seconds without a move. `false` by default. |
 
 Each line of `gestures.jsonl` is a compact JSON array of 128 bytes at most: a time in `source.mp4`, in units of 100 ns, then what happened. Times never decrease.
 

@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
+import { PointerLook } from "./PointerLook";
 import { Aim, aimAt, aimed, Items, Lanes, type Aiming, type Pick } from "./ProjectFraming";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
@@ -620,6 +621,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={() => { stop.current(); setError(false); seek(at < range.start || at >= range.end ? range.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => { setError(false); setAiming(aimAt(view.edit, view.size, lane, index, span)); }}
           onChange={(change, span) => void edit(change, span?.start)} />
+        {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
           edit={edit} protectedSound={view.edit.silence.length > 0 || cuts.length > 0} mute={() => {

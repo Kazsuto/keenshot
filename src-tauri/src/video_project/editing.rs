@@ -51,6 +51,8 @@ pub enum Change {
         picture: String,
     },
     RemoveDrawing(usize),
+    /// Only in a film that has one to draw.
+    Pointer(pointer::Look),
     Undo,
     Redo,
 }
@@ -68,6 +70,7 @@ pub struct EditView {
     silence: Vec<Option<Range<i64>>>,
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, String)>,
+    pointer: Option<pointer::Look>,
     undo: bool,
     redo: bool,
 }
@@ -83,6 +86,7 @@ struct State {
     silence: Vec<Range<i64>>,
     marks: Vec<i64>,
     drawings: Vec<drawings::Drawing>,
+    pointer: Option<pointer::Pointer>,
 }
 
 /// The source span for a span on the edited clock. A side the user did not
@@ -138,6 +142,7 @@ impl Editor {
                 silence: project.silence.clone(),
                 marks: project.marks.clone(),
                 drawings: project.drawings.clone(),
+                pointer: project.pointer.clone(),
                 ..Default::default()
             }),
             undo: VecDeque::new(),
@@ -197,6 +202,7 @@ impl Editor {
                 .iter()
                 .map(|d| (timeline.shown(&d.span), d.picture.clone()))
                 .collect(),
+            pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
         })
@@ -330,6 +336,9 @@ impl Editor {
                         )?;
                     }
                     Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
+                    Change::Pointer(look) => {
+                        next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
+                    }
                     Change::Undo | Change::Redo => return Err("invalid change".into()),
                 }
                 self.redo.clear();
@@ -348,6 +357,7 @@ impl Editor {
         p.silence.clone_from(&self.state.silence);
         p.marks.clone_from(&self.state.marks);
         p.drawings.clone_from(&self.state.drawings);
+        p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision
             .checked_add(1)

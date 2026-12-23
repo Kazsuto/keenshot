@@ -280,6 +280,13 @@ In a **Project** take, choose what happens to the pointer beside **Gestures**, o
 
 **The rebuilt pointer needs the gestures**, the private record of where the pointer went. If you choose **Stop gestures**, it stops showing from that moment. If you choose **Erase gestures**, the film has no pointer at all. A take recovered after an interruption has none either.
 
+In the editing window, open **Pointer** to change the rebuilt one over the whole film:
+
+- **Style** and **Size (%)** make it easier to see.
+- **Movement** replays your own pace, or goes at a constant speed between two clicks or two rests.
+- **Smoothing (%)** rounds off hesitations. Clicks stay exactly where you made them.
+- **Hide when it rests** fades it out after 2 seconds without a move.
+
 ### Draw during a take (Studio development builds only)
 
 1. During a **Project** take, press `Ctrl+Alt+B` or choose **Show the drawing tools** on the control bar.

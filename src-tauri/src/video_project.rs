@@ -685,9 +685,44 @@ pub(crate) mod tests {
         project.gestures = Some([0; 32]);
         project.timeline().unwrap();
         for scale in [0., -1., 11., f64::NAN] {
-            project.pointer = Some(pointer::Pointer { scale });
+            project.pointer = Some(pointer::Pointer {
+                scale,
+                ..pointer::Pointer::new(1.)
+            });
             assert!(project.timeline().is_err(), "{scale}");
         }
+    }
+
+    #[test]
+    fn the_look_of_a_pointer_changes_undoes_and_never_adds_one() {
+        use editing::{Change, Editor};
+        let mut project: Project = serde_json::from_str(UNMARKED).unwrap();
+        let look = |change: serde_json::Value| -> Result<Change, _> {
+            serde_json::from_value(serde_json::json!({ "pointer": change }))
+        };
+        let large = || look(serde_json::json!({"size": 150, "steady": true})).unwrap();
+        assert!(Editor::new(&project).apply(&project, large()).is_err());
+        (project.gestures, project.pointer) = (Some([0; 32]), Some(pointer::Pointer::new(1.25)));
+        let mut editor = Editor::new(&project);
+        let edited = editor.apply(&project, large()).unwrap();
+        let json = serde_json::to_string(&edited).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), edited);
+        assert_eq!(edited.pointer.as_ref().unwrap().scale, 1.25);
+        assert_ne!(edited.pointer, project.pointer);
+        let view = serde_json::to_value(editor.view(&edited).unwrap()).unwrap();
+        assert_eq!(view["pointer"]["size"], 150);
+        for bad in [
+            serde_json::json!({"size": 24}),
+            serde_json::json!({"size": 401}),
+            serde_json::json!({"smoothing": 101}),
+        ] {
+            let bad = look(bad).unwrap();
+            assert!(editor.clone().apply(&edited, bad).is_err());
+        }
+        // The size of the screen is a fact of the take.
+        assert!(look(serde_json::json!({"scale": 2})).is_err());
+        let back = editor.apply(&edited, Change::Undo).unwrap();
+        assert_eq!(back.pointer, project.pointer);
     }
 
     #[test]

@@ -352,7 +352,10 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
-  | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number };
+  | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number }
+  | { pointer: PointerLook };
+/** How the pointer drawn again shows. Sizes and smoothing in percent; `steady` is one speed between two clicks or rests. */
+export type PointerLook = { light: boolean; size: number; steady: boolean; smoothing: number; hide: boolean };
 /** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
 export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
 /** Left, top, right, bottom in source pixels. */
@@ -366,6 +369,8 @@ export type ProjectView = {
     zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
     /** From the back to the front, by the name of their record. */
     drawings: [Span | null, string][];
+    /** Null when the film has the pointer it was recorded with, or none. */
+    pointer: PointerLook | null;
     undo: boolean; redo: boolean;
   };
   name: string;

@@ -2176,7 +2176,7 @@ fn render_to(
         let start = segment.source.start - origin + (first - segment.output.start);
         let end = start + (last - first);
         if let Some(pointer) = &mut pointer {
-            pointer.enter(origin + start)?;
+            pointer.enter(origin + start, &segment.source)?;
         }
         let mut mix = trial.mix(from, levels, start, end, origin)?;
         if let Some(mix) = &mut mix {

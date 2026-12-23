@@ -10,11 +10,23 @@ use std::io::{BufRead, BufReader, SeekFrom};
 /// the journal from its beginning.
 const BACK: i64 = 30 * SECOND;
 /// Far more than a mouse sends in that time. A received journal can hold anything.
-const MOST: usize = 200_000;
+const MOST: usize = 400_000;
 const PRESS: i64 = SECOND * 8 / 100;
 const RELEASE: i64 = SECOND * 15 / 100;
 /// How much smaller the pointer gets while a button is held.
 const PRESSED: f64 = 0.16;
+
+/// Without a move for this long, it rests: a steady motion stops there too.
+const REST: i64 = SECOND * 15 / 100;
+/// The longest steady stretch. On the clock of the source, so that a portion finds the same ones.
+const STRETCH: i64 = 5 * SECOND;
+/// How far the smoothing looks on each side, at 100 %.
+const SMOOTH: i64 = SECOND / 4;
+const SAMPLES: i32 = 24;
+/// At rest for this long, it fades out, and is back just before it moves.
+const IDLE: i64 = 2 * SECOND;
+const FADE: i64 = SECOND * 3 / 10;
+const RETURN: i64 = SECOND / 5;
 
 /// Only in a film whose pictures have no pointer.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -22,17 +34,68 @@ const PRESSED: f64 = 0.16;
 pub struct Pointer {
     /// Pixels of the film for one pixel of the screen at 100 %.
     pub scale: f64,
+    #[serde(default, skip_serializing_if = "Look::plain")]
+    pub look: Look,
+}
+
+/// What the edit can change.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Look {
+    /// A light body and a dark edge, instead of the opposite.
+    light: bool,
+    /// In percent.
+    size: u16,
+    /// One speed between two clicks or two rests, along the same path.
+    steady: bool,
+    /// In percent.
+    smoothing: u8,
+    /// Out of sight at rest.
+    hide: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            light: false,
+            size: 100,
+            steady: false,
+            smoothing: 0,
+            hide: false,
+        }
+    }
+}
+
+impl Look {
+    fn plain(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn reach(&self) -> i64 {
+        SMOOTH * i64::from(self.smoothing) / 100
+    }
+
+    /// How long after a moment the journal still changes what shows then.
+    fn ahead(&self) -> i64 {
+        let steady = if self.steady { STRETCH + REST } else { 0 };
+        let back = if self.hide { RETURN } else { 0 };
+        (self.reach() + steady).max(back)
+    }
 }
 
 impl Pointer {
     pub fn new(scale: f64) -> Self {
         Self {
             scale: scale.clamp(0.01, 10.),
+            look: Look::default(),
         }
     }
 
     pub fn valid(&self) -> bool {
-        (0.01..=10.).contains(&self.scale)
+        let Look {
+            size, smoothing, ..
+        } = self.look;
+        (0.01..=10.).contains(&self.scale) && (25..=400).contains(&size) && smoothing <= 100
     }
 }
 
@@ -132,12 +195,48 @@ struct State {
     shape: Shape,
     /// 0, up to 1 while a button is held.
     press: f64,
+    opacity: f64,
+}
+
+/// A stretch covered at one speed.
+struct Leg {
+    span: Range<i64>,
+    /// How far each point is from the first one, along the path.
+    path: Vec<(f64, [f64; 2])>,
+}
+
+impl Leg {
+    fn at(&self, at: i64) -> Option<[f64; 2]> {
+        let share = (at - self.span.start) as f64 / (self.span.end - self.span.start) as f64;
+        let far = self.path.last()?.0 * share;
+        let next = self.path.partition_point(|(length, _)| *length <= far);
+        let (from, a) = *self.path.get(next.checked_sub(1)?)?;
+        let Some((to, b)) = self.path.get(next) else {
+            return Some(a);
+        };
+        let share = (far - from) / (to - from);
+        Some([0, 1].map(|n| a[n] + (b[n] - a[n]) * share))
+    }
+}
+
+/// In the middle of its pixel.
+fn point(event: &Event) -> Option<[f64; 2]> {
+    let (x, y, ..) = event.1?;
+    Some([f64::from(x) + 0.5, f64::from(y) + 0.5])
+}
+
+/// A button went down or up here: the pointer is exactly there then.
+fn pressing(event: &Event) -> bool {
+    !matches!(event.1, None | Some((.., Motion::Move)))
 }
 
 /// The pointer over the pictures of one rendering, from its first to its last.
 pub(crate) struct Shown<'a> {
     pointer: &'a Pointer,
     trail: Trail,
+    /// What the film keeps around the pictures shown: nothing is taken from what it removes.
+    kept: Range<i64>,
+    leg: Option<Leg>,
     /// Pixels of these pictures for one of the film: a preview can be smaller.
     ratio: f64,
     size: (u32, u32),
@@ -160,30 +259,173 @@ impl<'a> Shown<'a> {
                 events: VecDeque::new(),
                 ended: false,
             },
+            kept: 0..i64::MAX,
+            leg: None,
             ratio: f64::from(size.0) / f64::from(film.0),
             size,
             sprites: Vec::new(),
         })
     }
 
-    /// The next pictures start at `at`, on the source clock.
-    pub fn enter(&mut self, at: i64) -> Result<(), String> {
+    /// The next pictures start at `at`, on the source clock, inside the passage `kept`.
+    pub fn enter(&mut self, at: i64, kept: &Range<i64>) -> Result<(), String> {
+        self.kept = kept.clone();
+        self.leg = None;
         self.trail.seek(at - BACK)
     }
 
     /// Whether it changes while this source range is shown.
     pub fn moves(&mut self, shown: &Range<i64>) -> Result<bool, String> {
-        self.trail.hold(shown.start, shown.end)?;
-        let lasting = |event: &Event| {
-            let presses = matches!(event.1, Some((.., Motion::Down(_) | Motion::Up(_))));
-            event.0 + if presses { RELEASE } else { 0 } > shown.start
-        };
+        let look = &self.pointer.look;
+        let ahead = look.ahead();
+        self.trail.hold(shown.start, shown.end + ahead)?;
+        // Between two moves of a steady stretch there is less than a rest.
+        let steady = if look.steady { REST } else { 0 };
+        let before = (look.reach() + steady).max(if look.hide { RETURN } else { 0 });
+        let after = look.reach() + steady;
         let mut events = self.trail.events.iter();
-        Ok(events.any(|event| event.0 < shown.end && lasting(event)))
+        Ok(events.any(|event| {
+            let after = after.max(if pressing(event) { RELEASE } else { 0 });
+            let fading = event.0 + IDLE..event.0 + IDLE + FADE;
+            event.0 - before < shown.end && event.0 + after > shown.start
+                || look.hide && fading.start < shown.end && fading.end > shown.start
+        }))
+    }
+
+    /// Where it was at `at`, at one speed between the moments that count.
+    fn steady(&mut self, at: i64) -> Option<[f64; 2]> {
+        if let Some(leg) = self.leg.as_ref().filter(|leg| leg.span.contains(&at)) {
+            return leg.at(at);
+        }
+        let events = &self.trail.events;
+        let next = events.partition_point(|event| event.0 <= at);
+        let last = next.checked_sub(1)?;
+        let rests = |n: usize| {
+            let after = events.get(n + 1).filter(|event| event.1.is_some());
+            after.is_none_or(|event| event.0 - events[n].0 >= REST)
+        };
+        if rests(last) {
+            return point(&events[last]);
+        }
+        let stretch = at.div_euclid(STRETCH) * STRETCH;
+        let low = stretch.max(self.kept.start);
+        let high = (stretch + STRETCH).min(self.kept.end);
+        let mut from = last;
+        while from > 0
+            && events[from].0 > low
+            && !pressing(&events[from])
+            && events[from - 1].1.is_some()
+            && !rests(from - 1)
+        {
+            from -= 1;
+        }
+        let first = events[from].0.max(low);
+        let (mut path, mut end) = (Vec::<(f64, [f64; 2])>::new(), high);
+        for (n, event) in events.iter().enumerate().skip(from) {
+            if n >= next && event.0 >= high {
+                break;
+            }
+            let to = point(event)?;
+            let (length, before) = path.last().copied().unwrap_or((0., to));
+            let step = (to[0] - before[0]).hypot(to[1] - before[1]);
+            if path.is_empty() || step > 0. {
+                path.push((length + step, to));
+            }
+            if n >= next && (pressing(event) || rests(n)) {
+                end = event.0;
+                break;
+            }
+        }
+        let span = first..end;
+        self.leg = Some(Leg { span, path });
+        self.leg.as_ref()?.at(at)
+    }
+
+    /// Where it was at `at`, before any smoothing.
+    fn on(&mut self, at: i64) -> Option<[f64; 2]> {
+        if self.pointer.look.steady {
+            return self.steady(at);
+        }
+        let next = self.trail.events.partition_point(|event| event.0 <= at);
+        point(self.trail.events.get(next.checked_sub(1)?)?)
+    }
+
+    /// Its average place around `at`, never looking past `from` or `to`.
+    fn mean(&mut self, at: i64, from: Option<i64>, to: Option<i64>) -> Option<[f64; 2]> {
+        let reach = self.pointer.look.reach() as f64;
+        let (mut sum, mut weight) = ([0.; 2], 0.);
+        for n in 0..SAMPLES {
+            let side = f64::from(2 * n + 1 - SAMPLES) / f64::from(SAMPLES);
+            let share = 1. - side.abs();
+            let near = (at + (reach * side) as i64)
+                .max(from.unwrap_or(i64::MIN))
+                .min(to.unwrap_or(i64::MAX));
+            let [x, y] = self.on(near)?;
+            sum = [sum[0] + x * share, sum[1] + y * share];
+            weight += share;
+        }
+        Some(sum.map(|n| n / weight))
+    }
+
+    /// Where it shows at `at`: exactly where it was at each click, at both ends of its path and of the passage.
+    fn place(&mut self, at: i64) -> Option<[f64; 2]> {
+        let reach = self.pointer.look.reach();
+        if reach == 0 {
+            return self.on(at);
+        }
+        let mut from = Some(self.kept.start).filter(|start| at - start <= reach);
+        let mut to = Some(self.kept.end - 1).filter(|end| end - at <= reach && *end > at);
+        let events = &self.trail.events;
+        let first = events.partition_point(|event| event.0 < at - reach);
+        for (n, event) in events.iter().enumerate().skip(first) {
+            let starts = n == 0 || events[n - 1].1.is_none();
+            let exact = match event.1 {
+                None => event.0 - 1,
+                Some(_) if starts || pressing(event) => event.0,
+                Some(_) => continue,
+            };
+            if exact > at + reach {
+                break;
+            }
+            if exact <= at {
+                from = from.max(Some(exact));
+            } else {
+                to = Some(to.map_or(exact, |to| to.min(exact)));
+            }
+        }
+        let mut place = self.mean(at, from, to)?;
+        // Each exact place pulls the average to it, more and more as it comes near, and none reaches the next one.
+        let apart = from
+            .zip(to)
+            .map_or(reach, |(from, to)| to - from)
+            .min(reach);
+        for exact in [from, to].into_iter().flatten() {
+            let near = (1. - (at - exact).abs() as f64 / apart as f64).max(0.);
+            let pull = near * near * (3. - 2. * near);
+            if pull > 0. {
+                let (real, mean) = (self.on(exact)?, self.mean(exact, from, to)?);
+                place = [0, 1].map(|n| place[n] + (real[n] - mean[n]) * pull);
+            }
+        }
+        Some(place)
+    }
+
+    fn opacity(&self, at: i64) -> f64 {
+        if !self.pointer.look.hide {
+            return 1.;
+        }
+        let events = &self.trail.events;
+        let next = events.partition_point(|event| event.0 <= at);
+        let since = next.checked_sub(1).map_or(0, |last| at - events[last].0);
+        let left = (since - IDLE) as f64 / FADE as f64;
+        // Not for a move the film removes.
+        let coming = events.get(next).filter(|event| event.0 < self.kept.end);
+        let back = coming.map_or(0., |event| 1. - (event.0 - at) as f64 / RETURN as f64);
+        (1. - left).max(back).clamp(0., 1.)
     }
 
     fn state(&mut self, at: i64) -> Result<Option<State>, String> {
-        self.trail.hold(at, at)?;
+        self.trail.hold(at, at + self.pointer.look.ahead())?;
         let past = self.trail.events.iter().take_while(|event| event.0 <= at);
         let (mut place, mut down, mut up) = (None, None, None);
         for event in past {
@@ -196,15 +438,21 @@ impl<'a> Shown<'a> {
             }
         }
         let ramp = |from: i64, length: i64| ((at - from) as f64 / length as f64).min(1.);
+        let shown = self.opacity(at);
         let press = match (down.filter(|down| *down > at - BACK), up) {
             (None, _) => 0.,
             (Some(down), None) => ramp(down, PRESS),
             (Some(_), Some(up)) => 1. - ramp(up, RELEASE),
         };
-        Ok(place.map(|(x, y, shape, _)| State {
-            at: [f64::from(x) + 0.5, f64::from(y) + 0.5],
+        let Some(((.., shape, _), at)) = place.zip(self.place(at)) else {
+            return Ok(None);
+        };
+        let held = press > 0.;
+        Ok(Some(State {
+            at,
             shape,
             press,
+            opacity: if held { 1. } else { shown },
         }))
     }
 
@@ -214,18 +462,21 @@ impl<'a> Shown<'a> {
             at: [x, y],
             shape,
             press,
+            opacity,
         }) = self.state(at)?
         else {
             return Ok(());
         };
         if !self.sprites.iter().any(|(known, _)| *known == shape) {
-            let sprite = Sprite::new(shape, self.pointer.scale * self.ratio);
+            let look = &self.pointer.look;
+            let scale = self.pointer.scale * self.ratio * f64::from(look.size) / 100.;
+            let sprite = Sprite::new(shape, scale, look.light);
             self.sprites.push((shape, sprite));
         }
         let sprite = self.sprites.iter().find(|(known, _)| *known == shape);
         let (_, sprite) = sprite.ok_or("missing pointer")?;
         let place = [x * self.ratio, y * self.ratio];
-        sprite.stamp(pixels, self.size, place, 1. - PRESSED * press)
+        sprite.stamp(pixels, self.size, place, 1. - PRESSED * press, opacity)
     }
 }
 
@@ -298,7 +549,8 @@ fn distance(shape: Shape, p: [f64; 2]) -> f64 {
 }
 
 impl Sprite {
-    fn new(shape: Shape, scale: f64) -> Self {
+    fn new(shape: Shape, scale: f64, light: bool) -> Self {
+        let (dark, bright) = if light { (1., 0.07) } else { (0.07, 1.) };
         let [left, top, right, bottom] = BOUNDS.map(|side| (side * scale).abs().ceil());
         let (width, height) = ((left + right) as usize, (top + bottom) as usize);
         let hot = [left, top];
@@ -306,9 +558,9 @@ impl Sprite {
         let pixels = (0..width * height).map(|n| {
             let far = distance(shape, [place(n % width, hot[0]), place(n / width, hot[1])]);
             let cover = |edge: f64| (0.5 - (far - edge) * scale).clamp(0., 1.);
-            // A light edge around a dark body: it shows over anything.
+            // An edge around a body of the other tone: it shows over anything.
             let (body, whole) = (cover(0.), cover(EDGE));
-            [(whole - body + body * 0.07) as f32, whole as f32]
+            [((whole - body) * bright + body * dark) as f32, whole as f32]
         });
         Self {
             width,
@@ -346,6 +598,7 @@ impl Sprite {
         (width, height): (u32, u32),
         place: [f64; 2],
         shrink: f64,
+        opacity: f64,
     ) -> Result<(), String> {
         let tall = self.pixels.len() / self.width.max(1);
         let side = |place: f64, hot: f64, length: usize, limit: u32| {
@@ -369,7 +622,7 @@ impl Sprite {
                 .skip(columns.start)
             {
                 let x = (column as f64 + 0.5 - place[0]) / shrink + self.hot[0] - 0.5;
-                let [grey, share] = self.at(x, y);
+                let [grey, share] = self.at(x, y).map(|part| part * opacity as f32);
                 if share > 0. {
                     for value in &mut pixel[..3] {
                         let under = f32::from(*value) * (1. - share);
@@ -417,13 +670,14 @@ mod tests {
         journal(&folder, &events);
         let (pointer, film) = (Pointer::new(1.), (4096, 100));
         let open = || Shown::open(&folder.join(SOURCE), &pointer, film, film).unwrap();
+        let all = 0..i64::MAX;
         let mut whole = open();
-        whole.enter(0).unwrap();
+        whole.enter(0, &all).unwrap();
         for n in 0..=1040 {
             let at = n * SECOND / 10;
             let state = whole.state(at).unwrap();
             let mut portion = open();
-            portion.enter(at).unwrap();
+            portion.enter(at, &all).unwrap();
             assert_eq!(portion.state(at).unwrap(), state, "at {n}");
             let place = events.iter().rev().find(|event| event.0 <= at).unwrap().1;
             let place = place.map(|(x, y, ..)| [f64::from(x) + 0.5, f64::from(y) + 0.5]);
@@ -451,15 +705,160 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// Two seconds still, a fast and uneven move, a click at its end, a slower way back, a rest, then an exit.
+    #[test]
+    fn a_smooth_or_steady_pointer_still_clicks_where_it_did() {
+        let folder = scratch("pointer-path");
+        let (ms, mut events) = (SECOND / 1000, vec![Event(0, Some((100, 100, Arrow, Move)))]);
+        let mut go = |at: i64, x: f64, y: f64, motion| {
+            events.push(Event(at * ms, Some((x as u32, y as u32, Arrow, motion))));
+        };
+        for n in 1..=100 {
+            // Slow, then fast.
+            let share = (f64::from(n) / 100.).powi(3);
+            go(
+                2000 + i64::from(n),
+                100. + 800. * share,
+                100. + 400. * share,
+                Move,
+            );
+        }
+        go(2101, 900., 500., Down(Left));
+        go(2180, 900., 500., Up(Left));
+        go(2180, 900., 500., Click(Left));
+        for n in 1..=400 {
+            let turn = f64::from(n) / 400. * std::f64::consts::PI;
+            go(
+                2200 + i64::from(n),
+                500. + 400. * turn.cos(),
+                500. - 300. * turn.sin(),
+                Move,
+            );
+        }
+        go(8000, 110., 500., Move);
+        events.push(Event(8500 * ms, None));
+        journal(&folder, &events);
+        let film = (1000, 600);
+        let all = 0..9000 * ms;
+        let open = |pointer| Shown::open(&folder.join(SOURCE), pointer, film, film).unwrap();
+        let look = |steady, smoothing, hide| Pointer {
+            look: Look {
+                steady,
+                smoothing,
+                hide,
+                ..Look::default()
+            },
+            ..Pointer::new(1.)
+        };
+        let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let looks = [
+            look(false, 0, false),
+            look(false, 100, false),
+            look(true, 0, false),
+            look(true, 60, true),
+        ];
+        for pointer in &looks {
+            let tag = format!("{:?}", pointer.look);
+            let mut whole = open(pointer);
+            whole.enter(0, &all).unwrap();
+            let mut states = Vec::new();
+            for n in 0..900 {
+                let at = n * 10 * ms;
+                let state = whole.state(at).unwrap();
+                if n % 7 == 0 {
+                    let mut portion = open(pointer);
+                    portion.enter(at, &all).unwrap();
+                    assert_eq!(portion.state(at).unwrap(), state, "{tag} {n}");
+                }
+                assert_eq!(state.is_some(), n < 850, "{tag} {n}");
+                states.extend(state);
+            }
+            whole.enter(0, &all).unwrap();
+            for at in [2101, 2180] {
+                let state = whole.state(at * ms).unwrap().unwrap();
+                assert!(
+                    far(state.at, [900.5, 500.5]) < 1e-9,
+                    "{tag} {at}: {state:?}"
+                );
+                assert_eq!(state.opacity, 1.);
+            }
+            // Its fastest pictures, 10 ms apart, before the click.
+            let step = |n: usize| far(states[n].at, states[n - 1].at);
+            let fastest = (195..=210).map(step).fold(0., f64::max);
+            match (pointer.look.steady, pointer.look.smoothing) {
+                (false, 0) => assert!(fastest > 200., "{fastest}"),
+                (true, 0) => {
+                    // 900 pixels in 0.1 s, and the way back, each at one speed.
+                    for n in (202..=210).chain(225..=258) {
+                        let expected = if n < 220 { 89.4 } else { 26.4 };
+                        assert!((step(n) - expected).abs() < 1., "{n}: {}", step(n));
+                    }
+                }
+                _ => assert!(fastest < 150., "{tag} {fastest}"),
+            }
+            let faded: Vec<_> = [100, 199, 205, 400, 500, 790, 799, 800]
+                .map(|n: usize| (states[n].opacity * 100.).round())
+                .into();
+            if pointer.look.hide {
+                assert_eq!(faded, [100., 100., 100., 100., 0., 50., 95., 100.]);
+                // It does not come back for a move that is cut.
+                whole.enter(7000 * ms, &(3000 * ms..7950 * ms)).unwrap();
+                assert_eq!(whole.state(7940 * ms).unwrap().unwrap().opacity, 0.);
+            } else {
+                assert_eq!(faded, [100.; 8]);
+            }
+            // A film that keeps only the way back shows nothing of what came before, nor of what comes after.
+            let kept = 2300 * ms..2500 * ms;
+            whole.enter(kept.start, &kept).unwrap();
+            let ends = [2300, 2499].map(|at| {
+                let raw = events
+                    .iter()
+                    .rev()
+                    .find(|event| event.0 <= at * ms)
+                    .unwrap();
+                point(raw).unwrap()
+            });
+            for at in 2300..2500 {
+                let [x, y] = whole.state(at * ms).unwrap().unwrap().at;
+                assert!(
+                    x <= ends[0][0] + 1. && x >= ends[1][0] - 1. && y < 290.,
+                    "{tag} {at}: {x} {y}"
+                );
+                if at == 2300 {
+                    assert!(far([x, y], ends[0]) < 1e-9, "{tag}");
+                }
+            }
+        }
+        // It moves for as long as something changes.
+        let mut smooth = open(&looks[3]);
+        for (start, end, moves) in [
+            (1200, 1700, false),
+            (1790, 1810, true),
+            (2150, 2160, true),
+            (4000, 4500, true),
+            (6000, 7000, false),
+            (7850, 7900, true),
+        ] {
+            smooth.enter(start * ms, &all).unwrap();
+            assert_eq!(
+                smooth.moves(&(start * ms..end * ms)).unwrap(),
+                moves,
+                "{start}"
+            );
+        }
+        drop(smooth);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn the_point_that_clicks_stays_in_place_at_every_scale_and_shape() {
         let size = (200_u32, 200_u32);
         for shape in [Arrow, Hand, Shape::Text, Shape::Cross] {
             for (scale, shrink) in [(1., 1.), (2.5, 1.), (2.5, 1. - PRESSED), (0.5, 1.)] {
                 let mut picture = vec![120; 200 * 200 * 4];
-                let sprite = Sprite::new(shape, scale);
+                let sprite = Sprite::new(shape, scale, false);
                 sprite
-                    .stamp(&mut picture, size, [100.5, 90.5], shrink)
+                    .stamp(&mut picture, size, [100.5, 90.5], shrink, 1.)
                     .unwrap();
                 let changed = |x: usize, y: usize| picture[(y * 200 + x) * 4] != 120;
                 assert!(changed(100, 90), "{shape:?} {scale}");
@@ -482,10 +881,10 @@ mod tests {
             }
         }
         // Half outside, or all of it, is clipped.
-        let sprite = Sprite::new(Arrow, 3.);
+        let sprite = Sprite::new(Arrow, 3., false);
         for place in [[-400., 5.], [0., 0.], [199.9, 199.9], [900., 900.]] {
             let mut picture = vec![0; 200 * 200 * 4];
-            sprite.stamp(&mut picture, size, place, 1.).unwrap();
+            sprite.stamp(&mut picture, size, place, 1., 1.).unwrap();
         }
     }
 }
