@@ -130,6 +130,7 @@ mod tests {
     use crate::settings::Settings;
     use crate::video_project::{
         gestures::{Button::Left, Motion::*, Shape::*},
+        pointer::Pointer,
         storage::Storage,
         Slot, SOURCE,
     };
@@ -196,6 +197,7 @@ mod tests {
             take.frame(&frame, at + SECOND / 2, |_| panic!()).unwrap();
         };
         let mut take = begin(request, &settings).unwrap();
+        take.rebuild_pointer(request.scale);
         let start = 3 * SECOND;
         take.gesture(start - 1, click).unwrap();
         tick(&mut take, start, 480 * 270 * 4);
@@ -229,6 +231,8 @@ mod tests {
         let document = Slot::Recovery.open(&draft).unwrap();
         assert_eq!(document.size, (320, 180));
         assert!(document.gestures.is_some());
+        // Filmed at 150 % and reduced to 100 %.
+        assert_eq!(document.pointer, Some(Pointer::new(1.)));
         let events: Vec<Event> = fs::read_to_string(draft.join(NAME))
             .unwrap()
             .lines()
@@ -271,7 +275,8 @@ mod tests {
         Slot::Recovery.save(&folder, &document).unwrap();
         storage.erase_gestures(copy).unwrap();
         for slot in [Slot::Recovery, Slot::Saved] {
-            assert!(slot.open(&folder).unwrap().gestures.is_none());
+            let erased = slot.open(&folder).unwrap();
+            assert!(erased.gestures.is_none() && erased.pointer.is_none());
             let mut stale = document.clone();
             stale.revision += 3;
             assert!(slot.save(&folder, &stale).is_err());
@@ -289,6 +294,7 @@ mod tests {
         };
         for erase in [true, false] {
             let mut fresh = begin(request, &settings).unwrap();
+            fresh.rebuild_pointer(request.scale);
             let folder = storage.draft(fresh.id);
             if !erase {
                 fresh.stop_gestures().unwrap();
@@ -303,7 +309,8 @@ mod tests {
             }
             fresh.gesture(10 * SECOND + 1, mark).unwrap();
             fresh.finish(11 * SECOND, |_| panic!()).unwrap();
-            assert!(Slot::Recovery.open(&folder).unwrap().gestures.is_none());
+            let document = Slot::Recovery.open(&folder).unwrap();
+            assert!(document.gestures.is_none() && document.pointer.is_none());
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         }
         println!(

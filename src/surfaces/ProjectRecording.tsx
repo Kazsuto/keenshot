@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { call, type Mics, type ProjectFraming, type ProjectInputs, type ProjectLevels } from "../commands";
+import { call, type Mics, type ProjectCursor, type ProjectFraming, type ProjectInputs, type ProjectLevels } from "../commands";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
 import type { Area } from "./selection";
@@ -88,6 +88,21 @@ export function InputLevel({ name, value, missing, compact }: { name: string; va
   );
 }
 
+const CURSORS = [["filmed", "project.cursor"], ["rebuilt", "project.rebuilt"], ["hidden", "project.hidden"]] as const;
+
+/** The pointer of the film. Drawn again, it needs the gestures, which this never turns on. */
+export function CursorChoice({ value, gestures, className, onChange }: { value: ProjectCursor; gestures: boolean; className: string; onChange: (value: ProjectCursor) => void }) {
+  return (
+    <select className={className} aria-label={t("project.pointer")} value={value} onChange={(event) => onChange(event.target.value as ProjectCursor)}>
+      {CURSORS.map(([option, name]) => <option key={option} value={option} disabled={option === "rebuilt" && !gestures}>{t(name)}</option>)}
+    </select>
+  );
+}
+
+/** What the choice of the pointer costs, or why one is out of reach. */
+export const cursorHint = (cursor: ProjectCursor, gestures: boolean) =>
+  !gestures ? t("project.rebuiltNeeds") : cursor === "rebuilt" ? t("project.rebuiltHint") : undefined;
+
 // Source choices survive a mode switch. Permission to listen never does.
 // Serialize calls so a late Test cannot leave a device open after Close.
 let pending = Promise.resolve();
@@ -103,7 +118,8 @@ export function useProject(video: boolean, selected: boolean, session: number,
   const [inputs, setInputs] = useState(silent);
   const [mics, setMics] = useState<Mics>();
   const [gestures, setGestures] = useState(true);
-  const [cursor, setCursor] = useState(appSettings().recCursor);
+  const [pointer, setCursor] = useState<ProjectCursor>(appSettings().recCursor ? "filmed" : "hidden");
+  const cursor = pointer === "rebuilt" && !gestures ? "filmed" : pointer;
   const [testing, setTesting] = useState(false);
   const [levels, setLevels] = useState<ProjectLevels>();
   const [failure, setFailure] = useState<Failure>();
@@ -281,7 +297,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
           setFailure(undefined); setUnavailable(none); setLevels(undefined); setTesting(!testing);
         }}>{t(testing ? "project.close" : "project.test")}</button>
         <button className={button} aria-pressed={gestures} onClick={() => setGestures(!gestures)}>{t("project.gestures")}</button>
-        <button className={button} aria-pressed={cursor} onClick={() => setCursor(!cursor)}>{t(cursor ? "project.cursor" : "project.hidden")}</button>
+        <CursorChoice className="rounded-md bg-gc-fill px-1 py-1.5 font-semibold" value={cursor} gestures={gestures} onChange={setCursor} />
         <button className={button} aria-pressed={demo.on} title={`${t("project.demoHint")} ${t("bar.quick")}.`} onClick={() => {
           setUnsaved(false);
           call("settings_set", { settings: { ...appSettings(), demo: { ...demo, on: !demo.on } } }).catch(() => setUnsaved(true));
@@ -306,6 +322,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
       {inputs.mic && inputs.system && <p className="mt-1 text-center text-gc-ink-2">{t("project.headphones")}</p>}
       <p className="mt-1 text-center break-all text-gc-ink-2">{t("project.folder")} {folder}</p>
       <p className="mt-1 text-center text-gc-ink-2">{t("project.privacy")}</p>
+      {cursorHint(cursor, gestures) && <p role="status" className="mt-1 text-center text-gc-ink-2">{cursorHint(cursor, gestures)}</p>}
       {unsaved && <p role="alert" className="mt-1 text-center text-gc-warn">{t("toast.settingsFailed")}</p>}
       {failure && <div role="alert" className="mt-1 text-center text-gc-warn">
         {t(CAUSES[failure])}
@@ -317,5 +334,5 @@ export function useProject(video: boolean, selected: boolean, session: number,
       </div>}
     </div>
   );
-  return { framing, allowed, available: selected || !!folder, panel, start, cursor, setCursor };
+  return { framing, allowed, available: selected || !!folder, panel, start, cursor, setCursor, gestures };
 }

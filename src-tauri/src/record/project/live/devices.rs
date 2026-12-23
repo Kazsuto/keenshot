@@ -390,14 +390,24 @@ impl Pointer {
     pub fn start(request: &Request, target: Option<&Target>) -> Result<Self, String> {
         let origin = super::window::origin(request.monitor, target.is_some())?;
         let listener = crate::marks::Listener::start(false, Some(mouse))?;
-        *EVENTS.lock().map_err(text)? = Some(Accepted {
+        let mut accepted = Accepted {
             origin,
             rect: request.rect,
             target: target.cloned(),
             epoch: EPOCH.load(SeqCst),
             pressed: None,
             queue: Default::default(),
-        });
+        };
+        let mut slot = EVENTS.lock().map_err(text)?;
+        let mut point = Default::default();
+        // Where it is now: the hook only tells the next move, and a still pointer would be missing until then.
+        // SAFETY: `point` is a writable POINT.
+        if let (Ok(()), Some(at)) = (unsafe { GetCursorPos(&mut point) }, date()) {
+            let first = accepted.sample(point, WM_MOUSEMOVE);
+            accepted.queue.push_back((at, first));
+        }
+        *slot = Some(accepted);
+        drop(slot);
         Ok(Self {
             _listener: listener,
         })

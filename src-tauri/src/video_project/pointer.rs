@@ -1,0 +1,491 @@
+//! The pointer of a film recorded without one, drawn again from the private journal. It is part of what a mask hides.
+//! The journal is read by windows: however long the film, only what surrounds one moment is held.
+use super::gestures::{Event, Motion, Shape, MAX_ROW, NAME};
+use super::*;
+use crate::media::SECOND;
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, SeekFrom};
+
+/// A button held longer than this no longer shows. The same for a portion and for the whole film: neither has to read
+/// the journal from its beginning.
+const BACK: i64 = 30 * SECOND;
+/// Far more than a mouse sends in that time. A received journal can hold anything.
+const MOST: usize = 200_000;
+const PRESS: i64 = SECOND * 8 / 100;
+const RELEASE: i64 = SECOND * 15 / 100;
+/// How much smaller the pointer gets while a button is held.
+const PRESSED: f64 = 0.16;
+
+/// Only in a film whose pictures have no pointer.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pointer {
+    /// Pixels of the film for one pixel of the screen at 100 %.
+    pub scale: f64,
+}
+
+impl Pointer {
+    pub fn new(scale: f64) -> Self {
+        Self {
+            scale: scale.clamp(0.01, 10.),
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        (0.01..=10.).contains(&self.scale)
+    }
+}
+
+/// The rows of the journal around one moment.
+struct Trail {
+    file: BufReader<File>,
+    /// From the last one before the window to the first one after it.
+    events: VecDeque<Event>,
+    ended: bool,
+}
+
+impl Trail {
+    fn row(input: &mut impl BufRead) -> Result<Option<(Event, u64)>, String> {
+        let mut row = Vec::new();
+        let read = input.take(MAX_ROW).read_until(b'\n', &mut row);
+        if read.map_err(text)? == 0 {
+            return Ok(None);
+        }
+        let event = serde_json::from_slice(&row).map_err(text)?;
+        Ok(Some((event, row.len() as u64)))
+    }
+
+    /// Where the first row dated `at` or later starts.
+    fn find(&mut self, at: i64) -> Result<u64, String> {
+        let end = self.file.get_ref().metadata().map_err(text)?.len();
+        let (mut low, mut high, mut found) = (0, end, end);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let mut start = middle;
+            if middle > 0 {
+                // From the byte before: `middle` can be the start of a row.
+                self.file.seek(SeekFrom::Start(middle - 1)).map_err(text)?;
+                let mut rest = Vec::new();
+                let read = (&mut self.file).take(MAX_ROW).read_until(b'\n', &mut rest);
+                start = middle - 1 + read.map_err(text)? as u64;
+            } else {
+                self.file.rewind().map_err(text)?;
+            }
+            match Self::row(&mut self.file)? {
+                Some((event, length)) if start < high && event.0 < at => low = start + length,
+                Some(_) if start < high => (high, found) = (middle, start),
+                _ => high = middle,
+            }
+        }
+        Ok(found)
+    }
+
+    /// Starts again at the last row before `at`.
+    fn seek(&mut self, at: i64) -> Result<(), String> {
+        let start = self.find(at)?;
+        let near = start.saturating_sub(MAX_ROW + 1);
+        self.file.seek(SeekFrom::Start(near)).map_err(text)?;
+        let mut before = vec![0; (start - near) as usize];
+        self.file.read_exact(&mut before).map_err(text)?;
+        // The row that ends at `start` begins after the line end before its own.
+        before.pop();
+        let skipped = before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |n| n + 1);
+        let from = if near == 0 || skipped > 0 {
+            near + skipped as u64
+        } else {
+            start
+        };
+        self.file.seek(SeekFrom::Start(from)).map_err(text)?;
+        self.events.clear();
+        self.ended = false;
+        Ok(())
+    }
+
+    /// Holds what `BACK` before `from` to just after `until` contains. `from` only goes forward until the next `seek`.
+    fn hold(&mut self, from: i64, until: i64) -> Result<(), String> {
+        while self.events.get(1).is_some_and(|e| e.0 <= from - BACK) {
+            self.events.pop_front();
+        }
+        while !self.ended && self.events.back().is_none_or(|e| e.0 <= until) {
+            match Self::row(&mut self.file)? {
+                Some((event, _)) => self.events.push_back(event),
+                None => self.ended = true,
+            }
+            if self.events.get(1).is_some_and(|e| e.0 <= from - BACK) {
+                self.events.pop_front();
+            }
+            if self.events.len() > MOST {
+                return Err("gesture track too dense".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the pointer looks like at one moment, in pixels of the film.
+#[derive(Debug, PartialEq)]
+struct State {
+    at: [f64; 2],
+    shape: Shape,
+    /// 0, up to 1 while a button is held.
+    press: f64,
+}
+
+/// The pointer over the pictures of one rendering, from its first to its last.
+pub(crate) struct Shown<'a> {
+    pointer: &'a Pointer,
+    trail: Trail,
+    /// Pixels of these pictures for one of the film: a preview can be smaller.
+    ratio: f64,
+    size: (u32, u32),
+    sprites: Vec<(Shape, Sprite)>,
+}
+
+impl<'a> Shown<'a> {
+    /// `source` is the video beside the journal, whose pictures come here in `size`.
+    pub fn open(
+        source: &Path,
+        pointer: &'a Pointer,
+        film: (u32, u32),
+        size: (u32, u32),
+    ) -> Result<Self, String> {
+        let folder = source.parent().ok_or("missing project")?;
+        Ok(Self {
+            pointer,
+            trail: Trail {
+                file: BufReader::new(admission::member(folder, NAME)?),
+                events: VecDeque::new(),
+                ended: false,
+            },
+            ratio: f64::from(size.0) / f64::from(film.0),
+            size,
+            sprites: Vec::new(),
+        })
+    }
+
+    /// The next pictures start at `at`, on the source clock.
+    pub fn enter(&mut self, at: i64) -> Result<(), String> {
+        self.trail.seek(at - BACK)
+    }
+
+    /// Whether it changes while this source range is shown.
+    pub fn moves(&mut self, shown: &Range<i64>) -> Result<bool, String> {
+        self.trail.hold(shown.start, shown.end)?;
+        let lasting = |event: &Event| {
+            let presses = matches!(event.1, Some((.., Motion::Down(_) | Motion::Up(_))));
+            event.0 + if presses { RELEASE } else { 0 } > shown.start
+        };
+        let mut events = self.trail.events.iter();
+        Ok(events.any(|event| event.0 < shown.end && lasting(event)))
+    }
+
+    fn state(&mut self, at: i64) -> Result<Option<State>, String> {
+        self.trail.hold(at, at)?;
+        let past = self.trail.events.iter().take_while(|event| event.0 <= at);
+        let (mut place, mut down, mut up) = (None, None, None);
+        for event in past {
+            place = event.1;
+            match event.1 {
+                Some((.., Motion::Down(_))) => (down, up) = (Some(event.0), None),
+                Some((.., Motion::Up(_))) => up = Some(event.0),
+                None => down = None,
+                _ => {}
+            }
+        }
+        let ramp = |from: i64, length: i64| ((at - from) as f64 / length as f64).min(1.);
+        let press = match (down.filter(|down| *down > at - BACK), up) {
+            (None, _) => 0.,
+            (Some(down), None) => ramp(down, PRESS),
+            (Some(_), Some(up)) => 1. - ramp(up, RELEASE),
+        };
+        Ok(place.map(|(x, y, shape, _)| State {
+            at: [f64::from(x) + 0.5, f64::from(y) + 0.5],
+            shape,
+            press,
+        }))
+    }
+
+    /// Over the picture `pixels`, in BGRA, before anything hides a part of it.
+    pub fn over(&mut self, pixels: &mut [u8], at: i64) -> Result<(), String> {
+        let Some(State {
+            at: [x, y],
+            shape,
+            press,
+        }) = self.state(at)?
+        else {
+            return Ok(());
+        };
+        if !self.sprites.iter().any(|(known, _)| *known == shape) {
+            let sprite = Sprite::new(shape, self.pointer.scale * self.ratio);
+            self.sprites.push((shape, sprite));
+        }
+        let sprite = self.sprites.iter().find(|(known, _)| *known == shape);
+        let (_, sprite) = sprite.ok_or("missing pointer")?;
+        let place = [x * self.ratio, y * self.ratio];
+        sprite.stamp(pixels, self.size, place, 1. - PRESSED * press)
+    }
+}
+
+/// One shape at its size, around the point that clicks.
+struct Sprite {
+    width: usize,
+    /// Where that point is in it.
+    hot: [f64; 2],
+    /// A grey already multiplied by its opacity, and that opacity, 0 to 1.
+    pixels: Vec<[f32; 2]>,
+}
+
+/// Around every shape, in pixels at 100 %, from the point that clicks: left, top, right, bottom.
+const BOUNDS: [f64; 4] = [-11., -12., 15., 23.];
+const EDGE: f64 = 1.2;
+
+/// How far a point is from a segment thickened by `radius`; less than 0 inside.
+fn capsule([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2], radius: f64) -> f64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+    let along = along.clamp(0., 1.);
+    (x - ax - dx * along).hypot(y - ay - dy * along) - radius
+}
+
+/// The same from a polygon whose corners are rounded by `radius`.
+fn polygon(p: [f64; 2], corners: &[[f64; 2]], radius: f64) -> f64 {
+    let mut nearest = f64::MAX;
+    let mut inside = false;
+    for (n, a) in corners.iter().enumerate() {
+        let b = &corners[(n + 1) % corners.len()];
+        nearest = nearest.min(capsule(p, *a, *b, 0.));
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+    }
+    if inside {
+        -nearest - radius
+    } else {
+        nearest - radius
+    }
+}
+
+fn distance(shape: Shape, p: [f64; 2]) -> f64 {
+    let lines: &[([f64; 2], [f64; 2], f64)] = match shape {
+        Shape::Arrow => {
+            let corners = [[0.6, 0.9], [0.6, 16.2], [4.9, 12.2], [11.4, 11.7]];
+            return polygon(p, &corners, 0.6);
+        }
+        Shape::Hand => &[
+            ([0., 1.8], [0., 12.], 1.8),
+            ([3.6, 8.], [3.6, 13.], 1.8),
+            ([7., 8.8], [7., 13.], 1.8),
+            ([10., 10.2], [10., 14.], 1.5),
+            ([2.6, 15.], [6.6, 15.], 4.8),
+            ([-0.6, 15.4], [-4.2, 11.6], 1.6),
+        ],
+        Shape::Text => &[
+            ([0., -8.], [0., 8.], 0.7),
+            ([-2.4, -8.4], [2.4, -8.4], 0.7),
+            ([-2.4, 8.4], [2.4, 8.4], 0.7),
+        ],
+        Shape::Cross => &[([-9., 0.], [9., 0.], 0.7), ([0., -9.], [0., 9.], 0.7)],
+    };
+    let far = lines
+        .iter()
+        .map(|(a, b, radius)| capsule(p, *a, *b, *radius));
+    far.fold(f64::MAX, f64::min)
+}
+
+impl Sprite {
+    fn new(shape: Shape, scale: f64) -> Self {
+        let [left, top, right, bottom] = BOUNDS.map(|side| (side * scale).abs().ceil());
+        let (width, height) = ((left + right) as usize, (top + bottom) as usize);
+        let hot = [left, top];
+        let place = |n: usize, hot: f64| (n as f64 + 0.5 - hot) / scale;
+        let pixels = (0..width * height).map(|n| {
+            let far = distance(shape, [place(n % width, hot[0]), place(n / width, hot[1])]);
+            let cover = |edge: f64| (0.5 - (far - edge) * scale).clamp(0., 1.);
+            // A light edge around a dark body: it shows over anything.
+            let (body, whole) = (cover(0.), cover(EDGE));
+            [(whole - body + body * 0.07) as f32, whole as f32]
+        });
+        Self {
+            width,
+            hot,
+            pixels: pixels.collect(),
+        }
+    }
+
+    /// Between the four pixels around a point, nothing outside.
+    fn at(&self, x: f64, y: f64) -> [f32; 2] {
+        let (left, top) = (x.floor(), y.floor());
+        let (fx, fy) = ((x - left) as f32, (y - top) as f32);
+        let mut sum = [0.; 2];
+        for (dx, dy, share) in [
+            (0., 0., (1. - fx) * (1. - fy)),
+            (1., 0., fx * (1. - fy)),
+            (0., 1., (1. - fx) * fy),
+            (1., 1., fx * fy),
+        ] {
+            let (x, y) = (left + dx, top + dy);
+            if x < 0. || y < 0. || x >= self.width as f64 {
+                continue;
+            }
+            if let Some(pixel) = self.pixels.get(y as usize * self.width + x as usize) {
+                sum = [sum[0] + pixel[0] * share, sum[1] + pixel[1] * share];
+            }
+        }
+        sum
+    }
+
+    /// Lays it on a picture, `shrink` times its size, with the point that clicks at `place`.
+    fn stamp(
+        &self,
+        picture: &mut [u8],
+        (width, height): (u32, u32),
+        place: [f64; 2],
+        shrink: f64,
+    ) -> Result<(), String> {
+        let tall = self.pixels.len() / self.width.max(1);
+        let side = |place: f64, hot: f64, length: usize, limit: u32| {
+            let from = (place - hot * shrink - 1.).floor().max(0.);
+            let to = (place + (length as f64 - hot) * shrink + 1.).ceil();
+            from as usize..to.clamp(0., f64::from(limit)) as usize
+        };
+        let columns = side(place[0], self.hot[0], self.width, width);
+        for row in side(place[1], self.hot[1], tall, height) {
+            let y = (row as f64 + 0.5 - place[1]) / shrink + self.hot[1] - 0.5;
+            let start = row * width as usize;
+            let line = picture
+                .as_chunks_mut::<4>()
+                .0
+                .get_mut(start..start + width as usize)
+                .ok_or("truncated source")?;
+            for (column, pixel) in line
+                .iter_mut()
+                .enumerate()
+                .take(columns.end)
+                .skip(columns.start)
+            {
+                let x = (column as f64 + 0.5 - place[0]) / shrink + self.hot[0] - 0.5;
+                let [grey, share] = self.at(x, y);
+                if share > 0. {
+                    for value in &mut pixel[..3] {
+                        let under = f32::from(*value) * (1. - share);
+                        *value = (under + grey * 255.).round() as u8;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gestures::Button::Left;
+    use super::Motion::{Click, Down, Move, Up};
+    use super::Shape::{Arrow, Hand};
+    use super::*;
+    use crate::video_project::tests::scratch;
+
+    fn journal(folder: &Path, events: &[Event]) {
+        let mut file = File::create_new(folder.join(NAME)).unwrap();
+        for event in events {
+            event.append(&mut file).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_portion_finds_the_pointer_as_the_whole_film_does() {
+        let folder = scratch("pointer-trail");
+        // Rows of every length, a minute without any, an exit, and a button held across a long move.
+        let mut events = vec![
+            Event(0, Some((3, 4, Arrow, Move))),
+            Event(60 * SECOND, Some((5, 6, Hand, Down(Left)))),
+        ];
+        for n in 1..4000 {
+            let at = 60 * SECOND + n * SECOND / 100;
+            events.push(Event(at, Some((n as u32, 7, Arrow, Move))));
+        }
+        let left = 100 * SECOND;
+        events.push(Event(left, Some((1, 1, Arrow, Up(Left)))));
+        events.push(Event(left, Some((1, 1, Arrow, Click(Left)))));
+        events.push(Event(left + SECOND, None));
+        events.push(Event(left + 2 * SECOND, Some((9, 9, Arrow, Move))));
+        journal(&folder, &events);
+        let (pointer, film) = (Pointer::new(1.), (4096, 100));
+        let open = || Shown::open(&folder.join(SOURCE), &pointer, film, film).unwrap();
+        let mut whole = open();
+        whole.enter(0).unwrap();
+        for n in 0..=1040 {
+            let at = n * SECOND / 10;
+            let state = whole.state(at).unwrap();
+            let mut portion = open();
+            portion.enter(at).unwrap();
+            assert_eq!(portion.state(at).unwrap(), state, "at {n}");
+            let place = events.iter().rev().find(|event| event.0 <= at).unwrap().1;
+            let place = place.map(|(x, y, ..)| [f64::from(x) + 0.5, f64::from(y) + 0.5]);
+            assert_eq!(state.as_ref().map(|state| state.at), place, "at {n}");
+            let held = |state: Option<State>| state.map(|state| state.press);
+            match n {
+                0..=600 | 900..=999 | 1002..=1009 | 1020.. => assert_eq!(held(state), Some(0.)),
+                601..=899 => assert_eq!(held(state), Some(1.)),
+                1010..=1019 => assert_eq!(state, None),
+                _ => {}
+            }
+        }
+        // A row is found from any of its bytes, first and last included.
+        let mut trail = open().trail;
+        let bytes = fs::read(folder.join(NAME)).unwrap();
+        let mut start = 0;
+        for (n, row) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+            if n == 0 || events[n - 1].0 < events[n].0 {
+                assert_eq!(trail.find(events[n].0).unwrap(), start as u64);
+            }
+            start += row.len();
+        }
+        assert_eq!(trail.find(i64::MAX).unwrap(), start as u64);
+        drop((whole, trail));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_point_that_clicks_stays_in_place_at_every_scale_and_shape() {
+        let size = (200_u32, 200_u32);
+        for shape in [Arrow, Hand, Shape::Text, Shape::Cross] {
+            for (scale, shrink) in [(1., 1.), (2.5, 1.), (2.5, 1. - PRESSED), (0.5, 1.)] {
+                let mut picture = vec![120; 200 * 200 * 4];
+                let sprite = Sprite::new(shape, scale);
+                sprite
+                    .stamp(&mut picture, size, [100.5, 90.5], shrink)
+                    .unwrap();
+                let changed = |x: usize, y: usize| picture[(y * 200 + x) * 4] != 120;
+                assert!(changed(100, 90), "{shape:?} {scale}");
+                let rows: Vec<_> = (0..200)
+                    .filter(|y| (0..200).any(|x| changed(x, *y)))
+                    .collect();
+                let [_, top, _, bottom] = BOUNDS.map(|side| side * scale * shrink + 90.5);
+                assert!(
+                    rows[0] as f64 + 1. >= top.floor() && *rows.last().unwrap() as f64 <= bottom
+                );
+                if matches!(shape, Arrow | Hand) {
+                    // Nothing but its edge above the point.
+                    assert!(
+                        rows[0] as f64 >= 90.5 - (EDGE + 1.) * scale - 1.,
+                        "{shape:?}"
+                    );
+                }
+                // The opacity byte of the source is left alone.
+                assert!(picture.iter().skip(3).step_by(4).all(|a| *a == 120));
+            }
+        }
+        // Half outside, or all of it, is clipped.
+        let sprite = Sprite::new(Arrow, 3.);
+        for place in [[-400., 5.], [0., 0.], [199.9, 199.9], [900., 900.]] {
+            let mut picture = vec![0; 200 * 200 * 4];
+            sprite.stamp(&mut picture, size, place, 1.).unwrap();
+        }
+    }
+}

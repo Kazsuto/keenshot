@@ -892,6 +892,7 @@ fn revise<T>(
         && current.masks == next.masks
         && current.zooms == next.zooms
         && current.drawings == next.drawings
+        && current.pointer == next.pointer
     {
         let fps = session.screen.fps.load(Ordering::SeqCst);
         (session.png, fps, session.view.undrawn)

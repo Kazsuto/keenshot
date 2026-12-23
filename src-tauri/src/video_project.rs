@@ -19,6 +19,7 @@ pub(crate) use admission::digest;
 pub(crate) mod drawings;
 pub(crate) mod gestures;
 mod mp4;
+pub(crate) mod pointer;
 pub(crate) mod recovery;
 pub(crate) mod shelf;
 pub(crate) mod storage;
@@ -98,6 +99,9 @@ pub struct Project {
     pub duration: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gestures: Option<[u8; 32]>,
+    /// The pictures have no pointer: it is drawn from `gestures`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<pointer::Pointer>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_AUDIO>")]
     pub audio: Vec<Track>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_EDITS>")]
@@ -144,6 +148,7 @@ impl Project {
             silence: self.silence.clone(),
             zooms: self.zooms.clone(),
             drawings: self.drawings.clone(),
+            pointer: self.pointer.clone().map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             ..Default::default()
         };
@@ -163,7 +168,7 @@ impl Project {
     }
 
     /// The preview's largest size. Protection, framing and drawings need every
-    /// source pixel, so only a film without them is shrunk while it is decoded.
+    /// source pixel, so only a film without them is shrunk while it is decoded. The pointer is drawn at any size.
     pub fn preview_size(&self) -> (u32, u32) {
         let (w, h) = self.size;
         if !(self.masks.is_empty() && self.zooms.is_empty() && self.drawings.is_empty()) {
@@ -226,6 +231,13 @@ impl Project {
             .any(|zoom| !zoom.valid(self.size, self.duration))
         {
             return Err("invalid zoom".into());
+        }
+        if self
+            .pointer
+            .as_ref()
+            .is_some_and(|pointer| self.gestures.is_none() || !pointer.valid())
+        {
+            return Err("invalid pointer".into());
         }
         if self.marks.iter().any(|at| !(0..self.duration).contains(at))
             || self.marks.windows(2).any(|pair| pair[1] <= pair[0])
@@ -381,6 +393,7 @@ pub(crate) mod tests {
             size: (320, 180),
             duration: 30 * SECOND,
             gestures: None,
+            pointer: None,
             audio: Vec::new(),
             cuts: vec![5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND],
             masks: vec![(5..6, [0.25, 0., 10.5, 180.])],
@@ -626,7 +639,7 @@ pub(crate) mod tests {
         use editing::{Change, Editor};
         let old: Project = serde_json::from_str(UNMARKED).unwrap();
         old.timeline().unwrap();
-        assert!(old.marks.is_empty());
+        assert!(old.marks.is_empty() && old.pointer.is_none());
         assert_eq!(serde_json::to_string(&old).unwrap(), UNMARKED);
 
         let mut project = old;
@@ -664,6 +677,16 @@ pub(crate) mod tests {
         for bad in [vec![-1], vec![30 * SECOND], vec![5, 5], vec![6, 5]] {
             project.marks = bad;
             assert!(project.timeline().is_err(), "{:?}", project.marks);
+        }
+        project.marks.clear();
+        // A pointer is drawn from a journal, at a size that makes sense.
+        project.pointer = Some(pointer::Pointer::new(1.));
+        assert!(project.timeline().is_err());
+        project.gestures = Some([0; 32]);
+        project.timeline().unwrap();
+        for scale in [0., -1., 11., f64::NAN] {
+            project.pointer = Some(pointer::Pointer { scale });
+            assert!(project.timeline().is_err(), "{scale}");
         }
     }
 

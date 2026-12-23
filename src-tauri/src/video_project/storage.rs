@@ -259,6 +259,7 @@ impl Storage<'_> {
         id: u128,
         roles: &[(u32, Role)],
         gestures: Option<[u8; 32]>,
+        pointer: Option<pointer::Pointer>,
         mut marks: Vec<i64>,
         mut drawings: Vec<drawings::Drawing>,
     ) -> Result<(), String> {
@@ -298,6 +299,7 @@ impl Storage<'_> {
         }
         let mut project = Self::initial(&path, sha256, size, audio)?;
         project.gestures = gestures;
+        project.pointer = pointer.filter(|_| gestures.is_some());
         marks.retain(|at| (0..project.duration).contains(at));
         marks.sort_unstable();
         marks.dedup();
@@ -385,6 +387,7 @@ impl Storage<'_> {
             size,
             duration: media::Frames::open(path, None)?.project_length(path)?,
             gestures: None,
+            pointer: None,
             audio,
             cuts: vec![],
             masks: vec![],
@@ -1118,10 +1121,14 @@ mod tests {
         let project = fixture(&folder);
         let roles = [(2, Role::Microphone), (3, Role::System)];
         store.finish_take(id, &project).unwrap();
-        assert!(store.recorded(id, &roles, None, vec![], vec![]).is_err());
+        assert!(store
+            .recorded(id, &roles, None, None, vec![], vec![])
+            .is_err());
         let (other, second) = store.begin(0).unwrap();
         fs::hard_link(folder.join(SOURCE), second.join(SOURCE)).unwrap();
-        assert!(store.recorded(other, &roles, None, vec![], vec![]).is_err());
+        assert!(store
+            .recorded(other, &roles, None, None, vec![], vec![])
+            .is_err());
         assert!(!second.join("recovery.json").exists());
         fs::remove_file(second.join(SOURCE)).unwrap();
         assert_eq!(Slot::Recovery.open(&folder).unwrap(), project);

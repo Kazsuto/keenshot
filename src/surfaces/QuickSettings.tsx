@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { call, type Demo, type Settings } from "../commands";
+import { call, type Demo, type ProjectCursor, type Settings } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
+import { CursorChoice, cursorHint } from "./ProjectRecording";
 import { RATIOS } from "./selection";
 
 export const AFTER = [
@@ -22,7 +23,7 @@ export const COLUMNS = [
 ] as const;
 
 type Change = (patch: Partial<Settings>) => void;
-const row = "flex min-h-8 items-center gap-2 rounded-lg px-2 py-1 has-enabled:hover:bg-gc-fill has-disabled:opacity-50";
+const row = "flex min-h-8 items-center gap-2 rounded-lg px-2 py-1 has-enabled:hover:bg-gc-fill has-[input:disabled]:opacity-50";
 
 export function ProjectAction({ edit, change }: { edit: boolean; change: Change }) {
   return (
@@ -73,7 +74,7 @@ function PrompterText() {
 
 type Props = {
   video: boolean;
-  project?: { cursor: boolean; setCursor: (enabled: boolean) => void };
+  project?: { cursor: ProjectCursor; setCursor: (value: ProjectCursor) => void; gestures: boolean };
   delay: number;
   setDelay: (value: number) => void;
   close: () => void;
@@ -152,8 +153,13 @@ export function QuickSettings({ video, project, delay, setDelay, close }: Props)
             </label>
             {video && delay > 0 && <p className="px-2 text-xs text-gc-ink-2">{t("bar.delayFirst").replace("{n}", String(delay))}</p>}
             {check(t("prefs.hideIcons"), (demo ?? settings).hideIcons, (hideIcons) => demo ? profile({ hideIcons }) : change({ hideIcons }))}
-            {check(t(video ? "prefs.recCursor" : "prefs.cursor"), project?.cursor ?? settings[cursor],
-              (enabled) => project ? project.setCursor(enabled) : change({ [cursor]: enabled }))}
+            {project ? <>
+              <label className={row}>
+                {t("project.pointer")}
+                <CursorChoice className="ml-auto rounded-md bg-gc-fill px-2 py-1" value={project.cursor} gestures={project.gestures} onChange={project.setCursor} />
+              </label>
+              {cursorHint(project.cursor, project.gestures) && <p className="px-2 pb-1 text-xs text-gc-ink-2">{cursorHint(project.cursor, project.gestures)}</p>}
+            </> : check(t(video ? "prefs.recCursor" : "prefs.cursor"), settings[cursor], (enabled) => change({ [cursor]: enabled }))}
             {demo && <>
               {pick(t("bar.ratio"), demo.ratio, [["", t("bar.free")], ...RATIOS.map(([name]): [string, string] => [name, name])], (ratio) => profile({ ratio }))}
               {pick(t("project.bar"), demo.bar, [["full", t("project.barFull")], ["compact", t("project.barCompact")], ["vertical", t("project.barVertical")]],

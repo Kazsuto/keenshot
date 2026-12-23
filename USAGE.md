@@ -270,6 +270,16 @@ Double-click an image to edit it. If you used **Done** with annotations or a bac
 
 **The bar and the prompter stay out of the film.** If Windows can't leave the prompter out, KeenShot doesn't show it and says so. If it can't leave the bar out of a screen area, the take is cancelled.
 
+### Choose the pointer of a take (Studio development builds only)
+
+In a **Project** take, choose what happens to the pointer beside **Gestures**, or in **Quick settings**:
+
+- **Embedded pointer** films the one Windows shows. It stays in the recorded picture.
+- **Rebuilt pointer** films without it. KeenShot draws a sharp one afterwards, in the preview and the exports, at the size it had on the screen. It gets smaller while you hold a button. A mask hides it like the rest of the picture.
+- **No pointer** leaves it out.
+
+**The rebuilt pointer needs the gestures**, the private record of where the pointer went. If you choose **Stop gestures**, it stops showing from that moment. If you choose **Erase gestures**, the film has no pointer at all. A take recovered after an interruption has none either.
+
 ### Draw during a take (Studio development builds only)
 
 1. During a **Project** take, press `Ctrl+Alt+B` or choose **Show the drawing tools** on the control bar.

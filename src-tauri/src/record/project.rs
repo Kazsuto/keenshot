@@ -8,7 +8,7 @@ mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;
-use crate::video_project::{drawings, storage::Storage, Role, MAX_MARKS, SOURCE};
+use crate::video_project::{drawings, pointer::Pointer, storage::Storage, Role, MAX_MARKS, SOURCE};
 use std::collections::VecDeque;
 
 fn role(input: &Input) -> Role {
@@ -55,6 +55,8 @@ pub(crate) struct Take<'a> {
     marks: Vec<i64>,
     /// From the back to the front. Those on screen now end at `i64::MAX`.
     drawings: Vec<drawings::Drawing>,
+    /// Filmed without the pointer, which is drawn again from its journal.
+    rebuilt: Option<Pointer>,
 }
 
 /// A refused write is remembered by the take, whoever asked for it and whatever is told next.
@@ -172,7 +174,15 @@ impl<'a> Take<'a> {
             fresh: false,
             marks: Vec::new(),
             drawings: Vec::new(),
+            rebuilt: None,
         })
+    }
+
+    /// The pictures have no pointer: the film draws it again, at the size it had on a screen at `scale`.
+    pub fn rebuild_pointer(&mut self, scale: f64) {
+        let (source, encoded) = (self.picture.source.0, self.picture.encoded.0);
+        let reduced = f64::from(encoded) / f64::from(source);
+        self.rebuilt = Some(Pointer::new(scale * reduced));
     }
 
     /// What each source has queued, and whether it is lost.
@@ -474,8 +484,14 @@ impl<'a> Take<'a> {
         // The last mark may have been for a picture that was still to come.
         let end = boundary((self.next - 1).max(0), self.fps);
         let marks = self.marks.iter().map(|at| (*at).min(end)).collect();
-        self.storage
-            .recorded(self.id, &self.roles, gestures, marks, self.drawings)?;
+        self.storage.recorded(
+            self.id,
+            &self.roles,
+            gestures,
+            self.rebuilt,
+            marks,
+            self.drawings,
+        )?;
         self.storage.close_manual_take(self.id)?;
         Ok(self.id)
     }

@@ -37,7 +37,7 @@ export type ProjectPicture = {
   requested: number; obtained: number | null; source: [number, number]; encoded: [number, number]; encoder: "card" | "processor" | null;
 };
 export type ProjectStatus = {
-  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "space" | "restart" | "failed" | null;
+  gestures: boolean; erased: boolean; eraseFailed: boolean; rebuilt: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "space" | "restart" | "failed" | null;
   picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
   mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
   layout: Demo["bar"]; marks: number; board: ProjectBoard;
@@ -51,7 +51,9 @@ export type DrawHeld = { undo: boolean; redo: boolean; picked: boolean; any: boo
 /** The drawing tools of a take. `active`: the pointer draws instead of going to the application. `round` changes when
  * the take starts again; `film` is its size in pixels; `full`: no other drawing fits. */
 export type ProjectBoard = { open: boolean; active: boolean; pen: Pen; held: DrawHeld; round: number; film: [number, number]; full: boolean };
-export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs; window: number | null };
+/** What becomes of the mouse pointer: in the pictures, out of them and drawn again from the gestures, or nowhere. */
+export type ProjectCursor = "filmed" | "rebuilt" | "hidden";
+export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: ProjectCursor; inputs: ProjectInputs; window: number | null };
 export const studio = new URLSearchParams(location.search).get("studio") === "1";
 export type ProjectOrder = "ready" | "disable" | "erase" | "mark" | "tools" | "draw" | "release" | { pen: Pen } | { order: DrawOrder };
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";

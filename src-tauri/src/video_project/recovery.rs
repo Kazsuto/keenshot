@@ -343,7 +343,7 @@ impl Storage<'_> {
             // Before the descriptor: stopped during this long reading, the copy goes at the next launch.
             let frames = decode(&path)?;
             drawings::copy(&folder, &work, &drawn)?;
-            self.recorded(copy, &roles, None, marks, drawn)?;
+            self.recorded(copy, &roles, None, None, marks, drawn)?;
             write_note(&folder, RECOVERED, &copy.to_string())?;
             Ok(Recovery::TailLost {
                 copy,

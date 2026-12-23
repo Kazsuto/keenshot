@@ -1317,6 +1317,8 @@ pub(crate) struct ProjectTrial {
     pub zoom: Option<([u32; 4], (u32, u32))>,
     pub zooms: Vec<crate::timeline::Zoom>,
     pub drawings: Vec<crate::video_project::drawings::Drawing>,
+    // The pointer to draw again, and the size of the film its journal counts in.
+    pub pointer: Option<(crate::video_project::pointer::Pointer, (u32, u32))>,
     // Ticks of the edited film already composed, for the caller's display.
     pub progress: std::sync::atomic::AtomicI64,
     #[cfg(test)]
@@ -2045,7 +2047,7 @@ fn film_picture(mut pixels: Vec<u8>, (w, h): (u32, u32)) -> Result<RgbaImage, St
     RgbaImage::from_raw(w, h, pixels).ok_or_else(|| "truncated picture".into())
 }
 
-/// The rate, at least, of a film with zooms or drawings: one of lasting pictures announces a rate too low to move at.
+/// The rate, at least, of a film with zooms, drawings or a pointer drawn again: one of lasting pictures announces a rate too low to move at.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) const MOVING: u32 = 30;
 
@@ -2090,7 +2092,7 @@ fn render_to(
         input = size;
     }
     let mut fps = (frames.fps.round() as u32).clamp(1, 120);
-    if !(trial.zooms.is_empty() && trial.drawings.is_empty()) {
+    if !(trial.zooms.is_empty() && trial.drawings.is_empty() && trial.pointer.is_none()) {
         fps = fps.max(MOVING);
     }
     let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
@@ -2112,6 +2114,13 @@ fn render_to(
         source,
         &(of(portion.start)?..of(portion.end - 1)?.saturating_add(1)),
     )?;
+    let mut pointer = trial
+        .pointer
+        .as_ref()
+        .map(|(pointer, film)| {
+            crate::video_project::pointer::Shown::open(from, pointer, *film, source)
+        })
+        .transpose()?;
     let mut sink = match to {
         Output::Movie(to) => Sink::Movie(Writer::encode(
             to,
@@ -2166,6 +2175,9 @@ fn render_to(
         }
         let start = segment.source.start - origin + (first - segment.output.start);
         let end = start + (last - first);
+        if let Some(pointer) = &mut pointer {
+            pointer.enter(origin + start)?;
+        }
         let mut mix = trial.mix(from, levels, start, end, origin)?;
         if let Some(mix) = &mut mix {
             // Subtract rounded endpoints, not separately rounded lengths.
@@ -2235,12 +2247,16 @@ fn render_to(
             let grid = source_start.min(to_source + at);
             let shown = to_source + at..to_source + until;
             // The drawings are part of what a mask hides, whatever was pasted in them.
-            let layered = drawn.show(&shown);
+            let layered = pointer.is_some() || drawn.show(&shown);
             let mut pixels: Vec<u8> = pixels;
             if !layered {
                 pixels = trial.picture(pixels, source, source_start..source_end)?;
             }
-            let moving = drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
+            let mut moving =
+                drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
+            if let Some(pointer) = &mut pointer {
+                moving |= pointer.moves(&shown)?;
+            }
             let mut index = if moving {
                 i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
             } else {
@@ -2274,6 +2290,10 @@ fn render_to(
                         true => std::mem::take(&mut pixels),
                         false => pixels.clone(),
                     };
+                    // Under the drawings, like a pointer that was filmed.
+                    if let Some(pointer) = &mut pointer {
+                        pointer.over(&mut copy, instant)?;
+                    }
                     drawn.over(&mut copy, instant, &cancelled)?;
                     painted = Some(trial.picture(copy, source, source_start..source_end)?);
                 }
@@ -3121,6 +3141,122 @@ pub(crate) mod tests {
             let ramp = (at as f64 / 5e6).min((2e7 - at as f64) / 5e6).min(1.);
             let expected = 160. * 2_f64.powf(ramp);
             assert!((edge as f64 - expected).abs() <= 2., "{at}: {edge}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The pointer follows its journal over pictures that have none: where it was, under the masks, never in what is
+    /// cut, and the same in a portion, a smaller preview and the whole film.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_pointer_is_drawn_again_from_its_journal() {
+        use crate::video_project::gestures::{Button::Left, Event, Motion::*, Shape::Arrow, NAME};
+        use crate::video_project::pointer::Pointer;
+        let dir = crate::video_project::tests::scratch("pointer-film");
+        let (path, film) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (640, 360);
+        let mut writer = Writer::open(&path, size, size, 30, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..60 {
+            let (from, to) = (boundary(n, 30), boundary(n + 1, 30));
+            let grey = vec![120; 640 * 360 * 4];
+            writer.video_for(&grey, from, to - from).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut journal = File::create_new(dir.join(NAME)).unwrap();
+        let tenth = SECOND / 10;
+        for event in [
+            Event(0, Some((100, 100, Arrow, Move))),
+            // In the passage that is cut.
+            Event(3 * tenth, Some((300, 300, Arrow, Move))),
+            Event(5 * tenth, Some((400, 100, Arrow, Move))),
+            Event(10 * tenth, Some((400, 100, Arrow, Down(Left)))),
+            Event(12 * tenth, Some((400, 100, Arrow, Up(Left)))),
+            Event(15 * tenth, None),
+            Event(17 * tenth, Some((200, 250, Arrow, Move))),
+        ] {
+            event.append(&mut journal).unwrap();
+        }
+        drop(journal);
+        let cut = 2 * tenth..4 * tenth;
+        let edit = Timeline::from_cuts(2 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let masked = 13 * tenth..14 * tenth;
+        let trial = |portion, preview: bool| ProjectTrial {
+            masks: Vec::from_iter((!preview).then_some((masked.clone(), [380., 80., 460., 160.]))),
+            pointer: Some((Pointer::new(2.), size)),
+            portion,
+            preview,
+            preview_width: preview.then_some(320),
+            ..Default::default()
+        };
+        // The box of what is not grey any more, on the film's own pixels, and how much of it there is.
+        let seen = |options: &ProjectTrial| {
+            let start = options.portion.as_ref().map_or(0, |portion| portion.start);
+            render_trial(&path, &film, &edit, &[], 0, options).unwrap();
+            let mut reader = Frames::decode(&film, None, true).unwrap();
+            let (w, k) = (reader.width as usize, 640 / reader.width as usize);
+            let mut all = Vec::new();
+            while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                let drawn = pixels.as_chunks::<4>().0.iter().enumerate();
+                let drawn = drawn.filter(|(_, p)| p[1].abs_diff(120) > 40);
+                let places: Vec<_> = drawn.map(|(n, _)| (n % w * k, n / w * k)).collect();
+                let left = places.iter().map(|p| p.0).min();
+                let top = places.iter().map(|p| p.1).min();
+                all.push((start + at + 10, left.zip(top), places.len() * k * k));
+            }
+            drop(reader);
+            std::fs::remove_file(&film).unwrap();
+            all
+        };
+        let whole = seen(&trial(None, false));
+        assert_eq!(whole.len(), 54);
+        let near = |found: Option<(usize, usize)>, (x, y): (usize, usize)| {
+            found.is_some_and(|(left, top)| left.abs_diff(x) <= 4 && top.abs_diff(y) <= 4)
+        };
+        let (mut rest, mut held) = (0, 0);
+        for (at, place, count) in &whole {
+            let source = edit.source_at(*at).unwrap() / tenth;
+            let ok = match source {
+                0..=1 => near(*place, (100, 100)),
+                // It is still where the removed passage left it.
+                4 => near(*place, (300, 300)),
+                5..=12 | 14 => near(*place, (400, 100)),
+                13 => *place == Some((380, 80)) && *count == 80 * 80,
+                15..=16 => place.is_none(),
+                _ => near(*place, (200, 250)),
+            };
+            assert!(ok, "{at} {source}: {place:?} {count}");
+            match source {
+                9 => rest = *count,
+                11 => held = *count,
+                _ => {}
+            }
+        }
+        // Smaller while the button is held.
+        assert!(held > rest / 2 && held < rest * 9 / 10, "{held} {rest}");
+        for (start, end) in [(3, 6), (8, 12)] {
+            let range = start * tenth + 1234..end * tenth;
+            for (at, place, count) in seen(&trial(Some(range), false)) {
+                // The clock of a film counts by less than 0.1 ms.
+                let same = whole
+                    .iter()
+                    .rev()
+                    .find(|(date, ..)| *date <= at + 1000)
+                    .unwrap();
+                // Two encodings of one picture: a press changes ten times more.
+                let alike = count.abs_diff(same.2) * 40 <= same.2;
+                let placed = place.zip(same.1).map_or(place == same.1, |(a, b)| {
+                    a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1
+                });
+                assert!(alike && placed, "{at}: {place:?} {count}, {same:?}");
+            }
+        }
+        for (at, place, _) in seen(&trial(Some(0..SECOND), true)) {
+            let same = whole
+                .iter()
+                .rev()
+                .find(|(date, ..)| *date <= at + 20)
+                .unwrap();
+            assert!(near(place, same.1.unwrap()), "{at}: {place:?}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
