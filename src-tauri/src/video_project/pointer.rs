@@ -31,6 +31,8 @@ const TRAIL: i64 = 32;
 const HALO: f64 = 20.;
 const WAVE: [f64; 2] = [5., 28.];
 const RING: f64 = 3.;
+/// The most waves of one picture.
+const WAVES: usize = 32;
 const FADE: i64 = SECOND * 3 / 10;
 const RETURN: i64 = SECOND / 5;
 
@@ -120,7 +122,8 @@ impl Look {
 impl Pointer {
     pub fn new(scale: f64) -> Self {
         Self {
-            scale: scale.clamp(0.01, 10.),
+            // A number with more digits can come back from a file as its neighbour.
+            scale: (scale.clamp(0.01, 10.) * 1000.).round() / 1000.,
             look: Look::default(),
         }
     }
@@ -162,10 +165,10 @@ impl Trail {
         Ok(Some((event, row.len() as u64)))
     }
 
-    /// Where the first row dated `at` or later starts.
-    fn find(&mut self, at: i64) -> Result<u64, String> {
+    /// Where the last row before `at` starts, or the first of all, and where the next one does.
+    fn find(&mut self, at: i64) -> Result<(u64, u64), String> {
         let end = self.file.get_ref().metadata().map_err(text)?.len();
-        let (mut low, mut high, mut found) = (0, end, end);
+        let (mut before, mut low, mut high, mut found) = (0, 0, end, end);
         while low < high {
             let middle = low + (high - low) / 2;
             let mut start = middle;
@@ -179,33 +182,20 @@ impl Trail {
                 self.file.rewind().map_err(text)?;
             }
             match Self::row(&mut self.file)? {
-                Some((event, length)) if start < high && event.0 < at => low = start + length,
+                Some((event, length)) if start < high && event.0 < at => {
+                    (before, low) = (start, start + length);
+                }
                 Some(_) if start < high => (high, found) = (middle, start),
                 _ => high = middle,
             }
         }
-        Ok(found)
+        Ok((before, found))
     }
 
     /// Starts again at the last row before `at`.
     fn seek(&mut self, at: i64) -> Result<(), String> {
-        let start = self.find(at)?;
-        let near = start.saturating_sub(MAX_ROW + 1);
-        self.file.seek(SeekFrom::Start(near)).map_err(text)?;
-        let mut before = vec![0; (start - near) as usize];
-        self.file.read_exact(&mut before).map_err(text)?;
-        // The row that ends at `start` begins after the line end before its own.
-        before.pop();
-        let skipped = before
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |n| n + 1);
-        let from = if near == 0 || skipped > 0 {
-            near + skipped as u64
-        } else {
-            start
-        };
-        self.file.seek(SeekFrom::Start(from)).map_err(text)?;
+        let (before, _) = self.find(at)?;
+        self.file.seek(SeekFrom::Start(before)).map_err(text)?;
         self.events.clear();
         self.ended = false;
         Ok(())
@@ -280,6 +270,8 @@ pub(crate) struct Shown<'a> {
     trail: Trail,
     /// What the film keeps around the pictures shown: nothing is taken from what it removes.
     kept: Range<i64>,
+    /// When and where the film hides what it shows, in its own pixels.
+    masks: &'a [(Range<i64>, [f64; 4])],
     leg: Option<Leg>,
     /// Pixels of these pictures for one of the film: a preview can be smaller.
     ratio: f64,
@@ -290,10 +282,11 @@ pub(crate) struct Shown<'a> {
 }
 
 impl<'a> Shown<'a> {
-    /// `source` is the video beside the journal, whose pictures come here in `size`.
+    /// `source` is the video beside the journal, whose pictures come here in `size` and are seen `fps` a second.
     pub fn open(
         source: &Path,
         pointer: &'a Pointer,
+        masks: &'a [(Range<i64>, [f64; 4])],
         film: (u32, u32),
         size: (u32, u32),
         fps: u32,
@@ -303,6 +296,7 @@ impl<'a> Shown<'a> {
             pointer,
             trail: Trail::open(folder)?,
             kept: 0..i64::MAX,
+            masks,
             leg: None,
             ratio: f64::from(size.0) / f64::from(film.0),
             size,
@@ -316,6 +310,26 @@ impl<'a> Shown<'a> {
         self.kept = kept.clone();
         self.leg = None;
         self.trail.seek(at - BACK)
+    }
+
+    /// Whether a mask covers this place then.
+    fn masked(&self, at: i64, [x, y]: [f64; 2]) -> bool {
+        self.masks.iter().any(|(span, [left, top, right, bottom])| {
+            span.contains(&at) && (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
+        })
+    }
+
+    /// The part of the passage around `at` where no mask comes or goes: a path is never mixed across.
+    fn open_air(&self, at: i64) -> Range<i64> {
+        let edges = || {
+            self.masks
+                .iter()
+                .flat_map(|(span, _)| [span.start, span.end])
+        };
+        let start = edges().filter(|edge| *edge <= at).max();
+        let end = edges().filter(|edge| *edge > at).min();
+        start.map_or(self.kept.start, |start| start.max(self.kept.start))
+            ..end.map_or(self.kept.end, |end| end.min(self.kept.end))
     }
 
     /// Whether it changes while this source range is shown.
@@ -353,9 +367,9 @@ impl<'a> Shown<'a> {
         if rests(last) {
             return point(&events[last]);
         }
-        let stretch = at.div_euclid(STRETCH) * STRETCH;
-        let low = stretch.max(self.kept.start);
-        let high = (stretch + STRETCH).min(self.kept.end);
+        let (stretch, open) = (at.div_euclid(STRETCH) * STRETCH, self.open_air(at));
+        let low = stretch.max(open.start);
+        let high = (stretch + STRETCH).min(open.end);
         let mut from = last;
         while from > 0
             && events[from].0 > low
@@ -419,8 +433,9 @@ impl<'a> Shown<'a> {
         if reach == 0 {
             return self.on(at);
         }
-        let mut from = Some(self.kept.start).filter(|start| at - start <= reach);
-        let mut to = Some(self.kept.end - 1).filter(|end| end - at <= reach && *end > at);
+        let open = self.open_air(at);
+        let mut from = Some(open.start).filter(|start| at - start <= reach);
+        let mut to = Some(open.end - 1).filter(|end| end - at <= reach && *end > at);
         let events = &self.trail.events;
         let first = events.partition_point(|event| event.0 < at - reach);
         for (n, event) in events.iter().enumerate().skip(first) {
@@ -464,8 +479,10 @@ impl<'a> Shown<'a> {
         let next = events.partition_point(|event| event.0 <= at);
         let since = next.checked_sub(1).map_or(0, |last| at - events[last].0);
         let left = (since - IDLE) as f64 / FADE as f64;
-        // Not for a move the film removes.
-        let coming = events.get(next).filter(|event| event.0 < self.kept.end);
+        // Not for a move the film removes, nor when it leaves without one.
+        let coming = events
+            .get(next)
+            .filter(|event| event.0 < self.kept.end && event.1.is_some());
         let back = coming.map_or(0., |event| 1. - (event.0 - at) as f64 / RETURN as f64);
         (1. - left).max(back).clamp(0., 1.)
     }
@@ -478,6 +495,8 @@ impl<'a> Shown<'a> {
             place = event.1;
             match event.1 {
                 Some((.., Motion::Down(_))) => (down, up) = (Some(event.0), None),
+                // Nothing is left of a press that ends before the passage.
+                Some((.., Motion::Up(_))) if event.0 < self.kept.start => down = None,
                 Some((.., Motion::Up(_))) => up = Some(event.0),
                 None => down = None,
                 _ => {}
@@ -517,6 +536,10 @@ impl<'a> Shown<'a> {
         else {
             return Ok(());
         };
+        // Its edges and its halo would tell where it is around a mask.
+        if self.masked(at, [x, y]) {
+            return Ok(());
+        }
         let look = &self.pointer.look;
         let press = if look.press { press } else { 0. };
         if look.halo {
@@ -550,7 +573,7 @@ impl<'a> Shown<'a> {
     /// Where it was since the shutter opened, close enough to each other to make one trail.
     fn trail(&mut self, at: i64, now: [f64; 2]) -> Vec<[f64; 2]> {
         let mut places = Vec::new();
-        let open = self.shutter.min(at - self.kept.start);
+        let open = self.shutter.min(at - self.open_air(at).start);
         if let Some(from) = (open > 0).then(|| self.place(at - open)).flatten() {
             let far = (now[0] - from[0]).hypot(now[1] - from[1]) * self.ratio;
             let count = ((far / 2.).ceil() as i64).min(TRAIL);
@@ -582,7 +605,7 @@ impl<'a> Shown<'a> {
             .collect()
     }
 
-    /// The clicks still spreading, wherever the pointer has gone. Not those the film removes.
+    /// The clicks still spreading, wherever the pointer has gone. Not those the film removes or hides.
     fn waves(&self, pixels: &mut [u8], at: i64) {
         let look = &self.pointer.look;
         if !look.wave {
@@ -593,8 +616,11 @@ impl<'a> Shown<'a> {
         let clicks = self.trail.events.iter().filter(|event| {
             (since..=at).contains(&event.0) && matches!(event.1, Some((.., Motion::Down(_))))
         });
-        for event in clicks {
-            let Some([x, y]) = point(event) else { continue };
+        // A hand makes far fewer, a forged journal could make a picture endless.
+        for event in clicks.rev().take(WAVES) {
+            let Some([x, y]) = point(event).filter(|place| !self.masked(event.0, *place)) else {
+                continue;
+            };
             let time = (at - event.0) as f64 / look.wave() as f64;
             let grown = if look.eased {
                 1. - (1. - time).powi(3)
@@ -616,9 +642,10 @@ fn tint(
     (width, height): (u32, u32),
     center: [f64; 2],
     radius: f64,
-    [red, green, blue]: [u8; 3],
+    color: [u8; 3],
     cover: impl Fn(f64) -> f64,
 ) {
+    let [red, green, blue] = color.map(f64::from);
     let side = |center: f64, limit: u32| {
         let to = (center + radius + 1.).ceil().clamp(0., f64::from(limit));
         (center - radius - 1.).floor().max(0.) as usize..to as usize
@@ -628,13 +655,8 @@ fn tint(
         let line = row * width as usize;
         for column in columns.clone() {
             let far = (column as f64 + 0.5 - center[0]).hypot(row as f64 + 0.5 - center[1]);
-            let share = cover(far);
-            let pixel = picture.as_chunks_mut::<4>().0.get_mut(line + column);
-            if let Some(pixel) = pixel.filter(|_| share > 0.) {
-                for (value, over) in pixel.iter_mut().zip([blue, green, red]) {
-                    let mixed = f64::from(*value) * (1. - share) + f64::from(over) * share;
-                    *value = mixed.round() as u8;
-                }
+            if let Some(pixel) = picture.as_chunks_mut::<4>().0.get_mut(line + column) {
+                crate::marks::blend(&mut pixel[..3], [blue, green, red], cover(far));
             }
         }
     }
@@ -656,7 +678,7 @@ pub(crate) fn clicks(
             continue;
         }
         let shown = segment.source.start - segment.output.start;
-        let start = trail.find(first + shown)?;
+        let (_, start) = trail.find(first + shown)?;
         trail.file.seek(SeekFrom::Start(start)).map_err(text)?;
         while let Some((event, _)) = Trail::row(&mut trail.file)? {
             if event.0 >= last + shown {
@@ -872,7 +894,7 @@ mod tests {
         events.push(Event(left + 2 * SECOND, Some((9, 9, Arrow, Move))));
         journal(&folder, &events);
         let (pointer, film) = (Pointer::new(1.), (4096, 100));
-        let open = || Shown::open(&folder.join(SOURCE), &pointer, film, film, 30).unwrap();
+        let open = || Shown::open(&folder.join(SOURCE), &pointer, &[], film, film, 30).unwrap();
         let all = 0..i64::MAX;
         let mut whole = open();
         whole.enter(0, &all).unwrap();
@@ -896,14 +918,16 @@ mod tests {
         // A row is found from any of its bytes, first and last included.
         let mut trail = open().trail;
         let bytes = fs::read(folder.join(NAME)).unwrap();
-        let mut start = 0;
+        let (mut start, mut last) = (0, 0);
         for (n, row) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
             if n == 0 || events[n - 1].0 < events[n].0 {
-                assert_eq!(trail.find(events[n].0).unwrap(), start as u64);
+                let before = if n == 0 { 0 } else { last };
+                assert_eq!(trail.find(events[n].0).unwrap(), (before, start as u64));
             }
+            last = start as u64;
             start += row.len();
         }
-        assert_eq!(trail.find(i64::MAX).unwrap(), start as u64);
+        assert_eq!(trail.find(i64::MAX).unwrap(), (last, start as u64));
         drop((whole, trail));
         fs::remove_dir_all(folder).unwrap();
     }
@@ -943,7 +967,8 @@ mod tests {
         journal(&folder, &events);
         let film = (1000, 600);
         let all = 0..9000 * ms;
-        let open = |pointer| Shown::open(&folder.join(SOURCE), pointer, film, film, 30).unwrap();
+        let open =
+            |pointer| Shown::open(&folder.join(SOURCE), pointer, &[], film, film, 30).unwrap();
         let look = |steady, smoothing, hide| Pointer {
             look: Look {
                 steady,
@@ -1081,7 +1106,8 @@ mod tests {
                 look: look.clone(),
                 ..Pointer::new(1.)
             };
-            let mut shown = Shown::open(&folder.join(SOURCE), &pointer, film, film, 30).unwrap();
+            let mut shown =
+                Shown::open(&folder.join(SOURCE), &pointer, &[], film, film, 30).unwrap();
             shown
                 .enter(from * ms, &(kept.start * ms..kept.end * ms))
                 .unwrap();
@@ -1130,7 +1156,8 @@ mod tests {
                 look: look.clone(),
                 ..Pointer::new(1.)
             };
-            let mut shown = Shown::open(&folder.join(SOURCE), &pointer, film, film, 30).unwrap();
+            let mut shown =
+                Shown::open(&folder.join(SOURCE), &pointer, &[], film, film, 30).unwrap();
             shown.enter(1400 * ms, &(0..3000 * ms)).unwrap();
             assert_eq!(shown.moves(&(1400 * ms..1450 * ms)).unwrap(), moves);
         }
@@ -1178,6 +1205,102 @@ mod tests {
             draw(&blurred, 1500, all.clone(), 1500),
             draw(&sharp, 1500, all, 1500)
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A click and a move under a mask, a press that ends just before a cut, a rest that ends with an exit.
+    #[test]
+    fn a_mask_a_cut_and_an_exit_leave_no_trace_of_what_they_hide() {
+        let folder = scratch("pointer-hidden");
+        let ms = SECOND / 1000;
+        let here = |x, y, motion| Some((x, y, Arrow, motion));
+        let mut events = vec![
+            Event(0, here(20, 20, Move)),
+            Event(500 * ms, here(300, 100, Move)),
+            Event(900 * ms, here(300, 100, Down(Left))),
+            Event(950 * ms, here(300, 100, Up(Left))),
+        ];
+        // Out of the mask in 100 ms, the last half once it is over.
+        events.extend(
+            (1..=10).map(|n| Event((990 + n * 2) * ms, here(300 - 20 * n as u32, 100, Move))),
+        );
+        events.push(Event(8000 * ms, None));
+        // As many clicks as a forged journal can hold at one time.
+        events.extend((0..300_000).map(|_| Event(9000 * ms, here(200, 100, Down(Left)))));
+        journal(&folder, &events);
+        fn open<'a>(
+            folder: &Path,
+            pointer: &'a Pointer,
+            masks: &'a [(Range<i64>, [f64; 4])],
+        ) -> Shown<'a> {
+            let film = (400, 200);
+            Shown::open(&folder.join(SOURCE), pointer, masks, film, film, 30).unwrap()
+        }
+        let masks = [(500 * ms..1000 * ms, [250., 50., 350., 150.])];
+        let pointer = |look| Pointer {
+            look,
+            ..Pointer::new(1.)
+        };
+        let marks = pointer(Look {
+            wave: true,
+            halo: true,
+            duration: 2000,
+            ..Look::default()
+        });
+        let all = 0..10_000 * ms;
+        let draw = |shown: &mut Shown, at: i64| {
+            let mut picture = vec![0; 400 * 200 * 4];
+            shown.enter(at * ms, &all).unwrap();
+            shown.over(&mut picture, at * ms).unwrap();
+            picture
+        };
+        let bare = |picture: &[u8], from: usize| {
+            let pixels = picture.as_chunks::<4>().0.iter().enumerate();
+            pixels
+                .clone()
+                .all(|(n, pixel)| n % 400 < from || *pixel == [0; 4])
+        };
+        // Neither the pointer nor its click, under the mask or once it is over.
+        assert!(bare(&draw(&mut open(&folder, &marks, &masks), 940), 0));
+        assert!(bare(&draw(&mut open(&folder, &marks, &masks), 1500), 130));
+        assert!(!bare(&draw(&mut open(&folder, &marks, &[]), 1500), 130));
+        // What is averaged or replayed at one speed starts again at its real place.
+        for (steady, smoothing) in [(false, 100), (true, 0), (true, 100)] {
+            let path = pointer(Look {
+                steady,
+                smoothing,
+                ..Look::default()
+            });
+            let mut shown = open(&folder, &path, &masks);
+            shown.enter(1000 * ms, &all).unwrap();
+            let at = shown.state(1000 * ms).unwrap().unwrap().at;
+            assert_eq!(at, [200.5, 100.5], "{steady} {smoothing}");
+        }
+
+        // A press over before the passage does not end in it.
+        let plain = pointer(Look::default());
+        let mut shown = open(&folder, &plain, &[]);
+        for (start, press) in [(960, 0.), (940, 0.9)] {
+            shown.enter(960 * ms, &(start * ms..2000 * ms)).unwrap();
+            let state = shown.state(965 * ms).unwrap().unwrap();
+            assert!((state.press - press).abs() < 1e-9, "{start}: {state:?}");
+        }
+
+        // Out of sight, it does not come back to leave.
+        let hidden = pointer(Look {
+            hide: true,
+            ..Look::default()
+        });
+        drop(shown);
+        let mut shown = open(&folder, &hidden, &[]);
+        shown.enter(7000 * ms, &all).unwrap();
+        assert_eq!(shown.state(7990 * ms).unwrap().unwrap().opacity, 0.);
+
+        let started = std::time::Instant::now();
+        assert!(!bare(&draw(&mut open(&folder, &marks, &[]), 9100), 0));
+        let spent = started.elapsed();
+        assert!(spent < std::time::Duration::from_secs(20), "{spent:?}");
+        drop(shown);
         fs::remove_dir_all(folder).unwrap();
     }
 

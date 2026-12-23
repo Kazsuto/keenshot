@@ -49,6 +49,11 @@ impl ActiveTime {
             .map(|s| s.base + (at - s.start))
     }
 
+    /// When the last run began.
+    pub fn since(&self) -> Option<i64> {
+        self.spans.back().map(|s| s.start)
+    }
+
     pub fn pause(&mut self, at: i64) -> Result<(), String> {
         self.elapsed = self.active_at(at).ok_or("invalid recording pause")?;
         self.spans.back_mut().ok_or("no recording")?.end = Some(at);

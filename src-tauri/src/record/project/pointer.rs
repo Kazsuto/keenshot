@@ -130,7 +130,6 @@ mod tests {
     use crate::settings::Settings;
     use crate::video_project::{
         gestures::{Button::Left, Motion::*, Shape::*},
-        pointer::Pointer,
         storage::Storage,
         Slot, SOURCE,
     };
@@ -197,7 +196,7 @@ mod tests {
             take.frame(&frame, at + SECOND / 2, |_| panic!()).unwrap();
         };
         let mut take = begin(request, &settings).unwrap();
-        take.rebuild_pointer(request.scale);
+        take.rebuild_pointer(1.75);
         let start = 3 * SECOND;
         take.gesture(start - 1, click).unwrap();
         tick(&mut take, start, 480 * 270 * 4);
@@ -231,8 +230,8 @@ mod tests {
         let document = Slot::Recovery.open(&draft).unwrap();
         assert_eq!(document.size, (320, 180));
         assert!(document.gestures.is_some());
-        // Filmed at 150 % and reduced to 100 %.
-        assert_eq!(document.pointer, Some(Pointer::new(1.)));
+        // Shown at 175 % and reduced by a third: a size the project file reads back as it is.
+        assert_eq!(document.pointer.as_ref().unwrap().scale, 1.167);
         let events: Vec<Event> = fs::read_to_string(draft.join(NAME))
             .unwrap()
             .lines()

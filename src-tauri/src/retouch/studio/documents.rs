@@ -675,11 +675,11 @@ fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
             (s.project.size.0 & !1).max(2),
             (s.project.size.1 & !1).max(2),
         );
-        let clicks = s.project.pointer.as_ref().is_some_and(|p| p.look.click);
-        let sound = if s.project.audio.is_empty() && !clicks {
-            0
-        } else {
+        let (options, levels) = s.project.render_settings(None);
+        let sound = if options.voiced(&levels) {
             media::aac_bytes(2)
+        } else {
+            0
         };
         let rate = media::bitrate(size, s.screen.fps.load(Ordering::SeqCst).max(1), SCREEN_BPP) / 8
             + sound;
@@ -784,7 +784,7 @@ fn produce(
                 let length = media::Frames::open(path, None)?.length(path)?;
                 let sound = media::project_streams(path)?.len();
                 if (length - timeline.duration()).abs() > SECOND / 10
-                    || sound != usize::from(!levels.is_empty() || options.clicks())
+                    || sound != usize::from(options.voiced(&levels))
                 {
                     return Err("export verification failed".into());
                 }

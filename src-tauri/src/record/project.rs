@@ -245,6 +245,10 @@ impl<'a> Take<'a> {
         Ok(())
     }
 
+    pub fn since(&self) -> Option<i64> {
+        self.clock.since()
+    }
+
     pub fn active_at(&self, at: i64) -> Option<i64> {
         self.clock.active_at(at)
     }

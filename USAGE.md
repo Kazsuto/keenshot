@@ -275,15 +275,15 @@ Double-click an image to edit it. If you used **Done** with annotations or a bac
 In a **Project** take, choose what happens to the pointer beside **Gestures**, or in **Quick settings**:
 
 - **Embedded pointer** films the one Windows shows. It stays in the recorded picture.
-- **Rebuilt pointer** films without it. KeenShot draws a sharp one afterwards, in the preview and the exports, at the size it had on the screen. It gets smaller while you hold a button. A mask hides it like the rest of the picture.
+- **Rebuilt pointer** films without it. KeenShot draws a sharp one afterwards, in the preview and the exports, at the standard size for the screen where the take started. A mask hides it with its clicks.
 - **No pointer** leaves it out.
 
-**The rebuilt pointer needs the gestures**, the private record of where the pointer went. If you choose **Stop gestures**, it stops showing from that moment. If you choose **Erase gestures**, the film has no pointer at all. A take recovered after an interruption has none either.
+**The rebuilt pointer needs the gestures**, the private record of where the pointer went. If you choose **Stop gestures**, it stops showing from that moment. If you choose **Erase gestures**, the film has no pointer at all. A take recovered after an interruption has none either. It does not show over KeenShot itself, so not while you draw during the take.
 
 In the editing window, open **Pointer** to change the rebuilt one over the whole film:
 
 - **Style** and **Size (%)** make it easier to see.
-- **Movement** replays your own pace, or goes at a constant speed between two clicks or two rests.
+- **Movement** replays your own pace, or goes at a constant speed between two clicks or two rests. In a long move, it is at its real place every 5 seconds.
 - **Smoothing (%)** rounds off hesitations. Clicks stay exactly where you made them.
 - **Motion blur (%)** gives fast moves a trail.
 - **Hide when it rests** fades it out after 2 seconds without a move.

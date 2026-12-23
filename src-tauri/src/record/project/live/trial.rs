@@ -415,7 +415,11 @@ impl Video {
 }
 pub struct Pointer(u32, u32);
 impl Pointer {
-    pub fn start(req: &Request, target: Option<&Target>) -> Result<Self, String> {
+    pub fn start(
+        req: &Request,
+        target: Option<&Target>,
+        _since: Option<i64>,
+    ) -> Result<Self, String> {
         // Its number is of no screen here, as when the screen of the start is gone.
         if !SCREEN_PRESENT.load(SeqCst) {
             window::origin(req.monitor, target.is_some())?;

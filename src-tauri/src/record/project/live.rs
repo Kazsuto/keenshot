@@ -1057,8 +1057,12 @@ fn drive(
                 }
                 if pointer.is_none() {
                     pointer = Some(
-                        devices::Pointer::start(&session.request, session.target.as_ref())
-                            .map_err(|error| (Interruption::Gestures, error))?,
+                        devices::Pointer::start(
+                            &session.request,
+                            session.target.as_ref(),
+                            take.since(),
+                        )
+                        .map_err(|error| (Interruption::Gestures, error))?,
                     );
                 }
                 match &mut pointer {

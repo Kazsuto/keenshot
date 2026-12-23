@@ -120,7 +120,7 @@ A recording can keep where the pointer went in `gestures.jsonl`, beside `source.
 | `pointer.look` | object | What the edit changed. Left out when nothing did. A field missing from it takes its default. |
 | `pointer.look.light` | boolean | A light body with a dark edge, instead of the opposite. `false` by default. |
 | `pointer.look.size` | number | In percent of its size on the screen, 25 to 400. `100` by default. |
-| `pointer.look.steady` | boolean | One speed along the same path between two clicks or two rests. `false` by default. |
+| `pointer.look.steady` | boolean | One speed along the same path between two clicks or two rests, through its real place every 5 seconds. `false` by default. |
 | `pointer.look.smoothing` | number | In percent, 0 (the default) to 100: how much the path is averaged. |
 | `pointer.look.hide` | boolean | Faded out after 2 seconds without a move. `false` by default. |
 | `pointer.look.press` | boolean | Smaller while a button is held. `true` by default. |
@@ -129,7 +129,7 @@ A recording can keep where the pointer went in `gestures.jsonl`, beside `source.
 | `pointer.look.color` | array | Red, green and blue of the halo and the wave, 0 to 255. `[255,214,10]` by default. |
 | `pointer.look.duration` | number | How long a wave lasts, 100 to 2000 ms. `450` by default. |
 | `pointer.look.eased` | boolean | The wave starts fast and slows down. `true` by default. |
-| `pointer.look.blur` | number | In percent of the time between two pictures, 0 (the default) to 100: how long a trail each picture shows. |
+| `pointer.look.blur` | number | In percent of the time between two pictures, 0 (the default) to 100: how long a trail each picture of the film or the GIF shows. |
 | `pointer.look.click` | boolean | A sound at each click, in the film only. `false` by default. |
 
 Each line of `gestures.jsonl` is a compact JSON array of 128 bytes at most: a time in `source.mp4`, in units of 100 ns, then what happened. Times never decrease.

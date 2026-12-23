@@ -387,7 +387,12 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    pub fn start(request: &Request, target: Option<&Target>) -> Result<Self, String> {
+    /// `since`: when the pictures it goes with began.
+    pub fn start(
+        request: &Request,
+        target: Option<&Target>,
+        since: Option<i64>,
+    ) -> Result<Self, String> {
         let origin = super::window::origin(request.monitor, target.is_some())?;
         let listener = crate::marks::Listener::start(false, Some(mouse))?;
         let mut accepted = Accepted {
@@ -400,9 +405,10 @@ impl Pointer {
         };
         let mut slot = EVENTS.lock().map_err(text)?;
         let mut point = Default::default();
-        // Where it is now: the hook only tells the next move, and a still pointer would be missing until then.
+        // Where it is now, from the first picture on: the hook only tells the next move, and a still pointer would be
+        // missing until then.
         // SAFETY: `point` is a writable POINT.
-        if let (Ok(()), Some(at)) = (unsafe { GetCursorPos(&mut point) }, date()) {
+        if let (Ok(()), Some(at)) = (unsafe { GetCursorPos(&mut point) }, since) {
             let first = accepted.sample(point, WM_MOUSEMOVE);
             accepted.queue.push_back((at, first));
         }

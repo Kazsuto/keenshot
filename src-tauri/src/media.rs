@@ -1680,10 +1680,15 @@ impl<'a> Drawn<'a> {
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 impl ProjectTrial {
     /// The clicks are heard, even in a film without any other sound.
-    pub fn clicks(&self) -> bool {
+    fn clicks(&self) -> bool {
         self.pointer
             .as_ref()
             .is_some_and(|(pointer, _)| pointer.look.click)
+    }
+
+    /// Whether the film has a sound track.
+    pub fn voiced(&self, levels: &[TrackLevel]) -> bool {
+        !levels.is_empty() || self.clicks()
     }
 
     fn muted_output(
@@ -2140,7 +2145,7 @@ fn render_to(
         fps = fps.max(MOVING);
     }
     let clicks = trial.clicks() && matches!(to, Output::Movie(_));
-    let voiced = !levels.is_empty() || clicks;
+    let voiced = trial.voiced(levels);
     let tracks: &[u32] = if voiced { &[2] } else { &[] };
     let base = if origin == 0 {
         0
@@ -2164,7 +2169,12 @@ fn render_to(
         .pointer
         .as_ref()
         .map(|(pointer, film)| {
-            crate::video_project::pointer::Shown::open(from, pointer, *film, source, fps)
+            let seen = match &to {
+                Output::Gif(_, options) => options.fps.clamp(1, fps),
+                _ => fps,
+            };
+            let masks = &trial.masks;
+            crate::video_project::pointer::Shown::open(from, pointer, masks, *film, source, seen)
         })
         .transpose()?;
     let mut sink = match to {
@@ -2308,7 +2318,9 @@ fn render_to(
             let mut moving =
                 drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
             if let Some(pointer) = &mut pointer {
-                moving |= pointer.moves(&shown)?;
+                // From one picture before: a portion that starts in the middle of a move ends it like the export.
+                let since = shown.start - SECOND / i64::from(fps);
+                moving |= pointer.moves(&(since..shown.end))?;
             }
             let mut index = if moving {
                 i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
@@ -3224,7 +3236,8 @@ pub(crate) mod tests {
             Event(5 * tenth, Some((400, 100, Arrow, Move))),
             Event(10 * tenth, Some((400, 100, Arrow, Down(Left)))),
             Event(12 * tenth, Some((400, 100, Arrow, Up(Left)))),
-            Event(15 * tenth, None),
+            // Once its picture is on screen.
+            Event(15 * tenth + SECOND / 100, None),
             Event(17 * tenth, Some((200, 250, Arrow, Move))),
         ] {
             event.append(&mut journal).unwrap();
@@ -3273,6 +3286,7 @@ pub(crate) mod tests {
                 // It is still where the removed passage left it.
                 4 => near(*place, (300, 300)),
                 5..=12 | 14 => near(*place, (400, 100)),
+                15 if at % tenth < SECOND / 30 - 1000 => near(*place, (400, 100)),
                 13 => *place == Some((380, 80)) && *count == 80 * 80,
                 15..=16 => place.is_none(),
                 _ => near(*place, (200, 250)),
@@ -3286,8 +3300,9 @@ pub(crate) mod tests {
         }
         // Smaller while the button is held.
         assert!(held > rest / 2 && held < rest * 9 / 10, "{held} {rest}");
-        for (start, end) in [(3, 6), (8, 12)] {
-            let range = start * tenth + 1234..end * tenth;
+        // The last one starts inside the picture the pointer leaves in.
+        for (start, late, end) in [(3, 1234, 6), (8, 1234, 12), (13, SECOND / 50, 15)] {
+            let range = start * tenth + late..end * tenth;
             for (at, place, count) in seen(&trial(Some(range), false)) {
                 // The clock of a film counts by less than 0.1 ms.
                 let same = whole
