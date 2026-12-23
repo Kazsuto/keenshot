@@ -7,7 +7,7 @@ import { weight } from "../files";
 import { t } from "../i18n";
 import { ProjectExport } from "./ProjectExport";
 import { Poster } from "./ProjectPoster";
-import { action as button, primary } from "./ProjectFields";
+import { action as button, applyTyped, primary } from "./ProjectFields";
 import { stamp } from "./projectTime";
 import { hideTimeline, Timeline } from "./Timeline";
 
@@ -94,6 +94,9 @@ export function ProjectDocument() {
   const [error, setError] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [closing, setClosing] = useState<"close" | "export">();
+  /** Drawings still on their way: whatever takes the whole project waits for the last one. */
+  const [saving, setSaving] = useState(false);
+  const held = busy || saving;
   const panel = useRef<HTMLDialogElement>(null);
   const sheet = useRef<HTMLDialogElement>(null);
   const expired = useRef(false);
@@ -107,6 +110,8 @@ export function ProjectDocument() {
       return current ?? undefined;
     } catch {
       if (typeof action === "string") setError(true);
+      // The window stays on the edit that was refused, which says so.
+      else setClosing(undefined);
     } finally {
       setBusy(false);
     }
@@ -115,13 +120,15 @@ export function ProjectDocument() {
   const close = () => {
     // A running export is cancelled first, in its own dialog.
     if (exporting.current) return;
+    // A text still being typed over the film is one of the drawings to wait for.
+    flushSync(applyTyped);
     sheet.current?.close();
     setClosing("close");
     setDiscard(false);
   };
   useLayoutEffect(() => {
     const dialog = closing === "export" ? sheet.current : panel.current;
-    if (!closing || busy || dialog?.open) return;
+    if (!closing || held || dialog?.open) return;
     let active = true;
     const show = () => { if (active) dialog?.showModal(); };
     if (view?.preview && !view.readOnly) {
@@ -130,7 +137,7 @@ export function ProjectDocument() {
       });
     } else show();
     return () => { active = false; };
-  }, [closing, busy, view]);
+  }, [closing, held, view]);
   useEffect(() => {
     // Subscribe before obtaining a read-only grant. Invalidation wins over
     // both delayed info replies and outstanding bitmap decodes.
@@ -159,14 +166,16 @@ export function ProjectDocument() {
     <div className="flex h-full flex-col bg-gc-bg text-[13px] text-gc-ink">
       <header className="flex items-center gap-3 border-b border-gc-line px-5 py-3" data-tauri-drag-region>
         <h1 className="flex-1 truncate text-base font-semibold" data-tauri-drag-region>{t("project.title")} · {view?.name}</h1>
-        {view && !view.readOnly && <button className={primary} disabled={busy || !view.preview} onClick={() => setClosing("export")}>{t("project.export")}</button>}
+        {view && !view.readOnly && <button className={primary} disabled={held || !view.preview} onClick={() => setClosing("export")}>{t("project.export")}</button>}
         <button className={button} onClick={close}>{t("window.close")}</button>
       </header>
       <main className="flex min-h-0 flex-1 flex-col justify-center bg-gc-bg-2">
         {view?.readOnly && !view.saved && <p role="status">{t("project.readOnly")}</p>}
         {view?.recovered && <p role="status">{t("project.recovered")}</p>}
+        {view?.undrawn && <p role="status">{t("project.undrawn")}</p>}
+        {view?.lost && <p role="status">{t("project.drawingsLost")}</p>}
         {view?.preview && (view.readOnly ? poster(view.preview) :
-          <Timeline view={view} busy={busy} closing={!!closing} poster={poster(view.preview)}
+          <Timeline view={view} busy={busy} closing={!!closing} poster={poster(view.preview)} saving={saving} onSaving={setSaving} onRefused={() => setClosing(undefined)}
             change={change => run({ edit: { preview: view.preview!, change } })} />)}
         {view && !view.preview && !busy && <p role="alert">{t(view.readOnly ? "project.expired" : "project.blocked")}</p>}
         {busy && !view?.preview && <p role="status">{t("project.working")}</p>}
@@ -174,7 +183,7 @@ export function ProjectDocument() {
       </main>
       {view && <footer className="flex items-center justify-between border-t border-gc-line px-5 py-3">
         <p className="text-gc-ink-2 tabular-nums">{view.size.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
-        {!view.readOnly && <button className={button} disabled={busy} onClick={() => run("reconnect")}>{t("project.reconnect")}</button>}
+        {!view.readOnly && <button className={button} disabled={held} onClick={() => run("reconnect")}>{t("project.reconnect")}</button>}
       </footer>}
       <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[460px]"}
         onCancel={event => { if (exporting.current) { event.preventDefault(); void call("project_document", { action: "cancelExport" }); } }}

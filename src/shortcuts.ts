@@ -5,7 +5,7 @@ import { type Key, t } from "./i18n";
 export const SHORTCUT_GROUPS: [Key, Action[]][] = [
   ["shortcuts.general", ["bar", "history", "reopen", "icons"]],
   ["shortcuts.captures", ["area", "areaEditor", "areaText", "areaCopy", "areaSave", "areaPin", "previous", "fullscreen", "window", "timer", "scrolling"]],
-  ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause", ...(studio ? ["recordMark" as const] : [])]],
+  ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause", ...(studio ? (["recordMark", "recordTools", "recordDraw"] as const) : [])]],
   ["shortcuts.stack", ["closeAll", "pinsHide"]],
 ];
 

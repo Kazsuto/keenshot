@@ -84,7 +84,90 @@ pub fn prompter(app: &AppHandle, request: &Request) -> Result<(), String> {
     surfaces::open_prompter(app, request.monitor, request.rect)
 }
 pub use crate::shortcuts::marking;
+
+/// The last window of another application that had the keyboard.
+static FRONT: AtomicU64 = AtomicU64::new(0);
+
+pub fn board(
+    app: &AppHandle,
+    request: &Request,
+    target: Option<&Target>,
+) -> Result<String, String> {
+    let window = surfaces::open_board(app)?;
+    sheet::adopt(&window)?;
+    follow(app, request, target, true);
+    Ok(window.label().into())
+}
+
+/// Lays the drawings over what is filmed, wherever it is now.
+pub fn follow(app: &AppHandle, request: &Request, target: Option<&Target>, seen: bool) {
+    let mut process = 0;
+    // SAFETY: no argument, then a handle Windows just gave and a writable local.
+    let front = unsafe {
+        let front = GetForegroundWindow();
+        GetWindowThreadProcessId(front, Some(&mut process));
+        front
+    };
+    if process != 0 && process != std::process::id() {
+        FRONT.store(front.0 as u64, SeqCst);
+    }
+    let (x, y, right, bottom) = request.rect;
+    let corner = match target {
+        Some(target) => target.corner(),
+        None => crate::capture::monitor_rect(request.monitor)
+            .ok()
+            .map(|screen| (screen.left + x as i32, screen.top + y as i32)),
+    };
+    let place = |(left, top)| (left, top, (right - x) as i32, (bottom - y) as i32);
+    sheet::lay(app, corner.filter(|_| seen).map(place));
+}
+
+pub fn fit(app: &AppHandle, size: (f64, f64)) {
+    let app = app.clone();
+    // It waits for the UI thread, which the capture loop never does.
+    thread::spawn(move || surfaces::fit_bar(&app, size));
+}
+
+pub fn unboard(app: &AppHandle) {
+    sheet::forget();
+    surfaces::close(app, "draw");
+}
+pub use sheet::{reach, typing};
+
+/// The keyboard comes to the text being typed, or cannot any more.
+pub fn keyboard(app: &AppHandle, on: bool) {
+    sheet::open_to_keyboard(app, on);
+    for window in surfaces::boards(app).filter(|_| on) {
+        crate::report("typing", window.set_focus());
+    }
+}
+
+/// Gives the keyboard back to the application, if KeenShot has it.
+pub fn release(_: &AppHandle) {
+    let mut process = 0;
+    // SAFETY: handles by value, a writable local. Windows refuses a window that is gone.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+        let front = HWND(FRONT.load(SeqCst) as *mut c_void);
+        if process == std::process::id() && IsWindow(Some(front)).as_bool() {
+            let _ = SetForegroundWindow(front);
+        }
+    }
+}
+
+pub fn clipboard() -> Result<Option<image::RgbaImage>, String> {
+    use crate::shell::Pasted;
+    Ok(match crate::shell::paste()? {
+        Some(Pasted::Image(image)) => Some(image),
+        // As in the editor: a file of a share is not read.
+        Some(Pasted::File(path)) if crate::links::on_this_pc(&path) => {
+            image::open(path).ok().map(|image| image.into_rgba8())
+        }
+        _ => None,
+    })
+}
 pub fn end(app: &AppHandle) {
+    sheet::forget();
     crate::record::end(app)
 }
 pub fn failed(app: &AppHandle, error: &str) {

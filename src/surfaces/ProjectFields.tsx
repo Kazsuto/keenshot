@@ -8,7 +8,7 @@ export const button = "rounded-md bg-gc-fill px-2 py-1 hover:bg-gc-fill-h aria-p
 export const field = "rounded-md border border-gc-line bg-gc-bg px-1.5 py-1 text-right font-mono tabular-nums";
 
 /** The focus leaves a field after the press that takes it: what is typed there applies first. */
-export const applyTyped = () => { if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur(); };
+export const applyTyped = () => { if (document.activeElement?.matches("input, textarea")) (document.activeElement as HTMLElement).blur(); };
 
 export function Time({ label, value, max, commit }: { label: string; value: number; max: number; commit: (time: number) => void }) {
   const [draft, setDraft] = useState<string>();

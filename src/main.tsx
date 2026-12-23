@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { followSettings } from "./settings";
 import "./style/tokens.css";
 import { Countdown } from "./surfaces/Countdown";
+import { Draw } from "./surfaces/Draw";
 import { Editor } from "./surfaces/Editor";
 import { History } from "./surfaces/History";
 import { Library } from "./surfaces/Library";
@@ -23,6 +24,7 @@ import { Windows } from "./surfaces/Windows";
 // One route per surface: the core opens index.html?surface=<name> in each window.
 const surfaces: Record<string, ComponentType> = {
   countdown: Countdown,
+  draw: Draw,
   editor: Editor,
   history: History,
   library: Library,

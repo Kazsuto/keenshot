@@ -39,6 +39,12 @@ pub enum Action {
     /// Held during a take of a video project alone (`marking`).
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     RecordMark,
+    /// Shows or hides the drawing tools of such a take.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    RecordTools,
+    /// Draws on its film, or uses the application under the drawings.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    RecordDraw,
     CloseAll,
     PinsHide,
 }
@@ -67,6 +73,10 @@ const DEFAULTS: &[(Action, &str)] = &[
     (Action::RecordPause, "Ctrl+Alt+KeyP"),
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     (Action::RecordMark, "Ctrl+Alt+KeyM"),
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    (Action::RecordTools, "Ctrl+Alt+KeyB"),
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    (Action::RecordDraw, "Ctrl+Alt+KeyG"),
     (Action::CloseAll, "Ctrl+Shift+Digit0"),
     (Action::PinsHide, "Ctrl+Shift+Digit7"),
 ];
@@ -223,7 +233,7 @@ pub fn apply(app: &AppHandle) {
     refused.clear();
     for action in all().filter(|action| wanted(*action)) {
         #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-        if action == Action::RecordMark && mark_holder(&settings).is_some() {
+        if take_holder(&settings, action).is_some() {
             refused.push(action);
             continue;
         }
@@ -267,28 +277,35 @@ fn take(
     }
 }
 
+/// The actions of a project's take: their keys belong to the other applications between takes.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+const TAKE: [Action; 3] = [Action::RecordMark, Action::RecordTools, Action::RecordDraw];
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 static MARKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether `apply` takes the keys of `action` now: those of a mark belong to the other applications between takes.
+/// Whether `apply` takes the keys of `action` now.
 fn wanted(action: Action) -> bool {
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-    if action == Action::RecordMark {
+    if TAKE.contains(&action) {
         return MARKING.load(std::sync::atomic::Ordering::SeqCst);
     }
     let _ = action;
     true
 }
 
-/// The other action of KeenShot that answers to the keys of a mark: they stay its own.
+/// The other action of KeenShot that answers to the keys of an action of a take: they stay its own. Between two
+/// actions of a take, the first one has them.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-fn mark_holder(settings: &settings::Settings) -> Option<Action> {
-    let mark = settings.binding(Action::RecordMark);
-    sharing(settings, Action::RecordMark, &mark.keys)
-        .find(|other| mark.on && settings.binding(*other).on)
+fn take_holder(settings: &settings::Settings, action: Action) -> Option<Action> {
+    let rank = |action| TAKE.iter().position(|one| *one == action);
+    let own = rank(action)?;
+    let binding = settings.binding(action);
+    sharing(settings, action, &binding.keys).find(|other| {
+        binding.on && settings.binding(*other).on && rank(*other).is_none_or(|rank| rank < own)
+    })
 }
 
-/// Takes the keys of a mark for a project's take, or gives them back. The message to show when they cannot be taken.
+/// Takes the keys of a project's take, or gives them back. The message to show when some cannot be taken.
 #[cfg(all(not(test), debug_assertions, feature = "studio"))]
 pub fn marking(app: &AppHandle, on: bool) -> Option<&'static str> {
     use std::sync::PoisonError;
@@ -296,26 +313,46 @@ pub fn marking(app: &AppHandle, on: bool) -> Option<&'static str> {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     MARKING.store(on, std::sync::atomic::Ordering::SeqCst);
     let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    refused.retain(|action| *action != Action::RecordMark);
+    refused.retain(|action| !TAKE.contains(action));
     held.retain(|(action, shortcut)| {
-        let mark = *action == Action::RecordMark;
-        if mark {
+        let own = TAKE.contains(action);
+        if own {
             let _ = app.global_shortcut().unregister(*shortcut);
         }
-        !mark
+        !own
     });
-    if on {
-        let settings = settings::get(app);
-        if mark_holder(&settings).is_some() {
-            refused.push(Action::RecordMark);
-            return Some("projectMarkUsed");
-        }
-        let binding = settings.binding(Action::RecordMark);
-        take(app, Action::RecordMark, binding, &mut held, &mut refused);
+    if !on {
+        return None;
     }
-    refused
-        .contains(&Action::RecordMark)
-        .then_some("projectMarkTaken")
+    let settings = settings::get(app);
+    let mut used = Vec::new();
+    for action in TAKE {
+        if take_holder(&settings, action).is_some() {
+            refused.push(action);
+            used.push(action);
+        } else {
+            take(
+                app,
+                action,
+                settings.binding(action),
+                &mut held,
+                &mut refused,
+            );
+        }
+    }
+    let without: Vec<_> = TAKE.into_iter().filter(|a| refused.contains(a)).collect();
+    refusal(&without, &used)
+}
+
+/// What to say of the actions of a take left without their keys; `used`: by KeenShot itself.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn refusal(without: &[Action], used: &[Action]) -> Option<&'static str> {
+    match (without, used) {
+        ([], _) => None,
+        ([Action::RecordMark], []) => Some("projectMarkTaken"),
+        ([Action::RecordMark], _) => Some("projectMarkUsed"),
+        _ => Some("projectKeysTaken"),
+    }
 }
 
 /// Those of `actions` whose keys work now, with these keys.
@@ -407,10 +444,7 @@ pub fn view(app: &AppHandle) -> View {
         .map(|action| {
             let binding = settings.binding(action);
             #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-            let holder = match action {
-                Action::RecordMark => mark_holder(&settings),
-                _ => None,
-            };
+            let holder = take_holder(&settings, action);
             #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
             let holder = None;
             Row {
@@ -472,6 +506,10 @@ fn run(app: &AppHandle, action: Action) {
         Action::RecordPause => record::act(app, record::Action::Pause),
         #[cfg(any(test, all(debug_assertions, feature = "studio")))]
         Action::RecordMark => record::act(app, record::Action::Mark),
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        Action::RecordTools => record::act(app, record::Action::Tools),
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        Action::RecordDraw => record::act(app, record::Action::Draw),
         Action::PinsHide => pins::toggle_hidden(app),
     }
 }
@@ -495,25 +533,39 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_takes_its_keys_during_a_take_alone() {
+    fn the_keys_of_a_take_are_held_during_a_take_alone() {
         let others: Vec<_> = all().filter(|action| !wanted(*action)).collect();
-        assert_eq!(others, [Action::RecordMark]);
+        assert_eq!(others, TAKE);
         MARKING.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(all().all(wanted));
         MARKING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[test]
-    fn a_mark_leaves_its_keys_to_the_action_that_has_them() {
+    fn a_take_leaves_its_keys_to_the_action_that_has_them() {
         let mut settings = settings::Settings::default();
-        assert_eq!(mark_holder(&settings), None);
-        for (on, holder) in [(true, Some(Action::AreaCopy)), (false, None)] {
-            let keys = "Alt+Ctrl+KeyM".into();
-            settings
-                .shortcuts
-                .insert(Action::AreaCopy, Binding { keys, on });
-            assert_eq!(mark_holder(&settings), holder);
-        }
+        let mut bind = |action, keys: &str, on| {
+            let keys = keys.into();
+            settings.shortcuts.insert(action, Binding { keys, on });
+            TAKE.map(|action| take_holder(&settings, action))
+        };
+        assert_eq!(bind(Action::Timer, "", true), [None; 3]);
+        let mark = [Some(Action::AreaCopy), None, None];
+        assert_eq!(bind(Action::AreaCopy, "Alt+Ctrl+KeyM", true), mark);
+        assert_eq!(bind(Action::AreaCopy, "Alt+Ctrl+KeyM", false), [None; 3]);
+        let draw = [None, None, Some(Action::AreaCopy)];
+        assert_eq!(bind(Action::AreaCopy, "Alt+Ctrl+KeyG", true), draw);
+        // Two of the take itself: the first one works.
+        assert_eq!(bind(Action::AreaCopy, "", true), [None; 3]);
+        let tools = [None, None, Some(Action::RecordTools)];
+        assert_eq!(bind(Action::RecordDraw, "Alt+Ctrl+KeyB", true), tools);
+
+        let (mark, both) = ([TAKE[0]], [TAKE[0], TAKE[2]]);
+        assert_eq!(refusal(&[], &[]), None);
+        assert_eq!(refusal(&mark, &[]), Some("projectMarkTaken"));
+        assert_eq!(refusal(&mark, &mark), Some("projectMarkUsed"));
+        assert_eq!(refusal(&both, &mark), Some("projectKeysTaken"));
+        assert_eq!(refusal(&TAKE[1..2], &[]), Some("projectKeysTaken"));
     }
 
     #[test]

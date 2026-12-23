@@ -1,5 +1,6 @@
 // The typed contract between the UI and the Rust core.
 // Keep it in sync with src-tauri/src/commands.rs: one entry per #[tauri::command].
+import type { Pen } from "./editor/board";
 import { type Channel, type InvokeArgs, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./i18n";
@@ -39,12 +40,20 @@ export type ProjectStatus = {
   gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "restart" | "failed" | null;
   picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
   mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
-  layout: Demo["bar"]; marks: number;
+  layout: Demo["bar"]; marks: number; board: ProjectBoard;
   /** KeenShot's own shortcuts that work now, for the bar to recall. */
   aids: [Action, string][];
 };
+/** What the bar asks of the drawings on screen. */
+export type DrawOrder = "undo" | "redo" | "delete" | "clear" | "paste";
+/** What an order of the bar can act on now. */
+export type DrawHeld = { undo: boolean; redo: boolean; picked: boolean; any: boolean };
+/** The drawing tools of a take. `active`: the pointer draws instead of going to the application. `round` changes when
+ * the take starts again; `film` is its size in pixels; `full`: no other drawing fits. */
+export type ProjectBoard = { open: boolean; active: boolean; pen: Pen; held: DrawHeld; round: number; film: [number, number]; full: boolean };
 export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs; window: number | null };
 export const studio = new URLSearchParams(location.search).get("studio") === "1";
+export type ProjectOrder = "ready" | "disable" | "erase" | "mark" | "tools" | "draw" | "release" | { pen: Pen } | { order: DrawOrder };
 export type RecordAction = "stop" | "pause" | "restart" | "abandon";
 /** What the scrolling capture shows: the image so far in pixels, the automatic scroll (down, or `sideways`),
  * `long` past the length most applications take whole, `full` at the limit, where nothing more is added. */
@@ -255,6 +264,8 @@ export type Action =
   | "recordArea"
   | "recordPause"
   | "recordMark"
+  | "recordTools"
+  | "recordDraw"
   | "closeAll"
   | "pinsHide";
 /** Keys as the core reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty for none; `on` false gives them back. */
@@ -337,7 +348,9 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
   | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
-  | { removeMark: number };
+  | { removeMark: number }
+  // `picture` is the name `projectDrawing` gave.
+  | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number };
 /** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
 export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
 /** Left, top, right, bottom in source pixels. */
@@ -345,16 +358,22 @@ export type Rect = [number, number, number, number];
 /** What an export would give. */
 export type Outcome = { size: [number, number]; bytes: number };
 export type ProjectView = {
-  /** Zooms, masks and silences come with where they show, null once their whole passage is removed. */
+  /** Zooms, masks, silences and drawings come with where they show, null once their whole passage is removed. */
   edit: {
     duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
     zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
+    /** From the back to the front, by the name of their record. */
+    drawings: [Span | null, string][];
     undo: boolean; redo: boolean;
   };
   name: string;
   size: [number, number];
   tracks: number;
   recovered: boolean;
+  /** It opened without some of its drawings: they were gone. */
+  lost: boolean;
+  /** The poster leaves the drawings aside: they take too long to lay. The film has them. */
+  undrawn: boolean;
   readOnly: boolean;
   preview: string | null;
   destination: string | null;
@@ -396,8 +415,10 @@ type Commands = {
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
   project_probe: (request: { probe: "inspect" | "levels" | "close" | { apps: string[] } | { test: ProjectInputs } | { window: number } }) => ProjectLevels;
   project_start: (request: { plan: ProjectPlan }) => void;
-  project_control: (request: { action: "ready" | "disable" | "erase" | "mark" }) => void;
+  project_control: (request: { action: ProjectOrder }) => void;
   /** The text of the prompter, after `text` took its place when there is one. In memory alone. */
+  /** From the page over the film: the names of the drawings on screen, from the back, or the keyboard for a text. */
+  project_draw: (request: { change: { show: { round: number; shown: string[]; past: string[]; state: DrawHeld } } | { keyboard: boolean } }) => void;
   project_prompter: (request: { text: string | null }) => string;
   project_list: () => ProjectEntry[];
   project_open: (args: { request: ProjectOpen }) => void;
@@ -593,6 +614,19 @@ export const editorSensitive = (image: ImageData) =>
  * file written, or `null` when the dialog was cancelled. */
 export const editorProject = (bytes: Uint8Array) => invoke<string | null>("editor_project", bytes);
 
+/** Keeps a drawing of the calling take or project (its record, FORMAT.md); resolves to its name. */
+export const projectDrawing = (record: Uint8Array) => invoke<string>("project_drawing", record);
+
+/** The picture on the clipboard, read when the user asks to lay it over a film. The project keeps it, once and no larger
+ * than its film: the name of its record, and its PNG. */
+export const projectPaste = async () => {
+  const bytes = await invoke<ArrayBuffer>("project_paste");
+  return { name: new TextDecoder().decode(new Uint8Array(bytes, 0, 64)), png: new Uint8Array(bytes, 64) };
+};
+
+/** What the core answers when a project has no room for another drawing. */
+export const DRAW_FULL = "no room for this drawing";
+
 /** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */
 export type NoteState = "open" | "done";
 /** Where a fix shows in the capture an agent took after it, in that capture's pixels. */
@@ -650,6 +684,8 @@ export type Events = {
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
   "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean; project: boolean };
   "record:state": RecordState;
+  /** To the drawings of a take, from its bar. */
+  "draw:order": DrawOrder;
   /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;

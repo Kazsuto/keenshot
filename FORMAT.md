@@ -108,6 +108,36 @@ A video project is a folder, separate from the `.keenshot` file above. Its `proj
 
 A project without `marks` opens with none. A build older than this field refuses a project that has it.
 
+## Video project drawings (Studio development builds only)
+
+The drawings made over a recording are not in the picture of `source.mp4`. The `project.json` of a video project says when each one shows, and `drawings.bin`, beside it, holds what it looks like. KeenShot composes them for the preview and the export, under the masks and the zoom: a mask hides everything, drawings included.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `drawings` | array | Up to 1,000 objects, from the back to the front. Left out when there are none. |
+| `drawings[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns: from `start`, up to `end` not included. Cuts don't change them. |
+| `drawings[].picture` | string | The SHA-256 of its record in `drawings.bin`, in 64 lowercase hexadecimal digits. |
+
+`drawings.bin` is a sequence of up to 100,000 records, 1 GiB in all. Each one starts with the 32 bytes of the SHA-256 of its body and the length of that body, an unsigned 32-bit little-endian integer. The body follows. It is one of two things:
+
+- **A picture that was pasted:** a PNG and nothing else. The project keeps it once, however many times its drawing is moved or resized. KeenShot reduces it to fit the film before it keeps it.
+- **A drawing:** the length of its shape, an unsigned 32-bit little-endian integer, the shape, then the picture the film shows, a transparent PNG.
+
+The shape is UTF-8 JSON, 2 MiB at most:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `at` | array | Left, top, width and height of the picture, in pixels of the film. It stays inside the film, and the PNG has exactly that size. |
+| `scale` | number | What the sizes of the item are multiplied by. Above 0, up to 100. |
+| `pasted` | string | For the kind `image` only: the SHA-256 of the pasted picture's record, in 64 lowercase hexadecimal digits. |
+| `item` | object | An annotation as in `items` above, of the kind `pencil`, `hl`, `arrow`, `rect`, `rectf`, `ell`, `ellf`, `text` or `image`. Its positions are in pixels of the film. |
+
+A PNG has sides of 8,192 pixels at most and 33,554,432 pixels in all. It takes at most 4 bytes for each of its pixels, plus 1 MiB.
+
+A record never changes: a drawing that is moved or recoloured gets a new one. When two records have the same SHA-256, the last one counts: it replaces one that was damaged. Saving a project keeps only the records it needs. When the file is full, the draft drops the records that neither the film nor an undo needs.
+
+A project opens without a drawing whose record is missing, damaged or outside these limits, and KeenShot says so. A project without `drawings` opens with none, and a build older than this field refuses a project that has it.
+
 ## Example
 
 ```json

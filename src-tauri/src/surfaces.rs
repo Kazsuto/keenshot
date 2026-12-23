@@ -790,6 +790,7 @@ pub fn end_recording(app: &AppHandle) {
     undim(app);
     close(app, "recbar");
     close(app, "prompter");
+    close(app, "draw");
 }
 
 /// The screen and area of the recording in progress, for `show_record_bar`.
@@ -1004,6 +1005,63 @@ pub fn open_prompter(app: &AppHandle, monitor: isize, rect: capture::Rect) -> Re
     ready
 }
 
+/// Opens the window of the drawings of a project's take, hidden. It never takes the keyboard until the tools say so.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn open_board(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let label = format!("draw-{}", crate::history::now_id());
+    let window = surface(app, &label, "draw")
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .build()
+        .map_err(crate::text)?;
+    if !kept_out(&window) {
+        // The film would show each drawing twice.
+        let _ = window.close();
+        return Err(crate::record::project::live::EXPOSED.into());
+    }
+    Ok(window)
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn boards(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
+    app.webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("draw-"))
+        .map(|(_, window)| window)
+}
+
+/// Keeps the bar and the prompter over the drawings: the bar is the way out of them.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn raise_tools(app: &AppHandle) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let mut tools: Vec<_> = tools(app).collect();
+    // The bar last, over everything.
+    tools.sort_by_key(|window| window.label().starts_with("recbar-"));
+    for window in tools {
+        let Ok(handle) = window.hwnd() else { continue };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: a handle of this app; a stale one only makes the call fail.
+        if let Err(error) = unsafe { SetWindowPos(handle, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) } {
+            eprintln!("bar over the drawings: {error}");
+        }
+    }
+}
+
+/// The bar has more or less to show: it keeps its place, as far as its screen allows.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn fit_bar(app: &AppHandle, (width, height): (f64, f64)) {
+    for window in tools(app).filter(|window| window.label().starts_with("recbar-")) {
+        let size = LogicalSize::new(width + 2.0 * MARGIN, height + 2.0 * MARGIN);
+        crate::report("bar size", window.set_size(size));
+    }
+    crate::report("bar place", reach_tools(app));
+}
+
 /// Whether Windows keeps `window` out of every capture. Asking it to is not enough: it can refuse.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub fn excluded(window: HWND) -> bool {
@@ -1022,7 +1080,7 @@ fn kept_out(window: &WebviewWindow) -> bool {
 }
 
 /// The bar and the prompter of the take in progress.
-#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn tools(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
     app.webview_windows()
         .into_iter()
@@ -1538,7 +1596,12 @@ enum Wait {
 /// The messages that wait for the user, each by its name: the others follow one another.
 fn wait_of(key: &str) -> Option<Wait> {
     Some(match key {
-        "projectIconsKept"
+        "projectDrawExposed"
+        | "projectDrawFailed"
+        | "projectDrawFull"
+        | "projectDrawLost"
+        | "projectIconsKept"
+        | "projectKeysTaken"
         | "projectMarkTaken"
         | "projectMarkUsed"
         | "projectPrompterEmpty"
@@ -1813,7 +1876,9 @@ mod tests {
         let over = messages.show("projectFailed");
         let next = close(&mut messages, over, &["projectMarkUsed"]);
         assert_eq!(next.as_deref(), Some("projectUndeleted"));
-        assert!(!holds("projectMarkUsed"), "no take goes on");
+        for of_a_take in ["projectMarkUsed", "projectDrawFull", "projectDrawLost"] {
+            assert!(!holds(of_a_take), "no take goes on");
+        }
         // The end of a take forgets what it covered, before the next one makes it true again.
         messages.show("projectMarkUsed");
         let over = messages.show("projectFailed");

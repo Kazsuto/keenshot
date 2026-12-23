@@ -4,6 +4,7 @@ import { call, type AudioTrack, type PlayerEvent, type PlayerOrder, type Project
 import { t } from "../i18n";
 import { clamp } from "../editor/annotations";
 
+import { Drawings } from "./Drawings";
 import { Aim, aimAt, aimed, Items, Lanes, type Aiming, type Pick } from "./ProjectFraming";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
@@ -48,10 +49,15 @@ type Props = {
   poster: ReactNode;
   busy: boolean;
   closing: boolean;
+  /** Drawings still on their way to the project: nothing else changes it, and their view stays until the last one. */
+  saving: boolean;
+  onSaving: (on: boolean) => void;
+  /** A drawing did not reach the project: whoever was leaving must see it. */
+  onRefused: () => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onRefused, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -72,6 +78,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
   const [aiming, setAiming] = useState<Aiming>();
+  const [drawing, setDrawing] = useState(false);
   /** While the pointer drags the ruler, `at` follows it in protected stills; they stay until the exact picture covers them. */
   const [scrub, setScrub] = useState<{ at?: number; drawn: boolean }>();
   /** The last target of the drag or of the held key, and whether the film is already there. */
@@ -81,7 +88,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   /** Where the ruler was pressed since the last edit began: the head stays there. */
   const pressed = useRef<number>(null);
   // Anything drawn over the film needs the native surface hidden.
-  const hidden = closing || !!aiming;
+  const hidden = closing || !!aiming || drawing;
   const selected = audio[track];
   const stop = useRef(() => {});
   const size = Math.max(1, Math.round(Math.min(duration, second * 30) / zoom));
@@ -94,7 +101,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   // Those of a removed passage have no place in the film, and come back with it.
   const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
   const marked = marks.find(({ time }) => time === at);
-  const still = (kind: "still" | "frame") => (time: number) => {
+  const still = (kind: "still" | "bare" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.
     const shown = Math.min(time, duration - 1);
     return `${url}/${kind}/${sequence()}/${shown}/${shown + 1}/mix`;
@@ -409,7 +416,8 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
     stop.current();
     pressed.current = null;
     setPlay(undefined);
-    setError(false);
+    // While drawings follow one another, a refusal stays said.
+    if (!saving) setError(false);
     // Leaving a field to choose another item applies it: that choice stays.
     const chosen = (edited: Pick, other = (now: Pick) => now) =>
       setPick(now => now && (now.lane !== pick?.lane || now.index !== pick.index) ? other(now) : edited);
@@ -433,11 +441,13 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
     const time = Math.min(total, target);
     if (typeof action === "object" && "split" in action) {
       setRange({ start: time, end: points.find(n => n > time) ?? total });
-    } else if (typeof action === "string" || "remove" in action || "restore" in action) {
+    } else if (total !== duration) {
+      // Another clock: the chosen passage is not the same any more.
       setRange({ start: 0, end: total });
       setLoop(false);
     }
     seek(Math.min(total, pressed.current ?? time));
+    return next;
   };
   const reach = (which: keyof Span | "head", time: number) => {
     if (which === "head") return clamp(time, 0, duration);
@@ -456,7 +466,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   const follow = (time: number, key?: string) => {
     dragged.current = { time, done: false, key };
     setAt(time);
-    if (aiming) return;
+    if (aiming || drawing) return;
     setFailed(false);
     setScrub(now => ({ at: time, drawn: !!now?.drawn }));
   };
@@ -507,7 +517,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
           if (!e.repeat) { held.current = e.key; move(which, to); }
           else if (held.current === e.key) follow(reach(which, to), e.key);
         }
-        if (e.key === " " && !aiming) { e.preventDefault(); toggle(); }
+        if (e.key === " " && !aiming && !drawing) { e.preventDefault(); toggle(); }
       },
       onKeyUp: (e: KeyPress) => { if (dragged.current?.key === e.key) settle(); },
       onBlur: () => { if (dragged.current?.key) settle(); }
@@ -529,13 +539,15 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   // On the window: an edit disables the button that had the focus, and the page then has none.
   const onKey = useEffectEvent((e: KeyboardEvent) => {
     const from = e.target instanceof Element ? e.target : document.body;
-    if (busy || closing || from.matches("input:not([type=checkbox])")) return;
+    if (busy || saving || closing || from.matches("input:not([type=checkbox])")) return;
     const key = e.key.toLowerCase();
     if (aiming) {
       if (key === "escape") setAiming(undefined);
       if (key === "enter" && !from.closest("button")) place();
       return;
     }
+    // Drawing has its own, in the order of its gestures.
+    if (drawing) return;
     if (e.ctrlKey && (key === "z" || key === "y")) {
       e.preventDefault();
       if (key === "z" && undo) void edit("undo");
@@ -552,7 +564,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   return <section className="flex min-h-0 flex-1 flex-col gap-2 p-3 text-xs">
     <div className="flex min-h-42 flex-1 gap-3">
       <div className="relative flex min-w-0 flex-1 justify-center overflow-hidden rounded-xl bg-black">
-        {!play && !busy && !failed && !aiming && !scrub?.drawn && poster}
+        {!play && !busy && !failed && !aiming && !drawing && !scrub?.drawn && poster}
         {scrub && !busy && !hidden && <Still key={url} address={still("frame")} at={scrub.at} label={t("project.poster")}
           className="absolute inset-0 size-full object-contain" onDrawn={() => {
             // The surface covers the page: it leaves once there is something to see instead.
@@ -562,9 +574,12 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
           }} />}
         <div ref={stage} className="absolute inset-0" />
         {aiming && !busy && !closing && <Aim key={url} address={still("still")} at={aimedAt} size={view.size} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
-        {failed && !aiming && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
+        {failed && !aiming && !drawing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
-      {aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
+      {drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
+        onChange={change => edit(change)} onDone={() => setDrawing(false)} onRefused={onRefused}
+        onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
+      aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <strong>{t(aiming.lane === "zoom" ? "project.aimZoom" : "project.aimMask")}</strong>
         <p>{t("project.aimHint")}</p>
         <p>{t(aiming.lane === "zoom" ? "project.zoomContent" : "project.maskHint")}</p>
@@ -596,6 +611,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
           <button className={button} aria-label={t("project.markRemove")} title={t("project.markRemove")} disabled={!marked} onClick={() => marked && edit({ removeMark: marked.index })}>{t("project.cut")}</button>
         </div>}
         <Items edit={view.edit} range={range} pick={pick} onPick={setPick}
+          onDraw={() => { stop.current(); setError(false); seek(at < range.start || at >= range.end ? range.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => { setError(false); setAiming(aimAt(view.edit, view.size, lane, index, span)); }}
           onChange={(change, span) => void edit(change, span?.start)} />
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
@@ -607,8 +623,8 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
       </fieldset>}
     </div>
     {error && <p role="alert" className="text-gc-record">{t("project.editFailed")}</p>}
-    <fieldset disabled={busy || !!aiming} className="flex flex-wrap items-center gap-2">
-      <button className={button} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
+    <fieldset disabled={busy || saving || !!aiming} className="flex flex-wrap items-center gap-2">
+      <button className={button} disabled={drawing} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
       <Time label={t("project.position")} value={at} max={duration} commit={n => seek(n)} />
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>

@@ -80,6 +80,12 @@ impl Target {
         ))
     }
 
+    /// Its corner on the screens.
+    pub fn corner(&self) -> Option<(i32, i32)> {
+        let frame = capture::frame_bounds(HWND(self.window as *mut c_void))?;
+        Some((frame.left, frame.top))
+    }
+
     /// Where a point of the screen falls in the window, wherever it is now. `None` on any other window,
     /// one laid over it or its own separate menus included.
     pub fn local(&self, point: POINT) -> Option<(u32, u32)> {
@@ -316,6 +322,7 @@ mod tests {
         );
         let mut target = Target::of(id).unwrap();
         assert_eq!(target.size(), Some(FILM));
+        assert_eq!(target.corner(), Some((x, y)));
         let mut shots = Film::open(&target, FILM, false, None).unwrap();
         film(&mut shots, FILM);
 

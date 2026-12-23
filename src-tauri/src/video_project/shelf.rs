@@ -227,6 +227,7 @@ impl Storage<'_> {
             Slot::Recovery.name(),
             recovery::MANUAL,
             gestures::NAME,
+            drawings::NAME,
         ] {
             if occupied(&folder.join(name))? {
                 bytes =
@@ -272,6 +273,16 @@ impl Storage<'_> {
         }
         drop(current);
         self.save_as(id, parent, name, |_| {})
+    }
+
+    /// The drawings of the last version the user saved in this draft.
+    pub fn saved_drawings(&self, id: u128) -> Result<Vec<String>, String> {
+        let folder = self.draft(id);
+        if !occupied(&folder.join(Slot::Saved.name()))? {
+            return Ok(Vec::new());
+        }
+        let saved = Project::read(&member(&folder, Slot::Saved.name())?)?;
+        Ok(saved.drawings.into_iter().map(|d| d.picture).collect())
     }
 
     /// The draft to open for `id`: an interrupted take gives the copy already recovered from it, while
@@ -326,6 +337,7 @@ impl Storage<'_> {
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn shelf_survives_restart_and_forgetting_never_deletes_the_moved_project() {
@@ -346,11 +358,86 @@ mod tests {
         let mut next = project.clone();
         next.revision += 1;
         next.silence.push(100..200);
+        // One drawing shows, another was taken away: it stays in the draft, for an undo, and nowhere else.
+        let [kept, gone] = ["rect", "image"]
+            .map(|kind| drawings::tests::lay(&folder, kind, [0, 0, 9, 9], [255, 0, 0, 255]));
+        next.drawings.push(drawings::Drawing {
+            span: 0..100,
+            picture: kept.clone(),
+        });
         Slot::Recovery.save(&folder, &next).unwrap();
         assert!(store.save_current(id, &project, &root, "stale").is_err());
         assert!(!root.join("stale").exists());
         let project = next;
-        store.save_current(id, &project, &root, "saved").unwrap();
+        // A save that fails, early or at its very last step, takes nothing from the undo.
+        let stranger = folder.join("other.txt");
+        fs::write(&stranger, b"mine").unwrap();
+        assert!(store.save_as(id, &root, "saved", |_| {}).is_err());
+        assert!(drawings::read(&folder, &gone).is_ok());
+        fs::remove_file(stranger).unwrap();
+        let hold = |path: PathBuf| File::options().read(true).share_mode(1).open(path);
+        recovery::write_note(&folder, recovery::LOST, "").unwrap();
+        for busy in [SOURCE, drawings::NAME] {
+            let busy = hold(folder.join(busy)).unwrap();
+            assert!(store.save_current(id, &project, &root, "saved").is_err());
+            drop(busy);
+            assert!(drawings::read(&folder, &gone).is_ok());
+            assert!(
+                store.resume(id).unwrap().copy.lost,
+                "the loss is still told"
+            );
+            let drafts = fs::read_dir(folder.parent().unwrap()).unwrap();
+            assert_eq!(drafts.count(), 1);
+        }
+        let left = fs::read_dir(&folder)
+            .unwrap()
+            .map(|file| file.unwrap().file_name());
+        assert_eq!(left.count(), 5);
+        // Stopped at any point of a save: the draft has all its drawings again, once opened or at the next launch.
+        for launch in [false, true] {
+            store.add_origin(id, "7").unwrap();
+            let trim = drawings::Trim::prepare(&folder, &[&project]).unwrap();
+            trim.apply(&folder).unwrap();
+            assert_eq!(store.origins(id).unwrap(), [""; 0]);
+            assert!(drawings::read(&folder, &gone).is_err());
+            fs::write(folder.join("drawings.1.part"), b"cut").unwrap();
+            if launch {
+                let orphan = recovery::aside(&store.draft(5), drawings::NAME);
+                fs::write(&orphan, b"published").unwrap();
+                assert!(store.sweep() && !orphan.exists());
+            } else {
+                store.resume(id).unwrap();
+            }
+            assert!(store.resume(id).unwrap().copy.lost, "stopped, still told");
+            assert_eq!(store.origins(id).unwrap(), ["7"]);
+            assert!(drawings::read(&folder, &gone).is_ok());
+            assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1);
+        }
+        // The five from before, and the origin this loop has noted.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 6);
+        // Another program takes the drawings as soon as they are published: they are already what they must be.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let path = root.join("saved").join(drawings::NAME);
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Ok(file) = hold(path.clone()) {
+                        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        drop(file);
+                    }
+                }
+            });
+            let saved = store.save_current(id, &project, &root, "saved");
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            other.join().unwrap();
+            saved.unwrap();
+        });
+        assert_eq!(fs::read_dir(root.join("saved")).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 0);
+        assert!(drawings::read(&root.join("saved"), &kept).is_ok());
+        assert!(drawings::read(&root.join("saved"), &gone).is_err());
         store
             .remember(&root.join("saved"), &project, None, None)
             .unwrap();
@@ -371,7 +458,33 @@ mod tests {
         assert_eq!(store.recent(&row.id, None).unwrap().0, moved);
         store.forget(&row.id).unwrap();
         assert!(store.entries().unwrap().is_empty());
+        let (copy, received) = store.receive(&moved).unwrap();
+        assert_eq!(received.project, project);
+        assert!(drawings::read(&store.draft(copy), &kept).is_ok());
+        drop(received);
         assert_eq!(Slot::Saved.open(&moved).unwrap(), project);
+
+        // As a last resort, a drawing that is gone or damaged never costs the film: it opens without it, and says so.
+        for (name, damage) in [("draft", store.draft(copy)), ("moved", moved.clone())] {
+            let mut bytes = fs::read(damage.join(drawings::NAME)).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(damage.join(drawings::NAME), bytes).unwrap();
+            let opened = match name {
+                "draft" => store.resume(copy).unwrap().copy,
+                _ => store.receive(&damage).unwrap().1,
+            };
+            assert!(opened.project.drawings.is_empty() && opened.lost, "{name}");
+        }
+        // Said again until the film is saved, and the drawing is in neither document any more.
+        let opened = store.resume(copy).unwrap().copy;
+        assert!(opened.lost);
+        let project = opened.project.clone();
+        drop(opened);
+        store.save_current(copy, &project, &root, "mended").unwrap();
+        for slot in [Slot::Saved, Slot::Recovery] {
+            assert_eq!(slot.open(&root.join("mended")).unwrap(), project);
+        }
+        assert!(!store.receive(&root.join("mended")).unwrap().1.lost);
         fs::remove_dir_all(root).unwrap();
     }
 }

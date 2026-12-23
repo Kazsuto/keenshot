@@ -119,6 +119,112 @@ mod contract {
         Disable,
         Erase,
         Mark,
+        /// Shows or hides the drawing tools.
+        Tools,
+        /// Draws, or uses the application under the drawings.
+        Draw,
+        Pen(Pen),
+        Order(Order),
+        /// Gives the keyboard back to the application a click on the bar took it from.
+        Release,
+    }
+
+    #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug, Default)]
+    #[serde(rename_all = "camelCase")]
+    pub enum Tool {
+        Select,
+        #[default]
+        Pencil,
+        Hl,
+        Arrow,
+        Rect,
+        Rectf,
+        Ell,
+        Ellf,
+        Text,
+    }
+
+    #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+    #[serde(deny_unknown_fields)]
+    pub struct Pen {
+        pub tool: Tool,
+        /// `#rrggbb`.
+        pub color: String,
+        /// 1 to 3.
+        pub size: u8,
+    }
+
+    impl Default for Pen {
+        fn default() -> Self {
+            Pen {
+                tool: Tool::default(),
+                color: "#ff453a".into(),
+                size: 2,
+            }
+        }
+    }
+
+    impl Pen {
+        pub fn valid(&self) -> bool {
+            let hex = self.color.strip_prefix('#');
+            (1..=3).contains(&self.size)
+                && hex.is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+    }
+
+    /// What the bar asks of the drawings on screen.
+    #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub enum Order {
+        Undo,
+        Redo,
+        Delete,
+        Clear,
+        /// Lays down the picture on the clipboard.
+        Paste,
+    }
+
+    /// What the page over the film says of itself.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    pub enum Drawn {
+        /// The drawings on screen, from the back to the front, by the name of their record.
+        Show {
+            round: u32,
+            shown: Vec<String>,
+            /// Those it can bring back: their records stay.
+            past: Vec<String>,
+            state: Held,
+        },
+        /// A text is being typed, or no longer.
+        Keyboard(bool),
+    }
+
+    /// What the orders of the bar can act on now.
+    #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug, Default)]
+    #[serde(deny_unknown_fields)]
+    pub struct Held {
+        pub undo: bool,
+        pub redo: bool,
+        pub picked: bool,
+        pub any: bool,
+    }
+
+    /// The drawing tools of the take.
+    #[derive(Serialize, Clone, PartialEq, Debug, Default)]
+    pub struct Board {
+        /// The tools show in the bar.
+        pub open: bool,
+        /// The pointer draws. Otherwise it goes through to the application.
+        pub active: bool,
+        pub pen: Pen,
+        pub held: Held,
+        /// Another take: what was drawn before is gone.
+        pub round: u32,
+        /// The film, in pixels.
+        pub film: (u32, u32),
+        /// No other drawing fits in this take.
+        pub full: bool,
     }
 }
 
@@ -168,6 +274,8 @@ pub struct Status {
     pub aids: Vec<(crate::shortcuts::Action, String)>,
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub marks: usize,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub board: Board,
 }
 
 impl Status {
@@ -186,15 +294,27 @@ impl Status {
         {
             use crate::settings::BarLayout;
             let apps = self.levels.apps.len() as f64;
+            let count = self.aids.len() as f64;
+            // Three on a line, or one under the other.
+            let lines = 16. * (count / 3.).ceil();
             let (width, height, aids) = match (self.layout, apps > 0.) {
-                (BarLayout::Full, _) => (558., 92. + 18. * apps, 22.),
-                (BarLayout::Compact, _) => (360., 108. + 34. * apps, 30.),
+                (BarLayout::Full, _) => (558., 92. + 18. * apps, 6. + lines),
+                (BarLayout::Compact, _) => (360., 108. + 34. * apps, 14. + lines),
                 // The microphone and the sound of the PC each have their line.
-                (BarLayout::Vertical, false) if self.mic && self.system => (208., 192., 58.),
-                (BarLayout::Vertical, false) => (208., 172., 58.),
-                (BarLayout::Vertical, true) => (208., 150. + 52. * apps, 58.),
+                (BarLayout::Vertical, false) if self.mic && self.system => {
+                    (208., 192., 10. + 16. * count)
+                }
+                (BarLayout::Vertical, false) => (208., 172., 10. + 16. * count),
+                (BarLayout::Vertical, true) => (208., 150. + 52. * apps, 10. + 16. * count),
             };
-            (width, height + if self.aids.is_empty() { 0. } else { aids })
+            let aids = if count > 0. { aids } else { 0. };
+            let tools = match (self.board.open, self.layout) {
+                (false, _) => 0.,
+                (true, BarLayout::Full) => 88.,
+                (true, BarLayout::Compact) => 124.,
+                (true, BarLayout::Vertical) => 224.,
+            };
+            (width, height + aids + tools)
         }
         #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
         (558., 92.)
@@ -202,7 +322,42 @@ impl Status {
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub use super::project::live::{control, probe, prompter, start};
+pub use super::project::live::{control, draw, probe, prompter, start};
+
+/// A drawing goes to the take the window lies over, or to the project it edits.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn keep(window: &tauri::WebviewWindow, record: &[u8]) -> Result<String, String> {
+    match window.label().starts_with("project-") {
+        true => crate::retouch::studio::keep(window, record),
+        false => super::project::live::keep(window, record),
+    }
+}
+
+/// The picture on the clipboard, read when the user asks to lay it down and never before. The project keeps it once, no
+/// larger than its film: its name, then its PNG.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn paste(window: &tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
+    let film = match window.label().starts_with("project-") {
+        true => crate::retouch::studio::film(window),
+        false => super::project::live::film(window),
+    }?;
+    let image = super::project::live::clipboard(window)?;
+    let image = fitted(image, film);
+    let png = crate::output::encode(&image, crate::output::Format::Png, 100)?;
+    let name = keep(window, &png)?;
+    Ok(tauri::ipc::Response::new([name.as_bytes(), &png].concat()))
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn fitted(image: image::RgbaImage, film: (u32, u32)) -> image::RgbaImage {
+    let (w, h) = image.dimensions();
+    let ratio = (f64::from(film.0) / f64::from(w)).min(f64::from(film.1) / f64::from(h));
+    if ratio >= 1. {
+        return image;
+    }
+    let side = |n: u32| ((f64::from(n) * ratio).round() as u32).max(1);
+    image::imageops::resize(&image, side(w), side(h), image::imageops::Triangle)
+}
 
 #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
 pub use disabled::*;
@@ -215,6 +370,7 @@ mod disabled {
     pub type Plan = serde::de::IgnoredAny;
     pub type Probe = serde::de::IgnoredAny;
     pub type Control = serde::de::IgnoredAny;
+    pub type Drawn = serde::de::IgnoredAny;
 
     pub fn probe(_: WebviewWindow, _: Probe) -> Result<Levels, String> {
         Err("unavailable".into())
@@ -228,7 +384,35 @@ mod disabled {
         Err("unavailable".into())
     }
 
+    pub fn keep(_: &WebviewWindow, _: &[u8]) -> Result<String, String> {
+        Err("unavailable".into())
+    }
+
+    pub fn paste(_: &WebviewWindow) -> Result<tauri::ipc::Response, String> {
+        Err("unavailable".into())
+    }
+
+    pub fn draw(_: WebviewWindow, _: Drawn) -> Result<(), String> {
+        Err("unavailable".into())
+    }
+
     pub fn prompter(_: WebviewWindow, _: Option<String>) -> Result<String, String> {
         Err("unavailable".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_pasted_picture_is_no_larger_than_the_film() {
+        for (size, expected) in [
+            ((8000, 6000), (1440, 1080)),
+            ((12_000, 10), (1920, 2)),
+            ((1920, 1080), (1920, 1080)),
+            ((40, 20), (40, 20)),
+        ] {
+            let image = image::RgbaImage::new(size.0, size.1);
+            assert_eq!(super::fitted(image, (1920, 1080)).dimensions(), expected);
+        }
     }
 }

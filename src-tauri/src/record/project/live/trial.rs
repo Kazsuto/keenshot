@@ -118,7 +118,117 @@ pub fn prompter(app: &AppHandle, _: &Request) -> Result<(), String> {
     eprintln!("prompter excluded {hidden}");
     hidden.then_some(()).ok_or(EXPOSED.into())
 }
+/// The window of the drawings is real, and shown by the real code where the script put it. Only the keyboard is not
+/// taken, and Windows can neither click nor activate it.
+pub fn board(app: &AppHandle, _: &Request, _: Option<&Target>) -> Result<String, String> {
+    let window = match surfaces::boards(app).next() {
+        Some(window) => window,
+        None => again(app),
+    };
+    let handle = window.hwnd().map_err(crate::text)?;
+    let hidden = surfaces::excluded(handle);
+    eprintln!("drawings excluded {hidden}");
+    if !hidden {
+        return Err(EXPOSED.into());
+    }
+    let mut at = Default::default();
+    // SAFETY: a window of this trial and a writable local.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(handle, &mut at) }
+        .map_err(crate::text)?;
+    PLACE.get_or_init(|| (at.left, at.top, at.right - at.left, at.bottom - at.top));
+    sheet::adopt(&window)?;
+    disable(app);
+    Ok(window.label().into())
+}
+/// Tauri enables a window each time it changes its style. Runs right after, on the same thread.
+fn disable(app: &AppHandle) {
+    let ui = app.clone();
+    let asked = app.run_on_main_thread(move || {
+        for window in surfaces::boards(&ui) {
+            // SAFETY: a window of this trial, on its own thread.
+            let _ = unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                    window.hwnd().unwrap(),
+                    false,
+                )
+            };
+        }
+    });
+    asked.unwrap();
+}
+static PLACE: std::sync::OnceLock<sheet::Place> = std::sync::OnceLock::new();
+fn again(app: &AppHandle) -> WebviewWindow {
+    let window = trial_window(app, "draw-2", "draw", (320., 180.)).unwrap();
+    eprintln!("hidden draw-2 {}", window.hwnd().unwrap().0 as isize);
+    window
+}
+fn trial_window(
+    app: &AppHandle,
+    label: &str,
+    route: &str,
+    (width, height): (f64, f64),
+) -> tauri::Result<WebviewWindow> {
+    let url = format!("index.html?surface={route}&studio=1");
+    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .resizable(false)
+        .disable_drag_drop_handler()
+        .data_directory(app.state::<PathBuf>().join("profile"))
+        .inner_size(width, height)
+        .content_protected(label.starts_with("prompter-") || label.starts_with("draw-"))
+        .build()
+}
+/// Hidden where the app closes it: the script knows this one.
+fn put_away(app: &AppHandle) {
+    sheet::forget();
+    for window in surfaces::boards(app) {
+        window.hide().unwrap();
+    }
+    disable(app);
+}
+static FOLLOWED: Mutex<Option<bool>> = Mutex::new(None);
+pub fn follow(app: &AppHandle, _: &Request, _: Option<&Target>, seen: bool) {
+    if FOLLOWED.lock().unwrap().replace(seen) != Some(seen) {
+        eprintln!("drawings over the film {seen}");
+    }
+    sheet::lay(app, PLACE.get().copied().filter(|_| seen));
+    disable(app);
+}
+pub fn unboard(app: &AppHandle) {
+    eprintln!("drawings closed");
+    put_away(app);
+}
+pub fn reach(app: &AppHandle, on: bool) {
+    eprintln!("pointer draws {on}");
+    sheet::reach(app, on);
+    disable(app);
+}
+static TYPING: AtomicBool = AtomicBool::new(false);
+pub fn typing() -> bool {
+    TYPING.load(SeqCst)
+}
+pub fn keyboard(app: &AppHandle, on: bool) {
+    eprintln!("keyboard in the drawings {on}");
+    TYPING.store(on, SeqCst);
+    sheet::open_to_keyboard(app, on);
+    disable(app);
+}
+pub fn release(_: &AppHandle) {
+    eprintln!("keyboard given back");
+}
+pub fn clipboard() -> Result<Option<image::RgbaImage>, String> {
+    let green = image::Rgba([0, 200, 0, 255]);
+    Ok(Some(image::RgbaImage::from_pixel(20, 10, green)))
+}
+pub fn fit(_: &AppHandle, size: (f64, f64)) {
+    eprintln!("bar resized {size:?}");
+}
 pub fn end(app: &AppHandle) {
+    put_away(app);
     crate::surfaces::trial_selection(false);
     modes::restore_icons();
     *LIVE.lock().unwrap() = None;
@@ -463,6 +573,8 @@ fn inject(app: &AppHandle, event: &str) {
         "video-off" => VIDEO_PRESENT.store(false, SeqCst),
         "video-on" => VIDEO_PRESENT.store(true, SeqCst),
         "mark" => crate::record::act(app, Action::Mark),
+        "tools" => crate::record::act(app, Action::Tools),
+        "draw" => crate::record::act(app, Action::Draw),
         "mark-taken" => TAKEN.store(true, SeqCst),
         // What Windows answers when it refuses.
         "prompter-exposed" | "prompter-hidden" => app
@@ -470,6 +582,12 @@ fn inject(app: &AppHandle, event: &str) {
             .unwrap()
             .set_content_protected(event == "prompter-hidden")
             .unwrap(),
+        "board-exposed" | "board-hidden" => app
+            .get_webview_window("draw-1")
+            .unwrap()
+            .set_content_protected(event == "board-hidden")
+            .unwrap(),
+        "draw-closed" => surfaces::close(app, "draw"),
         "desktop-hidden" => modes::desktop::show_icons(false),
         "desktop-away" => *modes::desktop::SHOWN.lock().unwrap() = None,
         "desktop-back" => *modes::desktop::SHOWN.lock().unwrap() = Some(true),
@@ -537,6 +655,9 @@ fn studio_trial() {
         commands::project_start,
         commands::project_control,
         commands::project_prompter,
+        commands::project_draw,
+        commands::project_drawing,
+        commands::project_paste,
         commands::record_do,
         commands::record_state
     ];
@@ -580,14 +701,10 @@ fn studio_trial() {
                 ("overlay-0","overlay",1340.,760.),
                 ("recbar-1","recbar",678.,212.),
                 ("prompter-1","prompter",560.,260.),
+                ("draw-1","draw",320.,180.),
                 ("preferences","preferences&page=recording",1000.,820.),
             ]{
-                let url=tauri::WebviewUrl::App(format!("index.html?surface={route}&studio=1").into());
-                let window=tauri::WebviewWindowBuilder::new(app,label,url)
-                    .visible(false).focused(false).focusable(false)
-                    .skip_taskbar(true).decorations(false).resizable(false)
-                    .disable_drag_drop_handler().data_directory(dir.join("profile"))
-                    .inner_size(w,h).content_protected(label=="prompter-1").build()?;
+                let window=trial_window(app.handle(),label,route,(w,h))?;
                 eprintln!("hidden {label} {}",window.hwnd()?.0 as isize);
             }
             let handle=app.handle().clone();

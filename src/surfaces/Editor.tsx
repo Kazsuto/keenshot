@@ -13,7 +13,7 @@ import {
   type HandleKey,
   type Item,
   type Kind,
-  LINE,
+  fieldStyle,
   MASK_MODES,
   type Point,
   SETTINGS,
@@ -32,7 +32,6 @@ import {
   dragged,
   drawn,
   flatten,
-  font,
   fontOf,
   frame,
   handlesOf,
@@ -1925,28 +1924,6 @@ export function Editor() {
     ));
   };
 
-  /** Where the text field sits over a text or a bubble being typed, and how it looks. */
-  const fieldStyle = (item: Item): CSSProperties => {
-    const layout = textLayout(item, scale);
-    const c = centre(layout.box);
-    const [left, top] = [(layout.box.x + layout.pad.x) * k, (layout.box.y + layout.pad.y) * k];
-    return {
-      left,
-      top,
-      minWidth: item.size * scale * k * 0.34,
-      // Given a width, the field wraps its lines as the canvas does: at the spaces, or inside a word too long.
-      ...(layout.wrap ? { width: layout.wrap * k, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
-      color: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      caretColor: item.kind === "bubble" ? "#161618" : item.style === "fill" ? "#ffffff" : item.color,
-      font: font(layout.size * k, layout.mono, item.bold, item.italic, layout.family),
-      textAlign: item.align,
-      textDecorationLine: [item.underline && "underline", item.strike && "line-through"].filter(Boolean).join(" ") || "none",
-      lineHeight: LINE,
-      transform: item.rot ? `rotate(${item.rot}rad)` : undefined,
-      transformOrigin: `${c.x * k - left}px ${c.y * k - top}px`,
-    };
-  };
-
   const history = (
     <div className={capsule}>
       <button aria-label={t("editor.undo")} title={`${t("editor.undo")} · Ctrl Z`} disabled={!past.length} onClick={undo} className={plain}>
@@ -2470,7 +2447,7 @@ export function Editor() {
                     }}
                     onBlur={endTyping}
                     className="absolute resize-none overflow-hidden border-0 bg-transparent p-0 whitespace-pre outline outline-1 outline-(--gc-primary-h) [field-sizing:content]"
-                    style={fieldStyle(typed)}
+                    style={fieldStyle(typed, scale, k)}
                   />
                 )}
                 {noting && noteBox && (

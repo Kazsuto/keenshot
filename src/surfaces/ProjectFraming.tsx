@@ -181,7 +181,8 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
 }
 
 /** Adds an item over the selection, and sets the chosen one. */
-export function Items({ edit, range, pick, onPick, onAim, onChange }: {
+export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
+  onDraw: () => void;
   edit: Edit; range: Span; pick?: Pick; onPick: (pick?: Pick) => void;
   onAim: (lane: "zoom" | "mask", index: number | null, span: Span) => void; onChange: (change: ProjectChange, span?: Span) => void;
 }) {
@@ -205,6 +206,7 @@ export function Items({ edit, range, pick, onPick, onAim, onChange }: {
       <button className={button} disabled={crowded} title={t(crowded ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
       <button className={button} title={t("project.onSelection")} onClick={() => onAim("mask", null, range)}>{t("project.addMask")}</button>
       <button className={button} title={t("project.silenceHint")} onClick={() => onChange({ silence: { index: null, span: range } }, range)}>{t("project.addSilence")}</button>
+      <button className={button} title={t("project.drawHint")} onClick={onDraw}>{t("project.drawMode")}</button>
     </div>
     {all.length > 0 && <select ref={chosen} className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.items")}
       value={pick ? pick.lane + pick.index : ""} onChange={e => onPick(all.find(({ lane, index }) => lane + index === e.target.value))}>

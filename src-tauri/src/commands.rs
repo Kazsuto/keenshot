@@ -193,6 +193,28 @@ pub fn project_control(window: WebviewWindow, action: studio::Control) -> Result
     studio::control(window, action)
 }
 
+/// What the page over the film of a take shows now, or the keyboard it needs for a text.
+#[tauri::command(async)]
+pub fn project_draw(window: WebviewWindow, change: studio::Drawn) -> Result<(), String> {
+    studio::draw(window, change)
+}
+
+/// Keeps a drawing (`FORMAT.md`), raw in the body, in the take or in the project of the calling window. Returns its
+/// name.
+#[tauri::command(async)]
+pub fn project_drawing(window: WebviewWindow, request: Request) -> Result<String, String> {
+    let InvokeBody::Raw(record) = request.body() else {
+        return Err("the drawing is missing".into());
+    };
+    studio::keep(&window, record)
+}
+
+/// The picture on the clipboard, for a drawing: its name in the project, then its PNG.
+#[tauri::command(async)]
+pub fn project_paste(window: WebviewWindow) -> Result<Response, String> {
+    studio::paste(&window)
+}
+
 /// The text of the prompter, kept in memory alone. The capture bar also changes it; the prompter only reads it.
 #[tauri::command(async)]
 pub fn project_prompter(window: WebviewWindow, text: Option<String>) -> Result<String, String> {

@@ -2,6 +2,7 @@ use crate::history::Links;
 use crate::retouch::*;
 pub use crate::video_project::shelf::Entry;
 use crate::video_project::{
+    drawings,
     editing::{Change, EditView, Editor},
     shelf::Draft,
     storage::Storage,
@@ -12,6 +13,7 @@ mod player;
 pub use playback::portion;
 pub use player::{control, Order};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use windows::core::GUID;
 
@@ -58,6 +60,9 @@ pub struct View {
     size: (u32, u32),
     tracks: usize,
     recovered: bool,
+    /// It opened without some of its drawings: they were gone.
+    lost: bool,
+    undrawn: bool,
     read_only: bool,
     preview: Option<String>,
     destination: Option<PathBuf>,
@@ -304,7 +309,7 @@ fn admit(
     history: History,
 ) -> Result<(u128, WorkingCopy), String> {
     let (id, copy) = store.receive(source)?;
-    if let Some(from) = enlist(store, source, &copy.project, previous) {
+    if let Some(from) = enlist(store, source, &copy.read, previous) {
         if let Err(error) = store.add_origin(id, &from) {
             drop(copy);
             store.abandon(id)?;
@@ -426,10 +431,33 @@ fn existing(matches: impl Fn(&Session) -> bool) -> Result<Option<Session>, Strin
     Ok(session)
 }
 
-/// The film's first picture as the export shows it, and its frame rate.
-fn poster_for(copy: &WorkingCopy, project: &Project) -> Result<(Vec<u8>, u32), String> {
-    let options = project.render_settings(None).0;
-    picture(copy, project, options, 0, 960., || false)
+/// The film's first picture as the export shows it, the film's frame rate, and whether the picture lacks the drawings.
+type Poster = (Vec<u8>, u32, bool);
+
+fn poster_for(copy: &WorkingCopy, project: &Project) -> Result<Poster, String> {
+    poster_within(copy, project, POSTER)
+}
+
+/// Every project waits for this picture. A received one can hold a thousand drawings of the whole film: past `limit`,
+/// the poster does without them, and the film keeps them.
+const POSTER: Duration = Duration::from_secs(5);
+
+fn poster_within(copy: &WorkingCopy, project: &Project, limit: Duration) -> Result<Poster, String> {
+    let mut options = project.render_settings(None).0;
+    if !options.drawings.is_empty() {
+        let start = std::cell::OnceCell::new();
+        let late = || start.get_or_init(Instant::now).elapsed() > limit;
+        match picture(copy, project, options, 0, 960., late) {
+            Err(error) if error == media::SUPERSEDED => {}
+            other => return other.map(|(png, fps)| (png, fps, false)),
+        }
+        options = project.render_settings(None).0;
+        options.drawings.clear();
+        let (png, fps) = picture(copy, project, options, 0, 960., || false)?;
+        return Ok((png, fps.max(media::MOVING), true));
+    }
+    let (png, fps) = picture(copy, project, options, 0, 960., || false)?;
+    Ok((png, fps, false))
 }
 
 // The renderer itself composes stills, so protection cannot differ.
@@ -458,7 +486,7 @@ fn present(
     origin: Option<PathBuf>,
     name: String,
 ) -> Result<(), String> {
-    let (png, fps) = poster_for(&draft.copy, &draft.copy.project)?;
+    let (png, fps, undrawn) = poster_for(&draft.copy, &draft.copy.project)?;
     let p = draft.copy.project.clone();
     let editor = Editor::new(&p);
     let view = View {
@@ -467,6 +495,8 @@ fn present(
         size: p.size,
         tracks: p.audio.len(),
         recovered: draft.recovered,
+        lost: draft.copy.lost,
+        undrawn,
         read_only: false,
         preview: None,
         // Changing preferences must never redirect an open document.
@@ -732,12 +762,12 @@ fn produce(
         session.export.load(Ordering::SeqCst) != ticket
             || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
     };
-    let last = std::cell::Cell::new((std::time::Instant::now(), -1));
+    let last = std::cell::Cell::new((Instant::now(), -1));
     let tick = || {
         let percent = options.progress.load(Ordering::Relaxed) * 100 / timeline.duration();
         let (at, before) = last.get();
         if before < 0 || (percent != before && at.elapsed().as_millis() >= 100) {
-            last.set((std::time::Instant::now(), percent));
+            last.set((Instant::now(), percent));
             progress(percent);
         }
         stale()
@@ -788,6 +818,35 @@ fn stem(name: &str) -> String {
     stem
 }
 
+/// Keeps a drawing in the draft of the calling window. An edit then says where it shows.
+pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
+    let mut kept = Err("closed project".into());
+    profile(window.app_handle(), |store| {
+        let session = with_session(window.label(), |s| s.clone())?;
+        if session.view.read_only {
+            return Err("read only".into());
+        }
+        // The saved document can still show what an older edit took away.
+        let saved = store.saved_drawings(session.draft)?;
+        let used = || {
+            Ok(session
+                .editor
+                .pictures()
+                .map(Into::into)
+                .chain(saved)
+                .collect())
+        };
+        let folder = store.draft(session.draft);
+        kept = drawings::keep(&folder, record, session.project.size, used);
+        Ok(())
+    })?;
+    kept
+}
+
+pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
+    with_session(window.label(), |s| s.project.size)
+}
+
 /// Applies one edit of the page: the draft on disk first, then the open
 /// document, under a new grant that ends every older picture and sound.
 fn revise<T>(
@@ -804,6 +863,9 @@ fn revise<T>(
     }
     let mut editor = (*session.editor).clone();
     let current = &session.project;
+    if let Change::Drawing { picture, .. } = &change {
+        drawings::read(&store.draft(session.draft), picture)?;
+    }
     let next = editor.apply(current, change)?;
     let view = editor.view(&next)?;
     // Cancel pending playback and release its decoder before probing
@@ -831,14 +893,16 @@ fn revise<T>(
         }
     }
     // A film that moves for a zoom has its own rate.
-    let (png, fps) = if current.timeline()?.source_at(0) == next.timeline()?.source_at(0)
+    let (png, fps, undrawn) = if current.timeline()?.source_at(0) == next.timeline()?.source_at(0)
         && current.masks == next.masks
         && current.zooms == next.zooms
+        && current.drawings == next.drawings
     {
-        (session.png, session.screen.fps.load(Ordering::SeqCst))
+        let fps = session.screen.fps.load(Ordering::SeqCst);
+        (session.png, fps, session.view.undrawn)
     } else {
-        let (png, fps) = poster_for(copy, &next)?;
-        (Arc::new(png), fps)
+        let (png, fps, undrawn) = poster_for(copy, &next)?;
+        (Arc::new(png), fps, undrawn)
     };
     let grant = token()?;
     let playback = Arc::default();
@@ -847,6 +911,7 @@ fn revise<T>(
     copy.project.clone_from(&next);
     with_session(label, |s| {
         s.view.edit = view;
+        s.view.undrawn = undrawn;
         s.view.preview = Some(grant);
         s.png = png;
         s.screen.fps.store(fps, Ordering::SeqCst);
@@ -954,12 +1019,13 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
                     return Err("stale draft".into());
                 }
                 let project = draft.copy.verify_location(source)?;
-                let png = poster_for(&draft.copy, &draft.copy.project)?.0;
+                let (png, _, undrawn) = poster_for(&draft.copy, &draft.copy.project)?;
                 let next = token()?;
                 reconnect(&store, id, source, &project, &history(app))?;
                 *locked = Some(draft.copy);
                 with_session(label, |s| {
                     s.view.preview = Some(next);
+                    s.view.undrawn = undrawn;
                     s.png = Arc::new(png);
                     s.origin = Some(source.to_owned());
                 })
@@ -1006,6 +1072,8 @@ mod tests {
                 size: project.size,
                 tracks: project.audio.len(),
                 recovered: false,
+                lost: false,
+                undrawn: false,
                 read_only: false,
                 preview: Some("initial".into()),
                 destination: None,
@@ -1027,11 +1095,22 @@ mod tests {
     #[test]
     fn rejected_portions_do_not_cancel_valid_requests() {
         let root = scratch("portion-grant");
-        let session = owner(&root, "portions", 712);
+        let mut session = owner(&root, "portions", 712);
+        let record = drawings::tests::sample("rect", [0, 0, 40, 40], [255, 0, 0, 255]);
+        let picture = drawings::add(&root, &record, session.project.size).unwrap();
+        let mut drawn = (*session.project).clone();
+        drawn.drawings.push(drawings::Drawing {
+            span: 0..SECOND,
+            picture: picture.clone(),
+        });
+        session.project = Arc::new(drawn);
         let track = session.project.audio[0].stream;
         let film = session.project.duration;
-        *session.source.write().unwrap() =
-            Some(WorkingCopy::resume(&root, (*session.project).clone()).unwrap());
+        let copy = WorkingCopy::resume(&root, (*session.project).clone()).unwrap();
+        // The poster shows the drawings, unless they take too long.
+        let posters = [Duration::from_secs(60), Duration::ZERO]
+            .map(|limit| poster_within(&copy, &session.project, limit).unwrap().0);
+        *session.source.write().unwrap() = Some(copy);
         WINDOWS.lock().unwrap().push(session);
         let read = |kind, id: u64, stream: &str| {
             portion(
@@ -1052,7 +1131,7 @@ mod tests {
             (film..film + 1, "mix"),
             (0..1, track.as_str()),
         ] {
-            for kind in ["still", "frame"] {
+            for kind in ["still", "bare", "frame"] {
                 let address = format!("initial/{kind}/9/{}/{}/{stream}", range.start, range.end);
                 let refused = portion("portions", &address).map(|_| ());
                 assert_eq!(refused.unwrap_err(), "invalid preview", "{address}");
@@ -1064,7 +1143,16 @@ mod tests {
         let locked = read("play", 9, "mix");
         with_session("portions", |s| s.view.read_only = false).unwrap();
         let still = portion("portions", "initial/still/1/0/1/mix");
-        let end = format!("initial/frame/2/{}/{film}/mix", film - 1);
+        let bare = portion("portions", "initial/bare/2/0/1/mix");
+        let shape = |grant: &str, picture: &str| {
+            portion("portions", &format!("{grant}/drawing/4/0/1/{picture}"))
+        };
+        let shapes = [
+            shape("initial", &picture),
+            shape("older", &picture),
+            shape("initial", &"0".repeat(64)),
+        ];
+        let end = format!("initial/frame/3/{}/{film}/mix", film - 1);
         let end = portion("portions", &end);
         let play = read("play", 1, "mix");
         WINDOWS.lock().unwrap().retain(|s| s.draft != 712);
@@ -1074,7 +1162,18 @@ mod tests {
         assert!(zero.is_err() && oversized.is_err());
         assert_eq!(stale.unwrap_err(), "invalid preview");
         assert_eq!(locked.unwrap_err(), "invalid preview");
-        assert!(still.is_ok(), "{:?}", still.err());
+        // The page draws over the picture without its drawings, and gets the shape of those of the film alone.
+        let red = |picture: &Vec<u8>| {
+            let image = image::load_from_memory(picture).unwrap();
+            let pixel = image.into_rgb8().get_pixel(20, 20).0;
+            pixel[0] > pixel[1].saturating_add(100)
+        };
+        assert_eq!([still, bare].map(|one| red(&one.unwrap().0)), [true, false]);
+        assert_eq!(posters.each_ref().map(red), [true, false]);
+        assert_eq!(
+            shapes.map(|shape| shape.is_ok_and(|(bytes, _)| bytes.get(4..) == Some(&record[..]))),
+            [true, false, false]
+        );
         assert!(end.is_ok(), "{:?}", end.err());
         assert!(play.is_ok(), "{:?}", play.err());
     }
@@ -1122,6 +1221,14 @@ mod tests {
         let grant = || with_session("edits", |s| s.view.preview.clone().unwrap()).unwrap();
         let rate = || with_session("edits", |s| s.screen.fps.load(Ordering::SeqCst)).unwrap();
         let old = edit("older", zoom());
+        let absent = edit(
+            "initial",
+            Change::Drawing {
+                index: None,
+                span: 0..SECOND,
+                picture: "0".repeat(64),
+            },
+        );
         with_session("edits", |s| s.view.read_only = true).unwrap();
         let locked = edit("initial", zoom());
         with_session("edits", |s| s.view.read_only = false).unwrap();
@@ -1148,6 +1255,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         assert_eq!(old, Err("expired project".into()));
         assert_eq!(locked, Err("expired project".into()));
+        assert!(absent.is_err());
         assert!(untouched);
         assert_eq!(made, Ok(()));
         assert_eq!((zoomed.zooms.len(), fps), (1, 30));
@@ -1429,6 +1537,35 @@ mod tests {
         save(draft);
         let again = open(&folder(draft), None);
         assert_eq!(latest(), Some(store.draft(again)));
+
+        // A drawing of a saved project is damaged: opened or found again, that project keeps its place and its entry.
+        let drawn = start();
+        let work = store.draft(drawn);
+        let picture = drawings::tests::lay(&work, "rect", [0, 0, 9, 9], [255, 0, 0, 255]);
+        let mut project = store.resume(drawn).unwrap().copy.project.clone();
+        project.revision += 1;
+        let span = 0..100;
+        project.drawings.push(drawings::Drawing { span, picture });
+        Slot::Recovery.save(&work, &project).unwrap();
+        publish(&store, drawn, &project, &root, history).unwrap();
+        let path = folder(drawn).join(drawings::NAME);
+        let mut bytes = fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(path, bytes).unwrap();
+        for again in ["opened", "reconnected"] {
+            let id = open(&folder(drawn), None);
+            let copy = store.resume(id).unwrap().copy;
+            assert!(copy.lost && copy.project.drawings.is_empty());
+            if again == "reconnected" {
+                let found = copy.verify_location(&folder(drawn)).unwrap();
+                reconnect(&store, id, &folder(drawn), &found, history).unwrap();
+            }
+            drop(copy);
+            assert!(store.recent(&drawn.to_string(), None).is_ok(), "{again}");
+            assert_eq!(latest(), Some(store.draft(id)), "{again}");
+            discard(&store, id, history).unwrap();
+            assert_eq!(latest(), Some(folder(drawn)), "{again}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1464,6 +1601,42 @@ mod tests {
         assert_eq!(Slot::Saved.open(&saved).unwrap(), project);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(result, Ok(Some(saved.join("project.json"))));
+    }
+
+    /// A film with drawings goes at 30 pictures a second at least, however few its source has.
+    #[test]
+    fn a_poster_without_its_drawings_still_says_the_rate_of_the_film() {
+        let root = scratch("poster-rate");
+        let mut project = fixture(&root);
+        let source = root.join(crate::video_project::SOURCE);
+        let mut writer =
+            media::Writer::create(&source, project.size, project.size, 12, &[1, 1], SCREEN_BPP)
+                .unwrap();
+        for i in 0..24 {
+            let time = i * SECOND / 12;
+            writer.video(&vec![40; 320 * 180 * 4], time).unwrap();
+            for track in 0..2 {
+                writer.audio(track, &[0; 4000], time).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        let film = fs::File::open(&source).unwrap();
+        project.sha256 = crate::video_project::digest(&film).unwrap();
+        let record = drawings::tests::sample("rect", [0, 0, 40, 40], [255, 0, 0, 255]);
+        let picture = drawings::add(&root, &record, project.size).unwrap();
+        let rate = |project: &Project, limit| {
+            let copy = WorkingCopy::resume(&root, project.clone()).unwrap();
+            let (_, fps, undrawn) = poster_within(&copy, project, limit).unwrap();
+            (fps, undrawn)
+        };
+        assert_eq!(rate(&project, Duration::ZERO), (12, false));
+        project.drawings.push(drawings::Drawing {
+            span: 0..SECOND,
+            picture,
+        });
+        let rates = [Duration::from_secs(60), Duration::ZERO].map(|limit| rate(&project, limit));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(rates, [(30, false), (30, true)]);
     }
 
     #[test]

@@ -3,5 +3,5 @@
   "identifier": "surface-project",
   "description": "A private video document can only manage its own draft.",
   "windows": ["project-*"],
-  "permissions": ["allow-project-document", "allow-project-player", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+  "permissions": ["allow-project-document", "allow-project-player", "allow-project-drawing", "allow-project-paste", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
 }

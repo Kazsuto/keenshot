@@ -11,9 +11,11 @@ pub(super) const RECOVERED: &str = "recovered";
 /// In a draft reopened from a saved project: the shelf ids of that project, one per line, the last one in force.
 /// Never part of a saved project.
 pub(super) const ORIGIN: &str = "origin";
+/// In a draft that lost some of its drawings, until it is saved.
+pub(super) const LOST: &str = "drawings-lost";
 pub(super) const ALIGNED: &str = "aligned.part";
-/// The roles on the first line, then a mark on each.
-const LIMIT: u64 = 512 + 20 * MAX_MARKS as u64;
+/// The roles on the first line, then a mark on each, or a drawing that shows (`+`) or leaves (`-`).
+const LIMIT: u64 = 512 + 20 * MAX_MARKS as u64 + 2 * 152 * drawings::MAX as u64;
 
 #[derive(Debug, PartialEq)]
 // Returned once and matched at once: the unused bytes never pile up.
@@ -74,6 +76,65 @@ pub(super) fn remove_note(folder: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Where what a published folder must not have waits while a save publishes it: beside the draft, in the private profile.
+pub(super) fn aside(folder: &Path, name: &str) -> std::path::PathBuf {
+    folder.with_extension(name)
+}
+
+pub(super) fn set_aside(folder: &Path, name: &str) -> Result<(), String> {
+    let path = folder.join(name);
+    if occupied(&path)? {
+        drawings::patiently(|| fs::rename(&path, aside(folder, name)).map_err(text))?;
+    }
+    Ok(())
+}
+
+/// Puts back what a save that failed or was stopped had set aside. Without its draft, it was published: it goes.
+pub(super) fn restore(folder: &Path) -> Result<(), String> {
+    for name in [ORIGIN, LOST, drawings::NAME] {
+        let aside = aside(folder, name);
+        if !occupied(&aside)? {
+            continue;
+        }
+        drawings::patiently(|| {
+            if occupied(folder)? {
+                fs::rename(&aside, folder.join(name)).map_err(text)
+            } else {
+                fs::remove_file(&aside).map_err(text)
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Opens a draft without the drawings that are not there any more, and leaves a note of it for the user. Both documents
+/// change: neither may name them again.
+pub(super) fn mend(folder: &Path, project: &mut Project) -> Result<(), String> {
+    restore(folder)?;
+    if !drawings::salvage(folder, project, false)? {
+        return Ok(());
+    }
+    write_note(folder, LOST, "")?;
+    for slot in [Slot::Saved, Slot::Recovery] {
+        let path = folder.join(slot.name());
+        if !occupied(&path)? {
+            continue;
+        }
+        // One a stop cut short is dealt with elsewhere.
+        let Ok(mut document) = Project::read(&member(folder, slot.name())?) else {
+            continue;
+        };
+        if drawings::salvage(folder, &mut document, false)? {
+            replace(
+                &path,
+                &document,
+                &serde_json::to_vec(&document).map_err(text)?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn discarded(folder: &Path) -> Result<bool, String> {
     occupied(&folder.join(DISCARD))
 }
@@ -86,9 +147,9 @@ pub(super) fn retained(folder: &Path) -> Result<(), String> {
 }
 
 // What a stop during `replace` or an alignment leaves. Only these names are ours.
-fn unfinished(name: &str) -> bool {
+pub(super) fn unfinished(name: &str) -> bool {
     name == ALIGNED
-        || ["project.", "recovery."].iter().any(|slot| {
+        || ["project.", "recovery.", "drawings."].iter().any(|slot| {
             name.strip_prefix(slot)
                 .and_then(|rest| rest.strip_suffix(".part"))
                 .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
@@ -154,6 +215,22 @@ impl Storage<'_> {
         note.write_all(format!("{at}\n").as_bytes()).map_err(text)
     }
 
+    /// Adds a drawing that shows from `at`, just under `above` or over all of them, or that leaves then.
+    pub fn note_drawing(
+        &self,
+        id: u128,
+        at: i64,
+        picture: &str,
+        shows: Option<&str>,
+    ) -> Result<(), String> {
+        let sign = if shows.is_some() { '+' } else { '-' };
+        let above = shows.unwrap_or_default();
+        let path = self.draft(id).join(MANUAL);
+        let mut note = File::options().append(true).open(path).map_err(text)?;
+        note.write_all(format!("{sign}{at} {picture} {above}\n").as_bytes())
+            .map_err(text)
+    }
+
     pub fn close_manual_take(&self, id: u128) -> Result<(), String> {
         fs::remove_file(self.draft(id).join(MANUAL)).map_err(text)
     }
@@ -211,9 +288,30 @@ impl Storage<'_> {
         let roles: Vec<(u32, Role)> =
             serde_json::from_str(lines.next().unwrap_or_default()).map_err(text)?;
         // Times of the film: those past what could be read are left out.
-        let marks = lines
-            .filter_map(|line| line.strip_suffix('\n')?.parse().ok())
-            .collect();
+        let mut marks = Vec::new();
+        let mut drawn: Vec<drawings::Drawing> = Vec::new();
+        for line in lines.filter_map(|line| line.strip_suffix('\n')) {
+            if let Some((at, rest)) = line.split_once(' ') {
+                let (picture, above) = rest.split_once(' ').unwrap_or((rest, ""));
+                let Ok(time) = at.get(1..).unwrap_or_default().parse() else {
+                    continue;
+                };
+                let open = |name: &str| {
+                    let mut all = drawn.iter();
+                    all.position(|d| d.span.end == i64::MAX && d.picture == name)
+                };
+                if at.starts_with('+') {
+                    let place = open(above).unwrap_or(drawn.len());
+                    let picture = picture.into();
+                    let span = time..i64::MAX;
+                    drawn.insert(place, drawings::Drawing { span, picture });
+                } else if let Some(place) = open(picture) {
+                    drawn[place].span.end = time;
+                }
+            } else if let Ok(at) = line.parse() {
+                marks.push(at);
+            }
+        }
         if roles.len() > 2
             || roles
                 .iter()
@@ -234,7 +332,8 @@ impl Storage<'_> {
             mp4::inspect(&lock)?;
             let frames = decode(&path)?;
             drop(lock);
-            self.recorded(copy, &roles, None, marks)?;
+            drawings::copy(&folder, &work, &drawn)?;
+            self.recorded(copy, &roles, None, marks, drawn)?;
             write_note(&folder, RECOVERED, &copy.to_string())?;
             Ok(Recovery::TailLost {
                 copy,
@@ -264,10 +363,12 @@ impl Storage<'_> {
             MANUAL,
             RECOVERED,
             ORIGIN,
+            LOST,
             Slot::Recovery.name(),
             Slot::Saved.name(),
             gestures::NAME,
             gestures::PENDING,
+            drawings::NAME,
             SOURCE,
         ]
         .map(String::from)
@@ -306,9 +407,17 @@ impl Storage<'_> {
         };
         for item in items.flatten() {
             let name = item.file_name();
-            let Some(id) = name.to_str().and_then(|s| s.parse::<u128>().ok()) else {
+            let name = name.to_str().unwrap_or_default();
+            let (name, waiting) = match name.split_once('.') {
+                Some((name, _)) => (name, true),
+                None => (name, false),
+            };
+            let Ok(id) = name.parse::<u128>() else {
                 continue;
             };
+            if waiting {
+                done &= restore(&self.draft(id)).is_ok();
+            }
             if self.draft(id) == item.path() {
                 done &= self.finish_removal(id).is_ok();
             }
@@ -318,6 +427,7 @@ impl Storage<'_> {
 
     fn finish_removal(&self, id: u128) -> Result<(), String> {
         let folder = self.draft(id);
+        drawings::tidy(&folder)?;
         if !occupied(&folder.join(DISCARD))? {
             // A take is noted before its first image, an import or a copy described after its last byte.
             for name in [MANUAL, Slot::Saved.name(), Slot::Recovery.name()] {

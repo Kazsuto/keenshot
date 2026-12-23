@@ -44,6 +44,13 @@ pub enum Change {
     },
     RemoveSilence(usize),
     RemoveMark(usize),
+    /// `picture` is a record the page has just added.
+    Drawing {
+        index: Option<usize>,
+        span: Range<i64>,
+        picture: String,
+    },
+    RemoveDrawing(usize),
     Undo,
     Redo,
 }
@@ -60,6 +67,7 @@ pub struct EditView {
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
     marks: Vec<Option<i64>>,
+    drawings: Vec<(Option<Range<i64>>, String)>,
     undo: bool,
     redo: bool,
 }
@@ -74,6 +82,7 @@ struct State {
     masks: Vec<(Range<i64>, [f64; 4])>,
     silence: Vec<Range<i64>>,
     marks: Vec<i64>,
+    drawings: Vec<drawings::Drawing>,
 }
 
 /// The source span for a span on the edited clock. A side the user did not
@@ -128,11 +137,18 @@ impl Editor {
                 masks: project.masks.clone(),
                 silence: project.silence.clone(),
                 marks: project.marks.clone(),
+                drawings: project.drawings.clone(),
                 ..Default::default()
             }),
             undo: VecDeque::new(),
             redo: Vec::new(),
         }
+    }
+
+    /// The drawings an undo or a redo can bring back, and those of now.
+    pub fn pictures(&self) -> impl Iterator<Item = &str> {
+        let past = self.undo.iter().chain(&self.redo).chain([&self.state]);
+        past.flat_map(|state| state.drawings.iter().map(|d| d.picture.as_str()))
     }
 
     pub fn view(&self, project: &Project) -> Result<EditView, String> {
@@ -175,6 +191,11 @@ impl Editor {
                 .marks
                 .iter()
                 .map(|&at| timeline.output_at(at))
+                .collect(),
+            drawings: project
+                .drawings
+                .iter()
+                .map(|d| (timeline.shown(&d.span), d.picture.clone()))
                 .collect(),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
@@ -294,6 +315,20 @@ impl Editor {
                     }
                     Change::RemoveSilence(index) => take(&mut next.silence, index)?,
                     Change::RemoveMark(index) => take(&mut next.marks, index)?,
+                    Change::Drawing {
+                        index,
+                        span,
+                        picture,
+                    } => {
+                        let old = index.and_then(|i| next.drawings.get(i)).map(|d| &d.span);
+                        let span = placed(&timeline, &span, old)?;
+                        put(
+                            &mut next.drawings,
+                            index,
+                            drawings::Drawing { span, picture },
+                        )?;
+                    }
+                    Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
                     Change::Undo | Change::Redo => return Err("invalid change".into()),
                 }
                 self.redo.clear();
@@ -311,6 +346,7 @@ impl Editor {
         p.masks.clone_from(&self.state.masks);
         p.silence.clone_from(&self.state.silence);
         p.marks.clone_from(&self.state.marks);
+        p.drawings.clone_from(&self.state.drawings);
         p.revision = current
             .revision
             .checked_add(1)

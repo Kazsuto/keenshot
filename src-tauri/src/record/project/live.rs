@@ -21,6 +21,9 @@ mod devices;
 mod devices;
 #[cfg(not(test))]
 pub use devices::{watch_bar, watch_session};
+mod board;
+pub use board::{clipboard, draw, film, keep};
+mod sheet;
 mod window;
 use window::Seen;
 
@@ -98,12 +101,26 @@ pub fn control(window: WebviewWindow, action: Control) -> Result<(), String> {
     if !live.state.recording {
         return Err("no active project".into());
     }
+    if matches!(
+        action,
+        Control::Pen(_) | Control::Order(_) | Control::Release
+    ) {
+        let status = live.state.project.as_ref();
+        let suspended = status.is_some_and(|status| status.interrupted.is_some());
+        if suspended && !matches!(action, Control::Release) {
+            return Err("suspended".into());
+        }
+        drop((bar, active));
+        return board::order(window.app_handle(), action);
+    }
     live.controls
         .as_ref()
         .ok_or(NO_BAR)?
         .send(match action {
             Control::Erase => Action::Erase,
             Control::Mark => Action::Mark,
+            Control::Tools => Action::Tools,
+            Control::Draw => Action::Draw,
             _ => Action::GesturesOff,
         })
         .map_err(crate::text)
@@ -540,8 +557,19 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         devices::tell(&app, message);
     }
     if demo.as_ref().is_some_and(|d| d.aids) {
-        use crate::shortcuts::Action::{RecordMark, RecordPause, RecordScreen};
-        status.aids = crate::shortcuts::working(&app, &[RecordScreen, RecordPause, RecordMark]);
+        use crate::shortcuts::Action::{
+            RecordDraw, RecordMark, RecordPause, RecordScreen, RecordTools,
+        };
+        status.aids = crate::shortcuts::working(
+            &app,
+            &[
+                RecordScreen,
+                RecordPause,
+                RecordMark,
+                RecordTools,
+                RecordDraw,
+            ],
+        );
         set_state(&app, |s| s.project = Some(status.clone()));
     }
     if let Err(e) = devices::show(&window, &request, target.is_some(), &settings) {
@@ -621,6 +649,7 @@ fn unheard(apps: &[Heard]) -> Vec<AppLevel> {
 fn cleanup(app: &AppHandle) {
     *BAR.lock().unwrap_or_else(PoisonError::into_inner) = None;
     devices::marking(app, false);
+    board::end(app);
     devices::end(app);
     modes::release_icons();
     devices::check_toast(app);
@@ -691,7 +720,12 @@ impl Session<'_> {
     fn cancelled(&self) -> bool {
         self.rx
             .recv_timeout(Duration::from_millis(20))
-            .is_ok_and(|action| !matches!(action, Action::Pause | Action::Mark))
+            .is_ok_and(|action| {
+                !matches!(
+                    action,
+                    Action::Pause | Action::Mark | Action::Tools | Action::Draw | Action::Drawn
+                )
+            })
     }
 
     fn run(&mut self) -> Result<(), String> {
@@ -737,6 +771,7 @@ impl Session<'_> {
         };
         self.request = self.framed()?;
         let mut take = self.open(&storage, &self.request)?;
+        board::begin(storage.draft(take.id), take.picture.encoded);
         let mut film = None;
         loop {
             match drive(self, &mut take, film.take()) {
@@ -748,6 +783,7 @@ impl Session<'_> {
                     match self.replacement(&storage) {
                         Ok((next, video)) => {
                             film = Some(video);
+                            board::begin(storage.draft(next.id), next.picture.encoded);
                             self.status.interrupted = None;
                             self.discard(&storage, std::mem::replace(&mut take, next));
                         }
@@ -770,6 +806,8 @@ impl Session<'_> {
                     let draft = take
                         .finish(last, |_| {})
                         .map_err(|error| format!("{UNFINISHED}: {error}"))?;
+                    // Before the montage, which keeps the keyboard.
+                    board::end(self.app);
                     if self.settings.edit_project {
                         devices::edit(self.app, draft);
                     }
@@ -877,6 +915,7 @@ fn drive(
     mut frames: Option<devices::Video>,
 ) -> Action {
     let app = session.app;
+    let mut fitted = session.status.bar();
     let mut pointer = None;
     let mut publish = Instant::now();
     let mut starting = take.armed && frames.is_none();
@@ -926,6 +965,12 @@ fn drive(
                 }
             }
             Some(Action::Mark) => take.mark(),
+            // Suspended, the pointer belongs to what the user has to sort out.
+            Some(action @ (Action::Tools | Action::Draw))
+                if interrupted.is_none() && status.interrupted.is_none() && !take.failed =>
+            {
+                board::toggle(app, action, &session.request, session.target.as_ref())
+            }
             _ => {}
         }
         let toggle = order == Some(Action::Pause);
@@ -969,6 +1014,10 @@ fn drive(
             }
         }
         starting = false;
+        if let Some(shown) = board::changed() {
+            take.draw(&shown);
+            board::taken(take.drawings.iter().map(|d| d.picture.clone()));
+        }
         if let Some(video) = frames.as_mut() {
             // A picture taken while the window was leaving the screen is never written.
             let mut gone = || {
@@ -1028,6 +1077,20 @@ fn drive(
             status.interrupted = now;
         }
         if refresh || publish.elapsed() >= Duration::from_millis(100) {
+            if status.interrupted.is_some() {
+                board::calm(app);
+            }
+            devices::follow(
+                app,
+                &session.request,
+                session.target.as_ref(),
+                hidden.is_none(),
+            );
+            status.board = board::state();
+            if fitted != status.bar() {
+                fitted = status.bar();
+                devices::fit(app, fitted);
+            }
             let chosen = latest(&session.chosen);
             status.levels = Levels::default();
             for track in &take.sources {

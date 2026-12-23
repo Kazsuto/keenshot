@@ -1,6 +1,7 @@
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { DrawTools } from "./DrawTools";
 import { Contained, Filmed, InputLevel } from "./ProjectRecording";
-import { type Action, type RecordAction, type RecordState, call } from "../commands";
+import { type Action, type DrawOrder, type ProjectBoard, type ProjectOrder, type RecordAction, type RecordState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { useOn } from "../hooks";
@@ -8,7 +9,7 @@ import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
 import { keyNames } from "../shortcuts";
 
-const AIDS: Partial<Record<Action, Key>> = { recordScreen: "project.aidStop", recordPause: "project.aidPause", recordMark: "project.aidMark" };
+const AIDS: Partial<Record<Action, Key>> = { recordScreen: "project.aidStop", recordPause: "project.aidPause", recordMark: "project.aidMark", recordTools: "project.aidTools", recordDraw: "project.aidDraw" };
 
 /** Minutes and seconds of a duration, 01:07, and its tenths when asked: 01:07.4. */
 export const clock = (ms: number, tenths = false) => {
@@ -54,7 +55,12 @@ export function RecordBar() {
     setAsking(undefined);
     call("record_do", { action }).catch(console.error);
   };
-  const order = (action: "disable" | "erase" | "mark") => call("project_control", { action }).catch(console.error);
+  const order = (action: ProjectOrder) => call("project_control", { action }).catch(console.error);
+  // A click took the keyboard from the application: it gets it back. Used from the keyboard, the bar keeps it. So does
+  // what opens a question, or ends the take: the montage then opens in front.
+  const freed = (event: MouseEvent) => {
+    if (project && state?.recording && event.detail && !(event.target as Element).closest("[data-keeps]")) void order("release");
+  };
   const full = project?.layout === "full";
   const vertical = project?.layout === "vertical";
   const ctl = "grid size-[30px] place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink disabled:pointer-events-none disabled:opacity-40";
@@ -64,7 +70,7 @@ export function RecordBar() {
 
   const show = (event: { target: EventTarget }) => project && setHint((event.target as Element).closest<HTMLElement>("[data-hint]")?.dataset.hint);
   return (
-    <div className="h-full p-(--gc-margin)" onPointerOver={show} onPointerLeave={() => setHint(undefined)} onClickCapture={() => setHint(undefined)} onBlur={() => setHint(undefined)}
+    <div className="h-full p-(--gc-margin)" onPointerOver={show} onPointerLeave={() => setHint(undefined)} onClickCapture={() => setHint(undefined)} onClick={freed} onBlur={() => setHint(undefined)}
       onFocus={(event) => event.target.matches(":focus-visible") && show(event)} style={project && { "--faint": look.barOpacity / 100 } as CSSProperties}>
       {/* A question is answered on the whole bar. */}
       <Filmed value={inProject}>
@@ -79,7 +85,7 @@ export function RecordBar() {
           ) : asking ? (
             <>
               <span className="px-2.5 text-[13px] font-[550]">{t(asking === "restart" ? "record.restartAsk" : "record.abandonAsk")}</span>
-              <button className="h-[30px] rounded-full bg-gc-record px-3 text-[13px] font-semibold text-white" onClick={() => act(asking)}>
+              <button data-keeps className="h-[30px] rounded-full bg-gc-record px-3 text-[13px] font-semibold text-white" onClick={() => act(asking)}>
                 {t(asking === "restart" ? "record.restart" : "record.abandon")}
               </button>
               <button className={ctl} {...tip(t("record.keep"))} onClick={() => setAsking(undefined)}>
@@ -89,7 +95,7 @@ export function RecordBar() {
           ) : (
             <>
               <button
-                {...tip(t("record.stop"))}
+                data-keeps {...tip(t("record.stop"))}
                 onClick={() => act("stop")}
                 className={`flex h-[30px] items-center gap-2 rounded-full pr-3 pl-2.5 font-mono text-[13px] font-medium tabular-nums ${!state?.paused ? "bg-gc-record text-white" : project ? "bg-gc-bg-2 text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line-2)]" : "bg-gc-fill-h text-gc-ink"}`}
               >
@@ -110,10 +116,15 @@ export function RecordBar() {
                   {project.marks > 0 && <span aria-hidden className="absolute -right-0.5 -bottom-0.5 min-w-3.5 rounded-full bg-gc-bg-2 px-0.5 text-center text-[10px] leading-3.5 font-semibold tabular-nums">{project.marks}</span>}
                 </button>
               )}
-              <button disabled={kept} className={`${ctl} gc-fades`} {...tip(t("record.restart"))} onClick={() => setAsking("restart")}>
+              {project && (
+                <button className={`${ctl} gc-fades aria-pressed:bg-gc-fill-h aria-pressed:text-gc-ink`} aria-pressed={project.board.open} disabled={!state?.recording || !!project.interrupted} {...tip(t("project.tools"))} data-hint={t(project.board.open ? "project.drawHide" : "project.drawShow")} onClick={() => order("tools")}>
+                  {icons.pencil}
+                </button>
+              )}
+              <button disabled={kept} className={`${ctl} gc-fades`} {...tip(t("record.restart"))} data-keeps onClick={() => setAsking("restart")}>
                 {icons.restart}
               </button>
-              <button className={`${ctl} gc-fades`} {...tip(t("record.abandon"))} onClick={() => setAsking("abandon")}>
+              <button className={`${ctl} gc-fades`} {...tip(t("record.abandon"))} data-keeps onClick={() => setAsking("abandon")}>
                 {icons.trash}
               </button>
               {project && !full && (
@@ -122,7 +133,7 @@ export function RecordBar() {
                     {...tip(t(project.gestures ? "project.disable" : "project.off"))}>
                     {icons.hide}
                   </button>
-                  <button ref={erase} className={`${ctl} gc-fades`} disabled={!state?.recording || project.erased} onClick={() => setConfirm(true)}
+                  <button ref={erase} className={`${ctl} gc-fades`} disabled={!state?.recording || project.erased} data-keeps onClick={() => setConfirm(true)}
                     {...tip(t(project.erased ? "project.erased" : "project.erase"))}>
                     {icons.eraser}
                   </button>
@@ -139,7 +150,7 @@ export function RecordBar() {
                       onClick={() => order("disable")}>{t("project.disable")}</button>
                   ) : <span>{t(project.erased ? "project.erased" : project.gestures ? "project.on" : "project.off")}</span>}
                   {state?.recording && !project.erased && <button ref={erase} className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
-                    onClick={() => setConfirm(true)}>{t("project.erase")}</button>}
+                    data-keeps onClick={() => setConfirm(true)}>{t("project.erase")}</button>}
                 </div>
               )}
             </>
@@ -192,6 +203,7 @@ export function RecordBar() {
             )}
           </div>
         )}
+        {project?.board.open && !state?.converting && <Drawing board={project.board} vertical={vertical} disabled={!state?.recording || !!project.interrupted} tip={tip} order={order} />}
         {!!project?.aids.length && !state?.converting && (
           <ul aria-label={t("project.aidsList")} className={`gc-fades flex shrink-0 flex-wrap items-center justify-center gap-x-3 px-2 pb-2 text-[11px] leading-4 text-gc-ink-2 ${vertical ? "flex-col" : ""}`}>
             {project.aids.map(([action, keys]) => AIDS[action] && (
@@ -205,6 +217,32 @@ export function RecordBar() {
         )}
       </Glass>
       </Filmed>
+    </div>
+  );
+}
+
+/** The drawing tools of the take, under the bar. They work whether the pointer draws or not. */
+function Drawing({ board, vertical, disabled, tip, order }: { board: ProjectBoard; vertical: boolean; disabled: boolean; tip: (text: string) => object; order: (action: ProjectOrder) => void }) {
+  const { active, held, pen } = board;
+  const act = "grid size-7 place-items-center rounded-lg text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink disabled:pointer-events-none disabled:opacity-40";
+  const button = (label: Key, content: ReactNode, action: DrawOrder, can: boolean) => (
+    <button className={act} disabled={disabled || !can} {...tip(t(label))} onClick={() => order({ order: action })}>{content}</button>
+  );
+  return (
+    <div data-draw className={`flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-2 pb-2 ${vertical ? "flex-col" : ""}`}>
+      <button role="switch" aria-checked={active} disabled={disabled} {...tip(t("project.drawing"))} data-hint={t(active ? "project.drawStop" : "project.drawStart")} onClick={() => order("draw")}
+        className={`h-7 rounded-full px-3 text-xs font-semibold whitespace-nowrap disabled:opacity-40 ${active ? "bg-gc-primary text-white" : "bg-gc-fill text-gc-ink hover:bg-gc-fill-h"}`}>
+        {t(active ? "project.drawing" : "project.interacting")}
+      </button>
+      <DrawTools pen={pen} on={active} disabled={disabled} tip={tip} onPen={(pen) => order({ pen })} onPaste={() => order({ order: "paste" })}>
+        <div role="group" aria-label={t("project.drawings")} className="flex justify-center gap-0.5">
+          {button("editor.undo", icons.undo, "undo", held.undo)}
+          {button("editor.redo", icons.redo, "redo", held.redo)}
+          {button("editor.delete", icons.quit, "delete", held.picked)}
+          {button("project.drawClear", icons.eraser, "clear", held.any)}
+        </div>
+      </DrawTools>
+      {board.full && <span role="alert" className="text-center text-xs text-gc-warn">{t("project.drawFull")}</span>}
     </div>
   );
 }

@@ -45,6 +45,7 @@ export function ProjectExport({ view, poster, running, onView, onClose, onLeave 
   return <div className="grid gap-3">
     <h2 id="export-project" className="text-base font-semibold">{t("project.exportTitle")}</h2>
     <div className="flex h-40 justify-center">{poster}</div>
+    {view.undrawn && <p role="status">{t("project.undrawn")}</p>}
     <fieldset disabled={busy} className="grid gap-3 disabled:opacity-60">
       <Seg label={t("retouch.format")} options={[["mp4", "MP4"], ["gif", "GIF"]]} value={gif ? "gif" : "mp4"} disabled={busy}
         onChange={format => { setGif(format === "gif"); setStage("choose"); }} />

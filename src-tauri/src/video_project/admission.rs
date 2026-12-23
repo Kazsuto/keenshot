@@ -4,6 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::PathBuf;
+use storage::occupied;
 use windows::core::{HSTRING, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{
@@ -168,16 +169,24 @@ pub(crate) fn digest(mut file: &File) -> Result<[u8; 32], String> {
 pub struct WorkingCopy {
     pub project: Project,
     pub source: PathBuf,
+    /// The document as its folder has it, which is how the shelf knows a project: `project` can have lost drawings.
+    pub read: Project,
+    /// Some drawings of this film were lost: it opened without them.
+    pub lost: bool,
     // Keep writes and renames denied for all path-based reader calls.
     _lock: File,
 }
 
 impl WorkingCopy {
-    pub fn resume(folder: &Path, project: Project) -> Result<Self, String> {
+    pub fn resume(folder: &Path, mut project: Project) -> Result<Self, String> {
         let lock = project.check_source(folder)?;
         gestures::checked(folder, &project)?;
+        let read = project.clone();
+        recovery::mend(folder, &mut project)?;
         Ok(Self {
+            read,
             project,
+            lost: occupied(&folder.join(recovery::LOST))?,
             source: folder.join(SOURCE),
             _lock: lock,
         })
@@ -185,6 +194,7 @@ impl WorkingCopy {
 
     // The local draft already contains the admitted source. A moved project
     // may restore its reference, never replace the local edits or media.
+    // Its lost drawings change nothing to that: the document stays as it is.
     pub fn verify_location(&self, folder: &Path) -> Result<Project, String> {
         let _dir = directory(folder)?;
         let project = Project::read(&member(folder, Slot::Saved.name())?)?;
@@ -203,7 +213,7 @@ impl WorkingCopy {
     pub fn receive(folder: &Path, work: &Path) -> Result<Self, String> {
         let root = directory(folder)?;
         let descriptor = open(Some(&root), Slot::Saved.name(), false)?;
-        let project = Project::read(&descriptor)?;
+        let mut project = Project::read(&descriptor)?;
         project.timeline()?;
         let original = open(Some(&root), SOURCE, false)?;
         mp4::check(&original, &project)?;
@@ -211,15 +221,22 @@ impl WorkingCopy {
             return Err("video content has changed".into());
         }
         let track = gestures::checked(folder, &project)?;
+        let read = project.clone();
+        let lost = drawings::salvage(folder, &mut project, true)?;
+        let drawn = drawings::checked(folder, &project)?;
         storage::check_space(
             work.parent().ok_or("no workspace")?,
-            gestures::total_bytes(&original, &track)?,
+            gestures::total_bytes(&original, &[&track, &drawn])?,
         )?;
         fs::create_dir(work).map_err(text)?;
         let source = work.join(SOURCE);
         storage::copy_media(&original, &source, |_| {})?;
         let lock = project.check_source(work)?;
         gestures::copy(&track, work, &project)?;
+        drawings::copy(folder, work, &project.drawings)?;
+        if lost {
+            recovery::write_note(work, recovery::LOST, "")?;
+        }
         replace(
             &work.join(Slot::Saved.name()),
             &project,
@@ -228,6 +245,8 @@ impl WorkingCopy {
         Ok(Self {
             project,
             source,
+            read,
+            lost,
             _lock: lock,
         })
     }

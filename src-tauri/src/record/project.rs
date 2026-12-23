@@ -8,7 +8,7 @@ mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;
-use crate::video_project::{storage::Storage, Role, MAX_MARKS, SOURCE};
+use crate::video_project::{drawings, storage::Storage, Role, MAX_MARKS, SOURCE};
 
 fn role(input: &Input) -> Role {
     match input {
@@ -52,6 +52,8 @@ pub(crate) struct Take<'a> {
     fresh: bool,
     /// Where the pictures the user marked start, in the film.
     marks: Vec<i64>,
+    /// From the back to the front. Those on screen now end at `i64::MAX`.
+    drawings: Vec<drawings::Drawing>,
 }
 
 /// A refused write is remembered by the take, whoever asked for it and whatever is told next.
@@ -168,6 +170,7 @@ impl<'a> Take<'a> {
             distinct: Default::default(),
             fresh: false,
             marks: Vec::new(),
+            drawings: Vec::new(),
         })
     }
 
@@ -211,6 +214,57 @@ impl<'a> Take<'a> {
 
     pub fn active_at(&self, at: i64) -> Option<i64> {
         self.clock.active_at(at)
+    }
+
+    /// The drawings on screen are now `shown`, from the back to the front. One that left ends here, a new one starts
+    /// here, and one that changed is another picture: it does both.
+    pub fn draw(&mut self, shown: &[String]) {
+        let on = |d: &&drawings::Drawing| d.span.end == i64::MAX;
+        let open: Vec<_> = self
+            .drawings
+            .iter()
+            .filter(on)
+            .map(|d| &d.picture)
+            .collect();
+        let new = shown.iter().filter(|picture| !open.contains(picture));
+        if self.drawings.len() + new.count() > drawings::MAX {
+            // The whole change, or one that moved would leave the film.
+            return eprintln!("drawing: {}", drawings::FULL);
+        }
+        let at = self.active_at(self.last).unwrap_or(self.clock.elapsed);
+        let mut changes = Vec::new();
+        for drawing in &mut self.drawings {
+            if drawing.span.end == i64::MAX && !shown.contains(&drawing.picture) {
+                drawing.span.end = at;
+                changes.push((drawing.picture.clone(), None));
+            }
+        }
+        // Each new one goes just under the next one that stays, whatever ended between them.
+        let mut above = self.drawings.len();
+        for picture in shown.iter().rev() {
+            let open = |d: &drawings::Drawing| d.span.end == i64::MAX && d.picture == *picture;
+            if let Some(place) = self.drawings.iter().position(open) {
+                above = place;
+            } else {
+                let span = at..i64::MAX;
+                let picture = picture.clone();
+                let next = self.drawings.get(above).map(|d| d.picture.clone());
+                changes.push((picture.clone(), Some(next.unwrap_or_default())));
+                self.drawings
+                    .insert(above, drawings::Drawing { span, picture });
+            }
+        }
+        for (picture, shows) in changes {
+            // For a take that is killed. This one keeps its drawings either way.
+            if let Err(error) = self
+                .storage
+                .note_drawing(self.id, at, &picture, shows.as_deref())
+            {
+                eprintln!("drawing: {error}");
+            }
+        }
+        // What came and went at the same instant shows on no picture.
+        self.drawings.retain(|d| !d.span.is_empty());
     }
 
     /// Marks the picture on screen: the last one of the film while the take is paused.
@@ -394,7 +448,7 @@ impl<'a> Take<'a> {
         let end = boundary((self.next - 1).max(0), self.fps);
         let marks = self.marks.iter().map(|at| (*at).min(end)).collect();
         self.storage
-            .recorded(self.id, &self.roles, gestures, marks)?;
+            .recorded(self.id, &self.roles, gestures, marks, self.drawings)?;
         self.storage.close_manual_take(self.id)?;
         Ok(self.id)
     }
@@ -856,6 +910,9 @@ mod tests {
                 take.pause(3 * SECOND, |_| panic!()).unwrap();
                 take.mark();
                 take.mark();
+                // During the pause one goes, and another comes and goes.
+                take.draw(&["a".into(), "c".into()]);
+                take.draw(&["a".into()]);
                 assert!(take.sources[0].source.is_none());
                 assert!(take.previous.is_none());
                 assert_eq!(take.active_at(4 * SECOND), None);
@@ -889,12 +946,40 @@ mod tests {
                 if matches!(n, 0 | 27 | 30) {
                     take.mark();
                 }
+                match n {
+                    0 => take.draw(&["a".into()]),
+                    27 => take.draw(&["b".into(), "a".into()]),
+                    30 => take.draw(&["a".into(), "d".into()]),
+                    _ => {}
+                }
             }
         }
         assert_eq!(lost, [Role::System]);
         latest.lock().unwrap().2 = None;
         assert!(take.frame(&latest, 8 * SECOND, |_| panic!()).is_err());
         assert!(take.active_at(8 * SECOND).is_none());
+        let slots = |a, b| boundary(a, 30)..boundary(b, 30);
+        let drawn: Vec<_> = std::mem::take(&mut take.drawings)
+            .into_iter()
+            .map(|d| (d.picture, d.span))
+            .collect();
+        // In the order they overlap, each on the pictures it was seen on.
+        let open = |name: &str, n| (name.into(), boundary(n, 30)..i64::MAX);
+        let expected = [("b".into(), slots(27, 30)), open("a", 0), open("d", 30)];
+        assert_eq!(drawn, expected);
+        // Full, a change is refused whole: what was drawn before stays in the film.
+        let old = |n: usize| drawings::Drawing {
+            span: 0..if n == 0 { i64::MAX } else { 1 },
+            picture: n.to_string(),
+        };
+        take.drawings = (0..drawings::MAX).map(old).collect();
+        take.draw(&["changed".into()]);
+        assert!(take
+            .drawings
+            .iter()
+            .cloned()
+            .eq((0..drawings::MAX).map(old)));
+        take.drawings.clear();
         let id = take.finish(9 * SECOND, |_| panic!()).unwrap();
         // The picture seen at each press: the last one before the pause, the first one after it.
         assert_eq!(
@@ -1064,6 +1149,10 @@ mod tests {
         .unwrap();
         let latest = Latest::default();
         let path = storage.draft(take.id).join(SOURCE);
+        let shapes = ["rect", "text"].map(|kind| {
+            let record = drawings::tests::sample(kind, [0, 0, 20, 20], [255, 0, 0, 255]);
+            drawings::add(&storage.draft(take.id), &record, (320, 180)).unwrap()
+        });
         for n in 0..180 {
             let at = SECOND + boundary(n, 30);
             *latest.lock().unwrap() = (1, vec![48; 320 * 180 * 4], Some(at));
@@ -1075,7 +1164,18 @@ mod tests {
             if n == 10 {
                 take.mark();
             }
+            // One comes under the first, then goes.
+            match n {
+                10 => take.draw(&shapes[..1]),
+                12 => take.draw(&[shapes[1].clone(), shapes[0].clone()]),
+                14 => take.draw(&shapes[..1]),
+                _ => {}
+            }
         }
+        // Its record was never written whole.
+        storage
+            .note_drawing(take.id, SECOND, &"0".repeat(64), Some(""))
+            .unwrap();
         // Past what a stop leaves readable, then a write it cut short.
         storage.note_mark(take.id, 60 * SECOND).unwrap();
         let note = storage.draft(take.id).join("manual-take.json");
@@ -1154,6 +1254,9 @@ mod tests {
         assert_eq!(fs::metadata(&recovered).unwrap().len(), bytes);
         let project = Slot::Recovery.open(&folder).unwrap();
         assert_eq!(project.marks, [boundary(10, 30)]);
+        let drawn: Vec<_> = project.drawings.iter().map(|d| d.span.clone()).collect();
+        let short = boundary(12, 30)..boundary(14, 30);
+        assert_eq!(drawn, [short, boundary(10, 30)..project.duration]);
         assert_eq!(project.audio.len(), tracks);
         assert!(project.audio.iter().any(|t| t.role == Role::System));
         for track in &project.audio {

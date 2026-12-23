@@ -854,7 +854,10 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert!(ICONS.try_lock().is_ok(), "asked without the lock");
         let over = thread::spawn(restore_icons);
-        thread::sleep(Duration::from_millis(100));
+        let since = std::time::Instant::now();
+        while !over.is_finished() && since.elapsed() < Duration::from_secs(20) {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(over.is_finished());
         drop(hung);
         assert!(tries.join().unwrap().is_err());

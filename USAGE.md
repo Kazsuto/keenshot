@@ -270,6 +270,18 @@ Double-click an image to edit it. If you used **Done** with annotations or a bac
 
 **The bar and the prompter stay out of the film.** If Windows can't leave the prompter out, KeenShot doesn't show it and says so. If it can't leave the bar out of a screen area, the take is cancelled.
 
+### Draw during a take (Studio development builds only)
+
+1. During a **Project** take, press `Ctrl+Alt+B` or choose **Show the drawing tools** on the control bar.
+2. Choose a tool and draw over what you film. A drawing enters the film once it is finished. Hold `Shift` for a straight end with the pencil or the highlighter, a square, a circle, or to keep the direction of an arrow while you set its length. Release it to go on freely.
+3. Press `Ctrl+Alt+G`, or the button that says **Drawing** or **Using the application**, to switch between drawing and clicking in the application. The drawings stay on screen. A blue edge shows that the pointer draws.
+4. Choose **Move or change a drawing** to drag one, pull a corner, turn it or give it another colour or size. **Paste the clipboard image** adds a picture, reduced to the size of the film if it is larger. For a text, press `Ctrl+Enter` or `Esc` when it is done.
+5. **Undo**, **Delete** and **Clear all the drawings** end a drawing at that moment of the film. It still shows before.
+
+You can draw while the take is paused. **Restart** clears the drawings. If Windows can't leave the drawing window out of the film, the tools stay closed and the take goes on. **Quick** recordings have no drawing tools.
+
+To change the shortcuts, open **Preferences › Shortcuts**. If one is already in use, the buttons still work.
+
 In **Preferences › Recording**, **Project: bar and frame** changes the place and opacity of the bar and the look of the frame.
 
 ### Resume a video project (Studio development builds only)
@@ -284,8 +296,9 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
 2. Choose **Split** to select the next section, or set **Start** and **End** directly. **Loop** repeats the selection during playback. Check the duration kept before choosing **Remove**. Click a join or choose it under **Cuts**, enter the duration to restore and choose **From left** or **From right**. Use `Ctrl+Z` to undo and `Ctrl+Y` to redo.
 3. Select a waveform. **Solo preview** isolates one track for listening. **Mute** and **Mix level (%)** change the saved mix. A positive **Shift (ms)** delays the track before cuts, a negative value advances it. **Reset** clears the delay. A silenced passage locks the shift.
 4. Select a passage and choose **Zoom**. Draw the target on the picture, move it or pull a corner, then choose **Apply**. Drag the block under the timeline to move it, or its edges to change its length. Set **Magnification**, **Entry** and **Exit** beside the picture. **Duplicate** copies the zoom after itself, and **Same magnification for all** applies its value to every zoom. Zooms can't overlap.
-5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
-6. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. A mask also hides the drawings under it. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
+6. Choose **Draw** to change the drawings of the film or add new ones, which last for the whole selection. Pick one on the picture or under **Drawings**, then drag it, use the arrow keys, `Shift` and the arrow keys for its size, or `Delete`. Set when it shows with **Start** and **End**, then choose **Done**.
+7. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks, drawings and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
 
 **Masks and silences protect the preview and the exports only.** The project folder and its draft still contain the original picture and sound. Share the exported file, never the project.
 

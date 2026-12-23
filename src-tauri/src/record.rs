@@ -61,6 +61,18 @@ pub enum Action {
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     #[serde(skip)]
     Mark,
+    /// Shows or hides the drawing tools of a project's take.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Tools,
+    /// Draws on the film, or uses the application under it.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Draw,
+    /// The drawings, or what they are made with, changed.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Drawn,
 }
 
 /// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -228,6 +240,8 @@ pub fn act(app: &AppHandle, action: Action) {
         Some(Some(controls)) => {
             let _ = controls.send(action);
         }
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        Some(None) if matches!(action, Action::Tools | Action::Draw | Action::Drawn) => {}
         // During the countdown, every action but pause cancels it.
         Some(None) if action != Action::Pause => {
             modes::cancel_timer(app);

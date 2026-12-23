@@ -16,6 +16,7 @@ use crate::{retouch, text};
 mod admission;
 pub(crate) mod editing;
 pub(crate) use admission::digest;
+pub(crate) mod drawings;
 pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod recovery;
@@ -118,6 +119,13 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_MARKS>"
     )]
     pub marks: Vec<i64>,
+    /// From the back to the front.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, { drawings::MAX }>"
+    )]
+    pub drawings: Vec<drawings::Drawing>,
     pub output_scale: f64,
 }
 
@@ -134,6 +142,7 @@ impl Project {
             masks: self.masks.clone(),
             silence: self.silence.clone(),
             zooms: self.zooms.clone(),
+            drawings: self.drawings.clone(),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             ..Default::default()
         };
@@ -152,11 +161,11 @@ impl Project {
         (options, levels)
     }
 
-    /// The preview's largest size. Protection and framing need every source
-    /// pixel, so only a film without them is shrunk while it is decoded.
+    /// The preview's largest size. Protection, framing and drawings need every
+    /// source pixel, so only a film without them is shrunk while it is decoded.
     pub fn preview_size(&self) -> (u32, u32) {
         let (w, h) = self.size;
-        if !self.masks.is_empty() || !self.zooms.is_empty() {
+        if !(self.masks.is_empty() && self.zooms.is_empty() && self.drawings.is_empty()) {
             return media::halved(self.size);
         }
         let width = ((w / 2) & !1).clamp(2, 640);
@@ -222,6 +231,14 @@ impl Project {
             || self.marks.len() > MAX_MARKS
         {
             return Err("invalid mark".into());
+        }
+        if self.drawings.len() > drawings::MAX
+            || self
+                .drawings
+                .iter()
+                .any(|d| invalid(&d.span) || !drawings::named(&d.picture))
+        {
+            return Err("invalid drawing".into());
         }
         // Sorted, so a neighbour is the only one that can overlap.
         if self
@@ -301,6 +318,7 @@ impl Slot {
         let project = Project::read(&admission::member(folder, self.name())?)?;
         project.check_source(folder)?;
         gestures::checked(folder, &project)?;
+        drawings::checked(folder, &project)?;
         Ok(project)
     }
 
@@ -309,6 +327,7 @@ impl Slot {
         project.timeline()?;
         let _lock = project.check_source(folder)?;
         let _track = gestures::checked(folder, project)?;
+        let _drawings = drawings::checked(folder, project)?;
         let path = folder.join(self.name());
         if storage::occupied(&path)? {
             let file = admission::member(folder, self.name())?;
@@ -367,6 +386,7 @@ pub(crate) mod tests {
             silence: std::iter::once(10..20).collect(),
             zooms: Vec::new(),
             marks: Vec::new(),
+            drawings: Vec::new(),
             output_scale: 0.5,
         }
     }
@@ -630,6 +650,35 @@ pub(crate) mod tests {
             project.marks = bad;
             assert!(project.timeline().is_err(), "{:?}", project.marks);
         }
+    }
+
+    #[test]
+    fn a_drawing_keeps_its_passage_through_cuts_and_undo() {
+        use editing::{Change, Editor};
+        let project: Project = serde_json::from_str(UNMARKED).unwrap();
+        let mut editor = Editor::new(&project);
+        let put = |index, picture: &str| Change::Drawing {
+            index,
+            // On the output: 5 to 7 s of the source are cut.
+            span: 4 * SECOND..6 * SECOND,
+            picture: picture.repeat(64),
+        };
+        assert!(editor.clone().apply(&project, put(Some(0), "a")).is_err());
+        assert!(editor.clone().apply(&project, put(None, "g")).is_err());
+        let one = editor.apply(&project, put(None, "a")).unwrap();
+        assert_eq!(one.drawings[0].span, 4 * SECOND..8 * SECOND);
+        let two = editor.apply(&one, put(Some(0), "b")).unwrap();
+        assert_eq!(two.drawings[0].picture, "b".repeat(64));
+        let gone = editor.apply(&two, Change::RemoveDrawing(0)).unwrap();
+        assert!(gone.drawings.is_empty());
+        let mut back = gone;
+        for _ in 0..2 {
+            back = editor.apply(&back, Change::Undo).unwrap();
+        }
+        assert_eq!(back.drawings, one.drawings);
+        let view = serde_json::to_value(editor.view(&back).unwrap()).unwrap();
+        let shown = serde_json::json!({"start": 4 * SECOND, "end": 6 * SECOND});
+        assert_eq!(view["drawings"][0][0], shown);
     }
 
     #[test]

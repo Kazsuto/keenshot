@@ -249,6 +249,7 @@ impl Storage<'_> {
         roles: &[(u32, Role)],
         gestures: Option<[u8; 32]>,
         mut marks: Vec<i64>,
+        mut drawings: Vec<drawings::Drawing>,
     ) -> Result<(), String> {
         let draft = self.draft(id);
         let _lock = directory(&draft)?;
@@ -289,6 +290,17 @@ impl Storage<'_> {
         marks.dedup();
         marks.truncate(MAX_MARKS);
         project.marks = marks;
+        // One that came and left during a pause shows on no picture.
+        for drawing in &mut drawings {
+            drawing.span.end = drawing.span.end.min(project.duration);
+        }
+        drawings.retain(|d| d.span.start >= 0 && !d.span.is_empty());
+        drawings.truncate(drawings::MAX);
+        project.drawings = drawings;
+        // One whose record is not there must not cost the take.
+        if drawings::salvage(&draft, &mut project, false)? {
+            recovery::write_note(&draft, recovery::LOST, "")?;
+        }
         self.finish_take(id, &project)
     }
 
@@ -346,7 +358,7 @@ impl Storage<'_> {
         Slot::Recovery.save(folder, &Self::initial(&path, sha256, size, audio)?)
     }
 
-    fn initial(
+    pub(super) fn initial(
         path: &Path,
         sha256: [u8; 32],
         size: (u32, u32),
@@ -366,6 +378,7 @@ impl Storage<'_> {
             silence: vec![],
             zooms: vec![],
             marks: vec![],
+            drawings: vec![],
             output_scale: 1.,
         })
     }
@@ -531,26 +544,34 @@ impl Storage<'_> {
         }
         let state = Snapshot::read(&work)?;
         // Never publish caches or silently discard unknown files.
-        let origin = recovery::read_note(&work, recovery::ORIGIN)?;
-        let extra = [gestures::NAME, recovery::ORIGIN].map(|name| occupied(&work.join(name)));
-        let [track, note] = extra;
-        if fs::read_dir(&work).map_err(text)?.count()
-            != 3 + usize::from(track?) + usize::from(note?)
-        {
+        let mut expected = 3;
+        for name in [
+            gestures::NAME,
+            drawings::NAME,
+            recovery::ORIGIN,
+            recovery::LOST,
+        ] {
+            expected += usize::from(occupied(&work.join(name))?);
+        }
+        if fs::read_dir(&work).map_err(text)?.count() != expected {
             return Err("unexpected draft contents".into());
         }
         if resolved(&work)?.components().next() == resolved(parent)?.components().next() {
+            let trim = drawings::Trim::prepare(&work, &[&state.saved, &state.recovery])?;
             drop(state);
             drop(workspace);
-            // The folder itself becomes the project: what only concerns the draft goes first.
-            recovery::remove_note(&work, recovery::ORIGIN)?;
-            return move_new(&work, &target).inspect_err(|_| {
-                if !origin.is_empty() {
-                    if let Err(error) = recovery::write_note(&work, recovery::ORIGIN, &origin) {
-                        eprintln!("video draft origin lost: {error}");
-                    }
+            // The folder itself becomes the project: what only concerns the draft leaves it first.
+            let moved = trim
+                .apply(&work)
+                .and_then(|()| move_new(&work, &target))
+                .inspect_err(|_| trim.cancel(&work));
+            if moved.is_ok() {
+                // What is left in the profile now goes at the next launch.
+                if let Err(error) = recovery::restore(&work) {
+                    eprintln!("saved video draft: {error}");
                 }
-            });
+            }
+            return moved;
         }
 
         // Hold the checked destination open through retirement.
@@ -570,6 +591,7 @@ struct Snapshot {
     recovery: Project,
     media: File,
     track: Option<File>,
+    drawings: Option<File>,
     _documents: Vec<File>,
 }
 
@@ -625,7 +647,10 @@ impl Snapshot {
         target: &Path,
         progress: impl FnMut(u64),
     ) -> Result<(File, Self), String> {
-        check_space(parent, gestures::total_bytes(&self.media, &self.track)?)?;
+        check_space(
+            parent,
+            gestures::total_bytes(&self.media, &[&self.track, &self.drawings])?,
+        )?;
         let stage = parent.join(format!(".video-{}.part", stamp()?));
         fs::create_dir(&stage).map_err(text)?;
         let lock = directory(&stage)?;
@@ -646,6 +671,15 @@ impl Snapshot {
                 if Some(hash) != self.saved.gestures {
                     return Err("gesture copy changed".into());
                 }
+            }
+            if let Some(drawn) = &self.drawings {
+                let mut file = new_file(drawings::NAME)?;
+                drawings::copy_to(
+                    drawn,
+                    &mut file,
+                    &[&self.saved.drawings, &self.recovery.drawings],
+                )?;
+                delete_on_close(&file, false)?;
             }
             for (slot, project) in [(Slot::Recovery, &self.recovery), (Slot::Saved, &self.saved)] {
                 let mut file = new_file(slot.name())?;
@@ -725,8 +759,11 @@ impl Snapshot {
         }
         let media = saved.check_source(folder)?;
         let track = gestures::checked(folder, &saved)?;
+        let drawn = drawings::checked(folder, &saved)?;
+        let latest = drawings::checked(folder, &recovery)?;
         Ok(Self {
             track,
+            drawings: drawn.or(latest),
             saved,
             recovery,
             media,
@@ -864,7 +901,13 @@ mod tests {
             temp: &temp,
         };
         let (id, folder) = store.begin(0).unwrap();
-        let project = fixture(&folder);
+        let mut project = fixture(&folder);
+        let [kept, gone] = ["rect", "image"]
+            .map(|kind| drawings::tests::lay(&folder, kind, [0, 0, 9, 9], [255, 0, 0, 255]));
+        project.drawings.push(drawings::Drawing {
+            span: 0..100,
+            picture: kept.clone(),
+        });
         Slot::Saved.save(&folder, &project).unwrap();
         let torn = folder.join(Slot::Recovery.name());
         fs::write(&torn, b"{").unwrap();
@@ -877,7 +920,9 @@ mod tests {
         let result = store.save_as(id, &root, "clean", |_| {});
         if result.is_ok() {
             let clean = root.join("clean");
-            assert_eq!(fs::read_dir(&clean).unwrap().count(), 3);
+            assert_eq!(fs::read_dir(&clean).unwrap().count(), 4);
+            assert!(drawings::read(&clean, &kept).is_ok());
+            assert!(drawings::read(&clean, &gone).is_err());
             for slot in [Slot::Saved, Slot::Recovery] {
                 assert_eq!(slot.open(&clean).unwrap(), project);
             }
@@ -1049,10 +1094,10 @@ mod tests {
         let project = fixture(&folder);
         let roles = [(2, Role::Microphone), (3, Role::System)];
         store.finish_take(id, &project).unwrap();
-        assert!(store.recorded(id, &roles, None, vec![]).is_err());
+        assert!(store.recorded(id, &roles, None, vec![], vec![]).is_err());
         let (other, second) = store.begin(0).unwrap();
         fs::hard_link(folder.join(SOURCE), second.join(SOURCE)).unwrap();
-        assert!(store.recorded(other, &roles, None, vec![]).is_err());
+        assert!(store.recorded(other, &roles, None, vec![], vec![]).is_err());
         assert!(!second.join("recovery.json").exists());
         fs::remove_file(second.join(SOURCE)).unwrap();
         assert_eq!(Slot::Recovery.open(&folder).unwrap(), project);

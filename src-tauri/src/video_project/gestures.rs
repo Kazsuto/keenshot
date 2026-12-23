@@ -92,11 +92,11 @@ pub(super) fn checked(folder: &Path, project: &Project) -> Result<Option<File>, 
     Ok(Some(file))
 }
 
-pub(super) fn total_bytes(media: &File, track: &Option<File>) -> Result<u64, String> {
-    let extra = match track {
-        Some(file) => file.metadata().map_err(text)?.len(),
-        None => 0,
-    };
+pub(super) fn total_bytes(media: &File, others: &[&Option<File>]) -> Result<u64, String> {
+    let mut extra = 0;
+    for file in others.iter().copied().flatten() {
+        extra += file.metadata().map_err(text)?.len();
+    }
     media
         .metadata()
         .map_err(text)?
