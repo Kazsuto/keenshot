@@ -178,7 +178,7 @@ impl<'a> Take<'a> {
         })
     }
 
-    /// The pictures have no pointer: the film draws it again, at the size it had on a screen at `scale`.
+    /// The pictures have no pointer: the film draws it again, at the standard size on a screen at `scale`.
     pub fn rebuild_pointer(&mut self, scale: f64) {
         let (source, encoded) = (self.picture.source.0, self.picture.encoded.0);
         let reduced = f64::from(encoded) / f64::from(source);

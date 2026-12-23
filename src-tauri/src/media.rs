@@ -1686,7 +1686,7 @@ impl ProjectTrial {
             .is_some_and(|(pointer, _)| pointer.look.click)
     }
 
-    /// Whether the film has a sound track.
+    /// Whether a movie of it has a sound track.
     pub fn voiced(&self, levels: &[TrackLevel]) -> bool {
         !levels.is_empty() || self.clicks()
     }
@@ -2145,7 +2145,7 @@ fn render_to(
         fps = fps.max(MOVING);
     }
     let clicks = trial.clicks() && matches!(to, Output::Movie(_));
-    let voiced = trial.voiced(levels);
+    let voiced = !levels.is_empty() || clicks;
     let tracks: &[u32] = if voiced { &[2] } else { &[] };
     let base = if origin == 0 {
         0
@@ -2226,7 +2226,13 @@ fn render_to(
     if clicks {
         // One that starts just before the portion is still heard in it.
         let heard = (portion.start - CLICK).max(0)..portion.end;
-        let dates = crate::video_project::pointer::clicks(from, timeline, &trial.silence, heard)?;
+        let dates = crate::video_project::pointer::clicks(
+            from,
+            timeline,
+            &trial.silence,
+            &trial.masks,
+            heard,
+        )?;
         sound.clicks = dates.into_iter().map(sample_at).collect();
         sound.click = click();
     }
@@ -2357,7 +2363,7 @@ fn render_to(
                     };
                     // Under the drawings, like a pointer that was filmed.
                     if let Some(pointer) = &mut pointer {
-                        pointer.over(&mut copy, instant)?;
+                        pointer.over(&mut copy, instant, &(source_start..source_end))?;
                     }
                     drawn.over(&mut copy, instant, &cancelled)?;
                     painted = Some(trial.picture(copy, source, source_start..source_end)?);
@@ -3355,8 +3361,8 @@ pub(crate) mod tests {
             writer.finish().unwrap();
         };
         let mut journal = File::create_new(dir.join(NAME)).unwrap();
-        // Heard, removed, silenced, heard, heard.
-        for at in [5, 11, 17, 22, 26] {
+        // Heard, removed, silenced, heard, heard, masked.
+        for at in [5, 11, 17, 22, 26, 28] {
             for (late, motion) in [(0, Down(Left)), (1, Up(Left)), (1, Click(Left))] {
                 let event = Event(at * tenth + late * tenth / 2, Some((9, 9, Arrow, motion)));
                 event.append(&mut journal).unwrap();
@@ -3367,6 +3373,7 @@ pub(crate) mod tests {
         let edit = Timeline::from_cuts(3 * SECOND, std::slice::from_ref(&cut)).unwrap();
         let trial = |click: bool, portion| ProjectTrial {
             silence: Vec::from_iter(Some(16 * tenth..18 * tenth)),
+            masks: vec![(28 * tenth..29 * tenth, [0., 0., 40., 40.])],
             pointer: Some((
                 Pointer {
                     look: serde_json::from_value(serde_json::json!({ "click": click })).unwrap(),

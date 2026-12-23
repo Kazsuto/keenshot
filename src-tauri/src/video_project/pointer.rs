@@ -31,6 +31,8 @@ const TRAIL: i64 = 32;
 const HALO: f64 = 20.;
 const WAVE: [f64; 2] = [5., 28.];
 const RING: f64 = 3.;
+/// The longest a picture of a moving film lasts.
+const PICTURE: i64 = SECOND / 30;
 /// The most waves of one picture.
 const WAVES: usize = 32;
 const FADE: i64 = SECOND * 3 / 10;
@@ -232,6 +234,24 @@ struct State {
     opacity: f64,
 }
 
+/// When and where a film hides what it shows, in its own pixels.
+type Mask = (Range<i64>, [f64; 4]);
+
+/// Whether a mask covers this place in the picture `shown`: all of it, like what the mask paints.
+fn masked(masks: &[Mask], shown: &Range<i64>, [x, y]: [f64; 2]) -> bool {
+    masks.iter().any(|(span, [left, top, right, bottom])| {
+        let across = (left.floor()..right.ceil()).contains(&x);
+        let down = (top.floor()..bottom.ceil()).contains(&y);
+        span.start < shown.end && span.end > shown.start && across && down
+    })
+}
+
+/// Whether a mask covers a button that goes down or up, in the picture that shows it.
+fn secret(masks: &[Mask], event: &Event) -> bool {
+    let shown = event.0 - PICTURE..event.0 + PICTURE;
+    point(event).is_some_and(|place| masked(masks, &shown, place))
+}
+
 /// A stretch covered at one speed.
 struct Leg {
     span: Range<i64>,
@@ -270,8 +290,7 @@ pub(crate) struct Shown<'a> {
     trail: Trail,
     /// What the film keeps around the pictures shown: nothing is taken from what it removes.
     kept: Range<i64>,
-    /// When and where the film hides what it shows, in its own pixels.
-    masks: &'a [(Range<i64>, [f64; 4])],
+    masks: &'a [Mask],
     leg: Option<Leg>,
     /// Pixels of these pictures for one of the film: a preview can be smaller.
     ratio: f64,
@@ -286,7 +305,7 @@ impl<'a> Shown<'a> {
     pub fn open(
         source: &Path,
         pointer: &'a Pointer,
-        masks: &'a [(Range<i64>, [f64; 4])],
+        masks: &'a [Mask],
         film: (u32, u32),
         size: (u32, u32),
         fps: u32,
@@ -310,13 +329,6 @@ impl<'a> Shown<'a> {
         self.kept = kept.clone();
         self.leg = None;
         self.trail.seek(at - BACK)
-    }
-
-    /// Whether a mask covers this place then.
-    fn masked(&self, at: i64, [x, y]: [f64; 2]) -> bool {
-        self.masks.iter().any(|(span, [left, top, right, bottom])| {
-            span.contains(&at) && (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
-        })
     }
 
     /// The part of the passage around `at` where no mask comes or goes: a path is never mixed across.
@@ -495,19 +507,21 @@ impl<'a> Shown<'a> {
             place = event.1;
             match event.1 {
                 Some((.., Motion::Down(_))) => (down, up) = (Some(event.0), None),
-                // Nothing is left of a press that ends before the passage.
-                Some((.., Motion::Up(_))) if event.0 < self.kept.start => down = None,
-                Some((.., Motion::Up(_))) => up = Some(event.0),
+                Some((.., Motion::Up(_))) => up = Some(event),
                 None => down = None,
                 _ => {}
             }
+        }
+        // Nothing is left of a press that ends before the passage or under a mask.
+        if up.is_some_and(|up| up.0 < self.kept.start || secret(self.masks, up)) {
+            down = None;
         }
         let ramp = |from: i64, length: i64| ((at - from) as f64 / length as f64).min(1.);
         let shown = self.opacity(at);
         let press = match (down.filter(|down| *down > at - BACK), up) {
             (None, _) => 0.,
             (Some(down), None) => ramp(down, PRESS),
-            (Some(_), Some(up)) => 1. - ramp(up, RELEASE),
+            (Some(_), Some(up)) => 1. - ramp(up.0, RELEASE),
         };
         let Some(((.., shape, _), at)) = place.zip(self.place(at)) else {
             return Ok(None);
@@ -521,8 +535,8 @@ impl<'a> Shown<'a> {
         }))
     }
 
-    /// Over the picture `pixels`, in BGRA, before anything hides a part of it.
-    pub fn over(&mut self, pixels: &mut [u8], at: i64) -> Result<(), String> {
+    /// Over the picture `pixels`, in BGRA, before anything hides a part of it. `shown` is how long the source has it.
+    pub fn over(&mut self, pixels: &mut [u8], at: i64, shown: &Range<i64>) -> Result<(), String> {
         let state = self.state(at)?;
         self.waves(pixels, at);
         let unit = self.unit();
@@ -537,7 +551,7 @@ impl<'a> Shown<'a> {
             return Ok(());
         };
         // Its edges and its halo would tell where it is around a mask.
-        if self.masked(at, [x, y]) {
+        if masked(self.masks, shown, [x, y]) {
             return Ok(());
         }
         let look = &self.pointer.look;
@@ -618,7 +632,7 @@ impl<'a> Shown<'a> {
         });
         // A hand makes far fewer, a forged journal could make a picture endless.
         for event in clicks.rev().take(WAVES) {
-            let Some([x, y]) = point(event).filter(|place| !self.masked(event.0, *place)) else {
+            let Some([x, y]) = point(event).filter(|_| !secret(self.masks, event)) else {
                 continue;
             };
             let time = (at - event.0) as f64 / look.wave() as f64;
@@ -662,11 +676,13 @@ fn tint(
     }
 }
 
-/// When a button goes down in what `range` of the edited film shows, outside every passage of `silence`.
+/// When a button goes down in what `range` of the edited film shows, outside every
+/// passage of `silence` and every mask.
 pub(crate) fn clicks(
     source: &Path,
     timeline: &crate::timeline::Timeline,
     silence: &[Range<i64>],
+    masks: &[Mask],
     range: Range<i64>,
 ) -> Result<Vec<i64>, String> {
     let mut trail = Trail::open(source.parent().ok_or("missing project")?)?;
@@ -685,7 +701,8 @@ pub(crate) fn clicks(
                 break;
             }
             let down = matches!(event.1, Some((.., Motion::Down(_))));
-            if down && !silence.iter().any(|span| span.contains(&event.0)) {
+            let quiet = silence.iter().any(|span| span.contains(&event.0));
+            if down && !quiet && !secret(masks, &event) {
                 found.push(event.0 - shown);
             }
         }
@@ -1114,7 +1131,9 @@ mod tests {
             let mut picture = vec![0; 400 * 200 * 4];
             for at in (from..at).step_by(10).chain([at]) {
                 picture.fill(0);
-                shown.over(&mut picture, at * ms).unwrap();
+                shown
+                    .over(&mut picture, at * ms, &(at * ms..at * ms + 1))
+                    .unwrap();
             }
             picture
         };
@@ -1225,14 +1244,11 @@ mod tests {
             (1..=10).map(|n| Event((990 + n * 2) * ms, here(300 - 20 * n as u32, 100, Move))),
         );
         events.push(Event(8000 * ms, None));
-        // As many clicks as a forged journal can hold at one time.
-        events.extend((0..300_000).map(|_| Event(9000 * ms, here(200, 100, Down(Left)))));
+        // One click more than a picture shows: a forged journal could hold any number.
+        events.push(Event(9000 * ms, here(50, 100, Down(Left))));
+        events.extend((0..32).map(|_| Event(9001 * ms, here(200, 100, Down(Left)))));
         journal(&folder, &events);
-        fn open<'a>(
-            folder: &Path,
-            pointer: &'a Pointer,
-            masks: &'a [(Range<i64>, [f64; 4])],
-        ) -> Shown<'a> {
+        fn open<'a>(folder: &Path, pointer: &'a Pointer, masks: &'a [Mask]) -> Shown<'a> {
             let film = (400, 200);
             Shown::open(&folder.join(SOURCE), pointer, masks, film, film, 30).unwrap()
         }
@@ -1251,7 +1267,9 @@ mod tests {
         let draw = |shown: &mut Shown, at: i64| {
             let mut picture = vec![0; 400 * 200 * 4];
             shown.enter(at * ms, &all).unwrap();
-            shown.over(&mut picture, at * ms).unwrap();
+            shown
+                .over(&mut picture, at * ms, &(at * ms..at * ms + 1))
+                .unwrap();
             picture
         };
         let bare = |picture: &[u8], from: usize| {
@@ -1264,6 +1282,16 @@ mod tests {
         assert!(bare(&draw(&mut open(&folder, &marks, &masks), 940), 0));
         assert!(bare(&draw(&mut open(&folder, &marks, &masks), 1500), 130));
         assert!(!bare(&draw(&mut open(&folder, &marks, &[]), 1500), 130));
+        // The picture a mask starts or ends in is hidden like the others.
+        let whole = [(500 * ms..1000 * ms, [0., 0., 400., 200.])];
+        for (at, picture) in [(498, 490..510), (1005, 995..1015)] {
+            let mut shown = open(&folder, &marks, &whole);
+            shown.enter(at * ms, &all).unwrap();
+            let mut pixels = vec![0; 400 * 200 * 4];
+            let picture = picture.start * ms..picture.end * ms;
+            shown.over(&mut pixels, at * ms, &picture).unwrap();
+            assert!(bare(&pixels, 0), "{at}");
+        }
         // What is averaged or replayed at one speed starts again at its real place.
         for (steady, smoothing) in [(false, 100), (true, 0), (true, 100)] {
             let path = pointer(Look {
@@ -1273,8 +1301,8 @@ mod tests {
             });
             let mut shown = open(&folder, &path, &masks);
             shown.enter(1000 * ms, &all).unwrap();
-            let at = shown.state(1000 * ms).unwrap().unwrap().at;
-            assert_eq!(at, [200.5, 100.5], "{steady} {smoothing}");
+            let State { at, press, .. } = shown.state(1000 * ms).unwrap().unwrap();
+            assert_eq!((at, press), ([200.5, 100.5], 0.), "{steady} {smoothing}");
         }
 
         // A press over before the passage does not end in it.
@@ -1296,10 +1324,12 @@ mod tests {
         shown.enter(7000 * ms, &all).unwrap();
         assert_eq!(shown.state(7990 * ms).unwrap().unwrap().opacity, 0.);
 
-        let started = std::time::Instant::now();
-        assert!(!bare(&draw(&mut open(&folder, &marks, &[]), 9100), 0));
-        let spent = started.elapsed();
-        assert!(spent < std::time::Duration::from_secs(20), "{spent:?}");
+        let crowded = draw(&mut open(&folder, &marks, &[]), 9100);
+        assert!(!bare(&crowded, 130));
+        let left = crowded.as_chunks::<4>().0.iter().enumerate();
+        assert!(left
+            .into_iter()
+            .all(|(n, pixel)| n % 400 > 130 || *pixel == [0; 4]));
         drop(shown);
         fs::remove_dir_all(folder).unwrap();
     }

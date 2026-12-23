@@ -119,7 +119,7 @@ A recording can keep where the pointer went in `gestures.jsonl`, beside `source.
 | `pointer.scale` | number | Pixels of the film for one pixel of the screen at 100 %, from 0.01 to 10: `1.5` for a screen at 150 % filmed at its own size. |
 | `pointer.look` | object | What the edit changed. Left out when nothing did. A field missing from it takes its default. |
 | `pointer.look.light` | boolean | A light body with a dark edge, instead of the opposite. `false` by default. |
-| `pointer.look.size` | number | In percent of its size on the screen, 25 to 400. `100` by default. |
+| `pointer.look.size` | number | In percent of the standard size on that screen, 25 to 400. `100` by default. |
 | `pointer.look.steady` | boolean | One speed along the same path between two clicks or two rests, through its real place every 5 seconds. `false` by default. |
 | `pointer.look.smoothing` | number | In percent, 0 (the default) to 100: how much the path is averaged. |
 | `pointer.look.hide` | boolean | Faded out after 2 seconds without a move. `false` by default. |
