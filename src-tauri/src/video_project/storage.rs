@@ -248,6 +248,7 @@ impl Storage<'_> {
         id: u128,
         roles: &[(u32, Role)],
         gestures: Option<[u8; 32]>,
+        mut marks: Vec<i64>,
     ) -> Result<(), String> {
         let draft = self.draft(id);
         let _lock = directory(&draft)?;
@@ -283,6 +284,11 @@ impl Storage<'_> {
         }
         let mut project = Self::initial(&path, sha256, size, audio)?;
         project.gestures = gestures;
+        marks.retain(|at| (0..project.duration).contains(at));
+        marks.sort_unstable();
+        marks.dedup();
+        marks.truncate(MAX_MARKS);
+        project.marks = marks;
         self.finish_take(id, &project)
     }
 
@@ -359,6 +365,7 @@ impl Storage<'_> {
             masks: vec![],
             silence: vec![],
             zooms: vec![],
+            marks: vec![],
             output_scale: 1.,
         })
     }
@@ -1042,10 +1049,10 @@ mod tests {
         let project = fixture(&folder);
         let roles = [(2, Role::Microphone), (3, Role::System)];
         store.finish_take(id, &project).unwrap();
-        assert!(store.recorded(id, &roles, None).is_err());
+        assert!(store.recorded(id, &roles, None, vec![]).is_err());
         let (other, second) = store.begin(0).unwrap();
         fs::hard_link(folder.join(SOURCE), second.join(SOURCE)).unwrap();
-        assert!(store.recorded(other, &roles, None).is_err());
+        assert!(store.recorded(other, &roles, None, vec![]).is_err());
         assert!(!second.join("recovery.json").exists());
         fs::remove_file(second.join(SOURCE)).unwrap();
         assert_eq!(Slot::Recovery.open(&folder).unwrap(), project);

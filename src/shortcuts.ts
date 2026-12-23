@@ -1,11 +1,11 @@
-import { type Action, call } from "./commands";
+import { type Action, call, studio } from "./commands";
 import { type Key, t } from "./i18n";
 
 /** The actions of the shortcuts page, by group. */
 export const SHORTCUT_GROUPS: [Key, Action[]][] = [
   ["shortcuts.general", ["bar", "history", "reopen", "icons"]],
   ["shortcuts.captures", ["area", "areaEditor", "areaText", "areaCopy", "areaSave", "areaPin", "previous", "fullscreen", "window", "timer", "scrolling"]],
-  ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause"]],
+  ["shortcuts.recording", ["recordScreen", "recordArea", "recordPause", ...(studio ? ["recordMark" as const] : [])]],
   ["shortcuts.stack", ["closeAll", "pinsHide"]],
 ];
 

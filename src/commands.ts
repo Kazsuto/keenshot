@@ -39,6 +39,9 @@ export type ProjectStatus = {
   gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "restart" | "failed" | null;
   picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
   mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
+  layout: Demo["bar"]; marks: number;
+  /** KeenShot's own shortcuts that work now, for the bar to recall. */
+  aids: [Action, string][];
 };
 export type ProjectPlan = { x: number; y: number; width: number; height: number; delay: number; gestures: boolean; cursor: boolean; inputs: ProjectInputs; window: number | null };
 export const studio = new URLSearchParams(location.search).get("studio") === "1";
@@ -164,6 +167,8 @@ export type Settings = {
   /** What follows a recording. */
   afterRecording: After;
   editProject: boolean;
+  demo: Demo;
+  projectLook: ProjectLook;
   /** Recording: control bar, countdown and its seconds, dimmed screens (or only the recorded one), pointer shown. */
   recBar: boolean;
   recCountdown: boolean;
@@ -212,6 +217,22 @@ export type TrayClick = "editor" | "area" | "menu" | "nothing";
 export type Start = "area" | "bar" | "editor" | "record" | "scroll";
 /** What a capture does instead of what the settings want. */
 export type Then = "copy" | "save" | "annotate" | "pin" | "text";
+/** The Demonstration profile of the video projects: what a take prepares and shows around the film while it is `on`. */
+export type Demo = {
+  on: boolean; seconds: number;
+  /** `16:9`, empty for free proportions. */
+  ratio: string;
+  hideIcons: boolean; bar: "full" | "compact" | "vertical"; aids: boolean; prompter: boolean;
+  prompterSize: number;
+  /** Lines a minute. */
+  prompterSpeed: number;
+  prompterOpacity: number;
+};
+/** The control bar and the frame of the video projects. Opacity and dimming in percent. */
+export type ProjectLook = {
+  barPlace: "area" | "top" | "bottom" | "left" | "right"; barOpacity: number;
+  frameColor: string; frameWidth: number; frameDim: number;
+};
 export type Corner = "bottom_right" | "bottom_left" | "top_right" | "top_left";
 /** Every action a global shortcut can start, in the order of the preferences (`shortcuts.rs`). */
 export type Action =
@@ -233,13 +254,15 @@ export type Action =
   | "recordScreen"
   | "recordArea"
   | "recordPause"
+  | "recordMark"
   | "closeAll"
   | "pinsHide";
 /** Keys as the core reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty for none; `on` false gives them back. */
 export type Binding = { keys: string; on: boolean };
-/** Each action's shortcut; `refused` when Windows or another application holds its keys. */
+/** Each action's shortcut; `refused` when Windows or another application holds its keys, `holder` the
+ *  action of KeenShot that has them. */
 export type ShortcutsView = {
-  rows: (Binding & { action: Action; refused: boolean })[];
+  rows: (Binding & { action: Action; refused: boolean; holder: Action | null })[];
   /** Windows opens its own capture tool on Print Screen. */
   printScreenReserved: boolean;
 };
@@ -313,7 +336,8 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   // Spans are on the edited clock. An index replaces that item, null adds one.
   | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
   | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
-  | { silence: { index: number | null; span: Span } } | { removeSilence: number };
+  | { silence: { index: number | null; span: Span } } | { removeSilence: number }
+  | { removeMark: number };
 /** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
 export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
 /** Left, top, right, bottom in source pixels. */
@@ -324,7 +348,7 @@ export type ProjectView = {
   /** Zooms, masks and silences come with where they show, null once their whole passage is removed. */
   edit: {
     duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
-    zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[];
+    zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
     undo: boolean; redo: boolean;
   };
   name: string;
@@ -372,7 +396,9 @@ type Commands = {
   record_start: (request: { x: number; y: number; width: number; height: number; gif: boolean; mic: boolean; system: boolean; delay?: number }) => void;
   project_probe: (request: { probe: "inspect" | "levels" | "close" | { apps: string[] } | { test: ProjectInputs } | { window: number } }) => ProjectLevels;
   project_start: (request: { plan: ProjectPlan }) => void;
-  project_control: (request: { action: "ready" | "disable" | "erase" }) => void;
+  project_control: (request: { action: "ready" | "disable" | "erase" | "mark" }) => void;
+  /** The text of the prompter, after `text` took its place when there is one. In memory alone. */
+  project_prompter: (request: { text: string | null }) => string;
   project_list: () => ProjectEntry[];
   project_open: (args: { request: ProjectOpen }) => void;
   project_document: (args: { action: ProjectAction }) => ProjectView | null;
@@ -622,7 +648,7 @@ export type Events = {
    * bar (in Video mode for `record`), opening with `area` (x, y, width, height in physical pixels) when a link gave one. */
   "overlay:show": { start: Start; host: string | null; area: [number, number, number, number] | null; link: boolean };
   /** A recording runs: `host` dims around `area` (x, y, width, height in physical pixels), or only frames it. */
-  "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
+  "overlay:record": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean; project: boolean };
   "record:state": RecordState;
   /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };

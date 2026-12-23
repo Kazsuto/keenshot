@@ -195,6 +195,15 @@ body {
   box-shadow: var(--gc-edge);
   pointer-events: none;
 }
+/* The control bar of a project, faded to `--faint` while nobody is on it. What stops the take and what warns stay whole. */
+.gc-faint:not(:hover, :focus-within, :has([role="alert"])) > :not(.relative),
+.gc-faint:not(:hover, :focus-within, :has([role="alert"])) .gc-fades {
+  opacity: var(--faint);
+}
+/* What cannot be used stays fainter than what can. */
+.gc-faint:not(:hover, :focus-within, :has([role="alert"])) .gc-fades:disabled {
+  opacity: calc(var(--faint) * 0.4);
+}
 /* The setting "Reduce transparency" sets `data-solid` on the root: every glass becomes its solid fill. */
 .gc-glass[data-solid] .gc-glass-tint,
 :root[data-solid] .gc-glass-tint {

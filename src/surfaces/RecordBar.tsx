@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { Contained, InputLevel } from "./ProjectRecording";
-import { type RecordAction, type RecordState, call } from "../commands";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { Contained, Filmed, InputLevel } from "./ProjectRecording";
+import { type Action, type RecordAction, type RecordState, call } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { useOn } from "../hooks";
-import { t } from "../i18n";
+import { type Key, t } from "../i18n";
+import { appSettings } from "../settings";
+import { keyNames } from "../shortcuts";
+
+const AIDS: Partial<Record<Action, Key>> = { recordScreen: "project.aidStop", recordPause: "project.aidPause", recordMark: "project.aidMark" };
 
 /** Minutes and seconds of a duration, 01:07, and its tenths when asked: 01:07.4. */
 export const clock = (ms: number, tenths = false) => {
@@ -23,6 +27,7 @@ export function RecordBar() {
   const [asking, setAsking] = useState<"restart" | "abandon">();
   const [confirm, setConfirm] = useState(false);
   const erase = useRef<HTMLButtonElement>(null);
+  const [hint, setHint] = useState<string>();
   const project = state?.project;
   const inProject = !!project;
   useEffect(() => {
@@ -49,12 +54,23 @@ export function RecordBar() {
     setAsking(undefined);
     call("record_do", { action }).catch(console.error);
   };
+  const order = (action: "disable" | "erase" | "mark") => call("project_control", { action }).catch(console.error);
+  const full = project?.layout === "full";
+  const vertical = project?.layout === "vertical";
   const ctl = "grid size-[30px] place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink disabled:pointer-events-none disabled:opacity-40";
+  // A project's bar says it itself (`Filmed`).
+  const tip = (text: string) => ({ "aria-label": text, ...(project ? { "data-hint": text } : { title: text }) });
+  const look = appSettings().projectLook;
 
+  const show = (event: { target: EventTarget }) => project && setHint((event.target as Element).closest<HTMLElement>("[data-hint]")?.dataset.hint);
   return (
-    <div className="h-full p-(--gc-margin)">
-      <Glass thickness="standard" className={project ? "h-full rounded-[18px]" : "h-full rounded-full"}>
-        <div className={`flex items-center gap-1 px-[5px] ${project ? "h-10" : "h-full"}`}>
+    <div className="h-full p-(--gc-margin)" onPointerOver={show} onPointerLeave={() => setHint(undefined)} onClickCapture={() => setHint(undefined)} onBlur={() => setHint(undefined)}
+      onFocus={(event) => event.target.matches(":focus-visible") && show(event)} style={project && { "--faint": look.barOpacity / 100 } as CSSProperties}>
+      {/* A question is answered on the whole bar. */}
+      <Filmed value={inProject}>
+      <Glass thickness="standard" className={project ? `h-full rounded-[18px] ${asking || confirm ? "" : "gc-faint"}` : "h-full rounded-full"}>
+        <div className={project && "flex h-full flex-col"} style={project ? undefined : { display: "contents" }}>
+        <div className={`flex items-center gap-1 px-[5px] ${!project ? "h-full" : vertical ? "flex-wrap justify-center py-1" : "h-10 shrink-0"}`}>
           {state?.converting ? (
             <span role="status" className="flex items-center gap-2 px-3 text-[13px] font-[550]">
               <span className="size-2.5 animate-pulse rounded-full bg-gc-record" />
@@ -66,45 +82,61 @@ export function RecordBar() {
               <button className="h-[30px] rounded-full bg-gc-record px-3 text-[13px] font-semibold text-white" onClick={() => act(asking)}>
                 {t(asking === "restart" ? "record.restart" : "record.abandon")}
               </button>
-              <button className={ctl} aria-label={t("record.keep")} title={t("record.keep")} onClick={() => setAsking(undefined)}>
+              <button className={ctl} {...tip(t("record.keep"))} onClick={() => setAsking(undefined)}>
                 {icons.quit}
               </button>
             </>
           ) : (
             <>
               <button
-                title={t("record.stop")}
-                aria-label={t("record.stop")}
+                {...tip(t("record.stop"))}
                 onClick={() => act("stop")}
-                className={`flex h-[30px] items-center gap-2 rounded-full pr-3 pl-2.5 font-mono text-[13px] font-medium tabular-nums ${state?.paused ? "bg-gc-fill-h text-gc-ink" : "bg-gc-record text-white"}`}
+                className={`flex h-[30px] items-center gap-2 rounded-full pr-3 pl-2.5 font-mono text-[13px] font-medium tabular-nums ${!state?.paused ? "bg-gc-record text-white" : project ? "bg-gc-bg-2 text-gc-ink shadow-[inset_0_0_0_1px_var(--gc-line-2)]" : "bg-gc-fill-h text-gc-ink"}`}
               >
                 <i className={`block size-2.5 ${state?.paused ? "rounded-full bg-gc-record" : "rounded-[2px] bg-white"}`} />
                 {clock(state?.elapsedMs ?? 0)}
               </button>
               <button
-                className={ctl}
+                className={`${ctl} gc-fades`}
                 disabled={!!project && (!state?.recording || stuck)}
-                aria-label={t(state?.paused ? "record.resume" : "record.pause")}
-                title={t(state?.paused ? "record.resume" : "record.pause")}
+                {...tip(t(state?.paused ? "record.resume" : "record.pause"))}
                 onClick={() => act("pause")}
               >
                 {state?.paused ? icons.play : icons.pause}
               </button>
-              <button disabled={kept} className={ctl} aria-label={t("record.restart")} title={t("record.restart")} onClick={() => setAsking("restart")}>
+              {project && (
+                <button className={`${ctl} gc-fades relative`} disabled={!state?.recording || stuck} {...tip(t("project.mark"))} onClick={() => order("mark")}>
+                  {icons.mark}
+                  {project.marks > 0 && <span aria-hidden className="absolute -right-0.5 -bottom-0.5 min-w-3.5 rounded-full bg-gc-bg-2 px-0.5 text-center text-[10px] leading-3.5 font-semibold tabular-nums">{project.marks}</span>}
+                </button>
+              )}
+              <button disabled={kept} className={`${ctl} gc-fades`} {...tip(t("record.restart"))} onClick={() => setAsking("restart")}>
                 {icons.restart}
               </button>
-              <button className={ctl} aria-label={t("record.abandon")} title={t("record.abandon")} onClick={() => setAsking("abandon")}>
+              <button className={`${ctl} gc-fades`} {...tip(t("record.abandon"))} onClick={() => setAsking("abandon")}>
                 {icons.trash}
               </button>
-              <span data-tauri-drag-region className={`${ctl} cursor-grab`} title={t("record.move")}>
+              {project && !full && (
+                <>
+                  <button className={`${ctl} gc-fades`} disabled={!project.gestures || !state?.recording} onClick={() => order("disable")}
+                    {...tip(t(project.gestures ? "project.disable" : "project.off"))}>
+                    {icons.hide}
+                  </button>
+                  <button ref={erase} className={`${ctl} gc-fades`} disabled={!state?.recording || project.erased} onClick={() => setConfirm(true)}
+                    {...tip(t(project.erased ? "project.erased" : "project.erase"))}>
+                    {icons.eraser}
+                  </button>
+                </>
+              )}
+              <span data-tauri-drag-region className={`${ctl} gc-fades cursor-grab`} {...(project ? { "data-hint": t("record.move") } : { title: t("record.move") })}>
                 <span className="pointer-events-none">{icons.grip}</span>
               </span>
-              {project && (
-                <div className="ml-auto flex items-center gap-2 text-xs font-semibold">
+              {project && full && (
+                <div className="gc-fades ml-auto flex items-center gap-2 text-xs font-semibold">
                   {project.countdown > 0 && <span>{t("project.countdown").replace("{n}", String(project.countdown))}</span>}
                   {project.gestures && state?.recording ? (
                     <button className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
-                      onClick={() => call("project_control", { action: "disable" }).catch(console.error)}>{t("project.disable")}</button>
+                      onClick={() => order("disable")}>{t("project.disable")}</button>
                   ) : <span>{t(project.erased ? "project.erased" : project.gestures ? "project.on" : "project.off")}</span>}
                   {state?.recording && !project.erased && <button ref={erase} className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
                     onClick={() => setConfirm(true)}>{t("project.erase")}</button>}
@@ -114,29 +146,32 @@ export function RecordBar() {
           )}
         </div>
         {project && !state?.converting && (
-          <div className={`flex ${["h-11", "h-16", "h-20", "h-24"][apps.length]} flex-col items-center justify-center gap-0.5 text-xs`} role="status">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-0.5 px-2 pb-2 text-center text-xs leading-4" role="status">
             {confirm ? (
-              <div className="flex items-center gap-2" onKeyDown={(e) => {
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1" onKeyDown={(e) => {
                 if (e.key === "Escape") { setConfirm(false); erase.current?.focus(); }
               }}>
                 {t("project.eraseAsk")}
                 <button autoFocus className="rounded-full bg-gc-fill px-2 py-1" onClick={() => { setConfirm(false); erase.current?.focus(); }}>{t("project.cancel")}</button>
                 <button className="rounded-full bg-gc-record px-2 py-1 text-white" onClick={() => {
                   setConfirm(false);
-                  call("project_control", { action: "erase" }).catch(console.error);
+                  void order("erase");
                 }}>{t("project.erase")}</button>
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-3 max-w-full px-3">
+                <div className={`gc-fades flex max-w-full items-center justify-center gap-x-3 ${full ? "" : "flex-wrap"}`}>
                   <strong>{t("project.title")}</strong>
+                  {!full && project.countdown > 0 && <span>{t("project.countdown").replace("{n}", String(project.countdown))}</span>}
+                  {project.marks > 0 && <span>{t("project.markCount").replace("{n}", String(project.marks))}</span>}
                   {project.mic && <InputLevel name={t("record.mic")} value={project.levels.mic} missing={live} compact={apps.length > 0} />}
                   {project.system && !apps.length && <InputLevel name={t("record.system")} value={project.levels.system} missing={live} />}
                   {apps.map((app, index) => <InputLevel key={index} name={app.name} value={app.level} missing={live} compact />)}
-                  {!project.mic && !project.system && t("project.silent")}
-                  {!apps.length && t(project.gestures ? "project.on" : "project.off")}
+                  {!project.mic && !project.system && <span>{t("project.silent")}</span>}
+                  {/* Written once: the full bar has it above. */}
+                  {!full && !apps.length && <span>{t(project.erased ? "project.erased" : project.gestures ? "project.on" : "project.off")}</span>}
                 </div>
-                {apps.map((app, index) => <Contained key={index} app={app} />)}
+                {apps.map((app, index) => <Contained key={index} app={app} wrap={!full} />)}
                 {/* One line: what asks for an action takes the place of the measures. */}
                 {project.interrupted ? <span role="alert" className="text-gc-warn">{t(`project.paused.${project.interrupted}`)}</span>
                   : project.eraseFailed ? <span role="alert" className="text-gc-warn">{t("project.eraseFailed")}</span>
@@ -144,7 +179,7 @@ export function RecordBar() {
                   : !picture ? project.isolated && <span className="text-gc-ink-2">{t("project.window")}</span>
                   : (
                     // Changes all the time: read on demand, never announced.
-                    <span aria-live="off" className="text-gc-ink-2 tabular-nums">
+                    <span aria-live="off" className="gc-fades text-gc-ink-2 tabular-nums">
                       {[
                         project.isolated && t("project.window"),
                         [picture.source, picture.encoded].map((size) => size.join(" × ")).filter((size, index, all) => size !== all[index - 1]).join(" → "),
@@ -157,7 +192,19 @@ export function RecordBar() {
             )}
           </div>
         )}
+        {!!project?.aids.length && !state?.converting && (
+          <ul aria-label={t("project.aidsList")} className={`gc-fades flex shrink-0 flex-wrap items-center justify-center gap-x-3 px-2 pb-2 text-[11px] leading-4 text-gc-ink-2 ${vertical ? "flex-col" : ""}`}>
+            {project.aids.map(([action, keys]) => AIDS[action] && (
+              <li key={action} className="whitespace-nowrap">{t(AIDS[action])} <kbd className="font-mono text-gc-ink">{keyNames(keys).join(" ")}</kbd></li>
+            ))}
+          </ul>
+        )}
+        </div>
+        {hint && !asking && !confirm && !state?.converting && (
+          <span aria-hidden data-tip className={`pointer-events-none absolute left-1/2 max-w-[calc(100%-12px)] -translate-x-1/2 rounded-md bg-gc-bg-2 px-2 py-0.5 text-center text-xs font-semibold text-gc-ink shadow-[0_0_0_1px_var(--gc-line-2)] ${vertical ? "top-[72px] w-max" : "top-10 w-max"}`}>{hint}</span>
+        )}
       </Glass>
+      </Filmed>
     </div>
   );
 }

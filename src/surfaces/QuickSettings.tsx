@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { call, type Settings } from "../commands";
+import { call, type Demo, type Settings } from "../commands";
 import { Glass } from "../components/Glass";
 import { icons } from "../components/icon";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
+import { RATIOS } from "./selection";
 
 export const AFTER = [
   ["thumbnail", "prefs.afterThumbnail"],
@@ -37,6 +38,39 @@ export function ProjectAction({ edit, change }: { edit: boolean; change: Change 
   );
 }
 
+// One sending at a time: a late one would bring an older text back.
+let sending: Promise<unknown> = Promise.resolve();
+const prompter = (text: string | null) => {
+  const sent = sending.then(() => call("project_prompter", { text }));
+  sending = sent.catch(() => {});
+  return sent;
+};
+
+/** The private text of the prompter. */
+function PrompterText() {
+  const [text, setText] = useState("");
+  const [lost, setLost] = useState(false);
+  useEffect(() => {
+    let current = true;
+    prompter(null).then((kept) => current && setText(kept)).catch(() => setLost(true));
+    return () => { current = false; };
+  }, []);
+  return (
+    <div className="px-2 pb-1">
+      <textarea aria-label={t("project.prompterText")} placeholder={t("project.prompterText")} aria-describedby="prompter-private" rows={4} spellCheck={false}
+        // Under what the core takes, whatever the letters weigh.
+        maxLength={30000} value={text} className="w-full resize-y rounded-lg bg-gc-fill p-2 font-normal outline-none focus-visible:shadow-[inset_0_0_0_1.5px_var(--gc-primary)]"
+        onChange={({ target: { value } }) => {
+          setText(value);
+          prompter(value).then(() => setLost(false), () => setLost(true));
+        }} />
+      <p id="prompter-private" className="text-xs text-gc-ink-2">{t("project.prompterPrivate")}</p>
+      {!text.trim() && <p role="status" className="text-xs text-gc-warn">{t("project.prompterEmpty")}</p>}
+      {lost && <p role="alert" className="text-xs text-gc-warn">{t("project.prompterLost")}</p>}
+    </div>
+  );
+}
+
 type Props = {
   video: boolean;
   project?: { cursor: boolean; setCursor: (enabled: boolean) => void };
@@ -52,7 +86,10 @@ export function QuickSettings({ video, project, delay, setDelay, close }: Props)
   const settings = appSettings();
   const [when, skip, medium] = COLUMNS[video ? 1 : 0];
   const after = settings[when];
-  const seconds = video ? (settings.recCountdown ? settings.recCountdownSeconds : 0) : delay;
+  const own = settings.demo;
+  // In a project, the profile has its own countdown and its own icons.
+  const demo = project && own.on ? own : undefined;
+  const seconds = demo ? demo.seconds : video ? (settings.recCountdown ? settings.recCountdownSeconds : 0) : delay;
   const cursor = video ? "recCursor" : "cursor";
   useEffect(() => {
     dialog.current?.showModal();
@@ -72,6 +109,15 @@ export function QuickSettings({ video, project, delay, setDelay, close }: Props)
       {label}
     </label>
   );
+  const profile = (patch: Partial<Demo>) => change({ demo: { ...own, ...patch } });
+  const pick = (label: string, value: string, options: [string, string][], update: (value: string) => void) => (
+    <label className={row}>
+      {label}
+      <select value={value} className="ml-auto rounded-md bg-gc-fill px-2 py-1" onChange={(event) => update(event.target.value)}>
+        {options.map(([option, name]) => <option key={option} value={option}>{name}</option>)}
+      </select>
+    </label>
+  );
   const dismiss = () => {
     dialog.current?.close();
     close();
@@ -87,11 +133,16 @@ export function QuickSettings({ video, project, delay, setDelay, close }: Props)
             <button className="rounded-lg px-2 py-1 text-gc-ink-2 hover:bg-gc-fill-h" onClick={dismiss}>{t("window.close")}</button>
           </header>
           <fieldset disabled={saving}>
+            {project && <>
+              {check(t("project.demo"), own.on, (on) => profile({ on }))}
+              <p className="px-2 pb-1 text-xs text-gc-ink-2">{t("project.demoHint")}</p>
+            </>}
             <label className={row}>
               {t(video ? "prefs.recCountdown" : "bar.delay")}
               <select value={seconds} className="ml-auto rounded-md bg-gc-fill px-2 py-1" onChange={(event) => {
                 const value = Number(event.target.value);
-                if (!video) setDelay(value);
+                if (demo) profile({ seconds: value });
+                else if (!video) setDelay(value);
                 else change({ recCountdown: !!value, recCountdownSeconds: value || settings.recCountdownSeconds });
               }}>
                 {[...new Set([0, 3, 5, 10, seconds])].sort((a, b) => a - b).map((value) => (
@@ -100,10 +151,24 @@ export function QuickSettings({ video, project, delay, setDelay, close }: Props)
               </select>
             </label>
             {video && delay > 0 && <p className="px-2 text-xs text-gc-ink-2">{t("bar.delayFirst").replace("{n}", String(delay))}</p>}
-            {check(t("prefs.hideIcons"), settings.hideIcons, (hideIcons) => change({ hideIcons }))}
+            {check(t("prefs.hideIcons"), (demo ?? settings).hideIcons, (hideIcons) => demo ? profile({ hideIcons }) : change({ hideIcons }))}
             {check(t(video ? "prefs.recCursor" : "prefs.cursor"), project?.cursor ?? settings[cursor],
               (enabled) => project ? project.setCursor(enabled) : change({ [cursor]: enabled }))}
+            {demo && <>
+              {pick(t("bar.ratio"), demo.ratio, [["", t("bar.free")], ...RATIOS.map(([name]): [string, string] => [name, name])], (ratio) => profile({ ratio }))}
+              {pick(t("project.bar"), demo.bar, [["full", t("project.barFull")], ["compact", t("project.barCompact")], ["vertical", t("project.barVertical")]],
+                (bar) => profile({ bar: bar as Demo["bar"] }))}
+              {check(t("project.aids"), demo.aids, (aids) => profile({ aids }))}
+              <p className="px-2 text-xs text-gc-ink-2">{t("project.aidsHint")}</p>
+              {check(t("project.prompterUse"), demo.prompter, (prompter) => profile({ prompter }))}
+              {demo.prompter && pick(t("project.prompterOpacity"), String(demo.prompterOpacity),
+                [...new Set([60, 70, 80, 90, 100, demo.prompterOpacity])].sort((a, b) => a - b).map((n): [string, string] => [String(n), `${n} %`]),
+                (value) => profile({ prompterOpacity: Number(value) }))}
+            </>}
             {!video && <p className="px-2 text-xs text-gc-ink-2">{t("prefs.cursorHint")} {settings.freeze && t("bar.frozen")}</p>}
+          </fieldset>
+          {demo?.prompter && <PrompterText />}
+          <fieldset disabled={saving}>
             <div className="my-2 border-t border-gc-line" />
             <fieldset>
               <legend className="px-2 pb-1 font-semibold">{t("prefs.after")} · {t(project ? "project.title" : medium)}</legend>

@@ -93,6 +93,8 @@ pub fn show(
     settings: &Settings,
 ) -> Result<(), String> {
     eprintln!("isolated window {isolated}");
+    let bar = crate::record::state().project.map(|p| p.bar());
+    eprintln!("bar {bar:?}");
     assert!(settings.rec_bar && !settings.rec_keys && !settings.rec_clicks);
     assert!(!request.gif && request.agent.is_none());
     if !BAR_VISIBLE.load(SeqCst) {
@@ -104,6 +106,18 @@ pub fn show(
     );
     Ok(())
 }
+static TAKEN: AtomicBool = AtomicBool::new(false);
+pub fn marking(_: &AppHandle, on: bool) -> Option<&'static str> {
+    eprintln!("mark shortcut {on}");
+    (on && TAKEN.load(SeqCst)).then_some("projectMarkTaken")
+}
+/// The window is real, and so is what Windows says of it.
+pub fn prompter(app: &AppHandle, _: &Request) -> Result<(), String> {
+    let window = app.get_webview_window("prompter-1").unwrap();
+    let hidden = crate::surfaces::excluded(window.hwnd().map_err(crate::text)?);
+    eprintln!("prompter excluded {hidden}");
+    hidden.then_some(()).ok_or(EXPOSED.into())
+}
 pub fn end(app: &AppHandle) {
     crate::surfaces::trial_selection(false);
     modes::restore_icons();
@@ -114,6 +128,14 @@ pub fn end(app: &AppHandle) {
 }
 pub fn failed(_: &AppHandle, error: &str) {
     eprintln!("project error {error}")
+}
+
+pub fn tell(_: &AppHandle, message: &str) {
+    eprintln!("message {message}");
+}
+
+pub fn check_toast(_: &AppHandle) {
+    eprintln!("messages checked, icons left {}", modes::icons_left());
 }
 
 pub fn undeleted(app: &AppHandle) {
@@ -440,6 +462,22 @@ fn inject(app: &AppHandle, event: &str) {
         "disk-free" => LOCKED.lock().unwrap().clear(),
         "video-off" => VIDEO_PRESENT.store(false, SeqCst),
         "video-on" => VIDEO_PRESENT.store(true, SeqCst),
+        "mark" => crate::record::act(app, Action::Mark),
+        "mark-taken" => TAKEN.store(true, SeqCst),
+        // What Windows answers when it refuses.
+        "prompter-exposed" | "prompter-hidden" => app
+            .get_webview_window("prompter-1")
+            .unwrap()
+            .set_content_protected(event == "prompter-hidden")
+            .unwrap(),
+        "desktop-hidden" => modes::desktop::show_icons(false),
+        "desktop-away" => *modes::desktop::SHOWN.lock().unwrap() = None,
+        "desktop-back" => *modes::desktop::SHOWN.lock().unwrap() = Some(true),
+        // A photo taken during the take.
+        "capture" => {
+            modes::hide_icons(&Settings::default(), false);
+            modes::restore_icons();
+        }
         "agent" => modes::expect(modes::Then::Agent),
         "manual" => modes::forget_agent(),
         "revoke" => {
@@ -474,7 +512,7 @@ fn studio_trial() {
     assert!(cfg!(debug_assertions) && !tauri::is_dev());
     let dir = PathBuf::from(std::env::var_os("KEENSHOT_PREVIEW_TRIAL").unwrap());
     for name in ["drafts", "cache", "profile"] {
-        fs::create_dir(dir.join(name)).unwrap();
+        fs::create_dir_all(dir.join(name)).unwrap();
     }
     let mut context = tauri::generate_context!();
     assert!(context.config().app.windows.is_empty());
@@ -498,6 +536,7 @@ fn studio_trial() {
         commands::project_probe,
         commands::project_start,
         commands::project_control,
+        commands::project_prompter,
         commands::record_do,
         commands::record_state
     ];
@@ -536,9 +575,11 @@ fn studio_trial() {
         .setup(move |app|{
             WATCHING.store(true,SeqCst);
             retry_removals(app.handle());
+            recover_desktop(app.handle());
             for (label,route,w,h) in [
                 ("overlay-0","overlay",1340.,760.),
-                ("recbar-1","recbar",678.,208.),
+                ("recbar-1","recbar",678.,212.),
+                ("prompter-1","prompter",560.,260.),
                 ("preferences","preferences&page=recording",1000.,820.),
             ]{
                 let url=tauri::WebviewUrl::App(format!("index.html?surface={route}&studio=1").into());
@@ -546,7 +587,7 @@ fn studio_trial() {
                     .visible(false).focused(false).focusable(false)
                     .skip_taskbar(true).decorations(false).resizable(false)
                     .disable_drag_drop_handler().data_directory(dir.join("profile"))
-                    .inner_size(w,h).build()?;
+                    .inner_size(w,h).content_protected(label=="prompter-1").build()?;
                 eprintln!("hidden {label} {}",window.hwnd()?.0 as isize);
             }
             let handle=app.handle().clone();

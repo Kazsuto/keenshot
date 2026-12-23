@@ -80,6 +80,10 @@ pub fn show(
         settings,
     )
 }
+pub fn prompter(app: &AppHandle, request: &Request) -> Result<(), String> {
+    surfaces::open_prompter(app, request.monitor, request.rect)
+}
+pub use crate::shortcuts::marking;
 pub fn end(app: &AppHandle) {
     crate::record::end(app)
 }
@@ -89,13 +93,19 @@ pub fn failed(app: &AppHandle, error: &str) {
     } else if error.starts_with(UNFINISHED) {
         "projectUnfinished"
     } else {
-        "recordFailed"
+        "projectFailed"
     };
     surfaces::toast(app, message);
 }
 
+/// A message named by its key in `Toast.tsx`.
+pub fn tell(app: &AppHandle, message: &str) {
+    surfaces::toast(app, message);
+}
+pub use surfaces::check_toast;
+
 pub fn undeleted(app: &AppHandle) {
-    surfaces::toast(app, "historyDeleteFailed");
+    tell(app, "projectUndeleted");
 }
 
 pub fn edit(app: &AppHandle, draft: u128) {

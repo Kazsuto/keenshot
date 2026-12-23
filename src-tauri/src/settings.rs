@@ -124,6 +124,10 @@ pub struct Settings {
     pub after_recording: After,
     /// Manual projects only. Both choices keep the source in its private draft.
     pub edit_project: bool,
+    /// The Demonstration profile of the video projects (`record::project`). Quick recordings and captures ignore it.
+    pub demo: Demo,
+    /// The control bar and the frame of the video projects, with or without that profile.
+    pub project_look: ProjectLook,
     /// Recording: the control bar shows; a countdown of `rec_countdown_seconds` comes first; the rest of
     /// the screens dims, or only of the recorded one; the pointer shows.
     pub rec_bar: bool,
@@ -387,6 +391,8 @@ impl Default for Settings {
                 ..After::NONE
             },
             edit_project: true,
+            demo: Demo::default(),
+            project_look: ProjectLook::default(),
             rec_bar: true,
             rec_countdown: false,
             rec_countdown_seconds: 3,
@@ -417,6 +423,92 @@ impl Default for Settings {
             gif_optimize: true,
             gif_quality: 80,
             gif_keep_mp4: false,
+        }
+    }
+}
+
+/// What a take of a video project prepares and shows around the film when the profile is `on`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Demo {
+    pub on: bool,
+    /// Of the countdown, 0 to 10; 0 for none.
+    pub seconds: u8,
+    /// The proportions given to the area (`16:9`), empty for free ones.
+    pub ratio: String,
+    /// The desktop icons are hidden during the take.
+    pub hide_icons: bool,
+    pub bar: BarLayout,
+    /// KeenShot's own shortcuts shown on the bar.
+    pub aids: bool,
+    pub prompter: bool,
+    /// Of its letters, in pixels.
+    pub prompter_size: u8,
+    /// Lines a minute.
+    pub prompter_speed: u8,
+    pub prompter_opacity: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum BarLayout {
+    #[default]
+    Full,
+    Compact,
+    Vertical,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        Demo {
+            on: false,
+            seconds: 3,
+            ratio: String::new(),
+            hide_icons: true,
+            bar: BarLayout::Compact,
+            aids: true,
+            prompter: false,
+            prompter_size: 28,
+            prompter_speed: 20,
+            prompter_opacity: 90,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectLook {
+    pub bar_place: BarPlace,
+    /// In percent. The stop button stays opaque.
+    pub bar_opacity: u8,
+    /// `#rrggbb`.
+    pub frame_color: String,
+    /// In pixels, outside the area.
+    pub frame_width: u8,
+    /// How dark the screen gets around the area, in percent.
+    pub frame_dim: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPlace {
+    /// Under the area, or where it fits.
+    #[default]
+    Area,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Default for ProjectLook {
+    fn default() -> Self {
+        ProjectLook {
+            bar_place: BarPlace::Area,
+            bar_opacity: 100,
+            frame_color: "#ffffff".into(),
+            frame_width: 1,
+            frame_dim: 52,
         }
     }
 }
@@ -663,6 +755,15 @@ pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Set
     Ok(now)
 }
 
+fn sound_color(color: &mut String) {
+    let sound = color
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !sound {
+        *color = "#ffffff".into();
+    }
+}
+
 /// Brings every setting back within its bounds, so no reader has to check them again.
 fn bound(settings: &mut Settings) {
     settings.after.reveal &= settings.after.save;
@@ -683,13 +784,20 @@ fn bound(settings: &mut Settings) {
     settings.editor_keys = sound_keys(&settings.editor_keys);
     settings.click_size = settings.click_size.min(100);
     settings.keys_size = settings.keys_size.min(100);
-    let color = &settings.click_color;
-    if color.len() != 7
-        || !color.starts_with('#')
-        || !color[1..].chars().all(|c| c.is_ascii_hexdigit())
-    {
-        settings.click_color = "#ffffff".into();
+    sound_color(&mut settings.click_color);
+    let (demo, look) = (&mut settings.demo, &mut settings.project_look);
+    demo.seconds = demo.seconds.min(10);
+    demo.prompter_size = demo.prompter_size.clamp(16, 72);
+    demo.prompter_speed = demo.prompter_speed.clamp(5, 120);
+    demo.prompter_opacity = demo.prompter_opacity.clamp(60, 100);
+    // The page looks it up in its list: another text is no proportion.
+    if demo.ratio.len() > 8 {
+        demo.ratio.clear();
     }
+    look.bar_opacity = look.bar_opacity.clamp(40, 100);
+    look.frame_width = look.frame_width.clamp(1, 12);
+    look.frame_dim = look.frame_dim.min(80);
+    sound_color(&mut look.frame_color);
     if settings.template.trim().is_empty() {
         settings.template = TEMPLATE.into();
     }

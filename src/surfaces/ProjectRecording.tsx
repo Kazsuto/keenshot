@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { call, type Mics, type ProjectFraming, type ProjectInputs, type ProjectLevels } from "../commands";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
@@ -29,14 +29,24 @@ const brings = (app: Containing) => app.contains.length > 0 || app.stale;
 const contained = (apps: Containing[]) => apps.filter(brings).map((app) => t("project.appContains").replace("{name}", app.name)
   .replace("{list}", [...app.contains, ...(app.stale ? [t("project.appMore")] : [])].join(", ")));
 
+/** On the bar and the prompter of a take. The tip of a `title` is a window of its own, which the take would film: there,
+ *  the page itself shows `data-hint`. */
+export const Filmed = createContext(false);
+const useTip = () => {
+  const filmed = useContext(Filmed);
+  return (text: string) => (filmed ? { "data-hint": text } : { title: text });
+};
+
 /** The same, on one line of the control bar: the last program opened is always in sight, and the rest is counted. */
-export function Contained({ app }: { app: Containing }) {
+export function Contained({ app, wrap }: { app: Containing; wrap?: boolean }) {
+  const tip = useTip();
   const [, link] = t("project.appContains").split(/\{name\}|\{list\}/);
   const shown = app.contains.slice(0, 3);
   const more = [app.contains.length > shown.length && `+${app.contains.length - shown.length}`, app.stale && t("project.appMore")].filter(Boolean);
   if (!brings(app)) return null;
+  if (wrap) return <span className="line-clamp-2 text-gc-warn" {...tip(contained([app])[0])}>{contained([app])[0]}</span>;
   return (
-    <span className="flex max-w-full px-3 whitespace-pre text-gc-warn" title={contained([app])[0]}>
+    <span className="flex max-w-full px-3 whitespace-pre text-gc-warn" {...tip(contained([app])[0])}>
       <Name name={app.name} compact />
       <span className="shrink-0">{link}</span>
       {shown.map((name, index) => (
@@ -52,9 +62,10 @@ export function Contained({ app }: { app: Containing }) {
 
 /** The number that tells two applications of the same name apart is never cut off. */
 function Name({ name, compact }: { name: string; compact?: boolean }) {
+  const tip = useTip();
   const [, label, number] = /^(.*?)( \(\d+\))?$/.exec(name) ?? ["", name];
   return (
-    <span className="inline-flex min-w-0 whitespace-pre" title={name}>
+    <span className="inline-flex min-w-0 whitespace-pre" {...tip(name)}>
       <span className={`${number && compact ? "max-w-12" : "max-w-24"} truncate`}>{label}</span>
       {number && <span className="shrink-0">{number}</span>}
     </span>
@@ -104,6 +115,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
   // The name of an application chosen, then closed.
   const names = useRef(new Map<string, string>());
   const [starting, setStarting] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
   const test = useRef<HTMLButtonElement>(null);
   const active = selected && video;
   const audio = inputs.mic || inputs.system;
@@ -128,6 +140,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
       setFailure(undefined);
       setUnavailable(none);
       setStarting(false);
+      setUnsaved(false);
     };
   }, [active, session]);
 
@@ -216,7 +229,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
     }
   }
 
-  const { videoFps, audioMono } = appSettings();
+  const { videoFps, audioMono, demo } = appSettings();
   const streams = Number(inputs.mic) + Number(inputs.system);
   const film = target === null ? output : framing ? { width: framing.encoded[0], height: framing.encoded[1] } : undefined;
   const bytes = film ? Math.max(2e6, film.width * film.height * videoFps * 0.12) / 8 + streams * (audioMono ? 16000 : 24000) : 0;
@@ -269,6 +282,10 @@ export function useProject(video: boolean, selected: boolean, session: number,
         }}>{t(testing ? "project.close" : "project.test")}</button>
         <button className={button} aria-pressed={gestures} onClick={() => setGestures(!gestures)}>{t("project.gestures")}</button>
         <button className={button} aria-pressed={cursor} onClick={() => setCursor(!cursor)}>{t(cursor ? "project.cursor" : "project.hidden")}</button>
+        <button className={button} aria-pressed={demo.on} title={`${t("project.demoHint")} ${t("bar.quick")}.`} onClick={() => {
+          setUnsaved(false);
+          call("settings_set", { settings: { ...appSettings(), demo: { ...demo, on: !demo.on } } }).catch(() => setUnsaved(true));
+        }}>{t("project.demo")}</button>
       </div>
       {applications}
       {picked && <p className="mt-1 text-center text-gc-ink-2">{t("project.appHint")}</p>}
@@ -289,6 +306,7 @@ export function useProject(video: boolean, selected: boolean, session: number,
       {inputs.mic && inputs.system && <p className="mt-1 text-center text-gc-ink-2">{t("project.headphones")}</p>}
       <p className="mt-1 text-center break-all text-gc-ink-2">{t("project.folder")} {folder}</p>
       <p className="mt-1 text-center text-gc-ink-2">{t("project.privacy")}</p>
+      {unsaved && <p role="alert" className="mt-1 text-center text-gc-warn">{t("toast.settingsFailed")}</p>}
       {failure && <div role="alert" className="mt-1 text-center text-gc-warn">
         {t(CAUSES[failure])}
         {failure !== "start" && <button className={button} onClick={() => choose({ mic: false, system: false, apps: null })}>{t("project.without")}</button>}

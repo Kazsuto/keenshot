@@ -9,7 +9,7 @@ import { clamp } from "../editor/annotations";
 import { rawPixels } from "../files";
 import { type Key, t } from "../i18n";
 import { appSettings } from "../settings";
-import { type Area, fitArea, handleDrag, outputSize, recordingFrame } from "./selection";
+import { type Area, RATIOS, fitArea, frameOf, handleDrag, outputSize, recordingFrame, veilOf } from "./selection";
 
 const areaOf = ([x, y, width, height]: number[]): Area => ({ x, y, width, height });
 /** A window a click can aim at: its handle, then x, y, width, height in physical pixels of the screen. */
@@ -30,11 +30,6 @@ type Grip = { from: Area; fx?: number; fy?: number; move?: { x: number; y: numbe
 const CELLS = 11;
 const LOUPE = 116;
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-/** Aspect ratios of the bar, width over height. */
-const RATIOS: [string, number][] = [
-  ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
-  ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
-];
 const PRESETS: [Key, number, number][] = [
   ["bar.720p", 1280, 720], ["bar.1080p", 1920, 1080], ["bar.square", 1080, 1080], ["bar.portrait", 1080, 1920],
 ];
@@ -121,6 +116,12 @@ export function Overlay() {
   const [project, setProject] = useState(false);
   const [returned, setReturned] = useState(false);
   const frames = useRef(new Map<boolean, { selection?: Area; ratio: number | null; fixed: boolean; limited: boolean; held?: Held }>());
+  /** The proportions of the profile already given to this selection. */
+  const proportions = useRef<string>(undefined);
+  /** The user chose a size since the profile gave its proportions, or was turned on. */
+  const own = useRef(false);
+  /** The area and proportions given back on leaving a project for a photo. */
+  const photo = useRef<{ selection?: Area; ratio: number | null }>(undefined);
   const holds = video && project && fixed && !!held && same(held.from, selection);
   const isolated = holds && held.alone;
   // Switching back to a photo restores even the last odd row or column.
@@ -142,6 +143,8 @@ export function Overlay() {
   const [session, setSession] = useState(0);
   /** While recording: the screens dim around the area, or the area is only framed. */
   const [dim, setDim] = useState(true);
+  /** The recording in progress is a video project: its frame follows its own settings. */
+  const [filmed, setFilmed] = useState(false);
   /** While scrolling: the image so far, and its preview. */
   const [scrolled, setScrolled] = useState<ScrollState>();
   const [preview, setPreview] = useState<ImageData>();
@@ -175,6 +178,9 @@ export function Overlay() {
         setRole(role);
         setProject(false);
         frames.current.clear();
+        proportions.current = undefined;
+        own.current = false;
+        photo.current = undefined;
         setReturned(false);
         // The bar and a scrolling capture open on the crosshair alone, with no area, unless a link gave one.
         setArea(given ? areaOf(given) : undefined);
@@ -190,9 +196,10 @@ export function Overlay() {
         if (settings.freeze || (settings.crosshair !== "off" && settings.loupe))
           call("overlay_shot").then((buffer) => setShot(rawPixels(buffer))).catch(console.error);
       }),
-      on("overlay:record", ({ host, area, dim, only }) => {
+      on("overlay:record", ({ host, area, dim, only, project }) => {
         clear();
         setDim(dim);
+        setFilmed(project);
         if (host === getCurrentWindow().label) {
           setRole("recording");
           setArea(areaOf(area));
@@ -205,6 +212,7 @@ export function Overlay() {
       on("overlay:scroll", ({ host, area }) => {
         clear();
         setDim(true);
+        setFilmed(false);
         if (host === getCurrentWindow().label) {
           setRole("scrolling");
           setArea(areaOf(area));
@@ -248,6 +256,37 @@ export function Overlay() {
     if (role === "bar") call("overlay_mode", { mode: MODES[mode].mode, delay }).catch(console.error);
   }, [role, session, mode, delay]);
 
+  // The Demonstration profile gives its proportions once, on entering Project, and again when they change: what is
+  // chosen on the bar afterwards stays, on the way back from Quick too. A window keeps its own shape, and the area
+  // traced after it gets them, unless a size was chosen since the profile is on.
+  const { on: demo, ratio: wanted } = aim.demo;
+  useEffect(() => {
+    if (!demo) {
+      proportions.current = undefined;
+      own.current = false;
+      return;
+    }
+    if (!project || !video) return;
+    if (fixed) {
+      if (!own.current) proportions.current = undefined;
+      return;
+    }
+    const before = proportions.current;
+    if (before === wanted) return;
+    proportions.current = wanted;
+    own.current = false;
+    const value = RATIOS.find(([name]) => name === wanted)?.[1] ?? null;
+    if (before === undefined && value === null) return;
+    setRatio(value);
+    if (value && selection) setArea(resized(selection, value, "width", selection.width));
+  }, [project, video, demo, wanted, fixed]);
+  /** A size chosen on the bar wins over the profile, even before it gave its proportions. */
+  const chosen = () => {
+    if (!project || !demo) return;
+    proportions.current = wanted;
+    own.current = true;
+  };
+
   /** OCR captures the area like Area, and the core delivers its text. */
   const ocr = MODES[mode].mode === "ocr";
   useEffect(() => {
@@ -290,22 +329,40 @@ export function Overlay() {
   };
 
 
+  const giveBack = (to: boolean) => {
+    const saved = frames.current.get(to);
+    if (!saved) return;
+    const box = saved.selection;
+    setArea(box && fitArea(screenSize(), box, box.width, box.height));
+    setRatio(saved.ratio);
+    setFixed(saved.fixed);
+    setLimited(saved.limited);
+    setHeld(saved.held);
+  };
   const changeMode = (next: number) => {
     setListing(undefined);
+    // A photo finds what it had before the project, whose own area waits. Without an area then, it keeps this one.
+    if (project && video && next !== VIDEO) {
+      const { selection: before, ratio: free = null } = frames.current.get(false) ?? {};
+      frames.current.set(true, { selection, ratio, fixed, limited, held });
+      if (before) giveBack(false);
+      else setRatio(free);
+      photo.current = { selection: before ?? selection, ratio: free };
+    } else if (project && !video && next === VIDEO) {
+      const left = photo.current;
+      // What was chosen for the photo meanwhile goes on.
+      if (left && left.ratio === ratio && (left.selection === selection || (left.selection && selection && same(left.selection, selection)))) giveBack(true);
+      else {
+        if (demo) proportions.current = wanted;
+        frames.current.set(false, { selection, ratio, fixed, limited, held });
+      }
+    }
     setMode(next);
   };
   const switchRecording = (next: boolean) => {
     if (project === next) return;
     frames.current.set(project, { selection, ratio, fixed, limited, held });
-    const saved = frames.current.get(next);
-    if (saved) {
-      const box = saved.selection;
-      setArea(box && fitArea(screenSize(), box, box.width, box.height));
-      setRatio(saved.ratio);
-      setFixed(saved.fixed);
-      setLimited(saved.limited);
-      setHeld(saved.held);
-    }
+    giveBack(next);
     setTyped({});
     setListing(undefined);
     setReturned(true);
@@ -481,6 +538,7 @@ export function Overlay() {
           setTyped({ [side]: text });
           if (Number(text) > 0) {
             const next = resized(selection, ratio, side, Number(text));
+            chosen();
             setArea(next);
             setLimited(next[side] !== Number(text));
           }
@@ -503,7 +561,9 @@ export function Overlay() {
       {aim.freeze && shot && (
         <canvas ref={frozen} width={shot.width} height={shot.height} className="absolute inset-0 size-full" />
       )}
-      {(!area || picking) && !lit && (role !== "recording" || dim) && <div className="absolute inset-0 bg-gc-veil" />}
+      {(!area || picking) && !lit && (role !== "recording" || dim) && (
+        <div className="absolute inset-0 bg-gc-veil" style={role === "recording" && filmed ? { background: veilOf(aim.projectLook) } : undefined} />
+      )}
       {lit === "screen" && <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_0_3px_var(--gc-primary)]" />}
       {lit && lit !== "screen" && (
         <div
@@ -514,7 +574,10 @@ export function Overlay() {
       {area && (role === "recording" || role === "scrolling") && (
         <div
           className={`absolute ${dim ? "shadow-[0_0_0_1px_rgba(255,255,255,.7),0_0_0_9999px_var(--gc-veil)]" : "shadow-[0_0_0_2px_var(--gc-record)]"}`}
-          style={{ left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height) }}
+          style={{
+            left: css(area.x), top: css(area.y), width: css(area.width), height: css(area.height),
+            boxShadow: role === "recording" && filmed ? frameOf(aim.projectLook, dim) : undefined,
+          }}
         />
       )}
       {area && role === "scrolling" && <Scrolled area={area} state={scrolled} preview={preview} />}
@@ -625,6 +688,7 @@ export function Overlay() {
                     onClick={() => {
                       setArea({ x: 0, y: 0, ...screenSize() });
                       setRatio(null);
+                      chosen();
                       setFixed(false);
                       setLimited(false);
                       setListing(undefined);
@@ -745,6 +809,7 @@ export function Overlay() {
                           const next = fitArea(screenSize(), area, width, height);
                           setArea(next);
                           setRatio(width / height);
+                          chosen();
                           setLimited(next.width !== width || next.height !== height);
                           setFixed(false);
                           closeRatios();
@@ -764,6 +829,7 @@ export function Overlay() {
                         autoFocus={value === ratio}
                         onClick={() => {
                           setRatio(value);
+                          chosen();
                           if (value && area) {
                             const next = resized(area, value, "width", area.width);
                             setArea(next);

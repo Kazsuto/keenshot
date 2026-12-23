@@ -193,6 +193,12 @@ pub fn project_control(window: WebviewWindow, action: studio::Control) -> Result
     studio::control(window, action)
 }
 
+/// The text of the prompter, kept in memory alone. The capture bar also changes it; the prompter only reads it.
+#[tauri::command(async)]
+pub fn project_prompter(window: WebviewWindow, text: Option<String>) -> Result<String, String> {
+    studio::prompter(window, text)
+}
+
 #[tauri::command(async)]
 pub fn project_list(app: AppHandle) -> Result<Vec<retouch::studio::Entry>, String> {
     retouch::studio::list(&app)
@@ -754,6 +760,8 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
     #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
     let sent = Settings {
         edit_project: current.edit_project,
+        demo: current.demo.clone(),
+        project_look: current.project_look.clone(),
         ..sent
     };
     match label {
@@ -790,12 +798,18 @@ fn accept(label: &str, current: &mut Settings, sent: Settings) {
             current.after = sent.after;
             current.after_recording = sent.after_recording;
             current.edit_project = sent.edit_project;
+            current.demo = sent.demo;
             current.rec_mic = sent.rec_mic;
             current.rec_mic_device = sent.rec_mic_device;
             current.rec_system = sent.rec_system;
             current.rec_gif = sent.rec_gif;
             current.rec_clicks = sent.rec_clicks;
             current.rec_keys = sent.rec_keys;
+        }
+        // The prompter's own controls.
+        _ if label.starts_with("prompter-") => {
+            current.demo.prompter_size = sent.demo.prompter_size;
+            current.demo.prompter_speed = sent.demo.prompter_speed;
         }
         _ => {}
     }
@@ -1319,9 +1333,22 @@ mod tests {
             rec_countdown: true,
             rec_countdown_seconds: 5,
             edit_project: false,
+            demo: settings::Demo {
+                on: true,
+                prompter_size: 40,
+                prompter_speed: 60,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        for label in ["overlay-0", "preferences", "recbar-0", "editor-0", "menu"] {
+        for label in [
+            "overlay-0",
+            "preferences",
+            "recbar-0",
+            "editor-0",
+            "menu",
+            "prompter-0",
+        ] {
             let mut current = Settings::default();
             accept(label, &mut current, sent.clone());
             let allowed = matches!(label, "overlay-0" | "preferences");
@@ -1331,6 +1358,13 @@ mod tests {
             assert_eq!(current.cursor, !allowed);
             assert_eq!(current.rec_cursor, !allowed);
             assert_eq!(current.edit_project, !allowed);
+            // The prompter changes how its text reads, never the profile.
+            assert_eq!(current.demo.on, allowed);
+            assert_eq!(
+                (current.demo.prompter_size, current.demo.prompter_speed) == (40, 60),
+                allowed || label == "prompter-0",
+                "{label}"
+            );
         }
     }
 

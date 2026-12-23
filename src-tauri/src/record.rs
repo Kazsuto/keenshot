@@ -58,6 +58,9 @@ pub enum Action {
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     #[serde(skip)]
     Erase,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    #[serde(skip)]
+    Mark,
 }
 
 /// A recording to start: a rectangle of a monitor (`HMONITOR`), in physical pixels of that monitor.
@@ -1185,7 +1188,10 @@ fn discard(work: &Path) -> Result<(), String> {
 /// in the recycle bin: it is no recording of the user's, and no agent's file outlives the history.
 pub fn init(app: &AppHandle) {
     #[cfg(all(not(test), debug_assertions, feature = "studio"))]
-    project::live::retry_removals(app);
+    {
+        project::live::retry_removals(app);
+        project::live::recover_desktop(app);
+    }
     let (mine, discarded) = leftovers(app);
     for work in discarded {
         abandon_take(&work);

@@ -37,6 +37,16 @@ const MESSAGES = {
   recordFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
   projectNoWindow: ["project.noWindow", "project.noWindowDetail", "error"],
   projectUnfinished: ["project.unfinished", "project.unfinishedDetail", "error"],
+  projectIconsKept: ["project.iconsKept", "project.iconsKeptDetail", "error"],
+  projectIconsLeft: ["project.iconsLeft", "project.iconsLeftDetail", "error"],
+  projectExposed: ["project.exposed", "project.exposedDetail", "error"],
+  projectPrompterExposed: ["project.prompterExposed", "project.prompterExposedDetail", "error"],
+  projectPrompterFailed: ["project.prompterExposed", "project.prompterFailedDetail", "error"],
+  projectPrompterEmpty: ["project.prompterExposed", "project.prompterEmptyDetail", "error"],
+  projectMarkUsed: ["project.markTaken", "project.markUsedDetail", "notice"],
+  projectMarkTaken: ["project.markTaken", "project.markTakenDetail", "notice"],
+  projectFailed: ["toast.recordFailed", "toast.recordFailedDetail", "error"],
+  projectUndeleted: ["toast.historyDeleteFailed", "toast.historyDeleteFailedDetail", "error"],
   projectOpenFailed: ["project.openFailed", "project.kept", "error"],
   settingsFailed: ["toast.settingsFailed", "toast.settingsFailedDetail", "error"],
   scrollFailed: ["toast.scrollFailed", "toast.scrollFailedDetail", "error"],
@@ -101,7 +111,8 @@ export function Toast() {
             </button>
           )}
           {tone === "error" && (
-            <CloseButton title={t("window.close")} />
+            // Without a `title`: its tip is a window of its own, which a take would film.
+            <CloseButton />
           )}
           {tone === "ask" && (
             <>

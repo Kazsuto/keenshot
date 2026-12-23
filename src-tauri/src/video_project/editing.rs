@@ -43,6 +43,7 @@ pub enum Change {
         span: Range<i64>,
     },
     RemoveSilence(usize),
+    RemoveMark(usize),
     Undo,
     Redo,
 }
@@ -58,6 +59,7 @@ pub struct EditView {
     zooms: Vec<(Option<Range<i64>>, Zoom)>,
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
+    marks: Vec<Option<i64>>,
     undo: bool,
     redo: bool,
 }
@@ -71,6 +73,7 @@ struct State {
     zooms: Vec<Zoom>,
     masks: Vec<(Range<i64>, [f64; 4])>,
     silence: Vec<Range<i64>>,
+    marks: Vec<i64>,
 }
 
 /// The source span for a span on the edited clock. A side the user did not
@@ -124,6 +127,7 @@ impl Editor {
                 zooms: project.zooms.clone(),
                 masks: project.masks.clone(),
                 silence: project.silence.clone(),
+                marks: project.marks.clone(),
                 ..Default::default()
             }),
             undo: VecDeque::new(),
@@ -167,6 +171,11 @@ impl Editor {
                 .map(|(span, rect)| (timeline.shown(span), *rect))
                 .collect(),
             silence: project.silence.iter().map(|s| timeline.shown(s)).collect(),
+            marks: project
+                .marks
+                .iter()
+                .map(|&at| timeline.output_at(at))
+                .collect(),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
         })
@@ -284,6 +293,7 @@ impl Editor {
                         put(&mut next.silence, index, span)?;
                     }
                     Change::RemoveSilence(index) => take(&mut next.silence, index)?,
+                    Change::RemoveMark(index) => take(&mut next.marks, index)?,
                     Change::Undo | Change::Redo => return Err("invalid change".into()),
                 }
                 self.redo.clear();
@@ -300,6 +310,7 @@ impl Editor {
         p.zooms.clone_from(&self.state.zooms);
         p.masks.clone_from(&self.state.masks);
         p.silence.clone_from(&self.state.silence);
+        p.marks.clone_from(&self.state.marks);
         p.revision = current
             .revision
             .checked_add(1)

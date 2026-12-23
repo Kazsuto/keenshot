@@ -30,6 +30,8 @@ const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_AUDIO: usize = 63; // Reader limit of 64 streams including video.
 const MAX_EDITS: usize = 4096;
+/// Of one take.
+pub const MAX_MARKS: usize = 1000;
 
 // Stop at the limit during decoding, before building an oversized vector.
 fn bounded<'de, D, T, const N: usize>(input: D) -> Result<Vec<T>, D::Error>
@@ -109,6 +111,13 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_EDITS>"
     )]
     pub zooms: Vec<Zoom>,
+    /// Where the pictures marked during the take start.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, MAX_MARKS>"
+    )]
+    pub marks: Vec<i64>,
     pub output_scale: f64,
 }
 
@@ -207,6 +216,12 @@ impl Project {
             .any(|zoom| !zoom.valid(self.size, self.duration))
         {
             return Err("invalid zoom".into());
+        }
+        if self.marks.iter().any(|at| !(0..self.duration).contains(at))
+            || self.marks.windows(2).any(|pair| pair[1] <= pair[0])
+            || self.marks.len() > MAX_MARKS
+        {
+            return Err("invalid mark".into());
         }
         // Sorted, so a neighbour is the only one that can overlap.
         if self
@@ -351,6 +366,7 @@ pub(crate) mod tests {
             masks: vec![(5..6, [0.25, 0., 10.5, 180.])],
             silence: std::iter::once(10..20).collect(),
             zooms: Vec::new(),
+            marks: Vec::new(),
             output_scale: 0.5,
         }
     }
@@ -565,6 +581,55 @@ pub(crate) mod tests {
             (&project.masks, &project.silence, &project.zooms),
             (&protected.masks, &protected.silence, &protected.zooms)
         );
+    }
+
+    /// As `project.json` was written before the marks.
+    const UNMARKED: &str = r#"{"version":1,"revision":4,"source":"source.mp4","sha256":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"size":[320,180],"duration":300000000,"audio":[],"cuts":[{"start":50000000,"end":70000000}],"masks":[],"silence":[],"outputScale":1.0}"#;
+
+    #[test]
+    fn marks_find_their_picture_after_a_cut_an_undo_and_a_reopening() {
+        use editing::{Change, Editor};
+        let old: Project = serde_json::from_str(UNMARKED).unwrap();
+        old.timeline().unwrap();
+        assert!(old.marks.is_empty());
+        assert_eq!(serde_json::to_string(&old).unwrap(), UNMARKED);
+
+        let mut project = old;
+        // Before the cut, in it, on the first picture after it, and later.
+        project.marks = [4, 6, 7, 20].map(|n| n * SECOND).to_vec();
+        let reopened = |project: &Project| -> Project {
+            serde_json::from_slice(&serde_json::to_vec(project).unwrap()).unwrap()
+        };
+        let shown = |project: &Project| {
+            let view = Editor::new(project).view(project).unwrap();
+            serde_json::to_value(view).unwrap()["marks"].clone()
+        };
+        let at = |times: [Option<i64>; 4]| serde_json::json!(times.map(|t| t.map(|n| n * SECOND)));
+        project = reopened(&project);
+        assert_eq!(shown(&project), at([Some(4), None, Some(5), Some(18)]));
+        let mut editor = Editor::new(&project);
+        let cut = editor
+            .apply(&project, Change::Remove(3 * SECOND..5 * SECOND))
+            .unwrap();
+        assert_eq!(shown(&reopened(&cut)), at([None, None, Some(3), Some(16)]));
+        let whole = Change::Restore {
+            index: 0,
+            left: true,
+            ticks: 2 * SECOND,
+        };
+        let back = editor.clone().apply(&cut, whole).unwrap();
+        assert_eq!(shown(&back)[0], serde_json::json!(4 * SECOND));
+        let fewer = editor.apply(&cut, Change::RemoveMark(2)).unwrap();
+        assert_eq!(fewer.marks, [4, 6, 20].map(|n| n * SECOND));
+        let mut undone = fewer;
+        for _ in 0..2 {
+            undone = editor.apply(&undone, Change::Undo).unwrap();
+        }
+        assert_eq!(shown(&undone), shown(&project));
+        for bad in [vec![-1], vec![30 * SECOND], vec![5, 5], vec![6, 5]] {
+            project.marks = bad;
+            assert!(project.timeline().is_err(), "{:?}", project.marks);
+        }
     }
 
     #[test]

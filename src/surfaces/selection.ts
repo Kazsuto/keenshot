@@ -1,9 +1,21 @@
-import type { Settings } from "../commands";
+import type { ProjectLook, Settings } from "../commands";
 
 type Size = { width: number; height: number };
 type Point = { x: number; y: number };
 /** Coordinates on the selected monitor, in physical pixels. */
 export type Area = Point & Size;
+
+/** Aspect ratios of the bar, width over height. */
+export const RATIOS: [string, number][] = [
+  ["1:1", 1], ["5:4", 5 / 4], ["4:3", 4 / 3], ["7:5", 7 / 5], ["3:2", 3 / 2], ["16:10", 16 / 10],
+  ["16:9", 16 / 9], ["1.85:1", 1.85], ["2.35:1", 2.35], ["2:3", 2 / 3], ["9:16", 9 / 16],
+];
+
+/** The dark around the area of a project's take. */
+export const veilOf = (look: ProjectLook) => `rgba(13, 13, 17, ${look.frameDim / 100})`;
+/** The frame of a project's area, outside it, with a dark line that shows a light color on a light page. */
+export const frameOf = (look: ProjectLook, dim: boolean) =>
+  `0 0 0 ${look.frameWidth}px ${look.frameColor}, 0 0 0 ${look.frameWidth + 1}px rgba(0, 0, 0, .55)${dim ? `, 0 0 0 9999px ${veilOf(look)}` : ""}`;
 
 /** Place a size at the current corner (or in the middle), moving it before shrinking it. */
 export function fitArea(screen: Size, area: Area | undefined, width: number, height: number, locked = true): Area {

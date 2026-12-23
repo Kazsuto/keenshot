@@ -226,6 +226,7 @@ fn review_window_permissions_are_scoped() {
         "pin-*",
         "preferences",
         "project-*",
+        "prompter-*",
         "recbar-*",
         "retouch-*",
         "welcome",
@@ -235,7 +236,7 @@ fn review_window_permissions_are_scoped() {
         serde_json::json!({
             "core:event:allow-listen": ["*"],
             "core:event:allow-unlisten": ["*"],
-            "core:window:allow-close": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
+            "core:window:allow-close": ["editor-*", "history", "library", "menu", "pin-*", "preferences", "prompter-*", "retouch-*", "toast-*", "update-*", "welcome", "windows-*"],
             "core:window:allow-destroy": ["editor-*"],
             "core:window:allow-is-maximized": ["editor-*"],
             "core:window:allow-start-dragging": drag,

@@ -98,6 +98,16 @@ A window frame's screen is the capture itself, under its title bar, its bottom c
 
 A tilt is drawn on the whole front, the frame, the capture and its annotations, painted flat, then laid tilted in the place the flat frame had, as large as fits: `left`, `right` and `back` in perspective, the eye 1.6 times the frame's longer side away and the near edge keeping its size; `iso` scaled to fit. The shadow is cast by the tilted outline. An older KeenShot ignores `tilt` and shows the capture flat.
 
+## Video project marks (Studio development builds only)
+
+A video project is a folder, separate from the `.keenshot` file above. Its `project.json` can hold the moments marked during the recording.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `marks` | array | Up to 1,000 times in `source.mp4`, in units of 100 ns, each one the start of the marked picture. They increase, without duplicates, from `0` to less than `duration`. Cuts don't change them. Left out when there are none. |
+
+A project without `marks` opens with none. A build older than this field refuses a project that has it.
+
 ## Example
 
 ```json

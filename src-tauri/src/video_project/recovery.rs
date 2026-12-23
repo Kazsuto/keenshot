@@ -12,7 +12,8 @@ pub(super) const RECOVERED: &str = "recovered";
 /// Never part of a saved project.
 pub(super) const ORIGIN: &str = "origin";
 pub(super) const ALIGNED: &str = "aligned.part";
-const LIMIT: u64 = 512;
+/// The roles on the first line, then a mark on each.
+const LIMIT: u64 = 512 + 20 * MAX_MARKS as u64;
 
 #[derive(Debug, PartialEq)]
 // Returned once and matched at once: the unused bytes never pile up.
@@ -140,9 +141,17 @@ impl Storage<'_> {
     // Called after the agent gate and actual device opens, before frame one.
     pub fn note_manual_take(&self, id: u128, roles: &[(u32, Role)]) -> Result<(), String> {
         let mut note = File::create_new(self.draft(id).join(MANUAL)).map_err(text)?;
-        note.write_all(&serde_json::to_vec(roles).map_err(text)?)
+        let roles = serde_json::to_string(roles).map_err(text)?;
+        note.write_all(format!("{roles}\n").as_bytes())
             .map_err(text)?;
         note.sync_all().map_err(text)
+    }
+
+    /// Adds a mark to the note, for a take that is killed.
+    pub fn note_mark(&self, id: u128, at: i64) -> Result<(), String> {
+        let path = self.draft(id).join(MANUAL);
+        let mut note = File::options().append(true).open(path).map_err(text)?;
+        note.write_all(format!("{at}\n").as_bytes()).map_err(text)
     }
 
     pub fn close_manual_take(&self, id: u128) -> Result<(), String> {
@@ -192,11 +201,19 @@ impl Storage<'_> {
             return Ok(Recovery::Current(project));
         }
 
-        let note = member(&folder, MANUAL)?;
+        let mut note = member(&folder, MANUAL)?;
         if note.metadata().map_err(text)?.len() > LIMIT {
             return Err("invalid take provenance".into());
         }
-        let roles: Vec<(u32, Role)> = serde_json::from_reader(&note).map_err(text)?;
+        let mut lines = String::new();
+        note.read_to_string(&mut lines).map_err(text)?;
+        let mut lines = lines.split_inclusive('\n');
+        let roles: Vec<(u32, Role)> =
+            serde_json::from_str(lines.next().unwrap_or_default()).map_err(text)?;
+        // Times of the film: those past what could be read are left out.
+        let marks = lines
+            .filter_map(|line| line.strip_suffix('\n')?.parse().ok())
+            .collect();
         if roles.len() > 2
             || roles
                 .iter()
@@ -217,7 +234,7 @@ impl Storage<'_> {
             mp4::inspect(&lock)?;
             let frames = decode(&path)?;
             drop(lock);
-            self.recorded(copy, &roles, None)?;
+            self.recorded(copy, &roles, None, marks)?;
             write_note(&folder, RECOVERED, &copy.to_string())?;
             Ok(Recovery::TailLost {
                 copy,

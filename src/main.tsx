@@ -10,6 +10,7 @@ import { Menu } from "./surfaces/Menu";
 import { Overlay } from "./surfaces/Overlay";
 import { Pin } from "./surfaces/Pin";
 import { Preferences } from "./surfaces/Preferences";
+import { Prompter } from "./surfaces/Prompter";
 import { RecordBar } from "./surfaces/RecordBar";
 import { Retouch } from "./surfaces/Retouch";
 import { ScrollBar } from "./surfaces/ScrollBar";
@@ -29,6 +30,7 @@ const surfaces: Record<string, ComponentType> = {
   overlay: Overlay,
   pin: Pin,
   preferences: Preferences,
+  prompter: Prompter,
   recbar: RecordBar,
   retouch: Retouch,
   scrollbar: ScrollBar,

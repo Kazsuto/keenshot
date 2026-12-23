@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "project_probe",
     "project_start",
     "project_control",
+    "project_prompter",
     "project_list",
     "project_open",
     "project_document",

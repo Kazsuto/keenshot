@@ -8,6 +8,7 @@ import {
   type Destination,
   type Method,
   type Mics,
+  type ProjectLook,
   type Ran,
   type SensitiveKind,
   type Settings,
@@ -27,6 +28,7 @@ import { FORMATS } from "../files";
 import { useOn } from "../hooks";
 import { appSettings } from "../settings";
 import { SHORTCUT_GROUPS, actionLabel, heldOf, keyNames, keysOf, reloadShortcuts } from "../shortcuts";
+import { frameOf } from "./selection";
 import { FAMILIES, type Family, PINS, PREFS, type Prefs, TOOLS, type Tool, keyOf, loadPrefs } from "./Editor";
 
 /** The `{token}`s of a file name template; `output::name` in the core replaces them. */
@@ -49,6 +51,7 @@ const KEEP = [
   [3, "prefs.keepDays"],
   [30, "prefs.keepMonth"],
 ] as const satisfies [number, Key][];
+const heldBy = (action: Action) => t("shortcuts.conflict").replace("{action}", actionLabel(action));
 /** What a shortcut or a letter refused for being taken names: the action or the tool that has it. */
 const conflictOf = (error: unknown) => String(error).match(/^conflict:(\w+)$/)?.[1];
 const CLICKS = [
@@ -293,7 +296,7 @@ function Shortcuts() {
       setRefusal(undefined);
     } catch (error) {
       const other = conflictOf(error) as Action | undefined;
-      const text = other ? t("shortcuts.conflict").replace("{action}", actionLabel(other)) : t("shortcuts.invalid");
+      const text = other ? heldBy(other) : t("shortcuts.invalid");
       setRefusal({ action, text });
     }
   };
@@ -356,7 +359,7 @@ function Shortcuts() {
           {rows.map((action) => {
             const label = actionLabel(action);
             const row = view.rows.find((one) => one.action === action)!;
-            const problem = refusal?.action === action ? refusal.text : row.refused && row.on && row.keys ? t("shortcuts.taken") : undefined;
+            const problem = refusal?.action === action ? refusal.text : row.holder ? heldBy(row.holder) : row.refused && row.on && row.keys ? t("shortcuts.taken") : undefined;
             return (
               <Row
                 key={action}
@@ -516,6 +519,75 @@ function After({ settings, change }: PageProps) {
   );
 }
 
+/** As `settings.rs` has it. */
+const LOOK: ProjectLook = { barPlace: "area", barOpacity: 100, frameColor: "#ffffff", frameWidth: 1, frameDim: 52 };
+const PLACES = [
+  ["area", "project.placeArea"],
+  ["top", "project.placeTop"],
+  ["bottom", "project.placeBottom"],
+  ["left", "project.placeLeft"],
+  ["right", "project.placeRight"],
+] as const satisfies [ProjectLook["barPlace"], Key][];
+const SPOTS = {
+  area: "left-1/2 top-[calc(76%+6px)] -translate-x-1/2", top: "left-1/2 top-1 -translate-x-1/2", bottom: "left-1/2 bottom-1 -translate-x-1/2",
+  left: "left-1 top-1/2 -translate-y-1/2", right: "right-1 top-1/2 -translate-y-1/2",
+};
+
+/** The colors a frame or a click can take. */
+function Colors({ label, value, onChange }: { label: string; value: string; onChange: (color: string) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex gap-1.5">
+      {FIXED.map((color) => (
+        <button
+          key={color}
+          role="radio"
+          aria-checked={value === color}
+          aria-label={color.slice(1).toUpperCase()}
+          title={color.slice(1).toUpperCase()}
+          onClick={() => onChange(color)}
+          className={`size-[18px] rounded-full ${value === color ? "shadow-[0_0_0_2px_var(--gc-bg-2),0_0_0_4px_var(--gc-ink)]" : "shadow-[inset_0_0_0_1px_var(--gc-line-2)]"}`}
+          style={{ background: color }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** The bar and the frame of the video projects, on a drawing of the screen. */
+function LookGroup({ settings, change }: PageProps) {
+  const look = settings.projectLook;
+  const set = (patch: Partial<ProjectLook>, save?: boolean) => change({ projectLook: { ...look, ...patch } }, save);
+  const range = (key: "barOpacity" | "frameWidth" | "frameDim", label: Key, min: number, max: number, unit: string, hint?: Key) => (
+    <Row label={t(label)} hint={hint && t(hint)}>
+      <Range label={t(label)} min={min} max={max} value={look[key]} text={`${look[key]} ${unit}`}
+        onChange={(value) => set({ [key]: value }, false)} onCommit={(value) => set({ [key]: value })} />
+    </Row>
+  );
+  return (
+    <Group title={t("project.look")}>
+      <div role="img" aria-label={t("project.lookPreview")} data-look className="relative my-3 h-40 overflow-hidden rounded-lg bg-[linear-gradient(135deg,#8fb4e8,#e8d9b0)]">
+        <div className="absolute inset-x-1/4 top-[22%] bottom-[24%]" style={{ boxShadow: frameOf(look, settings.recDim) }} />
+        <div className={`absolute flex items-center gap-1 rounded-full p-1 ${SPOTS[look.barPlace]}`}>
+          <span className="absolute inset-0 rounded-full bg-gc-bg-2" style={{ opacity: look.barOpacity / 100 }} />
+          <span className="relative h-3 w-8 rounded-full bg-gc-record" />
+          {[0, 1, 2].map((n) => <span key={n} className="relative size-2 rounded-full bg-gc-ink-2" style={{ opacity: look.barOpacity / 100 }} />)}
+        </div>
+      </div>
+      <Row label={t("project.barPlace")}>
+        <Choice label={t("project.barPlace")} options={PLACES.map(([place, key]) => [place, t(key)])} value={look.barPlace} onChange={(barPlace) => set({ barPlace })} />
+      </Row>
+      {range("barOpacity", "project.barOpacity", 40, 100, "%", "project.barOpacityHint")}
+      <Row label={t("project.frameColor")}><Colors label={t("project.frameColor")} value={look.frameColor} onChange={(frameColor) => set({ frameColor })} /></Row>
+      {range("frameWidth", "project.frameWidth", 1, 12, "px")}
+      {range("frameDim", "project.frameDim", 0, 80, "%", "project.frameDimHint")}
+      <div className="border-t border-gc-line py-2 text-right">
+        <button className={`${SECONDARY} disabled:opacity-40`} disabled={Object.entries(LOOK).every(([key, value]) => look[key as keyof ProjectLook] === value)}
+          onClick={() => set(LOOK)}>{t("project.lookReset")}</button>
+      </div>
+    </Group>
+  );
+}
+
 function Recording({ settings, change }: PageProps) {
   const [mics, setMics] = useState<Mics>();
   useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
@@ -531,23 +603,11 @@ function Recording({ settings, change }: PageProps) {
         {toggle("recDimOnly", "prefs.recDimOnly", undefined, { sub: true, dim: !settings.recDim, disabled: !settings.recDim })}
         {toggle("recCursor", "prefs.recCursor")}
       </Group>
+      {studio && <LookGroup settings={settings} change={change} />}
       <Group title={t("prefs.clicks")}>
         {toggle("recClicks", "prefs.recClicks")}
         <Row label={t("prefs.clickColor")} sub dim={!settings.recClicks}>
-          <div role="radiogroup" aria-label={t("prefs.clickColor")} className="flex gap-1.5">
-            {FIXED.map((color) => (
-              <button
-                key={color}
-                role="radio"
-                aria-checked={settings.clickColor === color}
-                aria-label={color.slice(1).toUpperCase()}
-                title={color.slice(1).toUpperCase()}
-                onClick={() => change({ clickColor: color })}
-                className={`size-[18px] rounded-full ${settings.clickColor === color ? "shadow-[0_0_0_2px_var(--gc-bg-2),0_0_0_4px_var(--gc-ink)]" : "shadow-[inset_0_0_0_1px_var(--gc-line-2)]"}`}
-                style={{ background: color }}
-              />
-            ))}
-          </div>
+          <Colors label={t("prefs.clickColor")} value={settings.clickColor} onChange={(clickColor) => change({ clickColor })} />
         </Row>
         <Row label={t("prefs.size")} sub dim={!settings.recClicks}>
           <Range label={t("prefs.size")} min={0} max={100} {...slide(settings, change, "clickSize")} text={sizeName(settings.clickSize)} />

@@ -1,6 +1,7 @@
 //! The capture modes: area (once traced), full screen, previous area, window, timer; and the desktop
 //! icons, hidden for a capture or on demand. Each one ends in `deliver`.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -88,8 +89,22 @@ static LAST: Mutex<Option<(isize, Rect, f64)>> = Mutex::new(None);
 /// The countdown running, 0 when none.
 static COUNTDOWN: AtomicU64 = AtomicU64::new(0);
 static COUNTDOWNS: AtomicU64 = AtomicU64::new(0);
-/// True while KeenShot hides the desktop icons for a capture.
-static ICONS_HIDDEN: Mutex<bool> = Mutex::new(false);
+/// What KeenShot did to the desktop icons for a capture.
+struct Icons {
+    hidden: bool,
+    /// A project take keeps them hidden: a capture made meanwhile leaves them alone.
+    held: bool,
+    /// The file that says so from a project take until they are seen back, for the launch after a stop that restored
+    /// nothing.
+    note: Option<PathBuf>,
+}
+static ICONS: Mutex<Icons> = Mutex::new(Icons {
+    hidden: false,
+    held: false,
+    note: None,
+});
+#[cfg(not(test))]
+use crate::shell as desktop;
 
 /// Runs a mode off the thread of a shortcut handler, which must not block and must not create windows.
 /// `plain`: Shift was held, the capture leaves without the preset of every capture. `then` is what the previous area
@@ -111,7 +126,7 @@ fn run(app: &AppHandle, mode: Mode, plain: bool, then: Then) -> Result<(), Strin
         Mode::Window => surfaces::open_windows(app, then).map_err(crate::text),
         Mode::Timer => timer(app, plain),
         Mode::Icons => {
-            shell::show_icons(!shell::icons_shown());
+            toggle_icons(None);
             Ok(())
         }
     }
@@ -144,36 +159,198 @@ pub fn selection_icons(hide: bool) {
     update_icons(hide, true);
 }
 
-/// Shows the desktop icons again if a capture hid them.
+/// Shows the desktop icons again if a capture hid them, unless a project take keeps them hidden.
 pub fn restore_icons() {
     update_icons(false, false);
 }
 
-fn update_icons(hide: bool, selecting: bool) -> bool {
-    let mut owned = ICONS_HIDDEN
+/// The end of a project take, or of KeenShot: gives back the icons it kept hidden.
+pub fn release_icons() {
+    if !std::mem::take(&mut icons().held) {
+        return restore_icons();
+    }
+    wait_for_desktop();
+    let mut icons = icons();
+    if icons.note.is_some() {
+        icons.give_back();
+    }
+}
+
+/// Waits here for a File Explorer that hangs, before taking the lock of the icons: the thread of the windows takes it
+/// at the end of every selection, and would hang too.
+fn wait_for_desktop() {
+    let _ = desktop::icons();
+}
+
+fn icons() -> std::sync::MutexGuard<'static, Icons> {
+    ICONS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn update_icons(hide: bool, selecting: bool) -> bool {
+    let mut icons = icons();
     if selecting && !surfaces::selecting() {
         return false;
     }
-    #[cfg(not(test))]
-    let (shown, show) = (shell::icons_shown, shell::show_icons);
-    #[cfg(test)]
-    let (shown, show) = {
-        static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-        (
-            || VISIBLE.load(Ordering::SeqCst),
-            |value| {
-                eprintln!("fixture icons visible {value}");
-                VISIBLE.store(value, Ordering::SeqCst)
-            },
-        )
-    };
-    if icon_change(&mut owned, hide, shown) {
-        show(!hide);
-        return true;
+    if icons.held {
+        return false;
     }
-    false
+    // Those a take could not give back are still KeenShot's: their own thread goes on trying (`recover_icons`).
+    if icons.note.is_some() {
+        return false;
+    }
+    let changed = icon_change(&mut icons.hidden, hide, desktop::icons_shown);
+    if changed {
+        desktop::show_icons(!hide);
+    }
+    changed
+}
+
+/// The user shows or hides the icons, whatever a capture did: during a project take, their choice then stays.
+pub fn toggle_icons(show: Option<bool>) {
+    let show = show.unwrap_or(!desktop::icons_shown());
+    let mut icons = icons();
+    desktop::show_icons(show);
+    if icons.note.is_some() {
+        icons.held = false;
+        match show {
+            true => icons.settle(),
+            false => icons.forget(),
+        }
+    }
+}
+
+impl Icons {
+    fn give_back(&mut self) {
+        if desktop::icons() != Ok(true) {
+            desktop::show_icons(true);
+        }
+        self.settle();
+    }
+
+    /// Once they are seen back, nothing is left to restore. Until then the note stays.
+    fn settle(&mut self) {
+        if self.note.is_some() && desktop::icons() == Ok(true) {
+            self.forget();
+        }
+    }
+
+    fn forget(&mut self) {
+        self.hidden = false;
+        if let Some(note) = self.note.take() {
+            match std::fs::remove_file(&note) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    eprintln!("desktop icons note: {error}")
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Hides the icons for a project take, or gives back those its selection hid. `note` is written first: a take can
+/// be killed, and Windows remembers that they are hidden. Refused, they are shown.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn take_icons(note: PathBuf, hide: bool) -> Result<(), String> {
+    if hide || note.exists() {
+        wait_for_desktop();
+    }
+    let mut icons = icons();
+    // Left by a take that could not give them back: hidden, they are KeenShot's and not the user's.
+    if note.exists() {
+        icons.note = Some(note.clone());
+        icons.hidden = true;
+    }
+    if !hide {
+        if icons.note.is_some() {
+            icons.give_back();
+        } else if icon_change(&mut icons.hidden, false, desktop::icons_shown) {
+            desktop::show_icons(true);
+        }
+        return Ok(());
+    }
+    // Found hidden, they stay so.
+    if !icons.hidden && !desktop::icons()? {
+        return Ok(());
+    }
+    if let Err(error) = std::fs::File::create(&note).and_then(|file| file.sync_all()) {
+        if std::mem::take(&mut icons.hidden) {
+            desktop::show_icons(true);
+        }
+        return Err(crate::text(error));
+    }
+    icons.note = Some(note);
+    icons.hidden = true;
+    if desktop::icons() != Ok(false) {
+        desktop::show_icons(false);
+    }
+    if desktop::icons() != Ok(false) {
+        icons.give_back();
+        return Err("the desktop icons cannot be hidden".into());
+    }
+    icons.held = true;
+    Ok(())
+}
+
+/// Whether icons a project take hid could not be shown again.
+pub fn icons_left() -> bool {
+    let icons = icons();
+    icons.note.is_some() && !icons.held
+}
+
+/// Shows the icons a take left hidden, killed or not. An error when that is uncertain: the note then waits for another
+/// try, the next launch or the user's own choice (`toggle_icons`).
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn recover_icons(note: &std::path::Path) -> Result<(), String> {
+    wait_for_desktop();
+    let mut icons = icons();
+    // A take in progress wrote it.
+    if icons.held || !note.exists() {
+        return Ok(());
+    }
+    icons.note = Some(note.into());
+    icons.hidden = true;
+    icons.give_back();
+    match icons.note {
+        None => Ok(()),
+        Some(_) => Err("the desktop icons are still hidden".into()),
+    }
+}
+
+/// A desktop of the tests alone. Its state is in a file when a trial relaunches KeenShot.
+#[cfg(test)]
+pub mod desktop {
+    use std::sync::Mutex;
+
+    /// `None`: Windows does not answer.
+    pub static SHOWN: Mutex<Option<bool>> = Mutex::new(Some(true));
+
+    fn file() -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from(std::env::var_os("KEENSHOT_PREVIEW_TRIAL")?).join("desktop"))
+    }
+
+    pub fn icons() -> Result<bool, String> {
+        let shown = SHOWN.lock().unwrap().ok_or("no desktop")?;
+        Ok(match file().and_then(|file| std::fs::read(file).ok()) {
+            Some(kept) => kept == b"shown",
+            None => shown,
+        })
+    }
+
+    pub fn icons_shown() -> bool {
+        icons().unwrap_or(false)
+    }
+
+    pub fn show_icons(show: bool) {
+        eprintln!("fixture icons visible {show}");
+        if let Some(shown) = SHOWN.lock().unwrap().as_mut() {
+            *shown = show;
+            if let Some(file) = file() {
+                std::fs::write(file, if show { "shown" } else { "hidden" }).unwrap();
+            }
+        }
+    }
 }
 
 fn icon_change(owned: &mut bool, hide: bool, shown: impl FnOnce() -> bool) -> bool {
@@ -622,5 +799,100 @@ mod tests {
         assert!(icon_change(&mut owned, true, || true));
         assert!(!icon_change(&mut owned, false, || true));
         assert!(!owned);
+    }
+
+    /// The desktop is found again as it was, whatever ends the take.
+    #[test]
+    fn a_project_take_gives_the_desktop_back_as_it_found_it() {
+        use super::*;
+        let folder = std::env::temp_dir().join(format!("icons-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let note = folder.join("note");
+        let set = |shown| *desktop::SHOWN.lock().unwrap() = shown;
+        let killed = || {
+            *super::icons() = Icons {
+                hidden: false,
+                held: false,
+                note: None,
+            }
+        };
+        // Stopped, abandoned or failed, the take ends the same way. A capture made meanwhile changes nothing.
+        take_icons(note.clone(), true).unwrap();
+        for _ in 0..2 {
+            assert!(!update_icons(true, false));
+            restore_icons();
+            assert!(!desktop::icons_shown() && note.exists());
+        }
+        release_icons();
+        assert!(desktop::icons_shown() && !note.exists());
+        // Already hidden before the take: they stay hidden, after a kill too.
+        set(Some(false));
+        take_icons(note.clone(), true).unwrap();
+        assert!(!note.exists());
+        release_icons();
+        killed();
+        recover_icons(&note).unwrap();
+        assert!(!desktop::icons_shown());
+        // Killed, then started again.
+        set(Some(true));
+        take_icons(note.clone(), true).unwrap();
+        killed();
+        assert!(!desktop::icons_shown());
+        recover_icons(&note).unwrap();
+        assert!(desktop::icons_shown() && !note.exists());
+        // The desktop does not answer: nothing is claimed, and the note waits for the next try.
+        take_icons(note.clone(), true).unwrap();
+        set(None);
+        release_icons();
+        assert!(icons_left() && note.exists());
+        // While File Explorer hangs, the end of a selection waits for nothing.
+        let hung = desktop::SHOWN.lock().unwrap();
+        let tries = {
+            let note = note.clone();
+            thread::spawn(move || recover_icons(&note))
+        };
+        thread::sleep(Duration::from_millis(100));
+        assert!(ICONS.try_lock().is_ok(), "asked without the lock");
+        let over = thread::spawn(restore_icons);
+        thread::sleep(Duration::from_millis(100));
+        assert!(over.is_finished());
+        drop(hung);
+        assert!(tries.join().unwrap().is_err());
+        // Once it answers, the next try gives them back, and a new take knows they are not the user's.
+        set(Some(false));
+        recover_icons(&note).unwrap();
+        assert!(desktop::icons_shown() && !note.exists());
+        for hide in [true, false] {
+            take_icons(note.clone(), true).unwrap();
+            set(None);
+            release_icons();
+            set(Some(false));
+            take_icons(note.clone(), hide).unwrap();
+            restore_icons();
+            assert_eq!((desktop::icons_shown(), note.exists()), (!hide, hide));
+            release_icons();
+            assert!(desktop::icons_shown() && !note.exists());
+        }
+        take_icons(note.clone(), true).unwrap();
+        set(None);
+        killed();
+        assert!(recover_icons(&note).is_err() && icons_left());
+        set(Some(false));
+        recover_icons(&note).unwrap();
+        assert!(desktop::icons_shown() && !note.exists() && !icons_left());
+        // The user hides them during the take: that choice is theirs, even where they were hidden already.
+        take_icons(note.clone(), true).unwrap();
+        toggle_icons(None);
+        toggle_icons(None);
+        release_icons();
+        assert!(!desktop::icons_shown() && !note.exists());
+        // Those the selection hid come back when the profile keeps them, or when no note can be written.
+        for (hide, note) in [(false, note.clone()), (true, folder.join("none/note"))] {
+            set(Some(true));
+            assert!(update_icons(true, false));
+            assert_eq!(take_icons(note, hide).is_err(), hide);
+            assert!(desktop::icons_shown());
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

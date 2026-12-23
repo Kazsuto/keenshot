@@ -580,7 +580,7 @@ fn run(app: &AppHandle, command: Command) -> Result<(), Problem> {
         Command::History => surfaces::open_history(app).or_else(window),
         Command::Reopen => thumbs::act(app, thumbs::Action::Reopen, None).or_else(failed),
         Command::Icons(show) => {
-            shell::show_icons(show.unwrap_or(!shell::icons_shown()));
+            crate::modes::toggle_icons(show);
             crate::commands::trace(format_args!("icons shown={}", shell::icons_shown()));
             Ok(())
         }

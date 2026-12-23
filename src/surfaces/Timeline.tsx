@@ -91,6 +91,9 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   const visible = (time: number) => left <= time && time <= right;
   const wave = useMemo(sequence, [left, right, url]);
   const points = [0, ...cuts.map(([n]) => n), ...splits, duration].sort((a,b) => a-b);
+  // Those of a removed passage have no place in the film, and come back with it.
+  const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
+  const marked = marks.find(({ time }) => time === at);
   const still = (kind: "still" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.
     const shown = Math.min(time, duration - 1);
@@ -446,7 +449,7 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
   const move = (which: keyof Span | "head", time: number) => seek(reach(which, time));
   const snapped = (time: number, width: number, extra: number[]) => {
     if (!snap) return time;
-    const near = [...points, ...extra, Math.round(time / second) * second].reduce((a,b) => Math.abs(a-time) < Math.abs(b-time) ? a : b);
+    const near = [...points, ...extra, ...marks.map(({ time }) => time), Math.round(time / second) * second].reduce((a,b) => Math.abs(a-time) < Math.abs(b-time) ? a : b);
     return Math.abs(time - near) <= 6 * size / width ? near : time;
   };
   /** The film follows a moving target in stills. */
@@ -585,6 +588,13 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
           <div className="flex gap-1">{[true,false].map(side => <button key={String(side)} className={button + " flex-1"} disabled={!restore}
             onClick={() => edit({ restore: { index: join, left: side, ticks: restore } },cuts[join][0])}>{t(side ? "project.left" : "project.right")}</button>)}</div>
         </>}
+        {marks.length > 0 && <div className="flex gap-2">
+          <select className={field + " min-w-0 flex-1"} aria-label={t("project.marks")} value={marked?.index ?? ""} onChange={e => seek(marks.find(({ index }) => index === Number(e.target.value))!.time)}>
+            <option value="" disabled>{t("project.marks")}</option>
+            {marks.map(({ time, index }, n) => <option key={index} value={index}>{n + 1} · {stamp(time)}</option>)}
+          </select>
+          <button className={button} aria-label={t("project.markRemove")} title={t("project.markRemove")} disabled={!marked} onClick={() => marked && edit({ removeMark: marked.index })}>{t("project.cut")}</button>
+        </div>}
         <Items edit={view.edit} range={range} pick={pick} onPick={setPick}
           onAim={(lane, index, span) => { setError(false); setAiming(aimAt(view.edit, view.size, lane, index, span)); }}
           onChange={(change, span) => void edit(change, span?.start)} />
@@ -623,6 +633,9 @@ export function Timeline({ view, poster, busy, closing, change }: Props) {
           {splits.filter(visible).map(n => <div key={n} className="absolute inset-y-0 border-l border-dashed" style={{left:position(n)}} />)}
           <div className="absolute inset-y-0 w-0.5 bg-gc-record" style={{ left: position(at) }} />
         </div>
+        {marks.map(({ time, index }, n) => visible(time) && <button key={index} data-mark className="absolute bottom-4 z-10 h-4 w-2.5 -translate-x-1/2 rounded-sm bg-gc-warn"
+          aria-label={t("project.markAt").replace("{n}", String(n + 1)) + " " + stamp(time)} title={t("project.markAt").replace("{n}", String(n + 1)) + " " + stamp(time)}
+          disabled={busy} style={{left:position(time)}} onClick={() => seek(time)} />)}
         {(["start","end"] as const).map(side => visible(range[side]) && <div key={side}
           {...slider(side,range[side],t(side==="start"?"retouch.start":"retouch.end"))}
           className="absolute bottom-0 h-8 w-3 -translate-x-1/2 cursor-ew-resize touch-none rounded bg-gc-primary text-center leading-8 text-white"

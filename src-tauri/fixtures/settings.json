@@ -91,6 +91,25 @@
     "pin": true
   },
   "editProject": false,
+  "demo": {
+    "on": true,
+    "seconds": 5,
+    "ratio": "16:9",
+    "hideIcons": false,
+    "bar": "vertical",
+    "aids": false,
+    "prompter": true,
+    "prompterSize": 40,
+    "prompterSpeed": 30,
+    "prompterOpacity": 70
+  },
+  "projectLook": {
+    "barPlace": "top",
+    "barOpacity": 60,
+    "frameColor": "#ff4f8b",
+    "frameWidth": 4,
+    "frameDim": 20
+  },
   "recBar": false,
   "recCountdown": true,
   "recCountdownSeconds": 5,

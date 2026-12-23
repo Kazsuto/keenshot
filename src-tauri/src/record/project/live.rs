@@ -28,6 +28,10 @@ use window::Seen;
 const NO_WINDOW: &str = "window unavailable";
 /// The take stopped, but its file could not be closed: it stays among the interrupted ones.
 const UNFINISHED: &str = "unfinished take";
+/// Windows would show the tool in the film.
+pub const EXPOSED: &str = "visible in captures";
+/// In the data folder, while a take keeps the desktop icons hidden.
+const ICONS_NOTE: &str = "icons-hidden";
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -97,12 +101,33 @@ pub fn control(window: WebviewWindow, action: Control) -> Result<(), String> {
     live.controls
         .as_ref()
         .ok_or(NO_BAR)?
-        .send(if matches!(action, Control::Erase) {
-            Action::Erase
-        } else {
-            Action::GesturesOff
+        .send(match action {
+            Control::Erase => Action::Erase,
+            Control::Mark => Action::Mark,
+            _ => Action::GesturesOff,
         })
         .map_err(crate::text)
+}
+
+/// What the prompter shows. Private: it lives here alone, never in a file, a log, a broadcast or an answer to an
+/// agent, and leaves with KeenShot.
+static PROMPTER: Mutex<String> = Mutex::new(String::new());
+const PROMPTER_LIMIT: usize = 100_000;
+
+/// The text, after `new` took its place when the selection's bar sends one.
+pub fn prompter(window: WebviewWindow, new: Option<String>) -> Result<String, String> {
+    let owner = manual(&window);
+    if !owner && (new.is_some() || !window.label().starts_with("prompter-")) {
+        return Err("manual selection required".into());
+    }
+    let mut text = PROMPTER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(new) = new {
+        if new.len() > PROMPTER_LIMIT {
+            return Err("text too long".into());
+        }
+        *text = new;
+    }
+    Ok(text.clone())
 }
 
 struct Preview {
@@ -451,18 +476,28 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         .transpose()
         .map_err(no_window)?;
     let targets = endpoints(&window, &plan.inputs)?;
+    let own = devices::settings(&app);
+    // The profile changes this take, and nothing the user set for the others.
+    let demo = own.demo.on.then(|| own.demo.clone());
     let settings = Settings {
+        rec_countdown: demo.as_ref().map_or(own.rec_countdown, |d| d.seconds > 0),
+        rec_countdown_seconds: demo
+            .as_ref()
+            .map_or(own.rec_countdown_seconds, |d| d.seconds),
+        hide_icons: demo.as_ref().map_or(own.hide_icons, |d| d.hide_icons),
         rec_bar: true,
         rec_keys: false,
         rec_clicks: false,
         rec_cursor: plan.cursor,
         rec_mic_device: plan.inputs.device,
-        ..devices::settings(&app)
+        ..own
     };
     let (data, temp) = devices::paths(&app)?;
     let (tx, rx) = mpsc::channel();
     let delay = crate::record::countdown(request.delay, &settings);
-    let status = Status {
+    let layout = demo.as_ref().map(|d| d.bar).unwrap_or_default();
+    let mut status = Status {
+        layout,
         gestures: plan.gestures,
         isolated: target.is_some(),
         countdown: delay,
@@ -495,9 +530,48 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
             abandon: false,
         });
     }
+    // Before the bar: the take starts only once it is up, and the desktop has long been drawn again.
+    if let Err(error) = modes::take_icons(data.join(ICONS_NOTE), settings.hide_icons) {
+        eprintln!("desktop icons: {error}");
+        devices::tell(&app, "projectIconsKept");
+    }
+    // The button does the same.
+    if let Some(message) = devices::marking(&app, true) {
+        devices::tell(&app, message);
+    }
+    if demo.as_ref().is_some_and(|d| d.aids) {
+        use crate::shortcuts::Action::{RecordMark, RecordPause, RecordScreen};
+        status.aids = crate::shortcuts::working(&app, &[RecordScreen, RecordPause, RecordMark]);
+        set_state(&app, |s| s.project = Some(status.clone()));
+    }
     if let Err(e) = devices::show(&window, &request, target.is_some(), &settings) {
         cleanup(&app);
+        // The selection is gone: its page can no longer say it.
+        if e.contains(EXPOSED) {
+            devices::tell(&app, "projectExposed");
+        }
         return Err(e);
+    }
+    let text = !PROMPTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .trim()
+        .is_empty();
+    if demo.is_some_and(|d| d.prompter) {
+        if !text {
+            // As after each launch: the text is in memory alone.
+            devices::tell(&app, "projectPrompterEmpty");
+        } else if let Err(error) = devices::prompter(&app, &request) {
+            eprintln!("prompter: {error}");
+            devices::tell(
+                &app,
+                if error.contains(EXPOSED) {
+                    "projectPrompterExposed"
+                } else {
+                    "projectPrompterFailed"
+                },
+            );
+        }
     }
     set_state(&app, |_| {});
     let chosen = Arc::new(Mutex::new((targets.apps.clone(), Instant::now())));
@@ -546,7 +620,43 @@ fn unheard(apps: &[Heard]) -> Vec<AppLevel> {
 
 fn cleanup(app: &AppHandle) {
     *BAR.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    devices::marking(app, false);
     devices::end(app);
+    modes::release_icons();
+    devices::check_toast(app);
+    if modes::icons_left() {
+        bring_back(app, 2);
+    }
+}
+
+/// At launch, after a take that was killed. At sign-in the desktop can come up long after KeenShot.
+pub fn recover_desktop(app: &AppHandle) {
+    bring_back(app, 29);
+}
+
+/// Tries to show the icons a take left hidden until they are back, whoever brings them, and says it at the try numbered
+/// `patience`.
+fn bring_back(app: &AppHandle, patience: usize) {
+    let Ok(note) = devices::paths(app).map(|(data, _)| data.join(ICONS_NOTE)) else {
+        return;
+    };
+    if !note.exists() {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        for turn in 0.. {
+            match modes::recover_icons(&note) {
+                Ok(()) => return devices::check_toast(&app),
+                Err(error) if turn == patience => eprintln!("desktop icons: {error}"),
+                Err(_) => {}
+            }
+            if turn == patience {
+                devices::tell(&app, "projectIconsLeft");
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    });
 }
 
 pub fn retry_removals(app: &AppHandle) {
@@ -581,7 +691,7 @@ impl Session<'_> {
     fn cancelled(&self) -> bool {
         self.rx
             .recv_timeout(Duration::from_millis(20))
-            .is_ok_and(|action| action != Action::Pause)
+            .is_ok_and(|action| !matches!(action, Action::Pause | Action::Mark))
     }
 
     fn run(&mut self) -> Result<(), String> {
@@ -815,6 +925,7 @@ fn drive(
                     eprintln!("gestures: {error}");
                 }
             }
+            Some(Action::Mark) => take.mark(),
             _ => {}
         }
         let toggle = order == Some(Action::Pause);
@@ -933,6 +1044,7 @@ fn drive(
                 }
             }
             status.picture = Some(take.picture.clone());
+            status.marks = take.marks.len();
             if let Some((w, h)) = session.target.as_ref().and_then(|target| target.size()) {
                 let (_, _, right, bottom) = session.request.rect;
                 status.cropped = w & !1 > right || h & !1 > bottom;

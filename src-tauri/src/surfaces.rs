@@ -101,6 +101,8 @@ struct Recording {
     area: (u32, u32, u32, u32),
     dim: bool,
     only: bool,
+    /// Drawn as the settings of the projects say (`ProjectLook`).
+    project: bool,
 }
 /// The application in front, and its window title, when the last capture started.
 static SOURCE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
@@ -539,6 +541,17 @@ fn resync(app: AppHandle) {
         if let Err(error) = sync_overlays(&app) {
             eprintln!("overlays: {error}");
         }
+        // Windows moves the windows of a screen that left, some time after it said so.
+        #[cfg(all(not(test), debug_assertions, feature = "studio"))]
+        for _ in 0..5 {
+            if crate::record::state().project.is_none() {
+                break;
+            }
+            if let Err(error) = reach_tools(&app) {
+                eprintln!("tools of the take: {error}");
+            }
+            thread::sleep(Duration::from_millis(400));
+        }
     });
 }
 
@@ -688,6 +701,7 @@ pub fn start_recording(
         area: (x, y, right - x, bottom - y),
         dim: settings.rec_dim,
         only: settings.rec_dim_only,
+        project: crate::record::state().project.is_some(),
     };
     let _ = app.emit("overlay:record", showing);
     *RECORDED.lock().unwrap() = Some((monitor, rect));
@@ -747,6 +761,7 @@ pub fn start_scrolling(
             area: (x, y, right - x, bottom - y),
             dim: true,
             only: false,
+            project: false,
         },
     );
     if let Err(error) = open_bar_under(app, monitor, rect, "scrollbar", SCROLL_BAR) {
@@ -774,19 +789,16 @@ pub fn end_recording(app: &AppHandle) {
     *RECORDED.lock().unwrap() = None;
     undim(app);
     close(app, "recbar");
+    close(app, "prompter");
 }
 
 /// The screen and area of the recording in progress, for `show_record_bar`.
 static RECORDED: Mutex<Option<(isize, capture::Rect)>> = Mutex::new(None);
 
 fn record_bar_size() -> (f64, f64) {
-    match crate::record::state().project {
-        Some(project) => match project.applications() {
-            0 => (558., 88.),
-            lines => (558., 92. + 16. * lines as f64),
-        },
-        None => RECORD_BAR,
-    }
+    crate::record::state()
+        .project
+        .map_or(RECORD_BAR, |project| project.bar())
 }
 
 /// Opens the recording's control bar, if it is not open already (the settings can leave it out).
@@ -809,6 +821,247 @@ pub fn show_record_bar(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Left, top, right and bottom.
+type Sides = [f64; 4];
+
+/// An area of `monitor`, the work area around it, and their scale, in physical pixels of the desktop.
+fn around(
+    app: &AppHandle,
+    monitor: isize,
+    rect: capture::Rect,
+) -> tauri::Result<(Sides, Sides, f64)> {
+    let screen = capture::monitor_rect(monitor).map_err(|_| tauri::Error::WindowNotFound)?;
+    let (left, top) = (f64::from(screen.left), f64::from(screen.top));
+    let area = [
+        left + f64::from(rect.0),
+        top + f64::from(rect.1),
+        left + f64::from(rect.2),
+        top + f64::from(rect.3),
+    ];
+    let found = app
+        .monitor_from_point((area[0] + area[2]) / 2., (area[1] + area[3]) / 2.)?
+        .ok_or(tauri::Error::WindowNotFound)?;
+    Ok((area, work_of(&found), found.scale_factor()))
+}
+
+fn work_of(monitor: &tauri::Monitor) -> Sides {
+    let work = monitor.work_area();
+    let (left, top) = (f64::from(work.position.x), f64::from(work.position.y));
+    [
+        left,
+        top,
+        left + f64::from(work.size.width),
+        top + f64::from(work.size.height),
+    ]
+}
+
+/// Under the area, above it when the screen ends first, inside its bottom when neither fits.
+fn bar_spot(area: Sides, work: Sides, (width, height): (f64, f64), gap: f64) -> (f64, f64) {
+    let [left, top, right, bottom] = area;
+    let y = if bottom + gap + height <= work[3] {
+        bottom + gap
+    } else if top - gap - height >= work[1] {
+        top - gap - height
+    } else {
+        bottom.min(work[3]) - 2.0 * gap - height
+    };
+    let x = ((left + right) / 2.0 - width / 2.0)
+        .clamp(work[0] + gap, (work[2] - width - gap).max(work[0] + gap));
+    (x, y)
+}
+
+/// Where the user wants the bar of a project, whole on the screen.
+fn project_bar_spot(
+    area: Sides,
+    work: Sides,
+    size: (f64, f64),
+    gap: f64,
+    place: settings::BarPlace,
+    vertical: bool,
+) -> (f64, f64) {
+    use settings::BarPlace;
+    let (width, height) = size;
+    let middle = (
+        (work[0] + work[2] - width) / 2.,
+        (work[1] + work[3] - height) / 2.,
+    );
+    let (far_x, far_y) = (work[2] - gap - width, work[3] - gap - height);
+    let (x, y) = match place {
+        BarPlace::Area if vertical => {
+            let x = if area[2] + gap + width <= work[2] {
+                area[2] + gap
+            } else if area[0] - gap - width >= work[0] {
+                area[0] - gap - width
+            } else {
+                area[2] - 2. * gap - width
+            };
+            (x, (area[1] + area[3] - height) / 2.)
+        }
+        BarPlace::Area => bar_spot(area, work, size, gap),
+        BarPlace::Top => (middle.0, work[1] + gap),
+        BarPlace::Bottom => (middle.0, far_y),
+        BarPlace::Left => (work[0] + gap, middle.1),
+        BarPlace::Right => (far_x, middle.1),
+    };
+    within(work, [x, y, x + width, y + height])
+}
+
+/// The place of `glass`, moved as little as it takes to be whole in `work`; its top left, where the stop button is,
+/// when it is too large.
+fn within(work: Sides, glass: Sides) -> (f64, f64) {
+    let along = |from: usize| {
+        let size = glass[from + 2] - glass[from];
+        glass[from].min(work[from + 2] - size).max(work[from])
+    };
+    (along(0), along(1))
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn overlap(a: Sides, b: Sides) -> f64 {
+    let side = |from: usize| (a[from + 2].min(b[from + 2]) - a[from].max(b[from])).max(0.);
+    side(0) * side(1)
+}
+
+/// Where a tool of a take goes once the screens changed: nowhere while one of them shows it whole, else onto the
+/// one that shows most of it, or the closest.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn brought_back(glass: Sides, works: &[Sides]) -> Option<(f64, f64)> {
+    let moved = |work: &Sides| {
+        let (x, y) = within(*work, glass);
+        ((x - glass[0]).abs() + (y - glass[1]).abs(), (x, y))
+    };
+    let (far, spot) = works.iter().map(moved).min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (far > 0.).then_some(spot)
+}
+
+/// The prompter, in logical pixels.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+const PROMPTER: (f64, f64) = (560., 260.);
+
+/// Beside the area and off the bar where the screen has room, else at the top of the screen, or at its bottom.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn prompter_spot(
+    area: Sides,
+    work: Sides,
+    (width, height): (f64, f64),
+    gap: f64,
+    bar: Option<Sides>,
+) -> (f64, f64) {
+    let middle = (work[0] + work[2] - width) / 2.;
+    let x = (area[0] + area[2] - width) / 2.;
+    let y = (area[1] + area[3] - height) / 2.;
+    let spots = [
+        (x, area[1] - gap - height),
+        (area[2] + gap, y),
+        (area[0] - gap - width, y),
+        (x, area[3] + gap),
+        (middle, work[1] + gap),
+        (middle, work[3] - gap - height),
+    ];
+    let glass = |(x, y): (f64, f64)| [x, y, x + width, y + height];
+    let free = |spot: &(f64, f64)| {
+        within(work, glass(*spot)) == *spot
+            && bar.is_none_or(|bar| overlap(bar, glass(*spot)) == 0.)
+    };
+    let spot = spots.into_iter().find(free).unwrap_or(spots[4]);
+    within(work, glass(spot))
+}
+
+/// Opens the prompter of a project's take. It never shows where a capture would show it.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn open_prompter(app: &AppHandle, monitor: isize, rect: capture::Rect) -> Result<(), String> {
+    let (area, work, scale) = around(app, monitor, rect).map_err(crate::text)?;
+    let bar = tools(app).find(|window| window.label().starts_with("recbar-"));
+    let spot = prompter_spot(
+        area,
+        work,
+        (PROMPTER.0 * scale, PROMPTER.1 * scale),
+        RECORD_BAR_GAP * scale,
+        bar.and_then(|bar| glass_of(&bar).ok())
+            .map(|(glass, _)| glass),
+    );
+    let label = format!("prompter-{}", crate::history::now_id());
+    let window = surface(app, &label, "prompter")
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .build()
+        .map_err(crate::text)?;
+    let placed = || {
+        window.set_position(PhysicalPosition::new(spot.0, spot.1))?;
+        window.set_size(LogicalSize::new(PROMPTER.0, PROMPTER.1))
+    };
+    let ready = placed()
+        .map_err(crate::text)
+        .and_then(|()| match kept_out(&window) {
+            true => window.show().map_err(crate::text),
+            false => Err(crate::record::project::live::EXPOSED.into()),
+        });
+    if ready.is_err() {
+        let _ = window.close();
+    }
+    ready
+}
+
+/// Whether Windows keeps `window` out of every capture. Asking it to is not enough: it can refuse.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn excluded(window: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+    let mut affinity = 0;
+    // SAFETY: `affinity` is a writable local; any handle is accepted, valid or not.
+    unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.is_ok()
+        && affinity == WDA_EXCLUDEFROMCAPTURE.0
+}
+
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+fn kept_out(window: &WebviewWindow) -> bool {
+    capturable() || window.hwnd().is_ok_and(excluded)
+}
+
+/// The bar and the prompter of the take in progress.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+fn tools(app: &AppHandle) -> impl Iterator<Item = WebviewWindow> {
+    app.webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("recbar-") || label.starts_with("prompter-"))
+        .map(|(_, window)| window)
+}
+
+/// What such a window shows, without the ring around a glass, and the width of that ring.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+fn glass_of(window: &WebviewWindow) -> tauri::Result<(Sides, f64)> {
+    let (at, size) = (window.outer_position()?, window.outer_size()?);
+    let ring = match window.label().starts_with("prompter-") {
+        true => 0.,
+        false => MARGIN * window.scale_factor()?,
+    };
+    let (left, top) = (f64::from(at.x), f64::from(at.y));
+    let glass = [
+        left + ring,
+        top + ring,
+        left + f64::from(size.width) - ring,
+        top + f64::from(size.height) - ring,
+    ];
+    Ok((glass, ring))
+}
+
+/// Brings the tools of a project's take back on a screen: one that held them may be gone, and the take waits for its
+/// stop button.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+fn reach_tools(app: &AppHandle) -> tauri::Result<()> {
+    let works: Vec<Sides> = app.available_monitors()?.iter().map(work_of).collect();
+    for window in tools(app) {
+        let (glass, ring) = glass_of(&window)?;
+        if let Some((x, y)) = brought_back(glass, &works) {
+            window.set_position(PhysicalPosition::new(x - ring, y - ring))?;
+        }
+    }
+    Ok(())
+}
+
 /// A control bar (`RecordBar.tsx`, `ScrollBar.tsx`: `route`, its glass `bar` in logical pixels) under the area,
 /// above it when the screen ends first, inside its bottom when neither fits. It never takes the keyboard from
 /// the application under the area.
@@ -819,53 +1072,34 @@ fn open_bar_under(
     route: &str,
     bar: (f64, f64),
 ) -> tauri::Result<()> {
-    let screen = capture::monitor_rect(monitor).map_err(|_| tauri::Error::WindowNotFound)?;
-    let (left, top) = (
-        screen.left as f64 + rect.0 as f64,
-        screen.top as f64 + rect.1 as f64,
-    );
-    let (right, bottom) = (
-        screen.left as f64 + rect.2 as f64,
-        screen.top as f64 + rect.3 as f64,
-    );
-    let center = ((left + right) / 2.0, (top + bottom) / 2.0);
-    let Some(found) = app.monitor_from_point(center.0, center.1)? else {
-        return Err(tauri::Error::WindowNotFound);
+    let (area, work, scale) = around(app, monitor, rect)?;
+    let size = (bar.0 * scale, bar.1 * scale);
+    let (gap, margin) = (RECORD_BAR_GAP * scale, MARGIN * scale);
+    let project = (route == "recbar")
+        .then(|| crate::record::state().project)
+        .flatten();
+    let (glass_x, glass_y) = match &project {
+        Some(project) => {
+            let place = settings::get(app).project_look.bar_place;
+            project_bar_spot(area, work, size, gap, place, project.vertical())
+        }
+        None => bar_spot(area, work, size, gap),
     };
-    let (scale, area) = (found.scale_factor(), found.work_area());
-    let (area_top, area_left) = (area.position.y as f64, area.position.x as f64);
-    let (area_bottom, area_right) = (
-        area_top + area.size.height as f64,
-        area_left + area.size.width as f64,
-    );
-    let (glass_w, glass_h, gap, margin) = (
-        bar.0 * scale,
-        bar.1 * scale,
-        RECORD_BAR_GAP * scale,
-        MARGIN * scale,
-    );
-    let glass_y = if bottom + gap + glass_h <= area_bottom {
-        bottom + gap
-    } else if top - gap - glass_h >= area_top {
-        top - gap - glass_h
-    } else {
-        bottom.min(area_bottom) - 2.0 * gap - glass_h
-    };
-    let glass_x = (center.0 - glass_w / 2.0).clamp(
-        area_left + gap,
-        (area_right - glass_w - gap).max(area_left + gap),
-    );
     let label = format!("{route}-{}", crate::history::now_id());
-    let project = route == "recbar" && crate::record::state().project.is_some();
     let window = surface(app, &label, route)
         .skip_taskbar(true)
         .always_on_top(true)
         .visible(false)
         .focused(false)
-        .focusable(project)
+        .focusable(project.is_some())
         .build()?;
     #[cfg(all(not(test), debug_assertions, feature = "studio"))]
-    if project {
+    if let Some(project) = project {
+        // A window filmed alone never shows what lies over it.
+        if !project.isolated && !kept_out(&window) {
+            let _ = window.close();
+            return Err(std::io::Error::other(crate::record::project::live::EXPOSED).into());
+        }
         crate::record::project::live::watch_bar(&window);
     }
     through_margin(app, &window);
@@ -1291,6 +1525,117 @@ pub fn toast_lines(app: &AppHandle, lines: usize) {
     toast_route(app, "textCopied", &format!("&n={lines}"));
 }
 
+/// How long a message of a video project waits to be read, once another covered it.
+#[derive(PartialEq)]
+enum Wait {
+    /// While its take goes on.
+    Take,
+    /// While the desktop icons are not seen back.
+    Icons,
+    Read,
+}
+
+/// The messages that wait for the user, each by its name: the others follow one another.
+fn wait_of(key: &str) -> Option<Wait> {
+    Some(match key {
+        "projectIconsKept"
+        | "projectMarkTaken"
+        | "projectMarkUsed"
+        | "projectPrompterEmpty"
+        | "projectPrompterExposed"
+        | "projectPrompterFailed" => Wait::Take,
+        "projectIconsLeft" => Wait::Icons,
+        "projectExposed" | "projectFailed" | "projectNoWindow" | "projectOpenFailed"
+        | "projectUndeleted" | "projectUnfinished" => Wait::Read,
+        _ => return None,
+    })
+}
+
+/// Whether what a message says is still true.
+fn holds(key: &str) -> bool {
+    match wait_of(key) {
+        Some(Wait::Take) => crate::record::state().project.is_some(),
+        Some(Wait::Icons) => modes::icons_left(),
+        _ => true,
+    }
+}
+
+/// The message on screen, by the number of its opening, and those it covered that are still to be read.
+#[derive(Default)]
+struct Messages {
+    opened: u64,
+    shown: Option<String>,
+    covered: Vec<String>,
+}
+static MESSAGES: Mutex<Messages> = Mutex::new(Messages {
+    opened: 0,
+    shown: None,
+    covered: Vec::new(),
+});
+
+impl Messages {
+    fn show(&mut self, key: &str) -> u64 {
+        let old = self.shown.replace(key.into());
+        self.covered.retain(|covered| covered != key);
+        self.covered.extend(old.filter(|old| {
+            // The offer to recover a recording also waits under a project's message.
+            old != key && (wait_of(old).is_some() || old == "recovery" && wait_of(key).is_some())
+        }));
+        self.opened += 1;
+        self.opened
+    }
+
+    /// Whether the message closed is the last one shown: one it covered can come back (`next`).
+    fn closed(&mut self, opening: u64) -> bool {
+        opening == self.opened && self.shown.take().is_some()
+    }
+
+    /// The message to show again, unless another took the place meanwhile.
+    fn next(&mut self, opening: u64) -> Option<String> {
+        (opening == self.opened)
+            .then(|| self.covered.pop())
+            .flatten()
+    }
+
+    /// Forgets the covered messages that are no longer true, and says whether the one on screen is among them.
+    fn outdated(&mut self, stale: &[String]) -> bool {
+        self.covered.retain(|covered| !stale.contains(covered));
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| stale.contains(shown))
+    }
+}
+
+fn messages() -> std::sync::MutexGuard<'static, Messages> {
+    MESSAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Drops the messages no longer true, and says whether the one on screen is among them. Asked without the lock of the
+/// messages, and never on the thread of the windows: the answer can wait for File Explorer.
+fn outdated() -> bool {
+    let kept: Vec<String> = {
+        let messages = messages();
+        messages
+            .covered
+            .iter()
+            .chain(&messages.shown)
+            .cloned()
+            .collect()
+    };
+    let stale: Vec<String> = kept.into_iter().filter(|key| !holds(key)).collect();
+    messages().outdated(&stale)
+}
+
+/// Closes the message on screen if what it says is no longer true, and forgets those it covers likewise.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn check_toast(app: &AppHandle) {
+    if outdated() {
+        close(app, "toast");
+    }
+}
+
 /// A message, `query` adding to its route what it shows.
 fn toast_route(app: &AppHandle, key: &str, query: &str) {
     // A confirmation never hides an error just shown (a black shot, then "copied"): the error must be read.
@@ -1314,6 +1659,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
     drop(error_at);
     let width = match key {
         "recovery" | "networkFile" | "channelFailed" => 460.0,
+        _ if wait_of(key).is_some() => 460.0,
         "saved"
         | "noOcrLanguage"
         | "linkFound"
@@ -1322,6 +1668,7 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         | "settingsFailed" => 400.0,
         _ => 360.0,
     };
+    let opening = messages().show(key);
     if let Err(error) = floating(
         app,
         "toast",
@@ -1331,6 +1678,31 @@ fn toast_route(app: &AppHandle, key: &str, query: &str) {
         false,
     ) {
         eprintln!("toast {key}: {error}");
+        return;
+    }
+    let last = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("toast-"))
+        .max_by_key(|(label, _)| label[6..].parse::<u64>().ok());
+    if let Some((_, window)) = last {
+        let app = app.clone();
+        window.on_window_event(move |event| {
+            if !matches!(event, WindowEvent::Destroyed) {
+                return;
+            }
+            if messages().closed(opening) {
+                let app = app.clone();
+                // Not on the thread of the events, which must neither create a window nor wait.
+                thread::spawn(move || {
+                    outdated();
+                    let next = messages().next(opening);
+                    if let Some(key) = next {
+                        toast(&app, &key);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1415,6 +1787,61 @@ mod tests {
     }
 
     #[test]
+    fn a_message_of_a_project_comes_back_after_the_one_that_covered_it() {
+        let mut messages = Messages::default();
+        let close = |messages: &mut Messages, opening, stale: &[&str]| {
+            let stale: Vec<String> = stale.iter().map(|key| key.to_string()).collect();
+            messages.closed(opening).then(|| {
+                messages.outdated(&stale);
+                messages.next(opening)
+            })?
+        };
+        let first = messages.show("projectIconsLeft");
+        let second = messages.show("black");
+        assert_eq!(
+            close(&mut messages, first, &[]),
+            None,
+            "covered, not closed"
+        );
+        let next = close(&mut messages, second, &[]);
+        assert_eq!(next.as_deref(), Some("projectIconsLeft"));
+        let again = messages.show("projectIconsLeft");
+        assert_eq!(close(&mut messages, again, &[]), None, "read and closed");
+        // No longer true, it never comes back.
+        messages.show("projectUndeleted");
+        messages.show("projectMarkUsed");
+        let over = messages.show("projectFailed");
+        let next = close(&mut messages, over, &["projectMarkUsed"]);
+        assert_eq!(next.as_deref(), Some("projectUndeleted"));
+        assert!(!holds("projectMarkUsed"), "no take goes on");
+        // The end of a take forgets what it covered, before the next one makes it true again.
+        messages.show("projectMarkUsed");
+        let over = messages.show("projectFailed");
+        assert!(!messages.outdated(&["projectMarkUsed".into()]));
+        assert_eq!(close(&mut messages, over, &[]), None);
+        let used = messages.show("projectMarkUsed");
+        assert!(messages.outdated(&["projectMarkUsed".into()]));
+        assert_eq!(close(&mut messages, used, &[]), None);
+        // Another message shown before the covered one comes back keeps its place.
+        messages.show("projectUndeleted");
+        let over = messages.show("copied");
+        assert!(messages.closed(over));
+        let newer = messages.show("saved");
+        assert_eq!(messages.next(over), None);
+        let next = close(&mut messages, newer, &[]);
+        assert_eq!(next.as_deref(), Some("projectUndeleted"));
+        // A message a project covers comes back too; those of the photos follow one another as before.
+        messages.show("recovery");
+        let over = messages.show("projectNoWindow");
+        assert_eq!(close(&mut messages, over, &[]).as_deref(), Some("recovery"));
+        for photo in ["recovery", "historyDeleteFailed", "recordFailed"] {
+            messages.show(photo);
+            let over = messages.show("copied");
+            assert_eq!(close(&mut messages, over, &[]), None);
+        }
+    }
+
+    #[test]
     fn a_surface_stays_on_the_app_s_own_pages() {
         let own = |url: &str| own_page(&url.parse().unwrap());
         assert!(own("http://tauri.localhost/index.html?surface=editor"));
@@ -1479,9 +1906,89 @@ mod tests {
             "windows-0",
             "thumbs",
             "pin-2",
+            "prompter-1",
         ] {
             assert!(!shown_in_captures(label), "{label}");
         }
+    }
+
+    /// Two screens side by side, each with its taskbar at the bottom.
+    #[test]
+    fn the_tools_of_a_take_stay_whole_and_within_reach() {
+        use settings::BarPlace::{self, *};
+        let works = [[0., 0., 1920., 1040.], [1920., 0., 3840., 1040.]];
+        let (wide, tall) = ((360., 92.), (208., 216.));
+        let whole = [1920., 0., 3840., 1080.];
+        let small = [2300., 300., 2900., 700.];
+        let spot = |area, size, place: BarPlace, vertical| {
+            project_bar_spot(area, works[1], size, 12., place, vertical)
+        };
+        assert_eq!(spot(small, wide, Area, false), (2420., 712.), "under it");
+        assert_eq!(spot(small, tall, Area, true), (2912., 392.), "beside it");
+        for place in [Area, Top, Bottom, Left, Right] {
+            for (size, vertical) in [(wide, false), (tall, true)] {
+                for area in [whole, small, [1920., 0., 1960., 40.]] {
+                    let (x, y) = spot(area, size, place, vertical);
+                    let glass = [x, y, x + size.0, y + size.1];
+                    assert_eq!(
+                        overlap(glass, works[1]),
+                        size.0 * size.1,
+                        "{place:?} {area:?}"
+                    );
+                    // The prompter never lies over the stop button.
+                    let (px, py) = prompter_spot(area, works[1], (560., 260.), 12., Some(glass));
+                    let prompter = [px, py, px + 560., py + 260.];
+                    assert_eq!(overlap(prompter, works[1]), 560. * 260.);
+                    assert_eq!(overlap(prompter, glass), 0., "{place:?} {area:?}");
+                }
+            }
+        }
+        // Its screen is unplugged, or shrinks under it: back in sight, else left where the user put it.
+        let glass = [3400., 900., 3760., 992.];
+        assert_eq!(brought_back(glass, &works), None);
+        assert_eq!(brought_back(glass, &works[..1]), Some((1560., 900.)));
+        let shrunk = [works[0], [1920., 0., 3200., 680.]];
+        assert_eq!(brought_back(glass, &shrunk), Some((2840., 588.)));
+        // Larger than the screen left, it shows its top left, where the stop button is.
+        assert_eq!(brought_back(glass, &[[0., 0., 300., 80.]]), Some((0., 0.)));
+        assert_eq!(brought_back(glass, &[]), None);
+    }
+
+    /// What Windows says of a window, not what was asked of it. The window is never shown.
+    #[test]
+    fn a_tool_counts_as_hidden_only_once_windows_says_so() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+            WDA_MONITOR, WDA_NONE, WS_POPUP,
+        };
+        // SAFETY: a hidden window owned and destroyed by this thread.
+        let seen = unsafe {
+            let name = windows::core::w!("STATIC");
+            let window = CreateWindowExW(
+                Default::default(),
+                name,
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            // Black in the film is no exclusion.
+            let seen = [WDA_NONE, WDA_MONITOR, WDA_EXCLUDEFROMCAPTURE].map(|affinity| {
+                SetWindowDisplayAffinity(window, affinity).unwrap();
+                excluded(window)
+            });
+            DestroyWindow(window).unwrap();
+            assert!(!excluded(window));
+            seen
+        };
+        assert_eq!(seen, [false, false, true]);
     }
 
     #[test]

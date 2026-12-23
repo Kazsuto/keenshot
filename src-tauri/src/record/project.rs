@@ -8,7 +8,7 @@ mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;
-use crate::video_project::{storage::Storage, Role, SOURCE};
+use crate::video_project::{storage::Storage, Role, MAX_MARKS, SOURCE};
 
 fn role(input: &Input) -> Role {
     match input {
@@ -50,6 +50,8 @@ pub(crate) struct Take<'a> {
     /// The slots of the last second that got a new picture.
     distinct: std::collections::VecDeque<i64>,
     fresh: bool,
+    /// Where the pictures the user marked start, in the film.
+    marks: Vec<i64>,
 }
 
 /// A refused write is remembered by the take, whoever asked for it and whatever is told next.
@@ -165,6 +167,7 @@ impl<'a> Take<'a> {
             picture,
             distinct: Default::default(),
             fresh: false,
+            marks: Vec::new(),
         })
     }
 
@@ -208,6 +211,24 @@ impl<'a> Take<'a> {
 
     pub fn active_at(&self, at: i64) -> Option<i64> {
         self.clock.active_at(at)
+    }
+
+    /// Marks the picture on screen: the last one of the film while the take is paused.
+    pub fn mark(&mut self) {
+        let at = self.active_at(self.last).unwrap_or(self.clock.elapsed);
+        let mut slot = nearest(at, self.fps);
+        if !self.armed {
+            slot = slot.min(self.next - 1);
+        }
+        let at = boundary(slot.max(0), self.fps);
+        if self.marks.contains(&at) || self.marks.len() >= MAX_MARKS {
+            return;
+        }
+        self.marks.push(at);
+        // For a take that is killed. This one keeps its marks either way.
+        if let Err(error) = self.storage.note_mark(self.id, at) {
+            eprintln!("mark: {error}");
+        }
     }
 
     // The caller owns Grabbing and drops it on pause or error. Pass a new
@@ -369,7 +390,11 @@ impl<'a> Take<'a> {
         drop(self.sources);
         self.writer.finish()?;
         let gestures = self.pointer.finish()?;
-        self.storage.recorded(self.id, &self.roles, gestures)?;
+        // The last mark may have been for a picture that was still to come.
+        let end = boundary((self.next - 1).max(0), self.fps);
+        let marks = self.marks.iter().map(|at| (*at).min(end)).collect();
+        self.storage
+            .recorded(self.id, &self.roles, gestures, marks)?;
         self.storage.close_manual_take(self.id)?;
         Ok(self.id)
     }
@@ -829,6 +854,8 @@ mod tests {
             let at = (if n < 30 { 2 } else { 6 }) * SECOND + boundary(n, 30);
             if n == 30 {
                 take.pause(3 * SECOND, |_| panic!()).unwrap();
+                take.mark();
+                take.mark();
                 assert!(take.sources[0].source.is_none());
                 assert!(take.previous.is_none());
                 assert_eq!(take.active_at(4 * SECOND), None);
@@ -859,6 +886,9 @@ mod tests {
                 );
                 take.frame(&latest, at, |role| lost.push(role)).unwrap();
                 assert_eq!(take.active_at(at), Some(boundary(n, 30)));
+                if matches!(n, 0 | 27 | 30) {
+                    take.mark();
+                }
             }
         }
         assert_eq!(lost, [Role::System]);
@@ -866,6 +896,11 @@ mod tests {
         assert!(take.frame(&latest, 8 * SECOND, |_| panic!()).is_err());
         assert!(take.active_at(8 * SECOND).is_none());
         let id = take.finish(9 * SECOND, |_| panic!()).unwrap();
+        // The picture seen at each press: the last one before the pause, the first one after it.
+        assert_eq!(
+            Slot::Recovery.open(&storage.draft(id)).unwrap().marks,
+            [0, 27, 29, 30].map(|slot| boundary(slot, 30))
+        );
         let path = storage.draft(id).join(SOURCE);
         let mut video = media::Frames::open(&path, None).unwrap();
         for n in 0..60 {
@@ -1037,7 +1072,15 @@ mod tests {
             }
             pc.push(at, n as u64 * 1600, &tone(1200., 30));
             take.frame(&latest, at, |_| panic!()).unwrap();
+            if n == 10 {
+                take.mark();
+            }
         }
+        // Past what a stop leaves readable, then a write it cut short.
+        storage.note_mark(take.id, 60 * SECOND).unwrap();
+        let note = storage.draft(take.id).join("manual-take.json");
+        let mut note = File::options().append(true).open(note).unwrap();
+        note.write_all(b"12").unwrap();
         let start = std::time::Instant::now();
         // Include enough audio for the solo checks even on a busy encoder.
         let minimum = if kill { 96 * 1024 } else { 48 * 1024 };
@@ -1110,6 +1153,7 @@ mod tests {
         let recovered = folder.join(SOURCE);
         assert_eq!(fs::metadata(&recovered).unwrap().len(), bytes);
         let project = Slot::Recovery.open(&folder).unwrap();
+        assert_eq!(project.marks, [boundary(10, 30)]);
         assert_eq!(project.audio.len(), tracks);
         assert!(project.audio.iter().any(|t| t.role == Role::System));
         for track in &project.audio {

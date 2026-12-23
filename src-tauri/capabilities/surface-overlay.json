@@ -22,6 +22,7 @@
     "allow-record-microphones",
     "allow-record-start",
     "allow-project-probe",
+    "allow-project-prompter",
     "allow-project-start",
     "allow-screen-capture",
     "allow-scroll-preview",

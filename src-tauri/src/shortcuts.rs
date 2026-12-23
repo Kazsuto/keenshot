@@ -36,6 +36,9 @@ pub enum Action {
     RecordScreen,
     RecordArea,
     RecordPause,
+    /// Held during a take of a video project alone (`marking`).
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    RecordMark,
     CloseAll,
     PinsHide,
 }
@@ -43,7 +46,7 @@ pub enum Action {
 /// Every action, in the order of the preferences, with the keys it comes with: two modifiers at most.
 /// Ctrl+Alt takes letters only: Windows reads Ctrl+Alt as AltGr, which types `#`, `@` or `{` on a digit of
 /// many layouts, and the letters here type nothing with AltGr on the common ones (not E: `€`).
-const DEFAULTS: [(Action, &str); 20] = [
+const DEFAULTS: &[(Action, &str)] = &[
     (Action::Bar, "Ctrl+Shift+Digit5"),
     (Action::History, "Ctrl+Alt+KeyH"),
     (Action::Reopen, "Ctrl+Shift+Digit6"),
@@ -62,12 +65,14 @@ const DEFAULTS: [(Action, &str); 20] = [
     (Action::RecordScreen, "Ctrl+Alt+KeyF"),
     (Action::RecordArea, "Ctrl+Alt+KeyR"),
     (Action::RecordPause, "Ctrl+Alt+KeyP"),
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    (Action::RecordMark, "Ctrl+Alt+KeyM"),
     (Action::CloseAll, "Ctrl+Shift+Digit0"),
     (Action::PinsHide, "Ctrl+Shift+Digit7"),
 ];
 
 fn all() -> impl Iterator<Item = Action> {
-    DEFAULTS.into_iter().map(|(action, _)| action)
+    DEFAULTS.iter().map(|&(action, _)| action)
 }
 
 /// The keys of a shortcut, written as the plugin reads them (`Ctrl+Shift+Digit1`, `PrintScreen`), empty
@@ -91,8 +96,8 @@ impl Default for Binding {
 /// The keys each action comes with.
 pub fn defaults() -> BTreeMap<Action, Binding> {
     DEFAULTS
-        .into_iter()
-        .map(|(action, keys)| {
+        .iter()
+        .map(|&(action, keys)| {
             (
                 action,
                 Binding {
@@ -149,7 +154,7 @@ pub fn upgrade(shortcuts: &mut BTreeMap<Action, Binding>) {
 }
 
 /// The shortcuts KeenShot holds now.
-static HELD: Mutex<Vec<Shortcut>> = Mutex::new(Vec::new());
+static HELD: Mutex<Vec<(Action, Shortcut)>> = Mutex::new(Vec::new());
 /// Actions whose keys Windows or another application holds.
 static REFUSED: Mutex<Vec<Action>> = Mutex::new(Vec::new());
 
@@ -210,36 +215,123 @@ pub fn check(keys: &str) -> Result<Shortcut, String> {
 pub fn apply(app: &AppHandle) {
     // One lock for the whole exchange: two runs at once would each take keys the other just took.
     let mut held = HELD.lock().unwrap();
-    for shortcut in held.drain(..) {
+    for (_, shortcut) in held.drain(..) {
         let _ = app.global_shortcut().unregister(shortcut);
     }
     let settings = settings::get(app);
     let mut refused = REFUSED.lock().unwrap();
     refused.clear();
-    for action in all() {
-        let binding = settings.binding(action);
-        if !binding.on || binding.keys.is_empty() {
+    for action in all().filter(|action| wanted(*action)) {
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        if action == Action::RecordMark && mark_holder(&settings).is_some() {
+            refused.push(action);
             continue;
         }
-        let taken = check(&binding.keys).and_then(|shortcut| {
-            app.global_shortcut()
-                .on_shortcut(shortcut, move |app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        run(app, action);
-                    }
-                })
-                .map(|()| shortcut)
-                .map_err(crate::text)
-        });
-        match taken {
-            Ok(shortcut) => held.push(shortcut),
-            // A shortcut another application holds must not stop KeenShot: the preferences say it.
-            Err(error) => {
-                eprintln!("shortcut {action:?} {}: {error}", binding.keys);
-                refused.push(action);
-            }
+        take(
+            app,
+            action,
+            settings.binding(action),
+            &mut held,
+            &mut refused,
+        );
+    }
+}
+
+fn take(
+    app: &AppHandle,
+    action: Action,
+    binding: Binding,
+    held: &mut Vec<(Action, Shortcut)>,
+    refused: &mut Vec<Action>,
+) {
+    if !binding.on || binding.keys.is_empty() {
+        return;
+    }
+    let taken = check(&binding.keys).and_then(|shortcut| {
+        app.global_shortcut()
+            .on_shortcut(shortcut, move |app, _, event| {
+                if event.state() == ShortcutState::Pressed {
+                    run(app, action);
+                }
+            })
+            .map(|()| shortcut)
+            .map_err(crate::text)
+    });
+    match taken {
+        Ok(shortcut) => held.push((action, shortcut)),
+        // A shortcut another application holds must not stop KeenShot: the preferences say it.
+        Err(error) => {
+            eprintln!("shortcut {action:?} {}: {error}", binding.keys);
+            refused.push(action);
         }
     }
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+static MARKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `apply` takes the keys of `action` now: those of a mark belong to the other applications between takes.
+fn wanted(action: Action) -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if action == Action::RecordMark {
+        return MARKING.load(std::sync::atomic::Ordering::SeqCst);
+    }
+    let _ = action;
+    true
+}
+
+/// The other action of KeenShot that answers to the keys of a mark: they stay its own.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn mark_holder(settings: &settings::Settings) -> Option<Action> {
+    let mark = settings.binding(Action::RecordMark);
+    sharing(settings, Action::RecordMark, &mark.keys)
+        .find(|other| mark.on && settings.binding(*other).on)
+}
+
+/// Takes the keys of a mark for a project's take, or gives them back. The message to show when they cannot be taken.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn marking(app: &AppHandle, on: bool) -> Option<&'static str> {
+    use std::sync::PoisonError;
+    // The same lock as `apply`, which reads the switch under it.
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    MARKING.store(on, std::sync::atomic::Ordering::SeqCst);
+    let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    refused.retain(|action| *action != Action::RecordMark);
+    held.retain(|(action, shortcut)| {
+        let mark = *action == Action::RecordMark;
+        if mark {
+            let _ = app.global_shortcut().unregister(*shortcut);
+        }
+        !mark
+    });
+    if on {
+        let settings = settings::get(app);
+        if mark_holder(&settings).is_some() {
+            refused.push(Action::RecordMark);
+            return Some("projectMarkUsed");
+        }
+        let binding = settings.binding(Action::RecordMark);
+        take(app, Action::RecordMark, binding, &mut held, &mut refused);
+    }
+    refused
+        .contains(&Action::RecordMark)
+        .then_some("projectMarkTaken")
+}
+
+/// Those of `actions` whose keys work now, with these keys.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn working(app: &AppHandle, actions: &[Action]) -> Vec<(Action, String)> {
+    let settings = settings::get(app);
+    let refused = REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    actions
+        .iter()
+        .filter(|action| !refused.contains(action))
+        .map(|&action| (action, settings.binding(action)))
+        .filter(|(_, binding)| binding.on && !binding.keys.is_empty())
+        .map(|(action, binding)| (action, binding.keys))
+        .collect()
 }
 
 /// Whether another application held the keys of an action at the last `apply`.
@@ -249,21 +341,29 @@ pub fn refused_any() -> bool {
 
 /// Gives every shortcut back, while the preferences listen for new keys.
 pub fn suspend(app: &AppHandle) {
-    for shortcut in HELD.lock().unwrap().drain(..) {
+    for (_, shortcut) in HELD.lock().unwrap().drain(..) {
         let _ = app.global_shortcut().unregister(shortcut);
     }
+}
+
+/// The other actions with the same keys, on or off.
+fn sharing<'a>(
+    settings: &'a settings::Settings,
+    action: Action,
+    keys: &str,
+) -> impl Iterator<Item = Action> + 'a {
+    let id = Shortcut::from_str(keys).ok().map(|shortcut| shortcut.id());
+    all().filter(move |other| {
+        let shortcut = Shortcut::from_str(&settings.binding(*other).keys);
+        *other != action && id.is_some() && shortcut.ok().map(|shortcut| shortcut.id()) == id
+    })
 }
 
 /// Sets the keys and the switch of `action`. Keys another action has are refused with that action's name.
 pub fn set(app: &AppHandle, action: Action, binding: Binding) -> Result<(), String> {
     if !binding.keys.is_empty() {
-        let id = check(&binding.keys)?.id();
-        let current = settings::get(app);
-        let other = all().filter(|other| *other != action).find(|other| {
-            let keys = current.binding(*other).keys;
-            !keys.is_empty() && Shortcut::from_str(&keys).is_ok_and(|shortcut| shortcut.id() == id)
-        });
-        if let Some(other) = other {
+        check(&binding.keys)?;
+        if let Some(other) = sharing(&settings::get(app), action, &binding.keys).next() {
             return Err(format!(
                 "conflict:{}",
                 serde_json::to_value(other)
@@ -288,6 +388,8 @@ pub struct Row {
     keys: String,
     on: bool,
     refused: bool,
+    /// The other action of KeenShot that has these keys.
+    holder: Option<Action>,
 }
 
 #[derive(Serialize)]
@@ -304,8 +406,16 @@ pub fn view(app: &AppHandle) -> View {
     let rows = all()
         .map(|action| {
             let binding = settings.binding(action);
+            #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+            let holder = match action {
+                Action::RecordMark => mark_holder(&settings),
+                _ => None,
+            };
+            #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+            let holder = None;
             Row {
                 action,
+                holder,
                 refused: refused.contains(&action),
                 keys: binding.keys,
                 on: binding.on,
@@ -360,6 +470,8 @@ fn run(app: &AppHandle, action: Action) {
         }
         Action::RecordArea => record::toggle_area(app),
         Action::RecordPause => record::act(app, record::Action::Pause),
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        Action::RecordMark => record::act(app, record::Action::Mark),
         Action::PinsHide => pins::toggle_hidden(app),
     }
 }
@@ -380,6 +492,28 @@ mod tests {
         assert!(check("Escape").is_err());
         assert!(check("Ctrl+ShiftLeft").is_err(), "a modifier is no key");
         assert!(check("Ctrl+Nonsense").is_err());
+    }
+
+    #[test]
+    fn a_mark_takes_its_keys_during_a_take_alone() {
+        let others: Vec<_> = all().filter(|action| !wanted(*action)).collect();
+        assert_eq!(others, [Action::RecordMark]);
+        MARKING.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(all().all(wanted));
+        MARKING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_mark_leaves_its_keys_to_the_action_that_has_them() {
+        let mut settings = settings::Settings::default();
+        assert_eq!(mark_holder(&settings), None);
+        for (on, holder) in [(true, Some(Action::AreaCopy)), (false, None)] {
+            let keys = "Alt+Ctrl+KeyM".into();
+            settings
+                .shortcuts
+                .insert(Action::AreaCopy, Binding { keys, on });
+            assert_eq!(mark_holder(&settings), holder);
+        }
     }
 
     #[test]

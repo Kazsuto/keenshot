@@ -354,6 +354,7 @@ fn main() {
             commands::project_probe,
             commands::project_start,
             commands::project_control,
+            commands::project_prompter,
             commands::project_list,
             commands::project_open,
             commands::project_document,
@@ -624,7 +625,7 @@ fn main() {
                 api, code: None, ..
             } => api.prevent_exit(),
             RunEvent::Exit => {
-                modes::restore_icons();
+                modes::release_icons();
                 agent::clean(app);
             }
             _ => {}

@@ -261,6 +261,17 @@ Open MP4, M4V, MOV, WMV, AVI, MKV or WebM. MP4 export offers three quality level
 
 Double-click an image to edit it. If you used **Done** with annotations or a background and history was enabled, **Annotate** reopens the editable project when available. **Restore** gives you the finished image.
 
+### Prepare a demonstration (Studio development builds only)
+
+1. On the capture bar, choose **Video**, **Project**, then **Demonstration**. The profile stays on for your next Project takes and leaves **Quick** recordings as they are.
+2. Open **Quick settings** to set its countdown, proportions, desktop icons and **Control bar**: **Full**, **Compact** or **Vertical**. Hidden icons come back as they were when the take ends, or the next time KeenShot starts if it was interrupted.
+3. To read a text while you record, turn on **Show the prompter** and fill in **Text to read**. KeenShot keeps it in memory until it closes and never saves it. If you close the prompter with **×**, it comes back on the next take.
+4. Press `Ctrl+Alt+M` or choose **Mark this moment** during the take. Find the marks again on the timeline, where **Remove the mark** deletes one.
+
+**The bar and the prompter stay out of the film.** If Windows can't leave the prompter out, KeenShot doesn't show it and says so. If it can't leave the bar out of a screen area, the take is cancelled.
+
+In **Preferences › Recording**, **Project: bar and frame** changes the place and opacity of the bar and the look of the frame.
+
 ### Resume a video project (Studio development builds only)
 
 In **History**, select a recording and choose **Edit** to make a private working copy. Choose **Resume** to return to it. You can also drop one local MP4 or `project.json` onto History, or choose **Open MP4 or project.json…**. Use **Video projects** in History or Library to locate a moved project or reopen a draft.

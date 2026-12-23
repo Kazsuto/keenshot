@@ -118,6 +118,7 @@ mod contract {
         Ready,
         Disable,
         Erase,
+        Mark,
     }
 }
 
@@ -160,20 +161,48 @@ pub struct Status {
     /// That window is now larger than the film: its right or its bottom is left out.
     #[cfg(any(test, all(debug_assertions, feature = "studio")))]
     pub cropped: bool,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub layout: crate::settings::BarLayout,
+    /// KeenShot's own shortcuts that work now, for the bar to recall. Nothing else the user types is ever known.
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub aids: Vec<(crate::shortcuts::Action, String)>,
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    pub marks: usize,
 }
 
 impl Status {
-    /// The bar has one line for each, with the programs it brings.
-    pub fn applications(&self) -> usize {
+    /// The bar is a column: it goes beside the area.
+    pub fn vertical(&self) -> bool {
         #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-        return self.levels.apps.len();
+        return self.layout == crate::settings::BarLayout::Vertical;
         #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
-        0
+        false
+    }
+
+    /// The glass of the control bar in logical pixels, for what `RecordBar.tsx` lays out in it: each application has
+    /// one line, with the programs it brings.
+    pub fn bar(&self) -> (f64, f64) {
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        {
+            use crate::settings::BarLayout;
+            let apps = self.levels.apps.len() as f64;
+            let (width, height, aids) = match (self.layout, apps > 0.) {
+                (BarLayout::Full, _) => (558., 92. + 18. * apps, 22.),
+                (BarLayout::Compact, _) => (360., 108. + 34. * apps, 30.),
+                // The microphone and the sound of the PC each have their line.
+                (BarLayout::Vertical, false) if self.mic && self.system => (208., 192., 58.),
+                (BarLayout::Vertical, false) => (208., 172., 58.),
+                (BarLayout::Vertical, true) => (208., 150. + 52. * apps, 58.),
+            };
+            (width, height + if self.aids.is_empty() { 0. } else { aids })
+        }
+        #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+        (558., 92.)
     }
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub use super::project::live::{control, probe, start};
+pub use super::project::live::{control, probe, prompter, start};
 
 #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
 pub use disabled::*;
@@ -196,6 +225,10 @@ mod disabled {
     }
 
     pub fn control(_: WebviewWindow, _: Control) -> Result<(), String> {
+        Err("unavailable".into())
+    }
+
+    pub fn prompter(_: WebviewWindow, _: Option<String>) -> Result<String, String> {
         Err("unavailable".into())
     }
 }
