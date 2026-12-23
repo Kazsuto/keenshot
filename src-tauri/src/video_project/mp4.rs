@@ -100,14 +100,12 @@ fn child(
 }
 
 // Media Foundation can stop at a fragment whose track header straddles
-// a 64 KiB read boundary. Only repack our own freshly finalized takes.
+// a 64 KiB read boundary, and leave out all that follows. Only repack our
+// own takes, finalized or cut after a whole fragment by a recovery.
 // Leave sample bytes and timestamps intact. The optional trailing index
 // points at the old offsets, so let the reader index the new fragments.
-pub(super) fn align_take(input: &File, part: &Path) -> Result<Option<File>, String> {
-    let end = input.metadata().map_err(text)?.len();
-    if end < 16 || bytes::<4>(input, end - 12..end)? != *b"mfro" {
-        return Ok(None); // Preserve the exact length of recovered prefixes.
-    }
+// Reads `input` up to `end`.
+pub(super) fn align_take(input: &File, end: u64, part: &Path) -> Result<Option<File>, String> {
     let mut at = 0;
     let mut shift = 0;
     let mut output = None;
@@ -394,13 +392,83 @@ mod tests {
         let dir = scratch("split-header");
         let path = dir.join(SOURCE);
         let part = dir.join("aligned.part");
-        let file = align_take(&input, &part).unwrap().unwrap();
+        let file = align_take(&input, input.metadata().unwrap().len(), &part)
+            .unwrap()
+            .unwrap();
         storage::replace_take(file, &part, &path).unwrap();
         assert_eq!(inspect(&File::open(&path).unwrap()).unwrap().1, 2);
         let mut frames = media::Frames::open(&path, None).unwrap();
         for i in 0..900 {
             let (time, _) = frames.next_bgra(0).unwrap().expect("missing source frame");
             assert!((time - media::boundary(i, 30)).abs() < 1000);
+        }
+        assert!(frames.next_bgra(0).unwrap().is_none());
+        drop(frames);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recovered_prefix_is_repacked_and_keeps_every_picture() {
+        let dir = scratch("prefix");
+        let path = dir.join(SOURCE);
+        let size = (320, 180);
+        let mut writer = media::Writer::recording(&path, size, size, 30, &[1]).unwrap();
+        for n in 0..90 {
+            let at = media::boundary(n, 30);
+            writer.video(&vec![40; 320 * 180 * 4], at).unwrap();
+            writer.audio(0, &[0; 1600], at).unwrap();
+        }
+        writer.finish().unwrap();
+        // What a killed take leaves: whole fragments and no index.
+        let end = recorded_prefix(&File::open(&path).unwrap()).unwrap();
+        let mut data = fs::read(&path).unwrap();
+        data.truncate(end as usize);
+        let split = |data: &[u8]| {
+            fs::write(&path, data).unwrap();
+            let file = File::open(&path).unwrap();
+            let (mut at, mut found) = (0, Vec::new());
+            while at < data.len() as u64 {
+                let (tag, area) = header(&file, at..data.len() as u64).unwrap().unwrap();
+                found.push((tag, at as usize, area.end as usize));
+                at = area.end;
+            }
+            found
+        };
+        // The last fragment starts 71 bytes before a boundary.
+        let parts = split(&data);
+        let [.., (_, media, _), (_, at, moof_end), _] = parts[..] else {
+            panic!("one fragment")
+        };
+        let room = (65536 - 71 - at as i64).rem_euclid(65536) as usize;
+        for tag in at..moof_end {
+            if data[tag..].starts_with(b"tfhd") {
+                let base = tag + 12..tag + 20;
+                let moved = u64::from_be_bytes(data[base.clone()].try_into().unwrap());
+                data[base].copy_from_slice(&(moved + room as u64).to_be_bytes());
+            }
+        }
+        data[media..media + 4].copy_from_slice(&((at - media + room) as u32).to_be_bytes());
+        data.splice(at..at, vec![0; room]);
+        split(&data);
+
+        // Read in place: what the stop left after the last whole fragment stays out.
+        let end = data.len() as u64;
+        data.extend(b"cut");
+        fs::write(&path, &data).unwrap();
+        let part = dir.join("aligned.part");
+        let input = File::open(&path).unwrap();
+        let file = align_take(&input, end, &part)
+            .unwrap()
+            .expect("left as it was");
+        drop(input);
+        storage::replace_take(file, &part, &path).unwrap();
+        for (tag, at, end) in split(&fs::read(&path).unwrap()) {
+            assert!(&tag != b"moof" || at / 65536 == (end - 1) / 65536);
+        }
+        let mut frames = media::Frames::open(&path, None).unwrap();
+        for n in 0..90 {
+            let (time, _) = frames.next_bgra(0).unwrap().expect("missing picture");
+            assert!((time - media::boundary(n, 30)).abs() < 1000);
         }
         assert!(frames.next_bgra(0).unwrap().is_none());
         drop(frames);

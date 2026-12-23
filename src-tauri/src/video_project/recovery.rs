@@ -13,9 +13,11 @@ pub(super) const RECOVERED: &str = "recovered";
 pub(super) const ORIGIN: &str = "origin";
 /// In a draft that lost some of its drawings, until it is saved.
 pub(super) const LOST: &str = "drawings-lost";
+/// In a draft whose last edits could not be read, until it is saved.
+pub(super) const OLDER: &str = "older-version";
+/// What only concerns the draft, and never leaves with the project.
+pub(super) const NOTES: [&str; 3] = [ORIGIN, LOST, OLDER];
 pub(super) const ALIGNED: &str = "aligned.part";
-/// The roles on the first line, then a mark on each, or a drawing that shows (`+`) or leaves (`-`).
-const LIMIT: u64 = 512 + 20 * MAX_MARKS as u64 + 2 * 152 * drawings::MAX as u64;
 
 #[derive(Debug, PartialEq)]
 // Returned once and matched at once: the unused bytes never pile up.
@@ -91,7 +93,7 @@ pub(super) fn set_aside(folder: &Path, name: &str) -> Result<(), String> {
 
 /// Puts back what a save that failed or was stopped had set aside. Without its draft, it was published: it goes.
 pub(super) fn restore(folder: &Path) -> Result<(), String> {
-    for name in [ORIGIN, LOST, drawings::NAME] {
+    for name in NOTES.into_iter().chain([drawings::NAME]) {
         let aside = aside(folder, name);
         if !occupied(&aside)? {
             continue;
@@ -256,6 +258,7 @@ impl Storage<'_> {
             || occupied(&folder.join(Slot::Recovery.name()))?
         {
             let mut candidates = Vec::new();
+            let mut torn = false;
             for slot in [Slot::Saved, Slot::Recovery] {
                 if !occupied(&folder.join(slot.name()))? {
                     continue;
@@ -267,7 +270,7 @@ impl Storage<'_> {
                         project.timeline()?;
                         candidates.push(project);
                     }
-                    Err(e) if e.is_eof() => continue,
+                    Err(e) if e.is_eof() => torn |= slot == Slot::Recovery,
                     Err(e) => return Err(text(e)),
                 }
             }
@@ -275,15 +278,19 @@ impl Storage<'_> {
                 .into_iter()
                 .max_by_key(|p| p.revision)
                 .ok_or("no readable video project")?;
+            if torn {
+                // The next edit replaces that file, and what was in it is still missing.
+                write_note(&folder, OLDER, "")?;
+            }
             return Ok(Recovery::Current(project));
         }
 
-        let mut note = member(&folder, MANUAL)?;
-        if note.metadata().map_err(text)?.len() > LIMIT {
-            return Err("invalid take provenance".into());
-        }
+        // The roles on the first line, then a mark on each, or a drawing that shows (`+`) or leaves (`-`). Read whole:
+        // changes made during a pause have no limit, and a drawing without its end would stay on the film.
         let mut lines = String::new();
-        note.read_to_string(&mut lines).map_err(text)?;
+        member(&folder, MANUAL)?
+            .read_to_string(&mut lines)
+            .map_err(text)?;
         let mut lines = lines.split_inclusive('\n');
         let roles: Vec<(u32, Role)> =
             serde_json::from_str(lines.next().unwrap_or_default()).map_err(text)?;
@@ -324,14 +331,17 @@ impl Storage<'_> {
         let (copy, work) = self.begin(bytes)?;
         let path = work.join(SOURCE);
         let result = (|| {
-            let mut output = File::create_new(&path).map_err(text)?;
-            copy_range(&mut source, &mut output, 0..bytes)?;
-            output.sync_all().map_err(text)?;
-            drop(output);
-            let lock = admission::source(&work)?;
-            mp4::inspect(&lock)?;
+            // Repacked as it is copied: the reader must find every fragment, and a second copy may not fit.
+            if let Some(file) = mp4::align_take(&source, bytes, &path)? {
+                storage::delete_on_close(&file, false)?;
+            } else {
+                let mut output = File::create_new(&path).map_err(text)?;
+                copy_range(&mut source, &mut output, 0..bytes)?;
+                output.sync_all().map_err(text)?;
+            }
+            mp4::inspect(&admission::source(&work)?)?;
+            // Before the descriptor: stopped during this long reading, the copy goes at the next launch.
             let frames = decode(&path)?;
-            drop(lock);
             drawings::copy(&folder, &work, &drawn)?;
             self.recorded(copy, &roles, None, marks, drawn)?;
             write_note(&folder, RECOVERED, &copy.to_string())?;
@@ -364,6 +374,7 @@ impl Storage<'_> {
             RECOVERED,
             ORIGIN,
             LOST,
+            OLDER,
             Slot::Recovery.name(),
             Slot::Saved.name(),
             gestures::NAME,
@@ -371,8 +382,10 @@ impl Storage<'_> {
             drawings::NAME,
             SOURCE,
         ]
+        .into_iter()
+        .chain(NOTES)
         .map(String::from)
-        .to_vec();
+        .collect::<Vec<_>>();
         for item in fs::read_dir(&folder).map_err(text)? {
             let name = item.map_err(text)?.file_name();
             names.extend(name.to_str().filter(|n| unfinished(n)).map(String::from));

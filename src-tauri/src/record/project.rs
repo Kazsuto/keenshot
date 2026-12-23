@@ -9,6 +9,7 @@ use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;
 use crate::video_project::{drawings, storage::Storage, Role, MAX_MARKS, SOURCE};
+use std::collections::VecDeque;
 
 fn role(input: &Input) -> Role {
     match input {
@@ -48,7 +49,7 @@ pub(crate) struct Take<'a> {
     pointer: pointer::Journal,
     picture: studio::Picture,
     /// The slots of the last second that got a new picture.
-    distinct: std::collections::VecDeque<i64>,
+    distinct: VecDeque<i64>,
     fresh: bool,
     /// Where the pictures the user marked start, in the film.
     marks: Vec<i64>,
@@ -174,19 +175,41 @@ impl<'a> Take<'a> {
         })
     }
 
-    fn poll(&mut self, mut lost: impl FnMut(Role)) {
-        for track in &mut self.sources {
-            if let Some(source) = &track.source {
-                for packet in source.packets() {
-                    track.sound.put(&self.clock, self.written, packet);
-                }
-                if source.lost() {
-                    lost(role(&track.input));
-                    track.source = None;
-                    track.endpoint = None;
-                }
+    /// What each source has queued, and whether it is lost.
+    fn queued(&self) -> Vec<(VecDeque<crate::audio::Packet>, bool)> {
+        let sources = self.sources.iter().map(|track| track.source.as_ref());
+        sources
+            .map(|source| {
+                source.map_or_else(Default::default, |source| {
+                    // In this order: nothing comes after a loss.
+                    let lost = source.lost();
+                    (source.packets(), lost)
+                })
+            })
+            .collect()
+    }
+
+    /// Places what was `queued` at `active`.
+    fn place(
+        &mut self,
+        active: i64,
+        queued: Vec<(VecDeque<crate::audio::Packet>, bool)>,
+        mut lost: impl FnMut(Role),
+    ) -> Result<(), String> {
+        // After a stall, the second the queues kept is far past the last sample written. Nothing older can still come:
+        // close it first, or that second is refused too.
+        let caught = self.write_to(active - SECOND - SOUND_LAG);
+        for (track, (packets, gone)) in self.sources.iter_mut().zip(queued) {
+            for packet in packets {
+                track.sound.put(&self.clock, self.written, packet);
+            }
+            if gone {
+                lost(role(&track.input));
+                track.source = None;
+                track.endpoint = None;
             }
         }
+        caught
     }
 
     fn write_to(&mut self, until: i64) -> Result<(), String> {
@@ -339,6 +362,8 @@ impl<'a> Take<'a> {
             .as_deref()
             .or(pixels.as_deref())
             .ok_or("missing frame")?;
+        // Before the pictures: a write that blocks would let newer sound in, too far from `active`.
+        let queued = self.queued();
         while self.next < open {
             let start = boundary(self.next, self.fps);
             let length = boundary(self.next + 1, self.fps) - start;
@@ -362,7 +387,7 @@ impl<'a> Take<'a> {
             self.fresh = true;
             self.acquisition = Some((number, at));
         }
-        self.poll(lost);
+        self.place(active, queued, lost)?;
         self.write_to(active - SOUND_LAG)
     }
 
@@ -370,6 +395,7 @@ impl<'a> Take<'a> {
         if !self.armed || at < self.last {
             return Err("invalid pause".into());
         }
+        let mut caught = Ok(());
         if self.clock.running() {
             self.clock.pause(at)?;
             // Join before draining the final packets. A packet delivered
@@ -377,7 +403,8 @@ impl<'a> Take<'a> {
             for source in self.sources.iter_mut().filter_map(|t| t.source.as_mut()) {
                 source.stop();
             }
-            self.poll(lost);
+            let queued = self.queued();
+            caught = self.place(self.clock.elapsed, queued, lost);
         }
         self.last = at;
         self.armed = false;
@@ -402,7 +429,9 @@ impl<'a> Take<'a> {
             }
         }
         let left = noted(&mut self.failed, self.pointer.leave(self.clock.elapsed));
-        left.and(self.write_to(self.clock.elapsed - SOUND_LAG))
+        caught
+            .and(left)
+            .and(self.write_to(self.clock.elapsed - SOUND_LAG))
     }
 
     pub fn resume(
@@ -420,10 +449,8 @@ impl<'a> Take<'a> {
             if let Some(id) = track.endpoint.clone() {
                 match start(track.input.clone(), Some(id)) {
                     Ok(source) => track.source = Some(source),
-                    Err(_) => {
-                        track.endpoint = None;
-                        lost(role(&track.input));
-                    }
+                    // The same device again at the next resume, never another one.
+                    Err(_) => lost(role(&track.input)),
                 }
             }
         }
@@ -504,6 +531,55 @@ mod tests {
                 fs::remove_dir_all(&root).unwrap();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_the_second_of_sound_kept_during_a_stall_is_in_the_film() {
+        let root = crate::video_project::tests::scratch("stall");
+        let storage = Storage {
+            data: &root.join("profile"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(storage.data).unwrap();
+        fs::create_dir(storage.temp).unwrap();
+        let settings = Settings {
+            video_fps: 30,
+            ..Settings::default()
+        };
+        let pc = Feed::default();
+        let request = Request {
+            mic: false,
+            ..request()
+        };
+        let start = |_, _| Ok(pc.timed());
+        let mut take = Take::begin(&storage, &request, &settings, 0, start, |_, e| Err(e)).unwrap();
+        let latest = Latest::default();
+        for n in 0..=150 {
+            let at = SECOND + boundary(n, 30);
+            pc.push(at, n as u64 * 1600, &tone(1200., 30));
+            // Nothing is written from one second to four.
+            if (30..120).contains(&n) {
+                continue;
+            }
+            *latest.lock().unwrap() = (n as u64 + 1, vec![48; 320 * 180 * 4], Some(at));
+            take.frame(&latest, at, |_| panic!()).unwrap();
+        }
+        let id = take.finish(6 * SECOND, |_| panic!()).unwrap();
+        let film = storage.draft(id).join(SOURCE);
+        let levels = crate::retouch::project_levels(&film).unwrap();
+        let heard = |from: i64, to: i64| {
+            let span = (from * SECOND / 10, to * SECOND / 10);
+            let mut mix = Mix::project(&film, span.0, span.1, &levels)
+                .unwrap()
+                .unwrap();
+            tone_strength(&mix.take(usize::MAX).unwrap(), 1200.) / (to - from) as f64
+        };
+        let usual = heard(2, 9);
+        assert!(heard(13, 27) < usual / 100.);
+        assert!(heard(32, 39) > usual / 2., "{} {usual}", heard(32, 39));
+        assert!(heard(41, 48) > usual / 2.);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn request() -> Request {
@@ -1180,6 +1256,10 @@ mod tests {
         storage.note_mark(take.id, 60 * SECOND).unwrap();
         let note = storage.draft(take.id).join("manual-take.json");
         let mut note = File::options().append(true).open(note).unwrap();
+        // Changed again and again during a pause: each came and left at the same instant.
+        let (at, name) = (boundary(20, 30), "1".repeat(64));
+        let paused = format!("+{at} {name} \n-{at} {name} \n").repeat(3000);
+        note.write_all(paused.as_bytes()).unwrap();
         note.write_all(b"12").unwrap();
         let start = std::time::Instant::now();
         // Include enough audio for the solo checks even on a busy encoder.
@@ -1251,7 +1331,8 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), before);
         let folder = storage.draft(copy);
         let recovered = folder.join(SOURCE);
-        assert_eq!(fs::metadata(&recovered).unwrap().len(), bytes);
+        // Repacked, it only gains room between its fragments.
+        assert!(fs::metadata(&recovered).unwrap().len() >= bytes);
         let project = Slot::Recovery.open(&folder).unwrap();
         assert_eq!(project.marks, [boundary(10, 30)]);
         let drawn: Vec<_> = project.drawings.iter().map(|d| d.span.clone()).collect();

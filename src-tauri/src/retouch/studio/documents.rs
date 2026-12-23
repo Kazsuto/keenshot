@@ -62,6 +62,8 @@ pub struct View {
     recovered: bool,
     /// It opened without some of its drawings: they were gone.
     lost: bool,
+    /// Its last edits could not be read: an older version opened.
+    older: bool,
     undrawn: bool,
     read_only: bool,
     preview: Option<String>,
@@ -94,10 +96,10 @@ struct Session {
 static OPERATIONS: Mutex<()> = Mutex::new(());
 static WINDOWS: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 
-fn profile(
+fn profile<T>(
     app: &AppHandle,
-    run: impl FnOnce(Storage<'_>) -> Result<(), String>,
-) -> Result<(), String> {
+    run: impl FnOnce(Storage<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     let (data, temp) = settings::roots(app)?;
     let _operation = OPERATIONS.lock().map_err(text)?;
     run(Storage {
@@ -131,13 +133,7 @@ fn folder(path: &Path) -> Result<&Path, String> {
 }
 
 pub fn list(app: &AppHandle) -> Result<Vec<Entry>, String> {
-    let (data, temp) = settings::roots(app)?;
-    let _operation = OPERATIONS.lock().map_err(text)?;
-    Storage {
-        data: &data,
-        temp: &temp,
-    }
-    .entries()
+    profile(app, |store| store.entries())
 }
 
 pub fn open(window: &WebviewWindow, request: Open) -> Result<(), String> {
@@ -261,6 +257,7 @@ fn receive(
             id,
             copy,
             recovered: false,
+            older: false,
         },
         Some(source.to_owned()),
         name,
@@ -496,6 +493,7 @@ fn present(
         tracks: p.audio.len(),
         recovered: draft.recovered,
         lost: draft.copy.lost,
+        older: draft.older,
         undrawn,
         read_only: false,
         preview: None,
@@ -820,7 +818,6 @@ fn stem(name: &str) -> String {
 
 /// Keeps a drawing in the draft of the calling window. An edit then says where it shows.
 pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
-    let mut kept = Err("closed project".into());
     profile(window.app_handle(), |store| {
         let session = with_session(window.label(), |s| s.clone())?;
         if session.view.read_only {
@@ -837,10 +834,8 @@ pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
                 .collect())
         };
         let folder = store.draft(session.draft);
-        kept = drawings::keep(&folder, record, session.project.size, used);
-        Ok(())
-    })?;
-    kept
+        drawings::keep(&folder, record, session.project.size, used)
+    })
 }
 
 pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
@@ -1073,6 +1068,7 @@ mod tests {
                 tracks: project.audio.len(),
                 recovered: false,
                 lost: false,
+                older: false,
                 undrawn: false,
                 read_only: false,
                 preview: Some("initial".into()),

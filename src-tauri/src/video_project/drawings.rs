@@ -502,7 +502,7 @@ impl Trim {
 
     /// Just before the folder is published.
     pub fn apply(&self, folder: &Path) -> Result<(), String> {
-        for name in [recovery::ORIGIN, recovery::LOST] {
+        for name in recovery::NOTES {
             recovery::set_aside(folder, name)?;
         }
         if !matches!(self, Self::None) {

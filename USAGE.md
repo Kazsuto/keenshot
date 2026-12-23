@@ -284,6 +284,8 @@ To change the shortcuts, open **Preferences › Shortcuts**. If one is already i
 
 In **Preferences › Recording**, **Project: bar and frame** changes the place and opacity of the bar and the look of the frame.
 
+If the disk is almost full, a Project take pauses while it can still be saved. Free up space and resume, or stop to keep it.
+
 ### Resume a video project (Studio development builds only)
 
 In **History**, select a recording and choose **Edit** to make a private working copy. Choose **Resume** to return to it. You can also drop one local MP4 or `project.json` onto History, or choose **Open MP4 or project.json…**. Use **Video projects** in History or Library to locate a moved project or reopen a draft.
@@ -294,7 +296,7 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
 
 1. Click the timeline or enter **Position** in seconds or as `hh:mm:ss.fffffff`. Arrow keys move the playhead or a handle by 0.1 seconds, or 1 second with `Shift`. Use **+** and **−** to zoom, then **‹** and **›** to see the previous or next part. **Snap** aligns drags with whole seconds and edit points.
 2. Choose **Split** to select the next section, or set **Start** and **End** directly. **Loop** repeats the selection during playback. Check the duration kept before choosing **Remove**. Click a join or choose it under **Cuts**, enter the duration to restore and choose **From left** or **From right**. Use `Ctrl+Z` to undo and `Ctrl+Y` to redo.
-3. Select a waveform. **Solo preview** isolates one track for listening. **Mute** and **Mix level (%)** change the saved mix. A positive **Shift (ms)** delays the track before cuts, a negative value advances it. **Reset** clears the delay. A silenced passage locks the shift.
+3. Select a waveform. **Solo preview** isolates one track for listening. **Mute** and **Mix level (%)** change the saved mix. A positive **Shift (ms)** delays the track before cuts, a negative value advances it. **Reset** clears the delay. Set the shift first: a cut or a silenced passage locks it, because moving the sound could bring back what you removed.
 4. Select a passage and choose **Zoom**. Draw the target on the picture, move it or pull a corner, then choose **Apply**. Drag the block under the timeline to move it, or its edges to change its length. Set **Magnification**, **Entry** and **Exit** beside the picture. **Duplicate** copies the zoom after itself, and **Same magnification for all** applies its value to every zoom. Zooms can't overlap.
 5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. A mask also hides the drawings under it. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
 6. Choose **Draw** to change the drawings of the film or add new ones, which last for the whole selection. Pick one on the picture or under **Drawings**, then drag it, use the arrow keys, `Shift` and the arrow keys for its size, or `Delete`. Set when it shows with **Start** and **End**, then choose **Done**.
@@ -350,9 +352,9 @@ Right-click the tray icon and choose **Preferences**. Changes apply immediately.
 | Save folder, filenames, retention or link commands | **Files and history** |
 | Agent access and sensitive information | **AI agents** |
 
-Choose PNG, JPEG, WebP or AVIF. Preview filenames with dates, app names or window titles. If a name is taken, KeenShot adds a number such as ` (2)`. Choose a folder outside KeenShot's private and temporary folders.
+Choose PNG, JPEG, WebP or AVIF. Preview filenames with dates, app names or window titles. If a name is taken, KeenShot adds a number such as ` (2)`. Choose a folder outside KeenShot's private and temporary folders. If the folder you chose disappears, KeenShot doesn't recreate it: choose another.
 
-In Studio development builds, choose **Captures folder**, **Saved projects** and **Video exports** separately under **Files and history**. Choose local folders outside existing projects. Changes leave files and open projects in place. If a folder disappears, choose another or cancel. If a saved project is missing from recent projects, reopen the `project.json` shown after saving.
+In Studio development builds, choose **Captures folder**, **Saved projects** and **Video exports** separately under **Files and history**. Choose local folders outside existing projects. Changes leave files and open projects in place. If a saved project is missing from recent projects, reopen the `project.json` shown after saving.
 
 ### Updates
 

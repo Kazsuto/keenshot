@@ -262,19 +262,17 @@ pub(super) fn order(app: &AppHandle, control: Control) -> Result<(), String> {
 }
 
 /// Only the page over the film of this take: another window, or the page of an earlier one, changes nothing.
-fn mine(window: &WebviewWindow, layer: &mut Option<Layer>) -> Result<(), String> {
+fn mine<'a>(window: &WebviewWindow, layer: &'a mut Option<Layer>) -> Result<&'a mut Layer, String> {
     layer
-        .as_ref()
+        .as_mut()
         .filter(|layer| layer.page.as_deref() == Some(window.label()))
-        .map(|_| ())
         .ok_or_else(|| "no drawing".into())
 }
 
 pub fn draw(window: WebviewWindow, change: Drawn) -> Result<(), String> {
     let app = window.app_handle();
     let mut slot = layer();
-    mine(&window, &mut slot)?;
-    let layer = slot.as_mut().ok_or("no drawing")?;
+    let layer = mine(&window, &mut slot)?;
     match change {
         Drawn::Show {
             round,
@@ -322,8 +320,7 @@ pub fn draw(window: WebviewWindow, change: Drawn) -> Result<(), String> {
 pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
     let (folder, film) = {
         let mut slot = layer();
-        mine(window, &mut slot)?;
-        let layer = slot.as_ref().ok_or("no drawing")?;
+        let layer = mine(window, &mut slot)?;
         (layer.folder.clone(), layer.board.film)
     };
     // Read when the file makes room: another one can have been kept meanwhile.
@@ -352,9 +349,7 @@ pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
 }
 
 pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
-    let mut slot = layer();
-    mine(window, &mut slot)?;
-    Ok(slot.as_ref().ok_or("no drawing")?.board.film)
+    Ok(mine(window, &mut layer())?.board.film)
 }
 
 pub fn clipboard(window: &WebviewWindow) -> Result<image::RgbaImage, String> {

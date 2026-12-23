@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use storage::{occupied, Storage};
 
 const INDEX: &str = "video-recent.json";
+const UNREADABLE: &str = "video-recent.unreadable.json";
 const MAX_RECENT: usize = 32;
 
 #[derive(Serialize, Deserialize)]
@@ -34,6 +35,8 @@ pub struct Draft {
     pub id: u128,
     pub copy: WorkingCopy,
     pub recovered: bool,
+    /// Its last edits could not be read: an older version opened.
+    pub older: bool,
 }
 
 /// The project with these contents, by its id when it is given, or where it was last seen. Moved without telling the
@@ -55,11 +58,26 @@ impl Storage<'_> {
             return Ok(vec![]);
         }
         let bytes = Project::bytes(&member(self.data, INDEX)?)?;
-        let rows: Vec<Recent> = serde_json::from_slice(&bytes).map_err(text)?;
-        if rows.len() > MAX_RECENT {
-            return Err("invalid recent list".into());
+        match serde_json::from_slice::<Vec<Recent>>(&bytes) {
+            Ok(rows) if rows.len() <= MAX_RECENT => Ok(rows),
+            // Only shortcuts: a new list starts, and this one stays beside it.
+            _ => {
+                eprintln!("recent projects: unreadable list set aside");
+                fs::rename(self.data.join(INDEX), self.data.join(UNREADABLE)).map_err(text)?;
+                Ok(vec![])
+            }
         }
-        Ok(rows)
+    }
+
+    /// Whether `id`, the instant its draft began or 0, is older than the last writing of a list set aside.
+    fn unreadable(&self, id: u128) -> Result<bool, String> {
+        if !occupied(&self.data.join(UNREADABLE))? {
+            return Ok(false);
+        }
+        let file = member(self.data, UNREADABLE)?;
+        let written = file.metadata().and_then(|m| m.modified()).map_err(text)?;
+        let written = written.duration_since(std::time::UNIX_EPOCH);
+        Ok(id <= written.map_err(text)?.as_nanos())
     }
 
     fn update(&self, rows: &[Recent]) -> Result<(), String> {
@@ -211,6 +229,8 @@ impl Storage<'_> {
         }
         match id.parse() {
             Ok(draft) if self.drafted(draft)? => self.entry(draft).map(Some),
+            // It may be a project of the list set aside: the recording alone would come back without its masks.
+            _ if self.unreadable(id.parse().unwrap_or(0))? => Err("unknown project".into()),
             _ => Ok(None),
         }
     }
@@ -329,6 +349,7 @@ impl Storage<'_> {
             id,
             copy: WorkingCopy::resume(&self.draft(id), project)?,
             recovered: self.has_take(id),
+            older: occupied(&self.draft(id).join(recovery::OLDER))?,
         })
     }
 }
@@ -463,6 +484,21 @@ mod tests {
         assert!(drawings::read(&store.draft(copy), &kept).is_ok());
         drop(received);
         assert_eq!(Slot::Saved.open(&moved).unwrap(), project);
+
+        // A damaged list hides no draft, and gives way to a new one. What it held is never taken for a missing project.
+        assert!(store.latest("77").unwrap().is_none());
+        fs::write(store.data.join(INDEX), b"{").unwrap();
+        let ids = |rows: Vec<Entry>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.entries().unwrap()), [copy.to_string()]);
+        assert_eq!(fs::read(store.data.join(UNREADABLE)).unwrap(), b"{");
+        // A project saved elsewhere has a name with no date in it.
+        for id in ["77", "0F8FAD5B-D9CB-469F-A165-70867728950E"] {
+            assert!(store.latest(id).is_err(), "{id}");
+        }
+        let after = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        assert!(store.latest(&after.to_string()).unwrap().is_none());
+        store.remember(&moved, &project, None, None).unwrap();
+        assert_eq!(store.entries().unwrap().len(), 2);
 
         // As a last resort, a drawing that is gone or damaged never costs the film: it opens without it, and says so.
         for (name, damage) in [("draft", store.draft(copy)), ("moved", moved.clone())] {

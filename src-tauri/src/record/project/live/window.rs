@@ -195,6 +195,9 @@ mod tests {
     use windows::Win32::Graphics::Gdi::{
         GetSysColor, RedrawWindow, COLOR_3DDKSHADOW, RDW_INVALIDATE, RDW_UPDATENOW,
     };
+    use windows::Win32::UI::HiDpi::{
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE,
         HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWMINNOACTIVE,
@@ -312,6 +315,9 @@ mod tests {
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             return;
         }
+        // The app is DPI aware, a test thread is not: on a scaled screen Windows would give it other sizes.
+        // SAFETY: only changes this test's own thread, which ends with it.
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let (_, screen) = crate::capture::tests::test_monitor();
         let (x, y) = (screen.right - 360, screen.top + 300);
         let window = Plain::new(WHITE, (x, y), FILM);

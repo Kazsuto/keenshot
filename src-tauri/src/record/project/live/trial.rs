@@ -40,9 +40,6 @@ pub fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let root = app.state::<PathBuf>();
     Ok((root.join("drafts"), root.join("cache")))
 }
-pub fn settings(app: &AppHandle) -> Settings {
-    settings::get(app)
-}
 
 fn initial() -> Settings {
     Settings {
@@ -441,7 +438,7 @@ impl Drop for Pointer {
 
 fn inject(app: &AppHandle, event: &str) {
     if event == "show" {
-        modes::hide_icons(&settings(app), false);
+        modes::hide_icons(&settings::get(app), false);
         crate::surfaces::trial_selection(true);
     }
     match event {
@@ -516,7 +513,7 @@ fn inject(app: &AppHandle, event: &str) {
                 .unwrap();
         }
         "private" => {
-            assert!(!settings(app).updates);
+            assert!(!settings::get(app).updates);
             assert_eq!(
                 crate::agent::search(app, json!({"query":"source.mp4"})).unwrap(),
                 json!({"captures":[]})
@@ -615,7 +612,7 @@ fn inject(app: &AppHandle, event: &str) {
             eprintln!("agent project start, read and discard refused, revoke kept manual project");
         }
         "english" => {
-            let mut next = settings(app);
+            let mut next = settings::get(app);
             next.language = settings::Language::En;
             app.emit("settings:changed", next).unwrap();
         }

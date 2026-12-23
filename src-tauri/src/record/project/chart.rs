@@ -39,12 +39,8 @@ fn snapshot(latest: &Latest, current: &Latest, tick: i64, limit: i64) -> i64 {
     let mut current = current.lock().unwrap();
     // Both dates use the same clock. A delayed tick may already have been
     // overtaken by a capture that will be overwritten before the next tick.
-    if incoming.2.unwrap() <= limit && (incoming.0, incoming.2) != (current.0, current.2) {
-        // This is the only consumer. Give the capture callback the spare
-        // allocation instead of copying a full image under its lock.
-        std::mem::swap(&mut current.1, &mut incoming.1);
-        current.0 = incoming.0;
-        current.2 = incoming.2;
+    if incoming.2.unwrap() <= limit {
+        advance(&mut current, &mut incoming);
     }
     tick.max(current.2.unwrap())
 }

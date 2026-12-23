@@ -35,6 +35,8 @@ mod contract {
         Closed,
         /// The pointer cannot be followed.
         Gestures,
+        /// The disk is nearly full: finishing the take needs what is left.
+        Space,
         /// A new take could not start. This one is kept.
         Restart,
         /// The film cannot be written any more. What it holds is kept.
@@ -342,21 +344,10 @@ pub fn paste(window: &tauri::WebviewWindow) -> Result<tauri::ipc::Response, Stri
         false => super::project::live::film(window),
     }?;
     let image = super::project::live::clipboard(window)?;
-    let image = fitted(image, film);
+    let image = crate::thumbs::fitted(&image, (film.0.into(), film.1.into()));
     let png = crate::output::encode(&image, crate::output::Format::Png, 100)?;
     let name = keep(window, &png)?;
     Ok(tauri::ipc::Response::new([name.as_bytes(), &png].concat()))
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "studio")))]
-fn fitted(image: image::RgbaImage, film: (u32, u32)) -> image::RgbaImage {
-    let (w, h) = image.dimensions();
-    let ratio = (f64::from(film.0) / f64::from(w)).min(f64::from(film.1) / f64::from(h));
-    if ratio >= 1. {
-        return image;
-    }
-    let side = |n: u32| ((f64::from(n) * ratio).round() as u32).max(1);
-    image::imageops::resize(&image, side(w), side(h), image::imageops::Triangle)
 }
 
 #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
@@ -412,7 +403,8 @@ mod tests {
             ((40, 20), (40, 20)),
         ] {
             let image = image::RgbaImage::new(size.0, size.1);
-            assert_eq!(super::fitted(image, (1920, 1080)).dimensions(), expected);
+            let fitted = crate::thumbs::fitted(&image, (1920., 1080.));
+            assert_eq!(fitted.dimensions(), expected);
         }
     }
 }

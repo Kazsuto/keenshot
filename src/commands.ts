@@ -37,7 +37,7 @@ export type ProjectPicture = {
   requested: number; obtained: number | null; source: [number, number]; encoded: [number, number]; encoder: "card" | "processor" | null;
 };
 export type ProjectStatus = {
-  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "restart" | "failed" | null;
+  gestures: boolean; erased: boolean; eraseFailed: boolean; interrupted: "session" | "picture" | "hidden" | "back" | "closed" | "gestures" | "space" | "restart" | "failed" | null;
   picture: ProjectPicture | null; isolated: boolean; cropped: boolean;
   mic: boolean; system: boolean; levels: ProjectLevels; countdown: number;
   layout: Demo["bar"]; marks: number; board: ProjectBoard;
@@ -372,6 +372,8 @@ export type ProjectView = {
   recovered: boolean;
   /** It opened without some of its drawings: they were gone. */
   lost: boolean;
+  /** Its last edits could not be read: an older version opened. */
+  older: boolean;
   /** The poster leaves the drawings aside: they take too long to lay. The film has them. */
   undrawn: boolean;
   readOnly: boolean;
@@ -416,9 +418,9 @@ type Commands = {
   project_probe: (request: { probe: "inspect" | "levels" | "close" | { apps: string[] } | { test: ProjectInputs } | { window: number } }) => ProjectLevels;
   project_start: (request: { plan: ProjectPlan }) => void;
   project_control: (request: { action: ProjectOrder }) => void;
-  /** The text of the prompter, after `text` took its place when there is one. In memory alone. */
   /** From the page over the film: the names of the drawings on screen, from the back, or the keyboard for a text. */
   project_draw: (request: { change: { show: { round: number; shown: string[]; past: string[]; state: DrawHeld } } | { keyboard: boolean } }) => void;
+  /** The text of the prompter, after `text` took its place when there is one. In memory alone. */
   project_prompter: (request: { text: string | null }) => string;
   project_list: () => ProjectEntry[];
   project_open: (args: { request: ProjectOpen }) => void;

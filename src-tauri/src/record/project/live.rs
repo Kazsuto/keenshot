@@ -299,7 +299,7 @@ pub fn probe(window: WebviewWindow, probe: Probe) -> Result<Levels, String> {
         return Ok(Levels {
             window: Some(Framing {
                 source,
-                encoded: output_size(source, scale, &devices::settings(app)),
+                encoded: output_size(source, scale, &settings::get(app)),
             }),
             ..Default::default()
         });
@@ -437,13 +437,11 @@ fn rectangle(plan: &Plan, screen: (u32, u32)) -> Result<Rect, String> {
     let (x, y, w, h) = (plan.x, plan.y, plan.width, plan.height);
     if !plan.inputs.valid()
         || plan.delay > 60
-        || w < 2
-        || h < 2
         || w % 2 != 0
         || h % 2 != 0
         || w > screen.0.saturating_sub(x)
         || h > screen.1.saturating_sub(y)
-        || u64::from(w) * u64::from(h) > 8192 * 4096
+        || !crate::video_project::valid_size((w, h))
     {
         return Err("invalid project selection".into());
     }
@@ -462,7 +460,7 @@ fn frame_of(target: &mut devices::Target) -> Result<Rect, String> {
     }
     let (w, h) = target.size().ok_or("the window has no size")?;
     let (w, h) = (w & !1, h & !1);
-    if w < 2 || h < 2 || u64::from(w) * u64::from(h) > 8192 * 4096 {
+    if !crate::video_project::valid_size((w, h)) {
         return Err("invalid window size".into());
     }
     Ok((0, 0, w, h))
@@ -493,7 +491,7 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         .transpose()
         .map_err(no_window)?;
     let targets = endpoints(&window, &plan.inputs)?;
-    let own = devices::settings(&app);
+    let own = settings::get(&app);
     // The profile changes this take, and nothing the user set for the others.
     let demo = own.demo.on.then(|| own.demo.clone());
     let settings = Settings {
@@ -845,9 +843,15 @@ impl Session<'_> {
         storage: &'s Storage<'s>,
     ) -> Result<(Take<'s>, devices::Video), String> {
         let request = self.framed()?;
-        let target = self.target.as_ref();
-        let mut video = devices::video(self.app, &request, &self.settings, target)?;
         let mut take = self.open(storage, &request)?;
+        let target = self.target.as_ref();
+        let mut video = match devices::video(self.app, &request, &self.settings, target) {
+            Ok(video) => video,
+            Err(error) => {
+                self.discard(storage, take);
+                return Err(error);
+            }
+        };
         let mut lost = false;
         let first = video
             .tick()
@@ -907,6 +911,9 @@ fn halt(take: &mut Take<'_>) {
     }
 }
 
+/// What a take may still write between two looks at the disk, with room for the other programs.
+const SPARE: u64 = 512 * 1024 * 1024;
+
 /// Returns only what the user asked for: a failure suspends the take and says why, it never ends it.
 /// `frames`: the pictures of a take that already films.
 fn drive(
@@ -920,6 +927,8 @@ fn drive(
     let mut publish = Instant::now();
     let mut starting = take.armed && frames.is_none();
     let mut refresh = true;
+    let mut room = take.storage.room(take.id, SPARE);
+    let mut measured = Instant::now();
     loop {
         let order = session.rx.recv_timeout(Duration::from_millis(6)).ok();
         let epoch = EPOCH.load(SeqCst);
@@ -932,10 +941,14 @@ fn drive(
                 Seen::Hidden => Some(Interruption::Hidden),
                 Seen::Closed => Some(Interruption::Closed),
             });
+        if measured.elapsed() >= Duration::from_secs(1) {
+            room = take.storage.room(take.id, SPARE);
+            measured = Instant::now();
+        }
         let interrupted = if !safe || epoch != session.epoch {
             Some(Interruption::Session)
         } else {
-            hidden
+            hidden.or((!room).then_some(Interruption::Space))
         };
         session.epoch = epoch;
         let status = &mut session.status;
@@ -984,27 +997,27 @@ fn drive(
         } else if toggle && interrupted.is_some() {
             status.interrupted = interrupted;
         } else if starting || toggle {
-            let opened = devices::video(
-                app,
-                &session.request,
-                &session.settings,
-                session.target.as_ref(),
-            );
-            match opened {
-                Ok(source) => {
-                    if !take.armed {
-                        if let Err(error) =
-                            take.resume(|input, id| devices::audio(app, input, id), |_| {})
-                        {
-                            eprintln!("resume: {error}");
-                        }
-                    }
-                    if take.armed && epoch == EPOCH.load(SeqCst) && ready() {
+            // The sound first, as in a new take: the film goes on from the date of the picture.
+            let heard = take.armed
+                || take
+                    .resume(|input, id| devices::audio(app, input, id), |_| {})
+                    .inspect_err(|error| eprintln!("resume: {error}"))
+                    .is_ok();
+            if heard {
+                let opened = devices::video(
+                    app,
+                    &session.request,
+                    &session.settings,
+                    session.target.as_ref(),
+                );
+                match opened {
+                    Ok(source) if epoch == EPOCH.load(SeqCst) && ready() => {
                         frames = Some(source);
                         status.interrupted = None;
                     }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("project picture: {error}"),
                 }
-                Err(error) => eprintln!("project picture: {error}"),
             }
             if frames.is_none() {
                 if take.armed {

@@ -368,7 +368,7 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
     {
         eprintln!("{error}");
         // An agent's recording is never made without the bar that lets the user stop it.
-        if request.agent.is_some() || video_trial() {
+        if request.agent.is_some() {
             end(app);
             return Err(NO_BAR.into());
         }
@@ -397,9 +397,6 @@ pub fn start(app: &AppHandle, request: Request, overlay: Option<String>) -> Resu
             *OUTCOME.lock().unwrap() = Some(outcome);
         }
         end(&app);
-        if video_trial() {
-            eprintln!("video trial ended");
-        }
     });
     Ok(())
 }
@@ -450,7 +447,17 @@ pub(crate) struct Grab {
 }
 
 /// The newest frame a `Grab` keeps, and how many it has seen.
-pub(crate) type Latest = Arc<Mutex<(u64, Vec<u8>, Option<i64>)>>;
+pub(crate) type Latest = Arc<Mutex<Newest>>;
+type Newest = (u64, Vec<u8>, Option<i64>);
+
+/// Takes a newer picture without copying it: the capture gets the spare buffer.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn advance(current: &mut Newest, next: &mut Newest) {
+    if (next.0, next.2) != (current.0, current.2) {
+        std::mem::swap(&mut current.1, &mut next.1);
+        (current.0, current.2) = (next.0, next.2);
+    }
+}
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn capture_frame(
@@ -679,15 +686,6 @@ impl Clock {
             None => self.paused_at = Some(now),
         }
     }
-}
-
-fn video_trial() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        crate::video_run_id().is_some()
-    }
-    #[cfg(not(debug_assertions))]
-    false
 }
 
 fn inputs(mic: bool, system: bool, settings: &Settings) -> Vec<Input> {
@@ -922,20 +920,12 @@ fn take(
     let mut writer = Writer::create(work, source, size, fps, &tracks, media::SCREEN_BPP)?;
 
     // Time starts with the first frame.
-    let first = first_frame(&latest);
-    let trial = video_trial() && request.agent.is_none();
-    if trial && (first.is_none() || !separate || !settings.rec_bar) {
-        return Err("video trial requires a frame, two separate tracks and controls".into());
-    }
-    drop(first);
+    let _ = first_frame(&latest);
     for pending in &mut sources {
         pending.source.take();
     }
     let interval = SECOND / fps as i64;
     let mut clock = Clock::new();
-    if trial {
-        eprintln!("video trial started {fps}");
-    }
     let (mut next, mut seen, mut frame, mut marked) = (0i64, 0u64, Vec::new(), Vec::new());
     let mut sound_written = 0i64; // in frames of audio
     let mut told = Instant::now();
@@ -976,10 +966,6 @@ fn take(
             Err(mpsc::RecvTimeoutError::Disconnected) => break Action::Stop,
         }
         let now = clock.active();
-        if trial && clock.started.elapsed() >= Duration::from_secs(30) {
-            eprintln!("video trial stopped {now} ticks, {seen} input frames");
-            break Action::Stop;
-        }
         if request
             .agent
             .is_some_and(|max| now >= i64::from(max) * SECOND)

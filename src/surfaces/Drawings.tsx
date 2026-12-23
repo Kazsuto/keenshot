@@ -45,7 +45,7 @@ export function Drawings({ edit, url, film, at, range, busy, still, stage, onCha
     };
     Promise.all(missing.split(" ").map(read)).then((read) => {
       if (!controller.signal.aborted) setKnown((known) => new Map([...known, ...read]));
-    }).catch(() => { if (!controller.signal.aborted) setFailed("project.editFailed"); });
+    }).catch(() => { if (!controller.signal.aborted) setFailed("project.drawUnread"); });
     return () => controller.abort();
   }, [missing, url, busy]);
 

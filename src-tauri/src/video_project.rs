@@ -126,10 +126,11 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, { drawings::MAX }>"
     )]
     pub drawings: Vec<drawings::Drawing>,
+    /// Only 1 until an export applies it.
     pub output_scale: f64,
 }
 
-fn valid_size((w, h): (u32, u32)) -> bool {
+pub(crate) fn valid_size((w, h): (u32, u32)) -> bool {
     (2..=8192).contains(&w) && (2..=8192).contains(&h) && u64::from(w) * u64::from(h) <= 8192 * 4096
 }
 
@@ -189,7 +190,7 @@ impl Project {
         if self.version != VERSION || self.source != SOURCE || self.revision == 0 {
             return Err("unsupported video project".into());
         }
-        if !valid_size(self.size) || !(0. < self.output_scale && self.output_scale <= 1.) {
+        if !valid_size(self.size) || self.output_scale != 1. {
             return Err("invalid video dimensions or scale".into());
         }
         if self.audio.len() > MAX_AUDIO
@@ -299,7 +300,7 @@ impl Project {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Slot {
     Saved,
     Recovery,
@@ -387,7 +388,7 @@ pub(crate) mod tests {
             zooms: Vec::new(),
             marks: Vec::new(),
             drawings: Vec::new(),
-            output_scale: 0.5,
+            output_scale: 1.,
         }
     }
 
@@ -576,6 +577,20 @@ pub(crate) mod tests {
         );
         let mut freed = editor.clone();
         let quiet = freed.apply(&project, Change::RemoveSilence(0)).unwrap();
+        // A cut too: what it took away would come back beside it.
+        assert!(freed.clone().apply(&quiet, shift()).is_err());
+        let whole = Change::Restore {
+            index: 0,
+            left: true,
+            ticks: 2 * SECOND,
+        };
+        let quiet = freed.apply(&quiet, whole).unwrap();
+        let other = Change::Restore {
+            index: 0,
+            left: true,
+            ticks: 3 * SECOND,
+        };
+        let quiet = freed.apply(&quiet, other).unwrap();
         let moved = freed.apply(&quiet, shift()).unwrap();
         assert_eq!(moved.audio[0].shift_ms, 40);
         assert!(editor
@@ -698,7 +713,8 @@ pub(crate) mod tests {
             ("320", "0"),
             ("\"end\":6", "\"end\":5"),
             ("\"end\":70000000", "\"end\":310000000"),
-            ("\"outputScale\":0.5", "\"outputScale\":null"),
+            ("\"outputScale\":1.0", "\"outputScale\":null"),
+            ("\"outputScale\":1.0", "\"outputScale\":0.5"),
         ] {
             let invalid = json.replace(from, to);
             assert_ne!(json, invalid);

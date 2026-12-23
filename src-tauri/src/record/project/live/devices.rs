@@ -43,9 +43,6 @@ pub fn manual(window: &WebviewWindow) -> bool {
 pub fn paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     Ok((crate::data_dir(app)?, std::env::temp_dir()))
 }
-pub fn settings(app: &AppHandle) -> Settings {
-    settings::get(app)
-}
 pub fn screen(window: &WebviewWindow) -> Result<(isize, f64, (u32, u32)), String> {
     let monitor = surfaces::monitor_of(window)?;
     let rect = crate::capture::monitor_rect(monitor)?;
@@ -287,11 +284,7 @@ impl Video {
     pub fn tick(&mut self) -> Result<(&Latest, i64), String> {
         let mut next = self.shots.latest().lock().map_err(text)?;
         let mut current = self.current.lock().map_err(text)?;
-        if (next.0, next.2) != (current.0, current.2) {
-            std::mem::swap(&mut current.1, &mut next.1);
-            current.0 = next.0;
-            current.2 = next.2;
-        }
+        advance(&mut current, &mut next);
         Ok((
             &self.current,
             date().ok_or("performance counter unavailable")?,

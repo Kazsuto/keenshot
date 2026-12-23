@@ -117,9 +117,16 @@ export function ProjectDocument() {
     }
   };
   const exporting = useRef(false);
+  const aiming = useRef(false);
+  const [unapplied, setUnapplied] = useState(false);
+  /** Whether all that is on the picture is in the project. A mask still being placed already hides it on screen, not in the film. */
+  const applied = () => {
+    setUnapplied(aiming.current);
+    return !aiming.current;
+  };
   const close = () => {
     // A running export is cancelled first, in its own dialog.
-    if (exporting.current) return;
+    if (exporting.current || !applied()) return;
     // A text still being typed over the film is one of the drawings to wait for.
     flushSync(applyTyped);
     sheet.current?.close();
@@ -166,7 +173,7 @@ export function ProjectDocument() {
     <div className="flex h-full flex-col bg-gc-bg text-[13px] text-gc-ink">
       <header className="flex items-center gap-3 border-b border-gc-line px-5 py-3" data-tauri-drag-region>
         <h1 className="flex-1 truncate text-base font-semibold" data-tauri-drag-region>{t("project.title")} · {view?.name}</h1>
-        {view && !view.readOnly && <button className={primary} disabled={held || !view.preview} onClick={() => setClosing("export")}>{t("project.export")}</button>}
+        {view && !view.readOnly && <button className={primary} disabled={held || !view.preview} onClick={() => { if (applied()) setClosing("export"); }}>{t("project.export")}</button>}
         <button className={button} onClick={close}>{t("window.close")}</button>
       </header>
       <main className="flex min-h-0 flex-1 flex-col justify-center bg-gc-bg-2">
@@ -174,16 +181,19 @@ export function ProjectDocument() {
         {view?.recovered && <p role="status">{t("project.recovered")}</p>}
         {view?.undrawn && <p role="status">{t("project.undrawn")}</p>}
         {view?.lost && <p role="status">{t("project.drawingsLost")}</p>}
+        {view?.older && <p role="status">{t("project.older")}</p>}
         {view?.preview && (view.readOnly ? poster(view.preview) :
-          <Timeline view={view} busy={busy} closing={!!closing} poster={poster(view.preview)} saving={saving} onSaving={setSaving} onRefused={() => setClosing(undefined)}
+          <Timeline view={view} busy={busy} closing={!!closing} poster={poster(view.preview)} saving={saving} onSaving={setSaving}
+            onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)}
             change={change => run({ edit: { preview: view.preview!, change } })} />)}
         {view && !view.preview && !busy && <p role="alert">{t(view.readOnly ? "project.expired" : "project.blocked")}</p>}
         {busy && !view?.preview && <p role="status">{t("project.working")}</p>}
         {error && !panel.current?.open && <p role="alert">{t("project.failure")}</p>}
+        {unapplied && <p role="alert">{t("project.aimPending")}</p>}
       </main>
       {view && <footer className="flex items-center justify-between border-t border-gc-line px-5 py-3">
         <p className="text-gc-ink-2 tabular-nums">{view.size.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
-        {!view.readOnly && <button className={button} disabled={held} onClick={() => run("reconnect")}>{t("project.reconnect")}</button>}
+        {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
       </footer>}
       <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[460px]"}
         onCancel={event => { if (exporting.current) { event.preventDefault(); void call("project_document", { action: "cancelExport" }); } }}

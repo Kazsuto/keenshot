@@ -3250,35 +3250,6 @@ pub(crate) mod tests {
         assert!(!has_sound(&output));
     }
 
-    /// Time the same full-resolution export on each manually recorded reference.
-    #[test]
-    #[ignore = "requires a local 30-second reference recording"]
-    fn video_trial_export_time() {
-        let source = std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap();
-        let dir = std::env::temp_dir().join(format!("video-export-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let file = dir.join("export.mp4");
-        let plan = Cut {
-            start: 0,
-            end: 30 * SECOND,
-            width: 0,
-            bpp: SCREEN_BPP,
-            sound: Sound::Keep,
-            volume: 1.0,
-        };
-        let start = std::time::Instant::now();
-        cut(Path::new(&source), &file, &plan).unwrap();
-        let elapsed = start.elapsed();
-        let (poster, duration) = probe(&file).unwrap();
-        assert_eq!(poster.dimensions(), (1920, 1080));
-        assert!(has_sound(&file));
-        println!(
-            "export {elapsed:?}, {} bytes, {duration} ms",
-            file.metadata().unwrap().len()
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     /// Two seconds of a virtual recording. Only the timestamps span the full
     /// session. The middle image and both tones mark the same click.
     fn video_trial_clip(path: &Path, fps: u32, second: i64) {
@@ -3520,44 +3491,6 @@ pub(crate) mod tests {
             im += f64::from(pair[0]) * phase.sin();
         }
         re.hypot(im)
-    }
-
-    #[test]
-    #[ignore = "requires a local two-track reference recording"]
-    fn project_audio_reference() {
-        let source = std::env::var_os("KEENSHOT_VIDEO_REFERENCE").unwrap();
-        let path = Path::new(&source);
-        let levels = crate::retouch::project_levels(path).unwrap();
-        assert_eq!(levels.len(), 2);
-        let solo = |mut levels: Vec<TrackLevel>, muted: usize| {
-            levels[muted].percent = 0;
-            let mut mix = Mix::project(path, 0, 30 * SECOND, &levels)
-                .unwrap()
-                .unwrap();
-            for n in 1..=210 {
-                mix.take(n * RATE as usize / 10).unwrap();
-            }
-            let pcm = mix.take(22 * RATE as usize).unwrap();
-            let (beep, after) = pcm.split_at(RATE as usize / 2);
-            let tone = tone_strength(beep, 1200.) / (2400. * 32768.);
-            let peak = after.iter().map(|s| s.unsigned_abs()).max().unwrap();
-            println!("{levels:?} at 21 s: 1200 Hz {tone}, late peak {peak}");
-            (tone, peak)
-        };
-        let first = solo(levels.clone(), 1);
-        let second = solo(levels, 0);
-        let (pc, mic) = if first.0 > second.0 {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        assert!(pc.0 > 0.03 && mic.0 < 0.01);
-        // Both sources have real signal after the beep. Compare each peak
-        // to an independent decode of the corresponding file track.
-        let expected = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
-        assert!(mic.1 > 500);
-        assert_eq!(mic.1, expected("KEENSHOT_VIDEO_MIC_PEAK"));
-        assert_eq!(pc.1, expected("KEENSHOT_VIDEO_PC_PEAK"));
     }
 
     #[test]

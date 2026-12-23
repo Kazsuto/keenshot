@@ -37,7 +37,7 @@ pub(super) fn check_space(parent: &Path, media: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
+pub(super) fn delete_on_close(file: &File, delete: bool) -> Result<(), String> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
     // SAFETY: the exclusively created file owns this handle with DELETE
     // access, and info is an initialized buffer of the required size.
@@ -209,6 +209,17 @@ impl Storage<'_> {
         Ok((id, folder))
     }
 
+    /// Whether the disk can still take `margin` more, then the second copy of the film that finishing or recovering this
+    /// take may need.
+    pub fn room(&self, id: u128, margin: u64) -> bool {
+        let draft = self.draft(id);
+        fs::metadata(draft.join(SOURCE))
+            .map_err(text)
+            .and_then(|film| check_space(&draft, film.len().saturating_add(margin)))
+            .inspect_err(|error| eprintln!("take space: {error}"))
+            .is_ok()
+    }
+
     fn open_take(&self, draft: &Path) -> Result<File, String> {
         if occupied(&draft.join(Slot::Recovery.name()))?
             || occupied(&draft.join(Slot::Saved.name()))?
@@ -258,7 +269,9 @@ impl Storage<'_> {
         let size = mp4::finish_audio(&media, &ids)?;
         let part = draft.join(recovery::ALIGNED);
         let path = draft.join(SOURCE);
-        let media = if let Some(file) = mp4::align_take(&media, &part)? {
+        let media = if let Some(file) =
+            mp4::align_take(&media, media.metadata().map_err(text)?.len(), &part)?
+        {
             drop(media);
             replace_take(file, &part, &path)?;
             self.open_take(&draft)?
@@ -533,7 +546,10 @@ impl Storage<'_> {
             return Err("gesture removal pending".into());
         }
         if let Some(state) = Snapshot::interrupted(&work)? {
-            state.publish(parent, &target, progress)?;
+            let _published = state.publish(parent, &target, progress)?;
+            drop(state);
+            drop(workspace);
+            self.saved(id);
             return Ok(());
         }
         for (slot, other) in [(Slot::Saved, Slot::Recovery), (Slot::Recovery, Slot::Saved)] {
@@ -545,12 +561,10 @@ impl Storage<'_> {
         let state = Snapshot::read(&work)?;
         // Never publish caches or silently discard unknown files.
         let mut expected = 3;
-        for name in [
-            gestures::NAME,
-            drawings::NAME,
-            recovery::ORIGIN,
-            recovery::LOST,
-        ] {
+        for name in recovery::NOTES
+            .into_iter()
+            .chain([gestures::NAME, drawings::NAME])
+        {
             expected += usize::from(occupied(&work.join(name))?);
         }
         if fs::read_dir(&work).map_err(text)?.count() != expected {
@@ -578,11 +592,15 @@ impl Storage<'_> {
         let _published = state.publish(parent, &target, progress)?;
         drop(state);
         drop(workspace);
-        // The project is saved. A draft that cannot go now is marked, and goes at the next launch.
+        self.saved(id);
+        Ok(())
+    }
+
+    /// The project is published. A draft that cannot go now is marked, and goes at the next launch.
+    fn saved(&self, id: u128) {
         if let Err(error) = self.abandon(id) {
             eprintln!("saved video draft: {error}");
         }
-        Ok(())
     }
 }
 
@@ -917,6 +935,19 @@ mod tests {
             store.recover(id).unwrap(),
             recovery::Recovery::Current(project.clone())
         );
+        // An edit that reads but is not supported is never taken for an unfinished one.
+        let mut unsupported = project.clone();
+        unsupported.version = 99;
+        for (name, bytes) in [
+            ("unknown", b"{\"version\":99}".to_vec()),
+            ("unsupported", serde_json::to_vec(&unsupported).unwrap()),
+        ] {
+            fs::write(&torn, bytes).unwrap();
+            assert!(store.save_as(id, &root, name, |_| {}).is_err());
+            assert!(!root.join(name).exists());
+            assert_eq!(Slot::Saved.open(&folder).unwrap(), project);
+        }
+        fs::write(&torn, b"{").unwrap();
         let result = store.save_as(id, &root, "clean", |_| {});
         if result.is_ok() {
             let clean = root.join("clean");
@@ -926,17 +957,10 @@ mod tests {
             for slot in [Slot::Saved, Slot::Recovery] {
                 assert_eq!(slot.open(&clean).unwrap(), project);
             }
-            assert_eq!(fs::read(&torn).unwrap(), b"{");
+            // The draft gives way to the project, as in any other save. A file that is not ours stays.
+            assert!(!store.drafted(id).unwrap());
+            assert!(!folder.join(SOURCE).exists());
             assert_eq!(fs::read(folder.join("other.part")).unwrap(), b"keep");
-            assert_eq!(Slot::Saved.open(&folder).unwrap(), project);
-            fs::write(&torn, b"{\"version\":99}").unwrap();
-            assert!(store.save_as(id, &root, "unknown", |_| {}).is_err());
-            assert!(!root.join("unknown").exists());
-            let mut unsupported = project.clone();
-            unsupported.version = 99;
-            fs::write(&torn, serde_json::to_vec(&unsupported).unwrap()).unwrap();
-            assert!(store.save_as(id, &root, "unsupported", |_| {}).is_err());
-            assert!(!root.join("unsupported").exists());
         }
         fs::remove_dir_all(root).unwrap();
         result.unwrap();
@@ -1174,6 +1198,13 @@ mod tests {
         assert!(store.begin(u64::MAX).is_err());
         assert!(store.begin(u64::MAX / 2).is_err());
         assert_eq!(fs::read_dir(data.join("video-drafts")).unwrap().count(), 0);
+        let (take, folder) = store.begin(0).unwrap();
+        fs::write(folder.join(SOURCE), b"film").unwrap();
+        assert!(store.room(take, 0));
+        assert!(
+            !store.room(take, u64::MAX / 2),
+            "suspended before the disk is full"
+        );
         let missing = root.join("missing");
         for folder in [
             &missing,

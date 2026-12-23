@@ -52,12 +52,14 @@ type Props = {
   /** Drawings still on their way to the project: nothing else changes it, and their view stays until the last one. */
   saving: boolean;
   onSaving: (on: boolean) => void;
+  /** A zoom or a mask is on the picture, and not in the project yet. */
+  onAiming: (on: boolean) => void;
   /** A drawing did not reach the project: whoever was leaving must see it. */
   onRefused: () => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onRefused, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -78,6 +80,10 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onRefu
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
   const [aiming, setAiming] = useState<Aiming>();
+  useLayoutEffect(() => {
+    onAiming(!!aiming);
+    return () => onAiming(false);
+  }, [!!aiming]);
   const [drawing, setDrawing] = useState(false);
   /** While the pointer drags the ruler, `at` follows it in protected stills; they stay until the exact picture covers them. */
   const [scrub, setScrub] = useState<{ at?: number; drawn: boolean }>();
@@ -565,7 +571,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onRefu
     <div className="flex min-h-42 flex-1 gap-3">
       <div className="relative flex min-w-0 flex-1 justify-center overflow-hidden rounded-xl bg-black">
         {!play && !busy && !failed && !aiming && !drawing && !scrub?.drawn && poster}
-        {scrub && !busy && !hidden && <Still key={url} address={still("frame")} at={scrub.at} label={t("project.poster")}
+        {scrub && !busy && !hidden && <Still key={url} address={still("frame")} at={scrub.at} label={t("project.frame")}
           className="absolute inset-0 size-full object-contain" onDrawn={() => {
             // The surface covers the page: it leaves once there is something to see instead.
             if (!dragged.current) return;
@@ -616,7 +622,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onRefu
           onChange={(change, span) => void edit(change, span?.start)} />
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
-          edit={edit} protectedSound={view.edit.silence.length > 0} mute={() => {
+          edit={edit} protectedSound={view.edit.silence.length > 0 || cuts.length > 0} mute={() => {
             if (selected.percent) levels.current.set(selected.stream, selected.percent);
             void edit({ level: { stream: selected.stream, percent: selected.percent ? 0 : levels.current.get(selected.stream) ?? 100 } });
           }} />}

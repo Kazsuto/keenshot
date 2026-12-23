@@ -65,6 +65,9 @@ impl ActiveTime {
     }
 }
 
+/// How far a packet may end after the last sample written: what the queues keep during a stall, and some room.
+const AHEAD: i64 = RATE as i64 * 3 / 2;
+
 #[derive(Default)]
 pub(super) struct Sound {
     // Frame zero is the first sample the writer has not committed yet.
@@ -172,7 +175,7 @@ impl Sound {
                 self.measured = 0;
             }
             self.previous = Some((packet.position.saturating_add(last as u64), to));
-            if to <= written || to <= from || to - written > i64::from(RATE) {
+            if to <= written || to <= from || to - written > AHEAD {
                 continue;
             }
             let end = (to - written) as usize;

@@ -67,7 +67,13 @@ fn interrupted_save_and_export_preserve_the_last_readable_state() {
     assert_eq!(fs::read(&target).unwrap(), exported);
     drop(lock);
     assert_eq!(store.recover(id).unwrap(), Recovery::Current(last));
+    assert!(!store.resume(id).unwrap().older);
 
+    fs::write(folder.join(Slot::Recovery.name()), b"{").unwrap();
+    assert!(store.resume(id).unwrap().older);
+    fs::remove_file(folder.join(Slot::Recovery.name())).unwrap();
+    Slot::Recovery.save(&folder, &saved).unwrap();
+    assert!(store.resume(id).unwrap().older, "edited since, still told");
     fs::write(folder.join(Slot::Recovery.name()), b"{").unwrap();
     assert_eq!(store.recover(id).unwrap(), Recovery::Current(saved));
     assert_eq!(fs::read(folder.join(Slot::Recovery.name())).unwrap(), b"{");

@@ -268,7 +268,8 @@ impl Editor {
                             .percent = percent;
                     }
                     Change::Shift { stream, ms } => {
-                        if !current.silence.is_empty() {
+                        // Both follow the picture: a sound moved under them would let out what they take away.
+                        if !current.silence.is_empty() || !current.cuts.is_empty() {
                             return Err("review protected sound before shifting".into());
                         }
                         next.audio
