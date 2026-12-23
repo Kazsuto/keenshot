@@ -143,12 +143,17 @@ impl Project {
         &self,
         solo: Option<u32>,
     ) -> (media::ProjectTrial, Vec<media::TrackLevel>) {
+        // Listening to one track leaves the others out, and the clicks with them.
+        let mut pointer = self.pointer.clone();
+        if let Some(pointer) = pointer.as_mut().filter(|_| solo.is_some()) {
+            pointer.look.click = false;
+        }
         let options = media::ProjectTrial {
             masks: self.masks.clone(),
             silence: self.silence.clone(),
             zooms: self.zooms.clone(),
             drawings: self.drawings.clone(),
-            pointer: self.pointer.clone().map(|pointer| (pointer, self.size)),
+            pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             ..Default::default()
         };

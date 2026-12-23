@@ -675,7 +675,8 @@ fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
             (s.project.size.0 & !1).max(2),
             (s.project.size.1 & !1).max(2),
         );
-        let sound = if s.project.audio.is_empty() {
+        let clicks = s.project.pointer.as_ref().is_some_and(|p| p.look.click);
+        let sound = if s.project.audio.is_empty() && !clicks {
             0
         } else {
             media::aac_bytes(2)
@@ -783,7 +784,7 @@ fn produce(
                 let length = media::Frames::open(path, None)?.length(path)?;
                 let sound = media::project_streams(path)?.len();
                 if (length - timeline.duration()).abs() > SECOND / 10
-                    || sound != usize::from(!levels.is_empty())
+                    || sound != usize::from(!levels.is_empty() || options.clicks())
                 {
                     return Err("export verification failed".into());
                 }
@@ -1293,6 +1294,21 @@ mod tests {
         let run =
             |gif, progress: &dyn Fn(i64)| produce("exporting", &store, &folder, gif, 0, progress);
         let made = [run(None, &|_| ()), run(Some(gif), &|_| ())];
+        // Clicks alone are a sound the film is checked for.
+        fs::write(
+            work.join(crate::video_project::gestures::NAME),
+            "[0,[9,9,\"Arrow\",{\"Down\":\"Left\"}]]\n",
+        )
+        .unwrap();
+        with_session("exporting", |s| {
+            let project = Arc::make_mut(&mut s.project);
+            project.audio.clear();
+            project.gestures = Some([0; 32]);
+            let pointer = serde_json::json!({ "scale": 1.0, "look": { "click": true } });
+            project.pointer = Some(serde_json::from_value(pointer).unwrap());
+        })
+        .unwrap();
+        let clicked = run(None, &|_| ());
         // An edit takes the next number before it waits for the source.
         let edited = run(None, &|_| {
             export.fetch_add(1, Ordering::SeqCst);
@@ -1305,9 +1321,10 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(made, [Ok(()), Ok(())]);
+        assert_eq!(clicked, Ok(()));
         assert_eq!(edited, Err("cancelled".into()));
         assert!(closed.is_err());
-        assert_eq!(names, ["film-2.mp4", "film.gif", "film.mp4"]);
+        assert_eq!(names, ["film-2.mp4", "film-3.mp4", "film.gif", "film.mp4"]);
         assert_eq!(fs::read(folder.join("film.mp4")).unwrap(), b"another film");
         assert_eq!(
             fs::read(work.join(crate::video_project::SOURCE)).unwrap(),

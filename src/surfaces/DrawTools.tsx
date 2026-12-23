@@ -11,6 +11,20 @@ const COLORS: [string, Key][] = [
 ];
 const SIZES: Key[] = ["project.thin", "project.medium", "project.thick"];
 
+/** The colours of a drawing, and of what shows a click. */
+export function Colors({ value, disabled, tip, onPick }: { value: string; disabled?: boolean; tip: (text: string) => object; onPick: (color: string) => void }) {
+  return (
+    <div role="group" aria-label={t("editor.color")} className="flex justify-center gap-0.5">
+      {COLORS.map(([color, name]) => (
+        <button key={color} className="grid size-6 place-items-center rounded-lg hover:bg-gc-fill-h disabled:pointer-events-none disabled:opacity-40" disabled={disabled} aria-pressed={value === color} {...tip(t(name))}
+          onClick={() => onPick(color)}>
+          <i className={`size-4 rounded-full shadow-[inset_0_0_0_1px_var(--gc-line-2)] ${value === color ? "outline-2 outline-offset-1 outline-gc-primary" : ""}`} style={{ background: color }} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** The drawing tools, the same in the bar of a take and in a project. `tip` says what a button does. */
 export function DrawTools({ pen, on, disabled, tip, onPen, onPaste, children }: {
   /** The pen is in hand: its tool shows as pressed. */
@@ -25,14 +39,7 @@ export function DrawTools({ pen, on, disabled, tip, onPen, onPaste, children }: 
         ))}
         <button className={button} disabled={disabled} {...tip(t("project.drawPaste"))} onClick={onPaste}>{icons.image}</button>
       </div>
-      <div role="group" aria-label={t("editor.color")} className="flex justify-center gap-0.5">
-        {COLORS.map(([color, name]) => (
-          <button key={color} className="grid size-6 place-items-center rounded-lg hover:bg-gc-fill-h disabled:pointer-events-none disabled:opacity-40" disabled={disabled} aria-pressed={pen.color === color} {...tip(t(name))}
-            onClick={() => onPen({ ...pen, color })}>
-            <i className={`size-4 rounded-full shadow-[inset_0_0_0_1px_var(--gc-line-2)] ${pen.color === color ? "outline-2 outline-offset-1 outline-gc-primary" : ""}`} style={{ background: color }} />
-          </button>
-        ))}
-      </div>
+      <Colors value={pen.color} disabled={disabled} tip={tip} onPick={color => onPen({ ...pen, color })} />
       <div role="group" aria-label={t("editor.size")} className="flex justify-center gap-0.5">
         {SIZES.map((name, i) => (
           <button key={name} className={button} disabled={disabled} aria-pressed={pen.size === i + 1} {...tip(t(name))} onClick={() => onPen({ ...pen, size: i + 1 })}>

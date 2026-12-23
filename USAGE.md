@@ -285,7 +285,10 @@ In the editing window, open **Pointer** to change the rebuilt one over the whole
 - **Style** and **Size (%)** make it easier to see.
 - **Movement** replays your own pace, or goes at a constant speed between two clicks or two rests.
 - **Smoothing (%)** rounds off hesitations. Clicks stay exactly where you made them.
+- **Motion blur (%)** gives fast moves a trail.
 - **Hide when it rests** fades it out after 2 seconds without a move.
+- **Shrink while pressed**, **Halo** and **Wave at each click** make clicks easier to follow. Choose the color of the halo and the wave, then the length and speed of the wave.
+- **Click sound** adds a short tick to each click, even in a film without sound. A silenced passage has none, and neither does **Solo preview** or a GIF.
 
 ### Draw during a take (Studio development builds only)
 

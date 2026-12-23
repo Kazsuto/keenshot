@@ -1250,8 +1250,29 @@ struct ProjectSound {
     lead: i64,
     written: usize,
     silence: Vec<std::ops::Range<usize>>,
+    /// The samples each click starts at, and what one sounds like.
+    clicks: Vec<usize>,
+    click: Vec<i16>,
     #[cfg(test)]
     trace: Option<BufWriter<File>>,
+}
+
+/// How long the sound of a click lasts.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+const CLICK: i64 = SECOND * 3 / 100;
+
+/// A short dry tick: two tones that die out at once.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn click() -> Vec<i16> {
+    let tone = |at: f64, hertz: f64| (at * hertz * std::f64::consts::TAU).sin();
+    (0..sample_at(CLICK))
+        .map(|n| {
+            let at = n as f64 / f64::from(RATE);
+            let body =
+                tone(at, 1900.) * (-at / 0.004).exp() + tone(at, 4300.) * (-at / 0.0015).exp();
+            (body * 7000.) as i16
+        })
+        .collect()
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -1263,6 +1284,8 @@ impl ProjectSound {
             lead: 0,
             written: origin,
             silence: Vec::new(),
+            clicks: Vec::new(),
+            click: Vec::new(),
             #[cfg(test)]
             trace: None,
         }
@@ -1275,14 +1298,28 @@ impl ProjectSound {
     fn feed(
         &mut self,
         writer: &mut Writer,
-        mix: &mut Mix,
+        mut mix: Option<&mut Mix>,
         until: i64,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
         let target = sample_at(until);
         while self.written < target {
             let next = (self.written + RATE as usize / 10).min(target);
-            let mut pcm = mix.take_until(mix.taken + (next - self.written), cancelled)?;
+            let mut pcm = match &mut mix {
+                Some(mix) => mix.take_until(mix.taken + (next - self.written), cancelled)?,
+                None => vec![0; 2 * (next - self.written)],
+            };
+            let first = self
+                .clicks
+                .partition_point(|at| at + self.click.len() <= self.written);
+            for at in self.clicks[first..].iter().take_while(|at| **at < next) {
+                let skipped = self.written.saturating_sub(*at);
+                let pairs = pcm.as_chunks_mut::<2>().0.iter_mut();
+                let pairs = pairs.skip(at.saturating_sub(self.written));
+                for (pair, value) in pairs.zip(&self.click[skipped..]) {
+                    *pair = pair.map(|sample| sample.saturating_add(*value));
+                }
+            }
             let first = self.silence.partition_point(|s| s.end <= self.written);
             for span in self.silence[first..].iter().take_while(|s| s.start < next) {
                 let a = span.start.clamp(self.written, next);
@@ -1642,6 +1679,13 @@ impl<'a> Drawn<'a> {
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 impl ProjectTrial {
+    /// The clicks are heard, even in a film without any other sound.
+    pub fn clicks(&self) -> bool {
+        self.pointer
+            .as_ref()
+            .is_some_and(|(pointer, _)| pointer.look.click)
+    }
+
     fn muted_output(
         &self,
         timeline: &crate::timeline::Timeline,
@@ -2095,7 +2139,9 @@ fn render_to(
     if !(trial.zooms.is_empty() && trial.drawings.is_empty() && trial.pointer.is_none()) {
         fps = fps.max(MOVING);
     }
-    let tracks: &[u32] = if levels.is_empty() { &[] } else { &[2] };
+    let clicks = trial.clicks() && matches!(to, Output::Movie(_));
+    let voiced = !levels.is_empty() || clicks;
+    let tracks: &[u32] = if voiced { &[2] } else { &[] };
     let base = if origin == 0 {
         0
     } else {
@@ -2118,7 +2164,7 @@ fn render_to(
         .pointer
         .as_ref()
         .map(|(pointer, film)| {
-            crate::video_project::pointer::Shown::open(from, pointer, *film, source)
+            crate::video_project::pointer::Shown::open(from, pointer, *film, source, fps)
         })
         .transpose()?;
     let mut sink = match to {
@@ -2151,7 +2197,7 @@ fn render_to(
     // The Windows AAC encoder loses the attack at the head of a fresh
     // stream. The player skips one silent AAC frame in the decoded mix,
     // so the video must still begin and advance on the unpadded clock.
-    if trial.preview && trial.prime_audio && !levels.is_empty() {
+    if trial.preview && trial.prime_audio && voiced {
         if let Sink::Movie(writer) = &mut sink {
             sound.lead = boundary(1024, RATE);
             writer.audio_for(0, &[0; 2048], 0, sound.lead)?;
@@ -2167,6 +2213,13 @@ fn render_to(
         ));
     }
     sound.silence = trial.muted_output(timeline, &portion);
+    if clicks {
+        // One that starts just before the portion is still heard in it.
+        let heard = (portion.start - CLICK).max(0)..portion.end;
+        let dates = crate::video_project::pointer::clicks(from, timeline, &trial.silence, heard)?;
+        sound.clicks = dates.into_iter().map(sample_at).collect();
+        sound.click = click();
+    }
     for segment in timeline.segments() {
         let first = segment.output.start.max(offset);
         let last = segment.output.end.min(portion.end);
@@ -2316,8 +2369,8 @@ fn render_to(
                             trace.write_all(&pixels).map_err(text)?;
                         }
                         writer.video_for(&pixels, at - offset, end - at)?;
-                        if let Some(mix) = &mut mix {
-                            sound.feed(writer, mix, end, &cancelled)?;
+                        if voiced {
+                            sound.feed(writer, mix.as_mut(), end, &cancelled)?;
                         }
                     }
                     Sink::Gif(film) => {
@@ -3257,6 +3310,101 @@ pub(crate) mod tests {
                 .find(|(date, ..)| *date <= at + 20)
                 .unwrap();
             assert!(near(place, same.1.unwrap()), "{at}: {place:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Its sound is heard once for each click the film keeps, on time, over the other sounds or alone, and in a
+    /// portion as in the whole. Never in a silence, nor when it is off.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_click_is_heard_where_it_was_made_and_never_in_a_silence() {
+        use crate::video_project::gestures::{Button::Left, Event, Motion::*, Shape::Arrow, NAME};
+        use crate::video_project::pointer::Pointer;
+        let dir = crate::video_project::tests::scratch("pointer-clicks");
+        let (path, film) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (320, 180);
+        let tenth = SECOND / 10;
+        let record = |tracks: &[u32]| {
+            let mut writer =
+                Writer::open(&path, size, size, 30, tracks, SCREEN_BPP * 8., true).unwrap();
+            for n in 0..90 {
+                let (from, to) = (boundary(n, 30), boundary(n + 1, 30));
+                writer
+                    .video_for(&vec![90; 320 * 180 * 4], from, to - from)
+                    .unwrap();
+            }
+            for n in 0..if tracks.is_empty() { 0 } else { 30 } {
+                writer.audio(0, &vec![0; 9600], n * tenth).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        let mut journal = File::create_new(dir.join(NAME)).unwrap();
+        // Heard, removed, silenced, heard, heard.
+        for at in [5, 11, 17, 22, 26] {
+            for (late, motion) in [(0, Down(Left)), (1, Up(Left)), (1, Click(Left))] {
+                let event = Event(at * tenth + late * tenth / 2, Some((9, 9, Arrow, motion)));
+                event.append(&mut journal).unwrap();
+            }
+        }
+        drop(journal);
+        let cut = 10 * tenth..12 * tenth;
+        let edit = Timeline::from_cuts(3 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let trial = |click: bool, portion| ProjectTrial {
+            silence: Vec::from_iter(Some(16 * tenth..18 * tenth)),
+            pointer: Some((
+                Pointer {
+                    look: serde_json::from_value(serde_json::json!({ "click": click })).unwrap(),
+                    ..Pointer::new(1.)
+                },
+                size,
+            )),
+            portion,
+            ..Default::default()
+        };
+        // The tenths of a second at which a sound starts, on the clock of the whole film.
+        let heard = |levels: &[TrackLevel], options: &ProjectTrial| {
+            let start = options.portion.as_ref().map_or(0, |portion| portion.start);
+            render_trial(&path, &film, &edit, levels, 0, options).unwrap();
+            let streams = project_streams(&film).unwrap().len();
+            let mut found = Vec::new();
+            if streams > 0 {
+                let mut mix = Mix::open(&film, 0, edit.duration()).unwrap().unwrap();
+                let pcm = mix.take(usize::MAX).unwrap();
+                let (mut last, pairs) = (None, pcm.as_chunks::<2>().0);
+                for (n, pair) in pairs.iter().enumerate() {
+                    if pair[0].unsigned_abs() > 1000 {
+                        if last.is_none_or(|last| n - last > 4800) {
+                            found.push((n as f64 / 4800. + start as f64 / tenth as f64) * 10.);
+                        }
+                        last = Some(n);
+                    }
+                }
+            }
+            std::fs::remove_file(&film).unwrap();
+            (
+                streams,
+                found
+                    .into_iter()
+                    .map(|at| at.round() / 10.)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for tracks in [&[][..], &[2]] {
+            record(tracks);
+            let levels = crate::retouch::project_levels(&path).unwrap();
+            assert_eq!(levels.len(), tracks.len());
+            assert_eq!(heard(&levels, &trial(true, None)), (1, vec![5., 20., 24.]));
+            assert_eq!(heard(&levels, &trial(false, None)), (tracks.len(), vec![]));
+            let portion = 19 * tenth..23 * tenth;
+            assert_eq!(heard(&levels, &trial(true, Some(portion))), (1, vec![20.]));
+            // The film of a take whose pointer was filmed.
+            let filmed = ProjectTrial {
+                pointer: None,
+                ..trial(true, None)
+            };
+            assert_eq!(heard(&levels, &filmed), (tracks.len(), vec![]));
+            std::fs::remove_file(&path).unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

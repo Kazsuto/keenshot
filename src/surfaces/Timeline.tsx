@@ -151,7 +151,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     const id = sequence();
     const rate = 48000;
     const padding = 1024;
-    const lead = audio.length ? padding / rate : 0;
+    const lead = audio.length || view.edit.pointer?.click ? padding / rate : 0;
     const context = play.running && lead
       ? clock.current ??= new AudioContext({ sampleRate: rate, latencyHint: "interactive" })
       : null;

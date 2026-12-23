@@ -354,8 +354,15 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   // `picture` is the name `projectDrawing` gave.
   | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number }
   | { pointer: PointerLook };
-/** How the pointer drawn again shows. Sizes and smoothing in percent; `steady` is one speed between two clicks or rests. */
-export type PointerLook = { light: boolean; size: number; steady: boolean; smoothing: number; hide: boolean };
+/**
+ * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
+ * rests; `color` is the red, green and blue of the halo and the wave; `duration` of a wave in milliseconds, slowing
+ * down when `eased`; `click` is a sound.
+ */
+export type PointerLook = {
+  light: boolean; size: number; steady: boolean; smoothing: number; hide: boolean; press: boolean; halo: boolean; wave: boolean;
+  color: [number, number, number]; duration: number; eased: boolean; blur: number; click: boolean;
+};
 /** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
 export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
 /** Left, top, right, bottom in source pixels. */
