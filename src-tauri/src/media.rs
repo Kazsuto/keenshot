@@ -3252,20 +3252,27 @@ pub(crate) mod tests {
         let cut = 2 * tenth..4 * tenth;
         let edit = Timeline::from_cuts(2 * SECOND, std::slice::from_ref(&cut)).unwrap();
         let masked = 13 * tenth..14 * tenth;
+        let traced = dir.join("traced");
         let trial = |portion, preview: bool| ProjectTrial {
             masks: Vec::from_iter((!preview).then_some((masked.clone(), [380., 80., 460., 160.]))),
             pointer: Some((Pointer::new(2.), size)),
             portion,
             preview,
             preview_width: preview.then_some(320),
+            trace: Some(traced.clone()),
             ..Default::default()
         };
-        // The box of what is not grey any more, on the film's own pixels, and how much of it there is.
+        // The box of what is not grey any more, on the film's own pixels, how much of it there is, and the picture
+        // before its encoding.
         let seen = |options: &ProjectTrial| {
             let start = options.portion.as_ref().map_or(0, |portion| portion.start);
+            std::fs::create_dir(&traced).unwrap();
             render_trial(&path, &film, &edit, &[], 0, options).unwrap();
+            let exact = std::fs::read(traced.join("frames.bgra")).unwrap();
+            std::fs::remove_dir_all(&traced).unwrap();
             let mut reader = Frames::decode(&film, None, true).unwrap();
             let (w, k) = (reader.width as usize, 640 / reader.width as usize);
+            let mut exact = exact.chunks(w * reader.height as usize * 4);
             let mut all = Vec::new();
             while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
                 let drawn = pixels.as_chunks::<4>().0.iter().enumerate();
@@ -3273,8 +3280,15 @@ pub(crate) mod tests {
                 let places: Vec<_> = drawn.map(|(n, _)| (n % w * k, n / w * k)).collect();
                 let left = places.iter().map(|p| p.0).min();
                 let top = places.iter().map(|p| p.1).min();
-                all.push((start + at + 10, left.zip(top), places.len() * k * k));
+                let picture = exact.next().unwrap().to_vec();
+                all.push((
+                    start + at + 10,
+                    left.zip(top),
+                    places.len() * k * k,
+                    picture,
+                ));
             }
+            assert!(exact.next().is_none());
             drop(reader);
             std::fs::remove_file(&film).unwrap();
             all
@@ -3285,7 +3299,7 @@ pub(crate) mod tests {
             found.is_some_and(|(left, top)| left.abs_diff(x) <= 4 && top.abs_diff(y) <= 4)
         };
         let (mut rest, mut held) = (0, 0);
-        for (at, place, count) in &whole {
+        for (at, place, count, _) in &whole {
             let source = edit.source_at(*at).unwrap() / tenth;
             let ok = match source {
                 0..=1 => near(*place, (100, 100)),
@@ -3309,22 +3323,17 @@ pub(crate) mod tests {
         // The last one starts inside the picture the pointer leaves in.
         for (start, late, end) in [(3, 1234, 6), (8, 1234, 12), (13, SECOND / 50, 15)] {
             let range = start * tenth + late..end * tenth;
-            for (at, place, count) in seen(&trial(Some(range), false)) {
+            for (at, .., picture) in seen(&trial(Some(range), false)) {
                 // The clock of a film counts by less than 0.1 ms.
                 let same = whole
                     .iter()
                     .rev()
                     .find(|(date, ..)| *date <= at + 1000)
                     .unwrap();
-                // Two encodings of one picture: a press changes ten times more.
-                let alike = count.abs_diff(same.2) * 40 <= same.2;
-                let placed = place.zip(same.1).map_or(place == same.1, |(a, b)| {
-                    a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1
-                });
-                assert!(alike && placed, "{at}: {place:?} {count}, {same:?}");
+                assert!(picture == same.3, "{at}: not the picture of {}", same.0);
             }
         }
-        for (at, place, _) in seen(&trial(Some(0..SECOND), true)) {
+        for (at, place, ..) in seen(&trial(Some(0..SECOND), true)) {
             let same = whole
                 .iter()
                 .rev()
