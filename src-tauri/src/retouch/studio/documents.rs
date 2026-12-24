@@ -4,6 +4,7 @@ pub use crate::video_project::shelf::Entry;
 use crate::video_project::{
     drawings,
     editing::{Change, EditView, Editor},
+    reframe::Reframe,
     shelf::Draft,
     storage::Storage,
     suggestions, Project, WorkingCopy,
@@ -34,15 +35,26 @@ pub enum Open {
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     Info,
-    Edit { preview: String, change: Change },
+    Edit {
+        preview: String,
+        change: Change,
+    },
     Save,
     SaveAs,
     Keep,
     Discard,
     Reconnect,
-    Export { gif: bool, close: Option<bool> },
+    Export {
+        gif: bool,
+        close: Option<bool>,
+    },
     CancelExport,
     Reveal,
+    /// The picture of the film at this time, on the clipboard.
+    Copy {
+        preview: String,
+        at: i64,
+    },
 }
 
 /// What an export makes: dimensions and approximate weight in bytes.
@@ -672,10 +684,8 @@ fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
     let settings = settings::get(app);
     with_session(label, |s| {
         let seconds = s.project.timeline().ok()?.duration() as f64 / SECOND as f64;
-        let size = (
-            (s.project.size.0 & !1).max(2),
-            (s.project.size.1 & !1).max(2),
-        );
+        let film = s.project.film();
+        let size = ((film.0 & !1).max(2), (film.1 & !1).max(2));
         let (options, levels) = s.project.render_settings(None);
         let sound = if options.voiced(&levels) {
             media::aac_bytes(2)
@@ -689,7 +699,7 @@ fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
             bytes: (f64::from(rate) * seconds) as u64,
         };
         let options = gif_options(&settings);
-        let size = media::fitted_width(s.project.size, options.width);
+        let size = media::fitted_width(film, options.width);
         s.view.gif = Outcome {
             size,
             bytes: gif_weight(size, seconds, &settings),
@@ -800,6 +810,36 @@ fn produce(
     with_session(label, |s| s.view.exported = Some(parent.join(name)))
 }
 
+/// The picture of the film at `at`, whole and protected like the export, given to `take` only if no edit came
+/// meanwhile. One that comes later waits for the end of `take`.
+fn still(
+    label: &str,
+    preview: &str,
+    at: i64,
+    take: impl FnOnce(&image::RgbaImage) -> Result<(), String>,
+) -> Result<(), String> {
+    let session = playback::session(label, Some(preview), 1)?;
+    let timeline = session.project.timeline()?;
+    if !(0..timeline.duration()).contains(&at) {
+        return Err("invalid position".into());
+    }
+    let edits = session.export.load(Ordering::SeqCst);
+    let stale = || {
+        session.export.load(Ordering::SeqCst) != edits
+            || playback::session(label, Some(preview), 1).is_err()
+    };
+    let locked = session.source.read().map_err(text)?;
+    let copy = locked.as_ref().ok_or("missing source")?;
+    // Like the other stills: one full-size decode at a time.
+    let _guard = session.playback.encoding.lock().map_err(text)?;
+    let options = session.project.render_settings(None).0;
+    let (image, _) = media::project_still(&copy.source, &timeline, options, at, stale)?;
+    if stale() {
+        return Err("expired preview".into());
+    }
+    take(&image)
+}
+
 /// The export's name: the film's without its extension, the project folder's whole, or a number when it
 /// never had one.
 fn stem(name: &str) -> String {
@@ -896,6 +936,7 @@ fn revise<T>(
         && current.drawings == next.drawings
         && current.drawings_hidden == next.drawings_hidden
         && current.pointer == next.pointer
+        && current.reframe == next.reframe
     {
         let fps = session.screen.fps.load(Ordering::SeqCst);
         (session.png, fps, session.view.undrawn)
@@ -941,6 +982,10 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         Action::Reveal => {
             let path = with_session(label, |s| s.view.exported.clone())?;
             shell::reveal(&path.ok_or("nothing exported")?)?;
+            return current(app, label);
+        }
+        Action::Copy { preview, at } => {
+            still(label, &preview, at, |image| shell::copy_image(image, None))?;
             return current(app, label);
         }
         _ => {}
@@ -1182,6 +1227,68 @@ mod tests {
         );
         assert!(end.is_ok(), "{:?}", end.err());
         assert!(play.is_ok(), "{:?}", play.err());
+    }
+
+    #[test]
+    fn a_copied_picture_is_the_one_shown_and_an_older_one_is_refused() {
+        let root = scratch("copied");
+        let mut session = owner(&root, "copied", 713);
+        let mut framed = (*session.project).clone();
+        framed.masks = vec![(0..SECOND, [0., 0., 160., 100.])];
+        framed.reframe = Reframe {
+            crop: Some([100, 40, 228, 140]),
+            mirror: true,
+            turns: 1,
+        };
+        session.project = Arc::new(framed.clone());
+        let copy = WorkingCopy::resume(&root, framed).unwrap();
+        *session.source.write().unwrap() = Some(copy);
+        let (edits, film) = (session.export.clone(), session.project.duration);
+        WINDOWS.lock().unwrap().push(session);
+        let copied = |grant: &str, at: i64| {
+            let mut taken = None;
+            still("copied", grant, at, |image| {
+                taken = Some(image.clone());
+                Ok(())
+            })
+            .map(|()| taken.unwrap())
+        };
+        let shown = |at: i64, id: u64| {
+            let address = format!("initial/frame/{id}/{at}/{}/mix", at + 1);
+            portion("copied", &address).unwrap().0
+        };
+        let pairs = [(0, 1), (film - 1, 2)].map(|(at, id)| (copied("initial", at), shown(at, id)));
+        let outside = [-1, film].map(|at| copied("initial", at).is_err());
+        let older = copied("older", 0);
+        with_session("copied", |s| s.view.read_only = true).unwrap();
+        let locked = copied("initial", 0);
+        with_session("copied", |s| s.view.read_only = false).unwrap();
+        // An edit that starts while it is composed takes it back, and it never reaches the clipboard.
+        let guard = with_session("copied", |s| s.playback.clone()).unwrap();
+        let held = guard.encoding.lock().unwrap();
+        let late = std::thread::scope(|scope| {
+            let late = scope.spawn(|| still("copied", "initial", 0, |_| Ok(())));
+            // It waits for the decoder with the source locked, once it has counted the edits.
+            let source = with_session("copied", |s| s.source.clone()).unwrap();
+            while source.try_write().is_ok() {
+                std::thread::yield_now();
+            }
+            edits.fetch_add(1, Ordering::SeqCst);
+            drop(held);
+            late.join().unwrap()
+        });
+        WINDOWS.lock().unwrap().retain(|s| s.draft != 713);
+        fs::remove_dir_all(root).unwrap();
+        for (copied, shown) in pairs {
+            let copied = copied.unwrap();
+            assert_eq!(copied.dimensions(), (100, 128));
+            let scaled = thumbs::scaled(&copied, 960. / 128.);
+            let png = crate::output::Format::Png;
+            assert_eq!(crate::output::encode(&scaled, png, 100).unwrap(), shown);
+        }
+        assert_eq!(outside, [true, true]);
+        assert!(older.is_err() && locked.is_err());
+        assert!(late.is_err());
     }
 
     #[test]

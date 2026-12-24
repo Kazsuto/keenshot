@@ -199,6 +199,21 @@ A record never changes: a drawing that is moved or recoloured gets a new one. Wh
 
 A project opens without a drawing whose record is missing, damaged or outside these limits, and KeenShot says so. A project without `drawings` opens with none. A build older than one of these fields refuses a project that has it.
 
+## Video project framing (Studio development builds only)
+
+The `project.json` of a video project can say which part of the picture the film keeps, and which way up. It is the same for the whole film. `source.mp4` doesn't change: it still shows the rest.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `reframe` | object | Left out when the film keeps the whole picture as it was recorded. |
+| `reframe.crop` | array | Left, top, right and bottom of the part kept, in whole pixels of `source.mp4`. It stays inside the picture. Each side is at least 96 pixels long, or as long as the picture's. Left out for the whole picture. |
+| `reframe.mirror` | boolean | `true` swaps left and right. `false` by default. |
+| `reframe.turns` | number | Quarter turns clockwise, 0 (the default) to 3. |
+
+KeenShot applies it last, over the masks, the pointer and the drawings: the crop first, then the zoom, inside the part kept, then `mirror`, then `turns`.
+
+A project without `reframe` opens with the whole picture. A build older than this field refuses a project that has it.
+
 ## Example
 
 ```json

@@ -213,6 +213,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
       <strong>{t("project.drawMode")}</strong>
       <p>{t(pen.tool === "mask" || item?.kind === "mask" ? "project.mosaicHint" : "project.drawHint")}</p>
       {edit.drawingsHidden && <p role="status">{t("project.drawingsOut")}</p>}
+      {(edit.reframe.crop || edit.reframe.mirror || edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
       <DrawTools tools={PROJECT_TOOLS} pen={pen} on tip={tip} onPen={change} onPaste={() => void paste().catch(refused)} />
       {items.length > 0 && <select className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.drawings")} value={index < 0 ? "" : index}
         onChange={(e) => { setPen({ ...pen, tool: "select" }); setPicked(e.target.value ? ids[Number(e.target.value)] : undefined); }}>

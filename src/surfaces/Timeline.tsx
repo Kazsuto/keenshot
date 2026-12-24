@@ -6,8 +6,9 @@ import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
-import { around } from "./framing";
-import { Aim, aimAt, aimed, Items, Lanes, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
+import { around, cropOf } from "./framing";
+import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
+import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
@@ -77,6 +78,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [play, setPlay] = useState<{ start: number; running: boolean }>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState(false);
+  /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
+  const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
@@ -121,7 +124,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     seek(time);
     aim(aimAt(view.edit, view.size, "zoom", null, span, zoom));
   };
-  const still = (kind: "still" | "bare" | "frame") => (time: number) => {
+  const still = (kind: "still" | "part" | "bare" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.
     const shown = Math.min(time, duration - 1);
     return `${url}/${kind}/${sequence()}/${shown}/${shown + 1}/mix`;
@@ -131,6 +134,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     dragged.current = null;
     setFailed(false);
     setScrub(undefined);
+    setCopied(now => now?.state === "failed" ? undefined : now);
     setAt(time);
     setPlay({ start: time, running });
   };
@@ -145,6 +149,20 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const toggle = () => {
     if (play?.running) seek(at);
     else seek(loop && (at < range.start || at >= range.end) ? range.start : at === duration ? 0 : at, true);
+  };
+  const told = copied?.state === "failed" || (copied?.at === at && copied.preview === view.preview) ? copied.state : undefined;
+  const copy = async () => {
+    // What is copied stays in sight. The end of the film shows its last picture.
+    if (play?.running) seek(at);
+    const picture = { preview: view.preview, at };
+    setCopied({ ...picture, state: "running" });
+    try {
+      await call("project_document", { action: { copy: { preview: view.preview!, at: Math.min(at, duration - 1) } } });
+      setCopied({ ...picture, state: "done" });
+    } catch (error) {
+      console.error(error);
+      setCopied({ ...picture, state: "failed" });
+    }
   };
   const clock = useRef<AudioContext | null>(null);
   useEffect(() => () => { void clock.current?.close(); }, []);
@@ -202,7 +220,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     };
     const area = () => {
       const box = stage.current!.getBoundingClientRect();
-      const [w, h] = view.size;
+      const [w, h] = view.edit.film;
       const scale = Math.min(box.width / w, box.height / h);
       // Windows paces pictures best once the surface has its own display
       // plane. Below about 75,000 physical pixels it is composed instead.
@@ -549,7 +567,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const length = range.end-range.start;
   // Move the ruler inside the passage to check the target at another time.
   const aimedAt = aiming ? clamp(at, aiming.span.start, aiming.span.end - 1) : 0;
-  const place = () => { if (aiming) void edit(aimed(view.edit, view.size, aiming), aiming.span.start); };
+  const place = () => { if (aiming) void edit(aimed(view.edit, view.size, aiming), aiming.lane === "crop" ? at : aiming.span.start); };
   const cut = join === undefined ? undefined : cuts[join]?.[1];
   const source = at + cuts.reduce((sum,[time,c]) => sum + (time <= at ? c.end-c.start : 0), 0);
   const openJoin = (i: number) => {
@@ -596,16 +614,18 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
             setScrub(now => now && { ...now, drawn: true });
           }} />}
         <div ref={stage} className="absolute inset-0" />
-        {aiming && !busy && !closing && <Aim key={url} address={still("still")} at={aimedAt} size={view.size} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
+        {aiming && !busy && !closing && <Aim key={url} address={still(aiming.lane === "zoom" ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
         {failed && !aiming && !drawing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
       {drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} first={pick?.lane === "drawing" ? pick.index : undefined} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
         onChange={change => edit(change)} onDone={() => setDrawing(false)} onRefused={onRefused}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
-        <strong>{t(aiming.lane === "zoom" ? "project.aimZoom" : "project.aimMask")}</strong>
+        <strong>{t(AIMS[aiming.lane].title)}</strong>
         <p>{t("project.aimHint")}</p>
-        <p>{t(aiming.lane === "zoom" ? "project.zoomContent" : "project.maskHint")}</p>
+        <p>{t(AIMS[aiming.lane].hint)}</p>
+        {aiming.lane === "crop" && <p className="tabular-nums">{keptSize(view.size, { crop: cropOf(view.size, aiming.rect) }).join(" × ")}</p>}
+        {(aiming.lane === "mask" && view.edit.reframe.crop || view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
@@ -639,6 +659,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
+        <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
@@ -653,6 +674,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       <button className={button} disabled={drawing} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
       <Time label={t("project.position")} value={at} max={duration} commit={n => seek(n)} />
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
+      <span role={told === "failed" ? "alert" : "status"} className={told === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{told === "done" ? t("prefs.copied") : told === "failed" ? t("project.copyFailed") : ""}</span>
+      <button className={button} disabled={drawing || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>
       <button className={button} aria-pressed={snap} onClick={() => setSnap(!snap)}>{t("project.snap")}</button>
       <button className={button} disabled={!undo} onClick={() => edit("undo")}>{t("editor.undo")}</button>

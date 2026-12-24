@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, drawn, gap, moved, ramps, room, stacked, zoomOf, zoomRect } from "./framing.ts";
+import { around, cropOf, drawn, flipped, gap, moved, ramps, room, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -57,4 +57,33 @@ test("a zoom stretched against its neighbours or shortened stays valid", () => {
   assert.deepEqual(ramps(10, 4, 6), { enter: 4, exit: 6 });
   const { enter, exit } = ramps(7, 5, 5);
   assert.ok(enter + exit <= 7 && enter === exit);
+});
+
+test("a crop has whole pixels and even sides, inside the picture, and is none over all of it", () => {
+  for (const from of [[0, 0], [1919.6, 1079.7], [3.4, 5.5], [960, 540]])
+    for (const to of [[0, 0], [1920, 1080], [100.2, 99.9], [1850.5, 1013.3], from]) {
+      const crop = cropOf(film, drawn(film, from, to, false, 96));
+      if (!crop) continue;
+      assert.ok(inside(crop) && crop.every(Number.isInteger), String(crop));
+      const [w, h] = [crop[2] - crop[0], crop[3] - crop[1]];
+      assert.ok(w >= 96 && h >= 96 && w % 2 === 0 && h % 2 === 0, String(crop));
+    }
+  assert.equal(cropOf(film, [0.2, 0, 1920, 1080]), null);
+  // An odd or small side is kept whole.
+  assert.deepEqual(cropOf([321, 60], [100, 0, 220, 60]), [100, 0, 220, 60]);
+  assert.equal(cropOf([321, 60], [0, 10, 321, 50]), null);
+});
+
+test("each turn and flip acts on the film as it is shown", () => {
+  // As `Reframe::turn`: the exchange of left and right first, then the turns.
+  const turn = (rows) => rows[0].map((_, x) => rows.map((row) => row[x]).reverse());
+  const mirror = (rows) => rows.map((row) => [...row].reverse());
+  const shown = ({ mirror: on, turns }) => Array.from({ length: turns }).reduce(turn, on ? mirror(picture) : picture);
+  const picture = [[0, 1, 2], [3, 4, 5]];
+  for (const on of [false, true])
+    for (let turns = 0; turns < 4; turns++) {
+      const now = { mirror: on, turns };
+      assert.deepEqual(shown(flipped(now)), mirror(shown(now)), JSON.stringify(now));
+      assert.deepEqual(turn(shown(turnedLeft(now))), shown(now), JSON.stringify(now));
+    }
 });

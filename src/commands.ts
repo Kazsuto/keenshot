@@ -355,7 +355,7 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
-  | { pointer: PointerLook };
+  | { pointer: PointerLook } | { reframe: Reframe };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
  * rests; `color` is the red, green and blue of the halo and the wave; `duration` of a wave in milliseconds, slowing
@@ -373,6 +373,8 @@ export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
   follow?: { sensitivity: number; softness: number };
 };
+/** What the film keeps of the picture, null for all of it, then left and right exchanged, then its quarter turns, clockwise. */
+export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
 export type Drawn = { span: Span; picture: string; enter?: number; exit?: number };
 /** Left, top, right, bottom in source pixels. */
@@ -389,6 +391,8 @@ export type ProjectView = {
     suggestions: [Span, Zoom, number][]; settled: boolean;
     /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */
     drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
+    /** `film`: the size it gives. */
+    reframe: Reframe; film: [number, number];
     /** Null when the film has the pointer it was recorded with, or none. */
     pointer: PointerLook | null;
     undo: boolean; redo: boolean;
@@ -413,6 +417,8 @@ export type ProjectView = {
   exported: string | null;
 };
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+  // The picture of the film at this time, on the clipboard.
+  | { copy: { preview: string; at: number } }
   | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
 export type PlayerOrder = "clock" | "stop" | { start: number }
   | { arm: { rect: number[]; solo?: number; running: boolean } }

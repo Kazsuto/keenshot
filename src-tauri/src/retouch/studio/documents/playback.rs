@@ -11,7 +11,7 @@ struct Key {
 
 #[derive(Default)]
 pub(super) struct Playback {
-    encoding: Mutex<()>,
+    pub(super) encoding: Mutex<()>,
     video: Mutex<Portions<Key>>,
     wave: Mutex<()>,
     pub(super) seek: AtomicU64,
@@ -110,8 +110,8 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         "wave" => (true, false),
         "play" => (false, false),
         // One protected picture: whole, without its zoom, to aim at, with only the drawings that change it, to draw on, or as
-        // in the film while the ruler moves.
-        "still" | "bare" | "frame" => (false, true),
+        // in the film while the ruler moves. "part": without its zoom either, but cropped, to aim one at.
+        "still" | "part" | "bare" | "frame" => (false, true),
         "drawing" => {
             session(label, Some(grant), id.parse().map_err(text)?)?;
             return drawing(label, track).map(|bytes| (bytes, "application/octet-stream"));
@@ -167,6 +167,12 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         let mut options = session.project.render_settings(None).0;
         if aim {
             options.zooms.clear();
+            // As recorded: what is aimed at is in source pixels.
+            let crop = options.reframe.crop.filter(|_| *kind == "part");
+            options.reframe = Reframe {
+                crop,
+                ..Default::default()
+            };
         }
         if *kind == "bare" {
             // The page draws the others itself, over what these do to the picture.
