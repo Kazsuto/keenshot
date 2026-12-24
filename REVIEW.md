@@ -8,6 +8,7 @@ What a reviewer of this repository looks for, and what it leaves alone. Every fi
 - A value from the WebView (path, size, index, color) reaching a Win32 or file call without the existing checks (`settings::bound`, `editor::open_path`, `shell::has_extension`).
 - A Win32 handle, GDI object or allocation not freed on every path, `?` included.
 - A capability, permission or CSP entry wider than the surface needs, a path in `assetProtocol.scope`, or a command missing from `build.rs`. Cite the tauri.app page checked.
+- A way around a limit in the threat model of [SECURITY.md](SECURITY.md), or a change that makes one of its statements false. Its accepted risks are not findings.
 - Any new network request. The daily update check is the only one allowed.
 - Lost or corrupted user data: a capture, a `.keenshot` file or the settings file overwritten or misread, or a format change without `FORMAT.md`.
 - A leak into this public repository: an absolute local path, a personal name or email, content from `docs/`.

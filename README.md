@@ -97,7 +97,7 @@ The [user guide](USAGE.md) covers shortcuts, editing, pins, recording and histor
 
 ## Help
 
-Report a bug or ask a question in [GitHub issues](https://github.com/Kazsuto/keenshot/issues).
+Report a bug or ask a question in [GitHub issues](https://github.com/Kazsuto/keenshot/issues). For a security problem, follow the [security policy](SECURITY.md) instead: the report stays private.
 
 ## Build from source
 
