@@ -367,7 +367,7 @@ export type PointerLook = {
 };
 /**
  * Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. With
- * `follow`, in percent, it starts there, or as near as keeps the pointer in it, and goes with it.
+ * `follow`, in percent, it starts there, moved towards the pointer as `sensitivity` asks, and goes with it.
  */
 export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;

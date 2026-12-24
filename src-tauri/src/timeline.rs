@@ -36,7 +36,7 @@ pub struct Zoom {
     pub enter: i64,
     pub exit: i64,
     pub smooth: bool,
-    /// Left out, the frame stays around `center`. Else it starts there, or as near as keeps the pointer in it.
+    /// Left out, the frame stays around `center`. Else it starts there, moved towards the pointer as `sensitivity` asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
 }

@@ -654,7 +654,7 @@
   "project.follow": "Suivre le pointeur",
   "project.sensitivity": "Sensibilité (%)",
   "project.softness": "Douceur (%)",
-  "project.followHint": "Le cadre part de la cible, ou au plus près si le pointeur est ailleurs. Il reste en place tant que le pointeur est bien visible. Plus la sensibilité est haute, plus il bouge tôt.",
+  "project.followHint": "Le cadre part de la cible et reste en place tant que le pointeur est bien visible. Plus la sensibilité est haute, plus il s’en approche tôt, dès le départ. À 100 %, il reste centré dessus.",
   "project.redraw": "Placer…",
   "project.duplicate": "Dupliquer",
   "project.factorAll": "Même grossissement pour tous",

@@ -112,7 +112,7 @@ An item of `zooms` can follow the pointer recorded in `gestures.jsonl`, describe
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `follow` | object | The frame starts around `center`, or as near as keeps the pointer in it, then goes with the pointer. It needs `gestures` and goes when they are erased. Left out, the frame stays around `center`. |
+| `follow` | object | The frame starts around `center`, moved towards the pointer as `sensitivity` asks, then goes with the pointer. It needs `gestures` and goes when they are erased. Left out, the frame stays around `center`. |
 | `follow.sensitivity` | number | In percent, 0 to 100: `100` keeps the pointer in the middle, `0` only moves the frame when the pointer comes near its edges. |
 | `follow.softness` | number | In percent, 0 to 100: how long each move of the frame takes. |
 
