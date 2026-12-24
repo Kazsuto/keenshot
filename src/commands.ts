@@ -348,6 +348,8 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { level: { stream: number; percent: number } } | { shift: { stream: number; ms: number } }
   // Spans are on the edited clock. An index replaces that item, null adds one.
   | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
+  // One suggestion, or all of them with null.
+  | "acceptZooms" | { refuseZoom: number | null } | "suggestAgain"
   | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
   | { removeMark: number }
@@ -374,6 +376,8 @@ export type ProjectView = {
   edit: {
     duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
     zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
+    /** Zooms over the marks and double clicks, with the time of the first one, out of the film until accepted. `settled`: "suggestAgain" would bring some back. */
+    suggestions: [Span, Zoom, number][]; settled: boolean;
     /** From the back to the front, by the name of their record. */
     drawings: [Span | null, string][];
     /** Null when the film has the pointer it was recorded with, or none. */

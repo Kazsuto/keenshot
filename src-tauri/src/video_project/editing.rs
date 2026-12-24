@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use suggestions::Moment;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,6 +33,11 @@ pub enum Change {
     },
     ZoomFactor(f64),
     RemoveZoom(usize),
+    AcceptZooms,
+    /// One suggestion, or all of them.
+    RefuseZoom(Option<usize>),
+    /// Forgets what was settled.
+    SuggestAgain,
     Mask {
         index: Option<usize>,
         span: Range<i64>,
@@ -66,6 +72,10 @@ pub struct EditView {
     splits: Vec<i64>,
     // Where each item shows, or nowhere once its passage is all cut.
     zooms: Vec<(Option<Range<i64>>, Zoom)>,
+    /// With the first moment each one answers, on the same clock.
+    suggestions: Vec<(Range<i64>, Zoom, i64)>,
+    /// Whether `SuggestAgain` would bring any back.
+    settled: bool,
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
     marks: Vec<Option<i64>>,
@@ -85,6 +95,7 @@ struct State {
     masks: Vec<(Range<i64>, [f64; 4])>,
     silence: Vec<Range<i64>>,
     marks: Vec<i64>,
+    settled: Vec<i64>,
     drawings: Vec<drawings::Drawing>,
     pointer: Option<pointer::Pointer>,
 }
@@ -129,6 +140,7 @@ pub struct Editor {
     state: Arc<State>,
     undo: VecDeque<Arc<State>>,
     redo: Vec<Arc<State>>,
+    moments: Arc<[Moment]>,
 }
 
 impl Editor {
@@ -141,13 +153,21 @@ impl Editor {
                 masks: project.masks.clone(),
                 silence: project.silence.clone(),
                 marks: project.marks.clone(),
+                settled: project.settled.clone(),
                 drawings: project.drawings.clone(),
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
             undo: VecDeque::new(),
             redo: Vec::new(),
+            moments: Arc::default(),
         }
+    }
+
+    /// Suggests zooms over these moments.
+    pub fn over(mut self, moments: Vec<Moment>) -> Self {
+        self.moments = moments.into();
+        self
     }
 
     /// The drawings an undo or a redo can bring back, and those of now.
@@ -162,6 +182,8 @@ impl Editor {
         if project.duration > (1_i64 << 53) - 1 {
             return Err("unsupported time precision".into());
         }
+        let propose = |settled| suggestions::propose(&self.moments, project, &timeline, settled);
+        let settled = |at: &i64| project.settled.binary_search(at).is_ok();
         let mut removed = 0;
         Ok(EditView {
             duration: timeline.duration(),
@@ -186,6 +208,11 @@ impl Editor {
                 .iter()
                 .map(|zoom| (timeline.shown(&zoom.span), zoom.clone()))
                 .collect(),
+            suggestions: propose(&project.settled)
+                .into_iter()
+                .map(|s| (s.shown, s.zoom, s.at))
+                .collect(),
+            settled: propose(&[]).iter().any(|s| s.moments.iter().any(settled)),
             masks: project
                 .masks
                 .iter()
@@ -302,13 +329,47 @@ impl Editor {
                             exit,
                             smooth,
                         };
+                        let span = zoom.span.clone();
                         put(&mut next.zooms, index, zoom)?;
+                        // Over a suggestion, it answers all that one does.
+                        let made = suggestions::propose(
+                            &self.moments,
+                            current,
+                            &timeline,
+                            &current.settled,
+                        );
+                        let answered = made.iter().find(|s| s.zoom.span == span);
+                        suggestions::settle(&self.moments, &mut next.settled, |at| {
+                            span.contains(&at) || answered.is_some_and(|s| s.moments.contains(&at))
+                        });
                         next.zooms.sort_by_key(|z| z.span.start);
                     }
                     Change::ZoomFactor(factor) => {
                         next.zooms.iter_mut().for_each(|z| z.factor = factor);
                     }
                     Change::RemoveZoom(index) => take(&mut next.zooms, index)?,
+                    Change::AcceptZooms | Change::RefuseZoom(_) => {
+                        let mut made = suggestions::propose(
+                            &self.moments,
+                            current,
+                            &timeline,
+                            &current.settled,
+                        );
+                        if let Change::RefuseZoom(Some(index)) = change {
+                            made = made.into_iter().skip(index).take(1).collect();
+                        }
+                        if made.is_empty() {
+                            return Err("no suggestion".into());
+                        }
+                        suggestions::settle(&self.moments, &mut next.settled, |at| {
+                            made.iter().any(|s| s.moments.contains(&at))
+                        });
+                        if matches!(change, Change::AcceptZooms) {
+                            next.zooms.extend(made.into_iter().map(|s| s.zoom));
+                            next.zooms.sort_by_key(|z| z.span.start);
+                        }
+                    }
+                    Change::SuggestAgain => next.settled.clear(),
                     Change::Mask { index, span, rect } => {
                         let old = index.and_then(|i| next.masks.get(i)).map(|(s, _)| s);
                         let mask = (placed(&timeline, &span, old)?, rect);
@@ -356,6 +417,7 @@ impl Editor {
         p.masks.clone_from(&self.state.masks);
         p.silence.clone_from(&self.state.silence);
         p.marks.clone_from(&self.state.marks);
+        p.settled.clone_from(&self.state.settled);
         p.drawings.clone_from(&self.state.drawings);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current

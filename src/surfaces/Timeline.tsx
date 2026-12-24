@@ -6,7 +6,8 @@ import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
-import { Aim, aimAt, aimed, Items, Lanes, type Aiming, type Pick } from "./ProjectFraming";
+import { around } from "./framing";
+import { Aim, aimAt, aimed, Items, Lanes, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
@@ -108,6 +109,18 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   // Those of a removed passage have no place in the film, and come back with it.
   const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
   const marked = marks.find(({ time }) => time === at);
+  // A zoom whose whole passage is removed still holds its place, at the join.
+  const placed = view.edit.zooms.map(([span, zoom]) => {
+    const [time = 0] = cuts.find(([, c]) => c.start <= zoom.span.start && zoom.span.start < c.end) ?? [];
+    return span ?? { start: time, end: time };
+  });
+  const beside = marked && around(placed, marked.time, duration, second);
+  const aim = (next: Aiming) => { setError(false); setAiming(next); };
+  const seeSuggested = (index: number) => {
+    const [span, zoom, time] = view.edit.suggestions[index];
+    seek(time);
+    aim(aimAt(view.edit, view.size, "zoom", null, span, zoom));
+  };
   const still = (kind: "still" | "bare" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.
     const shown = Math.min(time, duration - 1);
@@ -615,11 +628,13 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
             <option value="" disabled>{t("project.marks")}</option>
             {marks.map(({ time, index }, n) => <option key={index} value={index}>{n + 1} · {stamp(time)}</option>)}
           </select>
+          <button className={button} aria-label={t("project.markZoom")} title={t("project.markZoom")} disabled={!beside} onClick={() => beside && aim(aimAt(view.edit, view.size, "zoom", null, beside))}>{t("project.zoom")}</button>
           <button className={button} aria-label={t("project.markRemove")} title={t("project.markRemove")} disabled={!marked} onClick={() => marked && edit({ removeMark: marked.index })}>{t("project.cut")}</button>
         </div>}
+        <Suggestions edit={view.edit} onSee={seeSuggested} onChange={(change, span) => void edit(change, span?.start)} />
         <Items edit={view.edit} range={range} pick={pick} onPick={setPick}
           onDraw={() => { stop.current(); setError(false); seek(at < range.start || at >= range.end ? range.start : at); setDrawing(true); }}
-          onAim={(lane, index, span) => { setError(false); setAiming(aimAt(view.edit, view.size, lane, index, span)); }}
+          onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
@@ -669,7 +684,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       </div>
     </div>
     <Lanes edit={view.edit} pick={pick} view={{ left, size }} busy={busy || hidden}
-      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onChange={(change, span) => void edit(change, span.start)} />
+      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={seeSuggested} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {
         const heard = JSON.stringify([left, right, cuts, view.edit.silence, a.percent, a.shiftMs]);

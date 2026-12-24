@@ -124,7 +124,7 @@ impl Look {
 impl Pointer {
     pub fn new(scale: f64) -> Self {
         Self {
-            // A number with more digits can come back from a file as its neighbour.
+            // Three decimals are far below what shows.
             scale: (scale.clamp(0.01, 10.) * 1000.).round() / 1000.,
             look: Look::default(),
         }
@@ -224,6 +224,12 @@ impl Trail {
     }
 }
 
+/// Reads the whole journal, one row at a time.
+pub(super) fn rows(folder: &Path) -> Result<impl FnMut() -> Result<Option<Event>, String>, String> {
+    let mut trail = Trail::open(folder)?;
+    Ok(move || Ok(Trail::row(&mut trail.file)?.map(|(event, _)| event)))
+}
+
 /// What the pointer looks like at one moment, in pixels of the film.
 #[derive(Debug, PartialEq)]
 struct State {
@@ -246,10 +252,14 @@ fn masked(masks: &[Mask], shown: &Range<i64>, [x, y]: [f64; 2]) -> bool {
     })
 }
 
-/// Whether a mask covers a button that goes down or up, in the picture that shows it.
+/// Whether a mask covers this place in the picture that shows it at `at`.
+pub(super) fn covered(masks: &[Mask], at: i64, place: [f64; 2]) -> bool {
+    masked(masks, &(at - PICTURE..at + PICTURE), place)
+}
+
+/// The same for a button that goes down or up.
 fn secret(masks: &[Mask], event: &Event) -> bool {
-    let shown = event.0 - PICTURE..event.0 + PICTURE;
-    point(event).is_some_and(|place| masked(masks, &shown, place))
+    point(event).is_some_and(|place| covered(masks, event.0, place))
 }
 
 /// A stretch covered at one speed.
@@ -274,7 +284,7 @@ impl Leg {
 }
 
 /// In the middle of its pixel.
-fn point(event: &Event) -> Option<[f64; 2]> {
+pub(super) fn point(event: &Event) -> Option<[f64; 2]> {
     let (x, y, ..) = event.1?;
     Some([f64::from(x) + 0.5, f64::from(y) + 0.5])
 }

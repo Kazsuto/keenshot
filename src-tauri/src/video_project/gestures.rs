@@ -145,6 +145,7 @@ impl Storage<'_> {
                 if project.gestures.take().is_some() {
                     // Without its path there is nothing to draw it from.
                     project.pointer = None;
+                    project.settled.clear();
                     project.revision =
                         project.revision.checked_add(1).ok_or("revision overflow")?;
                     replace(
@@ -213,7 +214,7 @@ mod tests {
         assert!(!folder.join(NAME).exists());
         for slot in [Slot::Saved, Slot::Recovery] {
             let project = slot.open(&folder).unwrap();
-            assert!(project.gestures.is_none());
+            assert!(project.gestures.is_none() && project.settled.is_empty());
             assert_eq!(project.revision, 2);
         }
         println!(
@@ -242,6 +243,7 @@ mod tests {
         let row = b"[0,[1,1,\"Hand\",\"Move\"]]\n";
         fs::write(folder.join(NAME), row).unwrap();
         project.gestures = Some(Sha256::digest(row).into());
+        project.settled = vec![0];
         Slot::Saved.save(&folder, &project).unwrap();
         Slot::Recovery.save(&folder, &project).unwrap();
         let document = member(&folder, Slot::Saved.name()).unwrap();

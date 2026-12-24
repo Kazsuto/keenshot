@@ -108,6 +108,14 @@ A video project is a folder, separate from the `.keenshot` file above. Its `proj
 
 A project without `marks` opens with none. A build older than this field refuses a project that has it.
 
+KeenShot suggests zooms over the marks and the double clicks found in `gestures.jsonl`, described below. It works them out each time the project opens and stores none of them, only the moments already answered.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `settled` | array | Up to 2,000 times in `source.mp4`, in units of 100 ns: the marks and the first presses of double clicks whose suggestion was accepted or refused, or that a zoom already showed. They increase, without duplicates, from `0` to less than `duration`. It needs `gestures` and goes when they are erased. Left out when there are none. |
+
+A build older than this field refuses a project that has it.
+
 ## Video project pointer (Studio development builds only)
 
 A recording can keep where the pointer went in `gestures.jsonl`, beside `source.mp4`. When its picture was filmed without a pointer, `project.json` says how to draw one from it.

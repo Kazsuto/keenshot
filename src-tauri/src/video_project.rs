@@ -23,6 +23,7 @@ pub(crate) mod pointer;
 pub(crate) mod recovery;
 pub(crate) mod shelf;
 pub(crate) mod storage;
+pub(crate) mod suggestions;
 #[cfg(test)]
 mod trial;
 pub use admission::WorkingCopy;
@@ -123,6 +124,13 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_MARKS>"
     )]
     pub marks: Vec<i64>,
+    /// The marks and double clicks whose suggested zoom was accepted or refused, or that a zoom already showed.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, { suggestions::MAX_SETTLED }>"
+    )]
+    pub settled: Vec<i64>,
     /// From the back to the front.
     #[serde(
         default,
@@ -244,11 +252,19 @@ impl Project {
         {
             return Err("invalid pointer".into());
         }
-        if self.marks.iter().any(|at| !(0..self.duration).contains(at))
-            || self.marks.windows(2).any(|pair| pair[1] <= pair[0])
-            || self.marks.len() > MAX_MARKS
-        {
+        let unordered = |times: &[i64]| {
+            times.iter().any(|at| !(0..self.duration).contains(at))
+                || times.windows(2).any(|pair| pair[1] <= pair[0])
+        };
+        if unordered(&self.marks) || self.marks.len() > MAX_MARKS {
             return Err("invalid mark".into());
+        }
+        // They say when something happened: they go with the journal.
+        if unordered(&self.settled)
+            || self.settled.len() > suggestions::MAX_SETTLED
+            || !self.settled.is_empty() && self.gestures.is_none()
+        {
+            return Err("invalid settled moment".into());
         }
         if self.drawings.len() > drawings::MAX
             || self
@@ -405,6 +421,7 @@ pub(crate) mod tests {
             silence: std::iter::once(10..20).collect(),
             zooms: Vec::new(),
             marks: Vec::new(),
+            settled: Vec::new(),
             drawings: Vec::new(),
             output_scale: 1.,
         }
@@ -421,6 +438,15 @@ pub(crate) mod tests {
         let dir = scratch("ticks");
         let path = dir.join("video.json");
         let mut project = edit();
+        // Drawn by hand: every digit comes back, or the edit would be refused.
+        project.masks = (1..200)
+            .map(|n| {
+                (
+                    5..6,
+                    [f64::from(n) / 7.3, 0.1, 300. - f64::from(n) / 3.7, 180.],
+                )
+            })
+            .collect();
         for duration in [30 * SECOND, 1800 * SECOND, 7202 * SECOND + 1] {
             project.duration = duration;
             let bytes = serde_json::to_vec(&project).unwrap();

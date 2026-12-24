@@ -62,6 +62,15 @@ export function room(spans: Span[], index: number, duration: number): Span {
   };
 }
 
+/** A passage for a zoom at `at`, from just before to a little after, or nothing inside another zoom. */
+export function around(spans: Span[], at: number, duration: number, second: number): Span | undefined {
+  if (at >= duration || spans.some((s) => s.start <= at && at < s.end)) return;
+  return {
+    start: Math.max(0, at - 0.8 * second, ...spans.filter((s) => s.end <= at).map((s) => s.end)),
+    end: Math.min(duration, at + 2 * second, ...spans.filter((s) => s.start > at).map((s) => s.start)),
+  };
+}
+
 /** Ramps that no longer fit `length` shrink together. */
 export function ramps(length: number, enter: number, exit: number) {
   const share = Math.min(1, length / Math.max(1, enter + exit));

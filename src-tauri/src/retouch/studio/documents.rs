@@ -6,7 +6,7 @@ use crate::video_project::{
     editing::{Change, EditView, Editor},
     shelf::Draft,
     storage::Storage,
-    Project, WorkingCopy,
+    suggestions, Project, WorkingCopy,
 };
 mod playback;
 mod player;
@@ -485,7 +485,8 @@ fn present(
 ) -> Result<(), String> {
     let (png, fps, undrawn) = poster_for(&draft.copy, &draft.copy.project)?;
     let p = draft.copy.project.clone();
-    let editor = Editor::new(&p);
+    let folder = draft.copy.source.parent().ok_or("missing project")?;
+    let editor = Editor::new(&p).over(suggestions::moments(folder, &p)?);
     let view = View {
         edit: editor.view(&p)?,
         name,

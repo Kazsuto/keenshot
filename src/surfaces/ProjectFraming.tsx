@@ -29,10 +29,11 @@ function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
   return { silence: { index, span } };
 }
 
-export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span): Aiming {
+/** `suggested`: a new zoom starts from this one. */
+export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span, suggested?: Zoom): Aiming {
   const [w, h] = size;
   if (lane === "zoom") {
-    const { center, factor } = index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1];
+    const { center, factor } = suggested ?? (index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1]);
     return { lane, index, span, rect: zoomRect(size, center, factor) };
   }
   return { lane, index, span, rect: index === null ? [w * 0.4, h * 0.4, w * 0.6, h * 0.6] : edit.masks[index][1] };
@@ -97,7 +98,8 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
 }
 
 /** The zooms, masks and silences under the ruler: dragged, stretched by their edges, or moved with the arrows. */
-export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, onChange }: {
+export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested }: {
+  onSuggested: (index: number) => void;
   edit: Edit; pick?: Pick; view: { left: number; size: number }; busy: boolean;
   snap: (time: number, width: number) => number; onPick: (pick: Pick) => void; onChange: (change: ProjectChange, span: Span) => void;
 }) {
@@ -123,6 +125,7 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
     const before = spansOf(edit, draft.lane)[draft.index];
     if (before && (before.start !== draft.span.start || before.end !== draft.span.end)) onChange(placed(edit, draft, draft.span), draft.span);
   };
+  const place = (time: number) => clamp(100 * (time - left) / size, 0, 100);
   const block = (lane: Lane, index: number, saved: Span) => {
     const chosen = pick?.lane === lane && pick.index === index;
     const span = draft?.lane === lane && draft.index === index ? draft.span : saved;
@@ -157,7 +160,6 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
       onKeyUp: commit,
       onBlur: commit,
     });
-    const place = (time: number) => clamp(100 * (time - left) / size, 0, 100);
     return <div key={index} className={"absolute inset-y-0 flex min-w-2 overflow-hidden rounded " + (chosen ? "z-10 bg-gc-primary text-white" : "bg-gc-ink-2 text-gc-bg")}
       style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}>
       <button aria-pressed={chosen} aria-label={`${t(NAMES[lane])} ${index + 1}, ${stamp(span.start)} – ${stamp(span.end)}`}
@@ -172,11 +174,47 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
   return <div className="max-h-[84px] shrink-0 space-y-1 overflow-y-auto">
     {LANES.map(([lane, label]) => {
       const spans = spansOf(edit, lane);
-      return spans.length > 0 && <div key={lane} className="flex items-center gap-3 pr-2">
+      const suggested = lane === "zoom" ? edit.suggestions : [];
+      return spans.length + suggested.length > 0 && <div key={lane} className="flex items-center gap-3 pr-2">
         <span className="w-28 truncate">{t(label)}</span>
-        <div data-lane className="relative h-6 min-w-0 flex-1 rounded bg-gc-fill">{spans.map((span, i) => span && block(lane, i, span))}</div>
+        <div data-lane className="relative h-6 min-w-0 flex-1 rounded bg-gc-fill">{spans.map((span, i) => span && block(lane, i, span))}
+          {suggested.map(([span], i) => span.end > left && span.start < left + size && <button key={"s" + i} disabled={busy} onClick={() => onSuggested(i)}
+            className="absolute inset-y-0 min-w-2 truncate rounded border border-dashed border-gc-primary text-center hover:bg-gc-fill-h"
+            style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}
+            aria-label={`${t("project.suggestion")} ${i + 1}, ${stamp(span.start)} – ${stamp(span.end)}`} title={t("project.suggestionSee")}>?</button>)}
+        </div>
       </div>;
     })}
+  </div>;
+}
+
+/** The zooms KeenShot proposes: each one seen on the picture, accepted or refused. */
+export function Suggestions({ edit, onSee, onChange }: {
+  edit: Edit; onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
+}) {
+  const { suggestions, settled } = edit;
+  if (!suggestions.length && !settled) return null;
+  return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
+    <strong>{t("project.suggestions")}</strong>
+    {suggestions.length > 0 && <>
+      <p className="text-gc-ink-2">{t("project.suggestionsHint")}</p>
+      <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
+        {suggestions.map(([span, zoom], i) => {
+          const name = `${t("project.suggestion")} ${i + 1}`;
+          return <li key={span.start} className="flex gap-1">
+            <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${stamp(span.start)} – ${stamp(span.end)}`}
+              title={t("project.suggestionSee")} onClick={() => onSee(i)}>{stamp(span.start)}</button>
+            <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={t("project.accept")} onClick={() => onChange(zoomChange(null, zoom, span), span)}>✓</button>
+            <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange({ refuseZoom: i })}>✕</button>
+          </li>;
+        })}
+      </ul>
+      {suggestions.length > 1 && <div className="flex flex-wrap gap-1">
+        <button className={button} onClick={() => onChange("acceptZooms")}>{t("project.acceptAll")}</button>
+        <button className={button} onClick={() => onChange({ refuseZoom: null })}>{t("project.refuseAll")}</button>
+      </div>}
+    </>}
+    {settled && <button className={button + " self-start"} title={t("project.suggestAgainHint")} onClick={() => onChange("suggestAgain")}>{t("project.suggestAgain")}</button>}
   </div>;
 }
 
