@@ -394,6 +394,7 @@ impl Storage<'_> {
             silence: vec![],
             zooms: vec![],
             marks: vec![],
+            settled: vec![],
             drawings: vec![],
             output_scale: 1.,
         })

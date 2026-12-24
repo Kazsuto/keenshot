@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { drawn, gap, moved, ramps, room, zoomOf, zoomRect } from "./framing.ts";
+import { around, drawn, gap, moved, ramps, room, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -27,6 +27,14 @@ test("a copy goes to the first free room after the original, or nowhere", () => 
   assert.equal(gap(spans, 10, 5, 40), 10);
   assert.equal(gap(spans, 10, 6, 40), 20);
   assert.equal(gap(spans, 10, 6, 25), undefined);
+});
+
+test("a zoom placed at a mark stays between its neighbours", () => {
+  const spans = [{ start: 0, end: 95 }, { start: 110, end: 120 }];
+  assert.deepEqual(around(spans, 100, 200, 10), { start: 95, end: 110 });
+  assert.deepEqual(around(spans, 195, 200, 10), { start: 187, end: 200 });
+  assert.equal(around(spans, 110, 200, 10), undefined);
+  assert.deepEqual(around(spans, 120, 200, 10), { start: 120, end: 140 });
 });
 
 test("a zoom stretched against its neighbours or shortened stays valid", () => {
