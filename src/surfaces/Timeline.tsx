@@ -75,7 +75,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [solo, setSolo] = useState<number>();
   const [join, setJoin] = useState<number>();
   const [restore, setRestore] = useState(0);
-  const [play, setPlay] = useState<{ start: number; running: boolean }>();
+  const [play, setPlay] = useState<{ start: number; running: boolean; late?: boolean }>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState(false);
   /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
@@ -129,14 +129,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     const shown = Math.min(time, duration - 1);
     return `${url}/${kind}/${sequence()}/${shown}/${shown + 1}/mix`;
   };
-  const seek = (time: number, running = false) => {
+  const seek = (time: number, running = false, late = false) => {
     stop.current();
     dragged.current = null;
     setFailed(false);
     setScrub(undefined);
     setCopied(now => now?.state === "failed" ? undefined : now);
     setAt(time);
-    setPlay({ start: time, running });
+    setPlay({ start: time, running, late });
   };
   // An edit or an operation ends the move under way, and the head stays where it is.
   const release = useEffectEvent(() => {
@@ -244,7 +244,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     window.addEventListener("scroll", checkArea, { signal, capture: true });
     const load = (start: number, before?: Promise<unknown>) => {
       const repeat = loop && play.running && start === range.start && limit - start <= second;
-      const size = start === play.start && !repeat ? second / 5 : second / 2;
+      // After a wait, that portion is ready at the size it was asked for.
+      const size = start === play.start && !repeat && !play.late ? second / 5 : second / 2;
       // Fold a short loop tail into this clip so that the next request
       // has at least the initial buffering interval to prepare the return.
       const end = repeat || (loop && play.running && limit - start <= size + second / 5)
@@ -315,8 +316,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       context?.addEventListener("statechange", interrupted);
       let covered = Infinity;
       const schedule = (data: AudioBuffer | null, { start, end, repeat, last }: typeof part, when: number) => {
-        if (!context || !data) return;
         covered = repeat || last ? Infinity : when + (end - start) / second;
+        if (!context || !data) return;
         const samples = Math.floor(end * rate / second) - Math.floor(start * rate / second);
         if (!samples) return;
         if (data.length < samples + padding) throw Error();
@@ -382,7 +383,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       const now = () => context?.currentTime ?? performance.now() / 1000;
       let adrift: number | undefined;
       // A very fast passage can take longer to compose than it lasts: the film waits for it, then goes on from there.
-      const late = () => seek(part.end === limit ? range.start : part.end, true);
+      const late = () => seek(part.end === limit ? range.start : part.end, true, true);
       const follow = () => {
         if (!active) return;
         const audioTime = now();
@@ -394,7 +395,12 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         if (!context || Math.abs(seconds * 1000 - (time - local)) <= 40) adrift = undefined;
         else adrift ??= time;
         // The next portion must be scheduled before the sound runs out.
-        if (audioTime >= covered && context?.state === "running") return late();
+        if (audioTime >= covered && (!context || context.state === "running")) {
+          // The loop below goes on with it as soon as it comes, unless the native surface would give up first.
+          if (audioTime - covered >= 1.5) return late();
+          frame = requestAnimationFrame(follow);
+          return;
+        }
         if ((context && context.state !== "running") || (adrift !== undefined && time - adrift >= 250)) {
           fail();
           return;

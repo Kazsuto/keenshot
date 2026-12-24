@@ -72,13 +72,13 @@ export function gap(spans: Span[], from: number, length: number, duration: numbe
   return starts.find((start) => start + length <= duration && spans.every((s) => start + length <= s.start || start >= s.end));
 }
 
-/** The free room around span `index`, which its neighbours limit. */
+/** The free room around span `index`, which its neighbours limit. Going faster, two that touch can share a tick. */
 export function room(spans: Span[], index: number, duration: number): Span {
   const { start, end } = spans[index];
   const others = spans.filter((_, i) => i !== index);
   return {
-    start: Math.max(0, ...others.filter((s) => s.end <= start).map((s) => s.end)),
-    end: Math.min(duration, ...others.filter((s) => s.start >= end).map((s) => s.start)),
+    start: Math.max(0, ...others.filter((s) => s.end <= start + 1).map((s) => s.end)),
+    end: Math.min(duration, ...others.filter((s) => s.start >= end - 1).map((s) => s.start)),
   };
 }
 

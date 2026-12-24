@@ -54,6 +54,8 @@ test("a zoom stretched against its neighbours stays between them", () => {
   const spans = [{ start: 0, end: 10 }, { start: 15, end: 20 }, { start: 30, end: 35 }];
   assert.deepEqual(room(spans, 1, 40), { start: 10, end: 30 });
   assert.deepEqual(room(spans, 2, 40), { start: 20, end: 40 });
+  const shared = [{ start: 0, end: 11 }, { start: 10, end: 20 }];
+  assert.deepEqual([room(shared, 0, 40).end, room(shared, 1, 40).start], [10, 11]);
 });
 
 test("a time of the film finds its place in the source, through cuts and speeds", () => {

@@ -3,7 +3,7 @@ import { icons } from "../components/icon";
 import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { t, type Key } from "../i18n";
-import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, room, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
+import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
@@ -295,7 +295,9 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
   const chosen = useRef<HTMLSelectElement>(null);
   useEffect(() => { if (pick) chosen.current?.scrollIntoView({ block: "start" }); }, [pick?.lane, pick?.index]);
   const zooms = spansOf(edit, "zoom").filter(span => span !== null);
-  const crowded = (lane: Lane) => spansOf(edit, lane).some(span => span && span.start < range.end && range.start < span.end);
+  // Those of a passage removed inside the selection count too: they come back with it.
+  const [from, to] = [sourceAt(edit.parts, range.start), sourceAt(edit.parts, range.end - 1) + 1];
+  const crowded = (items: Edit["zooms"] | Edit["speeds"]) => items.some(([, { span }]) => span.start < to && from < span.end);
   const span = pick && spansOf(edit, pick.lane)[pick.index];
   const zoom = pick?.lane === "zoom" ? edit.zooms[pick.index]?.[1] : undefined;
   const drawing = pick?.lane === "drawing" ? edit.drawings[pick.index]?.[1] : undefined;
@@ -315,10 +317,10 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
     value={faded[side] ?? 0} max={inner - other} commit={ticks => ticks !== (faded[side] ?? 0) && refade({ [side]: ticks })} />;
   return <>
     <div className="flex flex-wrap gap-1 border-t border-gc-line pt-2">
-      <button className={button} disabled={crowded("zoom")} title={t(crowded("zoom") ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
+      <button className={button} disabled={crowded(edit.zooms)} title={t(crowded(edit.zooms) ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
       <button className={button} title={t("project.onSelection")} onClick={() => onAim("mask", null, range)}>{t("project.addMask")}</button>
       <button className={button} title={t("project.silenceHint")} onClick={() => onChange({ silence: { index: null, span: range } }, range)}>{t("project.addSilence")}</button>
-      <button className={button} disabled={crowded("speed")} title={t(crowded("speed") ? "project.speedCrowded" : "project.speedAdd")} onClick={() => onChange(speedChange(null, { percent: 200 }, range), range)}>{t("project.speed")}</button>
+      <button className={button} disabled={crowded(edit.speeds)} title={t(crowded(edit.speeds) ? "project.speedCrowded" : "project.speedAdd")} onClick={() => onChange(speedChange(null, { percent: 200 }, range), range)}>{t("project.speed")}</button>
       <button className={button} title={t("project.drawHint")} onClick={() => onDraw(range)}>{t("project.drawMode")}</button>
     </div>
     {all.length > 0 && <select ref={chosen} className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.items")}

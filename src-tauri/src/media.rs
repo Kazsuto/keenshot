@@ -1805,10 +1805,13 @@ impl ProjectTrial {
                 return Err("expired waveform".into());
             }
             let (start, end) = (segment.source_of(a), segment.source_of(b));
+            let shown = sample_at(b) - sample_at(a);
+            if shown == 0 {
+                continue;
+            }
             let mut mix = self
                 .mix(path, levels, start, end, 0)?
                 .ok_or("missing track")?;
-            let shown = sample_at(b) - sample_at(a);
             if segment.steady() {
                 mix.length = shown;
             }
@@ -2264,7 +2267,7 @@ fn render_to(
         Output::Gif(..) => (&[][..], false),
         Output::Still(_) => (&[][..], true),
     };
-    let faster = timeline.segments().iter().any(|segment| segment.fast());
+    let faster = timeline.faster();
     // Let the converter shrink unprotected previews before allocating RGB
     // frames. Masks and crops always operate on full-size source pixels.
     let width = trial
@@ -2412,7 +2415,8 @@ fn render_to(
         let fast = segment.fast();
         let run = timeline.run(segment);
         let start = segment.source_of(paced(segment, first, fps)) - origin;
-        let end = segment.source_of(last) - origin;
+        // After its last instant: slowed down, the next one can show the same picture.
+        let end = segment.source_of(last - 1) + 1 - origin;
         if let Some(pointer) = &mut pointer {
             pointer.enter(origin + start, &run)?;
         }
@@ -2468,6 +2472,26 @@ fn render_to(
                 return Err("inconsistent first frame".into());
             }
             Ok(first_time == time)
+        };
+        // When the film shows the picture of `next`. Faster, it has no room for them all: each of its instants takes the
+        // one shown there.
+        let due = |next: i64| {
+            let until = segment.output_of(next);
+            if !fast {
+                return until;
+            }
+            let here = paced(segment, until, fps);
+            if segment.source_of(here) < next {
+                paced(segment, here + 2 * SECOND / i64::from(fps) - 1, fps)
+            } else {
+                here
+            }
+        };
+        // Where a picture stops in the source, for the masks: all that passes while it shows, or one placed over what is
+        // seen would start after it.
+        let covers = |next: i64| {
+            let until = due(next).min(segment.output.end);
+            next.max(segment.source_of(until))
         };
         let mut at = first;
         let mut emit = |pixels, time: i64, at, until, source_end| -> Result<(), String> {
@@ -2610,7 +2634,7 @@ fn render_to(
         let mut source_end = i64::MAX;
         while let Some((next, image)) = frames.next_sample(i64::MIN)? {
             if next >= end {
-                source_end = origin.saturating_add(next);
+                source_end = covers(origin + next);
                 break;
             }
             if next <= time {
@@ -2620,26 +2644,16 @@ fn render_to(
                 (time, read) = (next, image);
                 continue;
             }
-            let mut until = segment.output_of(origin + next);
-            if fast {
-                // The film has no room for them all: each of its instants takes the picture shown there.
-                let here = paced(segment, until, fps);
-                let after = paced(segment, here + 2 * SECOND / i64::from(fps) - 1, fps);
-                until = if segment.source_of(here) < origin + next {
-                    after
-                } else {
-                    here
-                };
-                if until <= at {
-                    (time, read) = (next, image);
-                    continue;
-                }
+            let until = due(origin + next);
+            if fast && until <= at {
+                (time, read) = (next, image);
+                continue;
             }
             if until >= last {
-                source_end = origin + next;
+                source_end = covers(origin + next);
                 break;
             }
-            emit(frames.bgra(&read)?, time, at, until, origin + next)?;
+            emit(frames.bgra(&read)?, time, at, until, covers(origin + next))?;
             (time, read, at) = (next, image, until);
         }
         emit(frames.bgra(&read)?, time, at, last, source_end)?;
@@ -3223,6 +3237,22 @@ pub(crate) mod tests {
                     let bgra: Vec<_> = image.into_raw();
                     number(&bgra)
                 };
+                // Slowed down, where a picture starts and just before.
+                let slow = |date: &&i64| {
+                    edit.output_at(**date)
+                        .is_some_and(|at| !edit.at(at).unwrap().fast())
+                };
+                for date in dates
+                    .iter()
+                    .filter(|date| **date > odd)
+                    .filter(slow)
+                    .take(2)
+                {
+                    let start = edit.output_at(*date).unwrap();
+                    for at in [start - 1, start] {
+                        assert_eq!(still(at), due(&edit, at), "{fps} {at}");
+                    }
+                }
                 let portion = dir.join("portion.mp4");
                 let mut seed = 7;
                 for _ in 0..4 {
@@ -3283,6 +3313,40 @@ pub(crate) mod tests {
                 .filter(|p| p[3] > 0 && p[r] > p[b].saturating_add(60))
                 .count()
         };
+        // A mask placed from the picture seen starts late in what it shows: it hides it whole all the same.
+        let edit = Timeline::new(3 * SECOND, &[], &[speed(0..3 * SECOND, 400)]).unwrap();
+        let mut hidden = 0;
+        for step in 8..15 {
+            let seen = boundary(step, 30) + SECOND / 40;
+            let still = |trial| {
+                project_still(&path, &edit, trial, seen, || false)
+                    .unwrap()
+                    .0
+            };
+            if red(still(trial(false)).as_raw(), [0, 2]) == 0 {
+                continue;
+            }
+            hidden += 1;
+            let span = edit.covered(&(seen..seen + SECOND / 5)).unwrap();
+            let placed = || ProjectTrial {
+                masks: vec![(span.clone(), secret.1)],
+                ..Default::default()
+            };
+            assert_eq!(red(still(placed()).as_raw(), [0, 2]), 0);
+            render_trial(&path, &film, &edit, &[], 0, &placed()).unwrap();
+            let mut frames = Frames::decode(&film, None, true).unwrap();
+            while let Some((at, pixels)) = frames.next_bgra(i64::MIN).unwrap() {
+                let shows = (at - boundary(step, 30)).abs() < 2000;
+                let pixels: Vec<_> = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 255])
+                    .collect();
+                assert!(!shows || red(&pixels, [2, 0]) == 0);
+            }
+        }
+        assert!(hidden > 0);
         for percent in [40, 200, 400] {
             let speeds = [speed(SECOND / 2..SECOND * 5 / 2, percent)];
             let edit = Timeline::new(3 * SECOND, &[], &speeds).unwrap();
@@ -3435,6 +3499,12 @@ pub(crate) mod tests {
             assert_eq!(peaks[slot(20 * tenth)] > 50, !muted, "{said}");
             assert!(percent > 200 || peaks[slot(28 * tenth)] == 0, "{said}");
         }
+        // One that lasts less than a sample leaves nothing to draw.
+        let speeds = [speed(6 * SECOND - 1600..6 * SECOND, 1600)];
+        let edit = Timeline::new(6 * SECOND, &[], &speeds).unwrap();
+        trial
+            .peaks(&path, &edit, &levels, 0..edit.duration(), || false)
+            .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

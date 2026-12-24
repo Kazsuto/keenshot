@@ -303,6 +303,8 @@ enum Delivery {
 /// Seconds without a single picture handed to Windows before playback stops.
 /// Twice the longest gap a film can ask for, a one-second loop of one image.
 const STALL: i64 = 2;
+/// For the page to prepare the next portion. Leaving or seeking ends that wait at once.
+const PREPARE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq)]
 enum Pace {
@@ -680,7 +682,7 @@ impl Run {
                         return Err("pictures stopped".into());
                     }
                     self.events.send(format!("ready:{fps}")).map_err(text)?;
-                    let time = start.recv_timeout(Duration::from_secs(2)).map_err(text)?;
+                    let time = start.recv_timeout(PREPARE).map_err(text)?;
                     let now = counter()?;
                     // The order itself can arrive late. The sound has started
                     // at this origin all the same, so join it.

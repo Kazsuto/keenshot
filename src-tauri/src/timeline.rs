@@ -33,7 +33,7 @@ impl Segment {
 
     /// Played faster than it was recorded: several pictures can share an instant of the film.
     pub fn fast(&self) -> bool {
-        !self.steady() && self.output.end - self.output.start < self.source.end - self.source.start
+        self.output.end - self.output.start < self.source.end - self.source.start
     }
 
     /// Played as it was recorded.
@@ -205,12 +205,13 @@ pub struct Timeline {
 const FINE: i128 = 1 << 32;
 
 impl Timeline {
-    /// The caller keeps the original cut boundaries. To restore a cut, omit it
-    /// from this list without changing the source times of any other cut.
+    #[cfg(test)]
     pub fn from_cuts(source_duration: i64, cuts: &[Range<i64>]) -> Option<Self> {
         Self::new(source_duration, cuts, &[])
     }
 
+    /// The caller keeps the original cut boundaries. To restore a cut, omit it
+    /// from this list without changing the source times of any other cut.
     /// The speeds are valid, in order and apart.
     pub fn new(source_duration: i64, cuts: &[Range<i64>], speeds: &[Speed]) -> Option<Self> {
         let mut runs = Vec::new();
@@ -292,6 +293,11 @@ impl Timeline {
 
     pub fn duration(&self) -> i64 {
         self.duration
+    }
+
+    /// Whether a part of the film plays faster than recorded: it then has a rate of its own.
+    pub fn faster(&self) -> bool {
+        self.segments.iter().any(Segment::fast)
     }
 
     /// Excluded source events have no output time.

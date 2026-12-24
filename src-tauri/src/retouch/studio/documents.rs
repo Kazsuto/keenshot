@@ -929,8 +929,10 @@ fn revise<T>(
                 .ok_or("no frame in a kept interval")?;
         }
     }
-    // A film that moves for a zoom has its own rate.
-    let (png, fps, undrawn) = if current.timeline()?.source_at(0) == next.timeline()?.source_at(0)
+    // A film that moves for a zoom has its own rate, and a faster one.
+    let (old, new) = (current.timeline()?, next.timeline()?);
+    let (png, fps, undrawn) = if old.source_at(0) == new.source_at(0)
+        && old.faster() == new.faster()
         && current.masks == next.masks
         && current.zooms == next.zooms
         && current.speeds == next.speeds
