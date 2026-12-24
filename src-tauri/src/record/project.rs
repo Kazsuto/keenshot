@@ -1324,11 +1324,14 @@ mod tests {
             fs::create_dir(&root).unwrap();
             fs::create_dir(storage.temp).unwrap();
             let id = interrupted_take(&storage, false);
-            let mut last = File::options()
-                .append(true)
-                .open(storage.draft(id).join(SOURCE))
-                .unwrap();
-            last.write_all(b"\0\0\0\x08moof\0\0\0\x1amdatab").unwrap();
+            // The encoder may have stopped between a moof and its mdat: the torn pair replaces the last one, since two
+            // moofs in a row are never written.
+            let path = storage.draft(id).join(SOURCE);
+            let mut data = fs::read(&path).unwrap();
+            let last = data.windows(4).rposition(|tag| tag == b"moof").unwrap();
+            data.truncate(last - 4);
+            data.extend(b"\0\0\0\x08moof\0\0\0\x1amdatab");
+            fs::write(&path, data).unwrap();
             (id, 1)
         };
         let source = storage.draft(id).join(SOURCE);
