@@ -130,7 +130,7 @@ export function RecordBar() {
               {project && !full && (
                 <>
                   <button className={`${ctl} gc-fades`} disabled={!project.gestures || !state?.recording} onClick={() => order("disable")}
-                    {...tip(t(project.gestures ? "project.disable" : "project.off"))}>
+                    {...tip(t(project.gestures ? "project.disable" : "project.off"))} {...(project.gestures && project.rebuilt && { "data-hint": t("project.disableRebuilt") })}>
                     {icons.hide}
                   </button>
                   <button ref={erase} className={`${ctl} gc-fades`} disabled={!state?.recording || project.erased} data-keeps onClick={() => setConfirm(true)}
@@ -147,7 +147,7 @@ export function RecordBar() {
                   {project.countdown > 0 && <span>{t("project.countdown").replace("{n}", String(project.countdown))}</span>}
                   {project.gestures && state?.recording ? (
                     <button className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
-                      onClick={() => order("disable")}>{t("project.disable")}</button>
+                      onClick={() => order("disable")} data-hint={project.rebuilt ? t("project.disableRebuilt") : undefined}>{t("project.disable")}</button>
                   ) : <span>{t(project.erased ? "project.erased" : project.gestures ? "project.on" : "project.off")}</span>}
                   {state?.recording && !project.erased && <button ref={erase} className="rounded-full bg-gc-fill px-3 py-1.5 hover:bg-gc-fill-h"
                     data-keeps onClick={() => setConfirm(true)}>{t("project.erase")}</button>}
@@ -162,7 +162,7 @@ export function RecordBar() {
               <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1" onKeyDown={(e) => {
                 if (e.key === "Escape") { setConfirm(false); erase.current?.focus(); }
               }}>
-                {t("project.eraseAsk")}
+                {t(project.rebuilt ? "project.eraseAskRebuilt" : "project.eraseAsk")}
                 <button autoFocus className="rounded-full bg-gc-fill px-2 py-1" onClick={() => { setConfirm(false); erase.current?.focus(); }}>{t("project.cancel")}</button>
                 <button className="rounded-full bg-gc-record px-2 py-1 text-white" onClick={() => {
                   setConfirm(false);

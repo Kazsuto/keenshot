@@ -4,7 +4,8 @@ use super::*;
 use crate::audio::apps::{self, Heard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use studio::{
-    AppChoice, AppLevel, Control, Framing, Inputs, Interruption, Levels, Plan, Probe, Status,
+    AppChoice, AppLevel, Control, Cursor, Framing, Inputs, Interruption, Levels, Plan, Probe,
+    Status,
 };
 use tauri::{Manager, WebviewWindow};
 use windows::Win32::Foundation::HWND;
@@ -471,6 +472,9 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
     if !manual(&window) {
         return Err("manual selection required".into());
     }
+    if plan.cursor == Cursor::Rebuilt && !plan.gestures {
+        return Err("the pointer needs the gestures".into());
+    }
     let (monitor, scale, screen) = devices::screen(&window)?;
     let request = Request {
         monitor,
@@ -503,7 +507,7 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
         rec_bar: true,
         rec_keys: false,
         rec_clicks: false,
-        rec_cursor: plan.cursor,
+        rec_cursor: plan.cursor == Cursor::Filmed,
         rec_mic_device: plan.inputs.device,
         ..own
     };
@@ -514,6 +518,7 @@ pub fn start(window: WebviewWindow, plan: Plan) -> Result<(), String> {
     let mut status = Status {
         layout,
         gestures: plan.gestures,
+        rebuilt: plan.cursor == Cursor::Rebuilt,
         isolated: target.is_some(),
         countdown: delay,
         mic: request.mic,
@@ -892,6 +897,9 @@ impl Session<'_> {
             },
             |_, e| Err(e),
         )?;
+        if self.status.rebuilt {
+            take.rebuild_pointer(request.scale);
+        }
         if !self.status.gestures {
             take.stop_gestures()?
         }
@@ -1049,8 +1057,12 @@ fn drive(
                 }
                 if pointer.is_none() {
                     pointer = Some(
-                        devices::Pointer::start(&session.request, session.target.as_ref())
-                            .map_err(|error| (Interruption::Gestures, error))?,
+                        devices::Pointer::start(
+                            &session.request,
+                            session.target.as_ref(),
+                            take.since(),
+                        )
+                        .map_err(|error| (Interruption::Gestures, error))?,
                     );
                 }
                 match &mut pointer {

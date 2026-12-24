@@ -108,6 +108,37 @@ A video project is a folder, separate from the `.keenshot` file above. Its `proj
 
 A project without `marks` opens with none. A build older than this field refuses a project that has it.
 
+## Video project pointer (Studio development builds only)
+
+A recording can keep where the pointer went in `gestures.jsonl`, beside `source.mp4`. When its picture was filmed without a pointer, `project.json` says how to draw one from it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `gestures` | array | The SHA-256 of `gestures.jsonl`, as 32 numbers. Left out when there is no such file. |
+| `pointer` | object | Only in a film whose picture has no pointer. It needs `gestures`. Left out otherwise. |
+| `pointer.scale` | number | Pixels of the film for one pixel of the screen at 100 %, from 0.01 to 10: `1.5` for a screen at 150 % filmed at its own size. |
+| `pointer.look` | object | What the edit changed. Left out when nothing did. A field missing from it takes its default. |
+| `pointer.look.light` | boolean | A light body with a dark edge, instead of the opposite. `false` by default. |
+| `pointer.look.size` | number | In percent of the standard size on that screen, 25 to 400. `100` by default. |
+| `pointer.look.steady` | boolean | One speed along the same path between two clicks or two rests, through its real place every 5 seconds. `false` by default. |
+| `pointer.look.smoothing` | number | In percent, 0 (the default) to 100: how much the path is averaged. |
+| `pointer.look.hide` | boolean | Faded out after 2 seconds without a move. `false` by default. |
+| `pointer.look.press` | boolean | Smaller while a button is held. `true` by default. |
+| `pointer.look.halo` | boolean | A disc that follows it. `false` by default. |
+| `pointer.look.wave` | boolean | A ring that grows from each click. `false` by default. |
+| `pointer.look.color` | array | Red, green and blue of the halo and the wave, 0 to 255. `[255,214,10]` by default. |
+| `pointer.look.duration` | number | How long a wave lasts, 100 to 2000 ms. `450` by default. |
+| `pointer.look.eased` | boolean | The wave starts fast and slows down. `true` by default. |
+| `pointer.look.blur` | number | In percent of the time between two pictures, 0 (the default) to 100: how long a trail each picture of the film or the GIF shows. |
+| `pointer.look.click` | boolean | A sound at each click, in the film only. `false` by default. |
+
+Each line of `gestures.jsonl` is a compact JSON array of 128 bytes at most: a time in `source.mp4`, in units of 100 ns, then what happened. Times never decrease.
+
+- `[0,[640,360,"Arrow","Move"]]`: the pointer is at this pixel of the film, with this shape (`Arrow`, `Hand`, `Text` or `Cross`). The last value is `"Move"`, or `{"Down":"Left"}`, `{"Up":"Left"}` or `{"Click":"Left"}`, with `Left`, `Right` or `Middle`.
+- `[5000000,null]`: it left the film, or KeenShot stopped following it. It is not drawn until the next line.
+
+A project without `pointer` opens as before, with whatever its picture shows. A build older than this field refuses a project that has it.
+
 ## Video project drawings (Studio development builds only)
 
 The drawings made over a recording are not in the picture of `source.mp4`. The `project.json` of a video project says when each one shows, and `drawings.bin`, beside it, holds what it looks like. KeenShot composes them for the preview and the export, under the masks and the zoom: a mask hides everything, drawings included.

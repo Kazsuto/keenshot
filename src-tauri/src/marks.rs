@@ -659,7 +659,7 @@ fn paint_ring(
     }
 }
 
-fn blend(pixel: &mut [u8], color: [f64; 3], alpha: f64) {
+pub(crate) fn blend(pixel: &mut [u8], color: [f64; 3], alpha: f64) {
     if alpha <= 0.0 {
         return;
     }

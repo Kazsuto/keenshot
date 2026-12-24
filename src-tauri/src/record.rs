@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
@@ -618,11 +620,11 @@ impl GraphicsCaptureApiHandler for Grab {
             self.latest.lock().unwrap().2 = None;
             return Ok(()); // the screen changed size: keep the last frame
         }
-        let at = if cfg!(any(test, all(debug_assertions, feature = "studio"))) {
-            frame.timestamp().ok().map(|time| time.Duration)
-        } else {
-            None
-        };
+        #[cfg(not(any(test, all(debug_assertions, feature = "studio"))))]
+        let at = None;
+        // Windows can date a picture from the moment the screen will show it, a few milliseconds from now.
+        #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+        let at = (frame.timestamp().ok().zip(date())).map(|(time, now)| time.Duration.min(now));
         let buffer = frame.buffer_crop(left, top, right, bottom)?;
         let rows = buffer.as_nopadding_buffer(&mut self.scratch);
         let mut latest = self.latest.lock().unwrap();
@@ -636,6 +638,18 @@ impl GraphicsCaptureApiHandler for Grab {
         self.latest.lock().unwrap().2 = None;
         Ok(())
     }
+}
+
+/// Now, on the clock of the pictures and the sound.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn date() -> Option<i64> {
+    let (mut counter, mut rate) = (0, 0);
+    // SAFETY: both output pointers are writable local i64s.
+    unsafe {
+        QueryPerformanceCounter(&mut counter).ok()?;
+        QueryPerformanceFrequency(&mut rate).ok()?;
+    }
+    (rate > 0).then(|| (i128::from(counter) * i128::from(SECOND) / i128::from(rate)) as i64)
 }
 
 /// BGRA rows of `got` pixels at the top left corner of a picture of `size`, never smaller. The rest is black.

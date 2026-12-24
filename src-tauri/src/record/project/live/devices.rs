@@ -4,7 +4,6 @@ use crate::text;
 use crate::video_project::gestures::{Button, Motion, Shape};
 use pointer::Sample;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
@@ -220,16 +219,6 @@ pub fn closed(id: &str) -> bool {
     audio::apps::closed(id)
 }
 
-fn date() -> Option<i64> {
-    let (mut counter, mut rate) = (0, 0);
-    // SAFETY: both output pointers are writable local i64s.
-    unsafe {
-        QueryPerformanceCounter(&mut counter).ok()?;
-        QueryPerformanceFrequency(&mut rate).ok()?;
-    }
-    (rate > 0).then(|| (i128::from(counter) * i128::from(SECOND) / i128::from(rate)) as i64)
-}
-
 enum Shots {
     Area { latest: Latest, _grab: Grabbing },
     Window(Film),
@@ -398,17 +387,33 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    pub fn start(request: &Request, target: Option<&Target>) -> Result<Self, String> {
+    /// `since`: when the pictures it goes with began.
+    pub fn start(
+        request: &Request,
+        target: Option<&Target>,
+        since: Option<i64>,
+    ) -> Result<Self, String> {
         let origin = super::window::origin(request.monitor, target.is_some())?;
         let listener = crate::marks::Listener::start(false, Some(mouse))?;
-        *EVENTS.lock().map_err(text)? = Some(Accepted {
+        let mut accepted = Accepted {
             origin,
             rect: request.rect,
             target: target.cloned(),
             epoch: EPOCH.load(SeqCst),
             pressed: None,
             queue: Default::default(),
-        });
+        };
+        let mut slot = EVENTS.lock().map_err(text)?;
+        let mut point = Default::default();
+        // Where it is now, from the first picture on: the hook only tells the next move, and a still pointer would be
+        // missing until then.
+        // SAFETY: `point` is a writable POINT.
+        if let (Ok(()), Some(at)) = (unsafe { GetCursorPos(&mut point) }, since) {
+            let first = accepted.sample(point, WM_MOUSEMOVE);
+            accepted.queue.push_back((at, first));
+        }
+        *slot = Some(accepted);
+        drop(slot);
         Ok(Self {
             _listener: listener,
         })

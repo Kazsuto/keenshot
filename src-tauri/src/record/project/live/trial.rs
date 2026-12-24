@@ -415,7 +415,11 @@ impl Video {
 }
 pub struct Pointer(u32, u32);
 impl Pointer {
-    pub fn start(req: &Request, target: Option<&Target>) -> Result<Self, String> {
+    pub fn start(
+        req: &Request,
+        target: Option<&Target>,
+        _since: Option<i64>,
+    ) -> Result<Self, String> {
         // Its number is of no screen here, as when the screen of the start is gone.
         if !SCREEN_PRESENT.load(SeqCst) {
             window::origin(req.monitor, target.is_some())?;
@@ -718,7 +722,7 @@ fn studio_trial() {
 #[test]
 fn studio_validates_the_frame_and_rejects_agent_fields() {
     let inputs = json!({"mic":false,"system":false,"device":null});
-    let mut plan = json!({"x":0,"y":0,"width":320,"height":180,"delay":0,"cursor":true,"gestures":true,"inputs":inputs});
+    let mut plan = json!({"x":0,"y":0,"width":320,"height":180,"delay":0,"cursor":"filmed","gestures":true,"inputs":inputs});
     for x in [0, 1, u32::MAX] {
         plan["x"] = json!(x);
         let parsed: Plan = serde_json::from_value(plan.clone()).unwrap();

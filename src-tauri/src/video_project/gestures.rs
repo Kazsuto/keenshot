@@ -8,7 +8,7 @@ use storage::{occupied, Storage};
 
 pub(crate) const NAME: &str = "gestures.jsonl";
 pub(super) const PENDING: &str = "erase-gestures";
-const MAX_ROW: u64 = 128;
+pub(super) const MAX_ROW: u64 = 128;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Shape {
@@ -143,6 +143,8 @@ impl Storage<'_> {
             if occupied(&path)? {
                 let mut project = Project::read(&member(&folder, slot.name())?)?;
                 if project.gestures.take().is_some() {
+                    // Without its path there is nothing to draw it from.
+                    project.pointer = None;
                     project.revision =
                         project.revision.checked_add(1).ok_or("revision overflow")?;
                     replace(

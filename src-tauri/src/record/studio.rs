@@ -87,6 +87,17 @@ mod contract {
         pub stale: bool,
     }
 
+    /// What becomes of the mouse pointer in a take.
+    #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub enum Cursor {
+        /// In the pictures, for good.
+        Filmed,
+        /// Out of the pictures, and drawn again from the gestures.
+        Rebuilt,
+        Hidden,
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct Plan {
@@ -97,7 +108,7 @@ mod contract {
         pub delay: u8,
         /// The window to film alone, wherever it goes. Without it, the area of the screen.
         pub window: Option<isize>,
-        pub cursor: bool,
+        pub cursor: Cursor,
         pub gestures: bool,
         pub inputs: Inputs,
     }
@@ -255,6 +266,8 @@ pub struct Status {
     pub gestures: bool,
     pub erased: bool,
     pub erase_failed: bool,
+    /// The film has no pointer but the one its gestures give.
+    pub rebuilt: bool,
     pub countdown: u8,
     pub mic: bool,
     pub system: bool,

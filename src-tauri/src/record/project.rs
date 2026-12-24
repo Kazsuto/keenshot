@@ -8,7 +8,7 @@ mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;
-use crate::video_project::{drawings, storage::Storage, Role, MAX_MARKS, SOURCE};
+use crate::video_project::{drawings, pointer::Pointer, storage::Storage, Role, MAX_MARKS, SOURCE};
 use std::collections::VecDeque;
 
 fn role(input: &Input) -> Role {
@@ -55,6 +55,8 @@ pub(crate) struct Take<'a> {
     marks: Vec<i64>,
     /// From the back to the front. Those on screen now end at `i64::MAX`.
     drawings: Vec<drawings::Drawing>,
+    /// Filmed without the pointer, which is drawn again from its journal.
+    rebuilt: Option<Pointer>,
 }
 
 /// A refused write is remembered by the take, whoever asked for it and whatever is told next.
@@ -172,7 +174,15 @@ impl<'a> Take<'a> {
             fresh: false,
             marks: Vec::new(),
             drawings: Vec::new(),
+            rebuilt: None,
         })
+    }
+
+    /// The pictures have no pointer: the film draws it again, at the standard size on a screen at `scale`.
+    pub fn rebuild_pointer(&mut self, scale: f64) {
+        let (source, encoded) = (self.picture.source.0, self.picture.encoded.0);
+        let reduced = f64::from(encoded) / f64::from(source);
+        self.rebuilt = Some(Pointer::new(scale * reduced));
     }
 
     /// What each source has queued, and whether it is lost.
@@ -233,6 +243,10 @@ impl<'a> Take<'a> {
         }
         self.clock.prune(target);
         Ok(())
+    }
+
+    pub fn since(&self) -> Option<i64> {
+        self.clock.since()
     }
 
     pub fn active_at(&self, at: i64) -> Option<i64> {
@@ -474,8 +488,14 @@ impl<'a> Take<'a> {
         // The last mark may have been for a picture that was still to come.
         let end = boundary((self.next - 1).max(0), self.fps);
         let marks = self.marks.iter().map(|at| (*at).min(end)).collect();
-        self.storage
-            .recorded(self.id, &self.roles, gestures, marks, self.drawings)?;
+        self.storage.recorded(
+            self.id,
+            &self.roles,
+            gestures,
+            self.rebuilt,
+            marks,
+            self.drawings,
+        )?;
         self.storage.close_manual_take(self.id)?;
         Ok(self.id)
     }
@@ -1304,11 +1324,14 @@ mod tests {
             fs::create_dir(&root).unwrap();
             fs::create_dir(storage.temp).unwrap();
             let id = interrupted_take(&storage, false);
-            let mut last = File::options()
-                .append(true)
-                .open(storage.draft(id).join(SOURCE))
-                .unwrap();
-            last.write_all(b"\0\0\0\x08moof\0\0\0\x1amdatab").unwrap();
+            // The encoder may have stopped between a moof and its mdat: the torn pair replaces the last one, since two
+            // moofs in a row are never written.
+            let path = storage.draft(id).join(SOURCE);
+            let mut data = fs::read(&path).unwrap();
+            let last = data.windows(4).rposition(|tag| tag == b"moof").unwrap();
+            data.truncate(last - 4);
+            data.extend(b"\0\0\0\x08moof\0\0\0\x1amdatab");
+            fs::write(&path, data).unwrap();
             (id, 1)
         };
         let source = storage.draft(id).join(SOURCE);
