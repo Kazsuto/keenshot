@@ -531,7 +531,7 @@ impl Run {
         self.check()?;
         let _com = media::init_thread()?;
         let ((w, h), (width, height)) = with_session(self.window.label(), |s| {
-            (s.project.size, s.project.preview_size())
+            (s.project.film(), s.project.preview_size())
         })?;
         // Larger downscales can lose their display plane, and with it regular pacing.
         // Let Media Foundation shrink the already protected frames first.

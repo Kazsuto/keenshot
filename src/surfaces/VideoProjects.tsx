@@ -192,7 +192,7 @@ export function ProjectDocument() {
         {unapplied && <p role="alert">{t("project.aimPending")}</p>}
       </main>
       {view && <footer className="flex items-center justify-between border-t border-gc-line px-5 py-3">
-        <p className="text-gc-ink-2 tabular-nums">{view.size.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
+        <p className="text-gc-ink-2 tabular-nums">{view.edit.film.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
         {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
       </footer>}
       <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[460px]"}

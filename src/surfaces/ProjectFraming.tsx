@@ -1,17 +1,17 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { icons } from "../components/icon";
-import type { ProjectChange, ProjectView, Rect, Span, Zoom } from "../commands";
+import type { ProjectChange, ProjectView, Rect, Reframe, Span, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { t, type Key } from "../i18n";
-import { drawingChange, drawn, FACTOR, gap, moved, ramps, room, stacked, zoomOf, zoomRect, type Size } from "./framing";
+import { CROP, cropOf, drawingChange, drawn, FACTOR, flipped, gap, moved, ramps, room, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
 
 export type Lane = "zoom" | "mask" | "silence" | "drawing";
 export type Pick = { lane: Lane; index: number };
-/** The zoom or mask being placed on the picture; without an index, a new one over `span`. */
-export type Aiming = { lane: "zoom" | "mask"; index: number | null; span: Span; rect: Rect };
+/** The zoom, the mask or the crop being placed on the picture; without an index, a new one over `span`. A zoom counts from the corner of what the film keeps. */
+export type Aiming = { lane: "zoom" | "mask" | "crop"; index: number | null; span: Span; rect: Rect };
 type Edit = ProjectView["edit"];
 
 const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["drawing", "project.drawings"]];
@@ -31,23 +31,46 @@ function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
   return { silence: { index, span } };
 }
 
+export const AIMS: Record<Aiming["lane"], { title: Key; hint: Key }> = {
+  zoom: { title: "project.aimZoom", hint: "project.zoomContent" },
+  mask: { title: "project.aimMask", hint: "project.maskHint" },
+  crop: { title: "editor.crop", hint: "project.cropHint" },
+};
+
+/** What the film keeps of the picture. */
+const kept = ([w, h]: Size, { crop }: Reframe): Rect => crop ?? [0, 0, w, h];
+
+/** The size of the picture to aim on: a zoom only moves over what the film keeps. */
+export function aimSize(edit: Edit, size: Size, lane: Aiming["lane"]): Size {
+  if (lane !== "zoom") return size;
+  const [left, top, right, bottom] = kept(size, edit.reframe);
+  return [right - left, bottom - top];
+}
+
+/** The crop, over the whole film. */
+export const cropAt = (edit: Edit, size: Size): Aiming => ({ lane: "crop", index: null, span: { start: 0, end: edit.duration }, rect: kept(size, edit.reframe) });
+
 /** `suggested`: a new zoom starts from this one. */
 export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span, suggested?: Zoom): Aiming {
   const [w, h] = size;
   if (lane === "zoom") {
-    const { center, factor } = suggested ?? (index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1]);
-    return { lane, index, span, rect: zoomRect(size, center, factor) };
+    const [left, top, right, bottom] = kept(size, edit.reframe);
+    const { center: [x, y], factor } = suggested ?? (index === null ? { center: [(left + right) / 2, (top + bottom) / 2], factor: 2 } : edit.zooms[index][1]);
+    return { lane, index, span, rect: zoomRect(aimSize(edit, size, lane), [x - left, y - top], factor) };
   }
   return { lane, index, span, rect: index === null ? [w * 0.4, h * 0.4, w * 0.6, h * 0.6] : edit.masks[index][1] };
 }
 
 export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aiming): ProjectChange {
   if (lane === "mask") return { mask: { index, span, rect } };
+  if (lane === "crop") return { reframe: { ...edit.reframe, crop: cropOf(size, rect) } };
+  const [left, top] = kept(size, edit.reframe);
+  const { center: [x, y], factor } = zoomOf(aimSize(edit, size, lane), rect);
   const zoom = index === null ? { enter: second / 2, exit: second / 2, smooth: true } : edit.zooms[index][1];
-  return zoomChange(index, { ...zoom, span, ...zoomOf(size, rect) }, span);
+  return zoomChange(index, { ...zoom, span, center: [x + left, y + top], factor }, span);
 }
 
-/** The protected picture without its zoom, and the rectangle to draw, move or stretch on it. */
+/** The protected picture without its zoom, as recorded, and the rectangle to draw, move or stretch on it. */
 export function Aim({ address, at, size, aiming, onChange }: { address: (at: number) => string; at: number; size: Size; aiming: Aiming; onChange: (rect: Rect) => void }) {
   const sheet = useRef<SVGSVGElement>(null);
   const gesture = useRef<{ from: [number, number]; rect?: Rect }>(null);
@@ -55,6 +78,9 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
   const { rect, lane } = aiming;
   const [left, top, right, bottom] = rect;
   const zoom = lane === "zoom";
+  const crop = lane === "crop";
+  const least = crop ? CROP : undefined;
+  const third = (from: number, to: number) => [1, 2].map((n) => from + ((to - from) * n) / 3);
   const point = (e: PointerEvent): [number, number] => {
     const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(sheet.current!.getScreenCTM()!.inverse());
     return [clamp(at.x, 0, w), clamp(at.y, 0, h)];
@@ -72,7 +98,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
     if (!x && !y) return;
     e.preventDefault();
     const step = w / 100;
-    onChange(e.shiftKey ? drawn(size, [left, top], [Math.max(left, right + (zoom ? x + y : x) * step), Math.max(top, bottom + (zoom ? (x + y) * h / w : y) * step)], zoom)
+    onChange(e.shiftKey ? drawn(size, [left, top], [Math.max(left, right + (zoom ? x + y : x) * step), Math.max(top, bottom + (zoom ? (x + y) * h / w : y) * step)], zoom, least)
       : moved(size, rect, x * step, y * step));
   };
   return <>
@@ -84,15 +110,17 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
         if (!now || !sheet.current!.hasPointerCapture(e.pointerId)) return;
         const [x, y] = point(e);
         const { from: [ax, ay], rect } = now;
-        onChange(rect ? moved(size, rect, x - ax, y - ay) : drawn(size, now.from, [x, y], zoom));
+        onChange(rect ? moved(size, rect, x - ax, y - ay) : drawn(size, now.from, [x, y], zoom, least));
       }}
       onLostPointerCapture={() => { gesture.current = null; }}>
       <path fillRule="evenodd" className="pointer-events-none fill-black/50" d={`M0 0H${w}V${h}H0ZM${left} ${top}H${right}V${bottom}H${left}Z`} />
+      {crop && <path data-thirds className="pointer-events-none stroke-white/60" vectorEffect="non-scaling-stroke"
+        d={third(left, right).map((x) => `M${x} ${top}V${bottom}`).join("") + third(top, bottom).map((y) => `M${left} ${y}H${right}`).join("")} />}
       <rect x={left} y={top} width={right - left} height={bottom - top} tabIndex={0} role="application"
-        aria-label={t(zoom ? "project.aimZoom" : "project.aimMask")} aria-roledescription={t("project.aimKeys")}
+        aria-label={t(AIMS[lane].title)} aria-roledescription={t("project.aimKeys")}
         onKeyDown={nudge} onPointerDown={e => grab(point(e), rect)(e)}
         vectorEffect="non-scaling-stroke" strokeWidth={2}
-        className={"cursor-move stroke-gc-primary focus-visible:stroke-white " + (zoom ? "fill-transparent" : "fill-black/70")} />
+        className={"cursor-move stroke-gc-primary focus-visible:stroke-white " + (lane === "mask" ? "fill-black/70" : "fill-transparent")} />
       {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={w / 90} onPointerDown={grab(corners[(i + 2) % 4])}
         className={"fill-white stroke-gc-primary " + (i % 2 ? "cursor-nesw-resize" : "cursor-nwse-resize")} vectorEffect="non-scaling-stroke" strokeWidth={2} />)}
     </svg>
@@ -227,6 +255,22 @@ export function Suggestions({ edit, onSee, onChange }: {
       </div>}
     </>}
     {settled && <button className={button + " self-start"} title={t("project.suggestAgainHint")} onClick={() => onChange("suggestAgain")}>{t("project.suggestAgain")}</button>}
+  </div>;
+}
+
+/** The crop, the turns and the flip of the whole film. */
+export function Reframing({ edit, onCrop, onChange }: { edit: Edit; onCrop: () => void; onChange: (change: ProjectChange) => void }) {
+  const { crop, mirror, turns } = edit.reframe;
+  const tip = (key: Key) => ({ "aria-label": t(key), title: t(key) });
+  return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
+    <div className="flex justify-between"><strong>{t("project.reframe")}</strong><span className="tabular-nums text-gc-ink-2">{edit.film.join(" × ")}</span></div>
+    <div className="flex flex-wrap gap-1">
+      <button className={button} aria-pressed={!!crop} onClick={onCrop}>{t("editor.crop")}</button>
+      <button className={button} {...tip("editor.turnLeft")} onClick={() => onChange({ reframe: turnedLeft(edit.reframe) })}>{icons.rotate}</button>
+      <button className={button} {...tip("editor.flip")} onClick={() => onChange({ reframe: flipped(edit.reframe) })}>{icons.flip}</button>
+      <button className={button} disabled={!crop && !mirror && !turns} title={t("project.reframeReset")} onClick={() => onChange({ reframe: { crop: null, mirror: false, turns: 0 } })}>{t("project.reset")}</button>
+    </div>
+    <p className="text-gc-ink-2">{t("project.reframeHint")}</p>
   </div>;
 }
 

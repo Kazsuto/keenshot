@@ -23,6 +23,7 @@ pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod pointer;
 pub(crate) mod recovery;
+pub(crate) mod reframe;
 pub(crate) mod shelf;
 pub(crate) mod storage;
 pub(crate) mod suggestions;
@@ -143,6 +144,8 @@ pub struct Project {
     /// The film leaves them all aside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawings_hidden: bool,
+    #[serde(default, skip_serializing_if = "reframe::Reframe::none")]
+    pub reframe: reframe::Reframe,
     /// Only 1 until an export applies it.
     pub output_scale: f64,
 }
@@ -166,6 +169,7 @@ impl Project {
             silence: self.silence.clone(),
             zooms: self.zooms.clone(),
             drawings: self.shown_drawings().to_vec(),
+            reframe: self.reframe.clone(),
             pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             ..Default::default()
@@ -193,12 +197,18 @@ impl Project {
         }
     }
 
+    /// The size of the film, once cropped and turned.
+    pub fn film(&self) -> (u32, u32) {
+        self.reframe.film(self.size)
+    }
+
     /// The preview's largest size. Protection, framing and drawings need every
     /// source pixel, so only a film without them is shrunk while it is decoded. The pointer is drawn at any size.
     pub fn preview_size(&self) -> (u32, u32) {
         let (w, h) = self.size;
-        if !(self.masks.is_empty() && self.zooms.is_empty() && self.shown_drawings().is_empty()) {
-            return media::halved(self.size);
+        let plain = self.masks.is_empty() && self.zooms.is_empty() && self.reframe.none();
+        if !(plain && self.shown_drawings().is_empty()) {
+            return media::halved(self.film());
         }
         let width = ((w / 2) & !1).clamp(2, 640);
         let height = u64::from(h) * u64::from(width) / u64::from(w);
@@ -250,6 +260,9 @@ impl Project {
                 .any(|(span, rect)| invalid(span) || !media::valid_mask(*rect, self.size))
         {
             return Err("invalid protection".into());
+        }
+        if !self.reframe.valid(self.size) {
+            return Err("invalid framing".into());
         }
         if self.zooms.iter().any(|zoom| {
             !zoom.valid(self.size, self.duration)
@@ -433,6 +446,7 @@ pub(crate) mod tests {
             settled: Vec::new(),
             drawings: Vec::new(),
             drawings_hidden: false,
+            reframe: Default::default(),
             output_scale: 1.,
         }
     }

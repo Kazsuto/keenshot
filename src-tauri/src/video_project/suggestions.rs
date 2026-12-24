@@ -103,7 +103,9 @@ pub(super) fn propose(
     timeline: &Timeline,
     settled: &[i64],
 ) -> Vec<Suggestion> {
-    let size = [project.size.0, project.size.1].map(f64::from);
+    let [x, y, w, h] = project.reframe.area(project.size);
+    let size = [w, h];
+    let kept = |place: [f64; 2]| (x..x + w).contains(&place[0]) && (y..y + h).contains(&place[1]);
     let mut groups: Vec<Group> = Vec::new();
     let mut before = 0;
     for moment in moments {
@@ -111,6 +113,7 @@ pub(super) fn propose(
         if settled.binary_search(&at).is_ok()
             || mark && project.marks.binary_search(&at).is_err()
             || project.zooms.iter().any(|zoom| zoom.span.contains(&at))
+            || !kept(place)
             || pointer::covered(&project.masks, at, place)
         {
             continue;
@@ -318,6 +321,16 @@ mod tests {
             one(250, 270, 300.5, 160.5),
         ];
         assert_eq!(shown(&project, &found), whole);
+
+        // What a crop leaves out suggests nothing.
+        let mut cropped = project.clone();
+        cropped.reframe.crop = Some([0, 0, 96, 180]);
+        let kept = [
+            one(20, 60, 50.5, 50.5),
+            one(100, 120, 40.5, 40.5),
+            one(200, 220, 40.5, 40.5),
+        ];
+        assert_eq!(shown(&cropped, &found), kept);
 
         // A cut takes the moment it removes and moves the later ones. A mark removed takes its own.
         let mut edited = project.clone();

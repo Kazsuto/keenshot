@@ -66,6 +66,8 @@ pub enum Change {
     RemoveDrawing(usize),
     /// Takes the whole row out of the film, or puts it back.
     HideDrawings(bool),
+    /// The whole of it, for the whole film.
+    Reframe(reframe::Reframe),
     /// Only in a film that has one to draw.
     Pointer(pointer::Look),
     Undo,
@@ -92,6 +94,9 @@ pub struct EditView {
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
     drawings_hidden: bool,
+    reframe: reframe::Reframe,
+    /// The size it gives the film.
+    film: (u32, u32),
     pointer: Option<pointer::Look>,
     undo: bool,
     redo: bool,
@@ -110,6 +115,7 @@ struct State {
     settled: Vec<i64>,
     drawings: Vec<drawings::Drawing>,
     drawings_hidden: bool,
+    reframe: reframe::Reframe,
     pointer: Option<pointer::Pointer>,
 }
 
@@ -169,6 +175,7 @@ impl Editor {
                 settled: project.settled.clone(),
                 drawings: project.drawings.clone(),
                 drawings_hidden: project.drawings_hidden,
+                reframe: project.reframe.clone(),
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
@@ -245,6 +252,8 @@ impl Editor {
                 .map(|d| (timeline.shown(&d.span), d.clone()))
                 .collect(),
             drawings_hidden: project.drawings_hidden,
+            reframe: project.reframe.clone(),
+            film: project.film(),
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
@@ -423,6 +432,7 @@ impl Editor {
                     }
                     Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
                     Change::HideDrawings(hidden) => next.drawings_hidden = hidden,
+                    Change::Reframe(reframe) => next.reframe = reframe,
                     Change::Pointer(look) => {
                         next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
                     }
@@ -446,6 +456,7 @@ impl Editor {
         p.settled.clone_from(&self.state.settled);
         p.drawings.clone_from(&self.state.drawings);
         p.drawings_hidden = self.state.drawings_hidden;
+        p.reframe.clone_from(&self.state.reframe);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision

@@ -327,9 +327,11 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - **A mosaic is only an effect:** what it covers can sometimes be guessed. To hide a secret, use **Mask**.
    - Each drawing is a block of the **Drawings** row under the timeline. Drag it to move it in time, or its edges to change its length. **Fade in** and **Fade out** beside the picture make it appear and go away little by little.
    - The eye button of the row takes all the drawings out of the film and the exports, or puts them back. Masks stay.
-7. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks, drawings and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+7. Under **Framing**, choose **Crop** and draw the part to keep. Lines cut it in thirds to help you place your subject. **Rotate left** and **Flip** turn the picture. All of them apply to the whole film, and drawings follow: a flip also reverses their texts. **Reset** brings the whole picture back.
+8. To paste one picture of the film elsewhere, go to its moment and choose **Copy the picture shown**. It has the full size of the film, with its masks, drawings and framing.
+9. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, masks, drawings, framing and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
 
-**Masks and silences protect the preview and the exports only.** The project folder and its draft still contain the original picture and sound. Share the exported file, never the project.
+**Masks, crops and silences protect the preview, the copied picture and the exports only.** The project folder and its draft still contain the original picture and sound. Share the exported file, never the project.
 
 Close the window to keep the draft or save a new project folder. Split marks and solo listening last only for this editing session.
 

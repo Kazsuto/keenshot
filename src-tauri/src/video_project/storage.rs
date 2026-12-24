@@ -397,6 +397,7 @@ impl Storage<'_> {
             settled: vec![],
             drawings: vec![],
             drawings_hidden: false,
+            reframe: Default::default(),
             output_scale: 1.,
         })
     }

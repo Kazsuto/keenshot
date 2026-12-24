@@ -78,6 +78,17 @@ impl Zoom {
             .any(|ramp| shown.start < ramp.end && shown.end > ramp.start)
     }
 
+    /// Like `crop`, in the part [x, y, width, height] the film keeps of the source: the frame never leaves it,
+    /// wherever the target is.
+    pub fn within(&self, time: i64, [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+        let zoom = Self {
+            center: [self.center[0] - x, self.center[1] - y],
+            ..self.clone()
+        };
+        let [left, top, width, height] = zoom.crop(time, (w as u32, h as u32))?;
+        Some([x + left, y + top, width, height])
+    }
+
     /// The source rectangle [x, y, width, height] shown at `time`.
     pub fn crop(&self, time: i64, (w, h): (u32, u32)) -> Option<[f64; 4]> {
         if !self.span.contains(&time) {

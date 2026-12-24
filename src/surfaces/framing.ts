@@ -1,5 +1,5 @@
-// The geometry of the zooms and masks of a video project. It imports only types, so `node --test` reads it.
-import type { Drawn, ProjectChange, Rect, Span } from "../commands";
+// The geometry of the zooms, the masks and the crop of a video project. It imports only types, so `node --test` reads it.
+import type { Drawn, ProjectChange, Rect, Reframe, Span } from "../commands";
 
 export type Size = [number, number];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -7,6 +7,8 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 /** The zoom factors `timeline.rs` accepts. */
 export const FACTOR = { min: 1.01, max: 8 };
 const SMALLEST = 4;
+/** The smallest side of a crop, as in `reframe.rs`. */
+export const CROP = 96;
 
 /** The part of the picture a zoom holds: it stays inside, as in `Zoom::crop`. */
 export function zoomRect([w, h]: Size, [x, y]: [number, number], factor: number): Rect {
@@ -21,19 +23,19 @@ export const zoomOf = ([w]: Size, [left, top, right, bottom]: Rect) => ({
   factor: clamp(w / (right - left), FACTOR.min, FACTOR.max),
 });
 
-/** The rectangle from a fixed corner to a dragged one. `zoom` keeps the film's proportions and its limits. */
-export function drawn([w, h]: Size, [ax, ay]: [number, number], [bx, by]: [number, number], zoom: boolean): Rect {
+/** The rectangle from a fixed corner to a dragged one. `zoom` keeps the film's proportions and its limits; else no side is under `least`. */
+export function drawn([w, h]: Size, [ax, ay]: [number, number], [bx, by]: [number, number], zoom: boolean, least = SMALLEST): Rect {
   const [right, down] = [bx >= ax, by >= ay];
   const room = [right ? w - ax : ax, down ? h - ay : ay];
   let [width, height] = [Math.abs(bx - ax), Math.abs(by - ay)];
   if (zoom) {
-    const least = w / FACTOR.max;
+    const narrow = w / FACTOR.max;
     const most = Math.min(room[0], (room[1] * w) / h, w / FACTOR.min);
-    width = clamp(Math.max(width, (height * w) / h), least, Math.max(least, most));
+    width = clamp(Math.max(width, (height * w) / h), narrow, Math.max(narrow, most));
     height = (width * h) / w;
   } else {
-    width = clamp(width, Math.min(SMALLEST, w), Math.max(SMALLEST, room[0]));
-    height = clamp(height, Math.min(SMALLEST, h), Math.max(SMALLEST, room[1]));
+    width = clamp(width, Math.min(least, w), Math.max(least, room[0]));
+    height = clamp(height, Math.min(least, h), Math.max(least, room[1]));
   }
   // Too near an edge for the smallest size, it slides back inside.
   return moved([w, h], [right ? ax : ax - width, down ? ay : ay - height, right ? ax + width : ax, down ? ay + height : ay], 0, 0);
@@ -45,6 +47,22 @@ export function moved([w, h]: Size, [left, top, right, bottom]: Rect, dx: number
   const y = clamp(top + dy, 0, Math.max(0, h - height));
   return [x, y, Math.min(w, x + width), Math.min(h, y + height)];
 }
+
+/** A drawn rectangle as a crop: whole pixels and the even sides a video needs. Null for the whole picture. */
+export function cropOf([w, h]: Size, [left, top, right, bottom]: Rect): Rect | null {
+  const side = (from: number, to: number, whole: number) => {
+    const drawn = Math.round(to - from);
+    const length = drawn >= whole ? whole : Math.max(drawn - (drawn % 2), Math.min(CROP, whole));
+    const start = clamp(Math.round(from), 0, whole - length);
+    return [start, start + length];
+  };
+  const [[x, r], [y, b]] = [side(left, right, w), side(top, bottom, h)];
+  return r - x === w && b - y === h ? null : [x, y, r, b];
+}
+
+/** Turned once to the left, then flipped left to right, whatever the film already went through. */
+export const turnedLeft = (now: Reframe): Reframe => ({ ...now, turns: (now.turns + 3) % 4 });
+export const flipped = (now: Reframe): Reframe => ({ ...now, mirror: !now.mirror, turns: (4 - now.turns) % 4 });
 
 /** Room for a copy of `length` after `from`, between the spans already there. */
 export function gap(spans: Span[], from: number, length: number, duration: number) {

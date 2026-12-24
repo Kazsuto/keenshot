@@ -30,13 +30,19 @@ fn before(u: f64) -> f64 {
     }
 }
 
+/// The nearest middle that keeps a frame of twice `half` inside `area`.
+fn held(center: [f64; 2], area: [f64; 4], half: [f64; 2]) -> [f64; 2] {
+    [0, 1].map(|n| center[n].clamp(area[n] + half[n], area[n] + area[n + 2] - half[n]))
+}
+
 /// The frame of one zoom, from the first picture asked for to the last: it only goes forward.
 /// ponytail: it always starts at the head of the zoom, so a portion late in one that lasts for hours reads all its
 /// journal: 0.4 s after an hour of moves in a debug build. Keep a few states along the way if that shows.
 pub(crate) struct Camera<'a> {
     zoom: &'a Zoom,
     follow: &'a Follow,
-    film: [f64; 2],
+    /// The part of the source the film keeps.
+    area: [f64; 4],
     /// Half of the frame.
     half: [f64; 2],
     masks: Vec<Mask>,
@@ -59,15 +65,14 @@ impl<'a> Camera<'a> {
         source: &Path,
         zoom: &'a Zoom,
         masks: &[Mask],
-        film: (u32, u32),
+        area: [f64; 4],
         timeline: &Timeline,
     ) -> Result<Option<Self>, String> {
         let Some(follow) = &zoom.follow else {
             return Ok(None);
         };
-        let film = [film.0, film.1].map(f64::from);
-        let half = film.map(|side| side / zoom.factor / 2.);
-        let center = [0, 1].map(|n| zoom.center[n].clamp(half[n], film[n] - half[n]));
+        let half = [area[2], area[3]].map(|side| side / zoom.factor / 2.);
+        let center = held(zoom.center, area, half);
         let near = zoom.span.start - PICTURE..zoom.span.end + PICTURE;
         let hides = |span: &Range<i64>| span.start < near.end && span.end > near.start;
         let masks: Vec<_> = masks.iter().filter(|m| hides(&m.0)).cloned().collect();
@@ -81,7 +86,7 @@ impl<'a> Camera<'a> {
         Ok(Some(Self {
             zoom,
             follow,
-            film,
+            area,
             half,
             masks,
             bare,
@@ -105,16 +110,21 @@ impl<'a> Camera<'a> {
         Ok(())
     }
 
-    /// The frame stays while the pointer is well inside, out of the film or under a mask.
+    /// The frame stays while the pointer is well inside, out of what the film keeps or under a mask.
     fn step(&mut self, at: i64) {
-        if let Some(place) = self.now.filter(|place| !covered(&self.masks, at, *place)) {
+        let seen = |place: &[f64; 2]| {
+            let [x, y, w, h] = self.area;
+            let inside = (x..x + w).contains(&place[0]) && (y..y + h).contains(&place[1]);
+            inside && !covered(&self.masks, at, *place)
+        };
+        if let Some(place) = self.now.filter(seen) {
             let still = STILL * (1. - f64::from(self.follow.sensitivity) / 100.);
             self.place = place;
-            self.center = [0, 1].map(|n| {
+            let center = [0, 1].map(|n| {
                 let free = self.half[n] * still;
-                let center = self.center[n].clamp(place[n] - free, place[n] + free);
-                center.clamp(self.half[n], self.film[n] - self.half[n])
+                self.center[n].clamp(place[n] - free, place[n] + free)
             });
+            self.center = held(center, self.area, self.half);
         }
         let (place, center) = (self.place, self.center);
         let last = self.steps.back();
@@ -231,11 +241,10 @@ impl<'a> Camera<'a> {
         Some(sum)
     }
 
-    /// Like `Zoom::crop`, around the pointer.
+    /// Like `Zoom::within`, around the pointer.
     pub fn crop(
         &mut self,
         at: i64,
-        size: (u32, u32),
         cancelled: &impl Fn() -> bool,
     ) -> Result<Option<[f64; 4]>, String> {
         if !self.zoom.span.contains(&at) {
@@ -255,7 +264,7 @@ impl<'a> Camera<'a> {
             center,
             ..self.zoom.clone()
         };
-        Ok(zoom.crop(at, size))
+        Ok(zoom.within(at, self.area))
     }
 }
 
@@ -265,7 +274,7 @@ mod tests {
     use super::*;
     use crate::video_project::tests::scratch;
 
-    const FILM: (u32, u32) = (1920, 1080);
+    const FILM: [f64; 4] = [0., 0., 1920., 1080.];
     const MS: i64 = SECOND / 1000;
 
     /// Moves at these milliseconds, or exits.
@@ -309,7 +318,7 @@ mod tests {
             .unwrap();
         let mut found = Vec::new();
         for at in times {
-            let [x, y, w, h] = camera.crop(at * MS, FILM, &|| false).unwrap().unwrap();
+            let [x, y, w, h] = camera.crop(at * MS, &|| false).unwrap().unwrap();
             assert!(x >= 0. && y >= 0. && x + w <= 1920.001 && y + h <= 1080.001);
             found.push([x + w / 2., y + h / 2.]);
         }
@@ -318,6 +327,26 @@ mod tests {
 
     fn near(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_crop_holds_the_frame_and_what_it_leaves_out_moves_nothing() {
+        // Inside the part kept, then past its right edge, then back near it.
+        let places = [(0, 600), (5000, 1500), (8000, 890)].map(|(at, x)| (at, Some((x, 500))));
+        let folder = journal("follow-crop", &places);
+        let zoom = zoom(100, 0);
+        let area = [400., 300., 500., 400.];
+        let timeline = Timeline::from_cuts(20 * SECOND, &[]).unwrap();
+        let source = folder.join(SOURCE);
+        let mut camera = Camera::open(&source, &zoom, &[], area, &timeline)
+            .unwrap()
+            .unwrap();
+        let mut left = |at: i64| camera.crop(at * MS, &|| false).unwrap().unwrap();
+        assert_eq!(left(2000), [475.5, 400.5, 250., 200.]);
+        assert_eq!(left(6000), [475.5, 400.5, 250., 200.]);
+        assert_eq!(left(9000), [650., 400.5, 250., 200.]);
+        drop(camera);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
