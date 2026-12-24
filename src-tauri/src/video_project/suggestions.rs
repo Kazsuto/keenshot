@@ -83,7 +83,9 @@ pub(super) struct Suggestion {
     /// Where it shows, on the edited clock.
     pub shown: Range<i64>,
     pub zoom: Zoom,
-    /// The moments it answers.
+    /// The first moment it answers, on the same clock.
+    pub at: i64,
+    /// All of them, on the clock of the source.
     pub moments: Vec<i64>,
 }
 
@@ -185,6 +187,7 @@ pub(super) fn propose(
                 exit: RAMP,
                 smooth: true,
             },
+            at: start,
             moments: group.moments,
         });
     }
@@ -280,6 +283,11 @@ mod tests {
                 expected(25 * SECOND, 12.5, true)
             ]
         );
+        // A forged journal gives no more than a project can settle.
+        let many: Vec<_> = (0..MAX_CLICKS as i64 + 5)
+            .flat_map(|n| twice(n * 10, 0, 0))
+            .collect();
+        assert_eq!(film("many", &many).1.len(), MAX_SETTLED - MAX_MARKS + 2);
         // Without the journal, nothing to read: not even a missing file.
         project.gestures = None;
         assert_eq!(moments(Path::new("missing"), &project).unwrap(), []);
@@ -354,6 +362,28 @@ mod tests {
     }
 
     #[test]
+    fn an_accepted_zoom_answers_all_that_its_suggestion_did() {
+        // The second is too close to the first for its own, and out of the passage that the third cuts short.
+        let events = [twice(200, 0, 0), twice(217, 300, 0), twice(219, 300, 160)];
+        let (mut project, found) = film("answered", &events.concat());
+        project.marks.clear();
+        let all = shown(&project, &found);
+        assert_eq!(all.len(), 2);
+        let mut editor = Editor::new(&project).over(found.clone());
+        let change = Change::Zoom {
+            index: None,
+            span: 192 * SECOND / 10..211 * SECOND / 10,
+            center: [100., 50.],
+            factor: 3.,
+            enter: 0,
+            exit: 0,
+            smooth: false,
+        };
+        let edited = editor.apply(&project, change).unwrap();
+        assert_eq!(shown(&edited, &found), all[1..]);
+    }
+
+    #[test]
     fn a_refused_zoom_never_comes_back_unless_asked_for() {
         let events = [
             twice(1, 0, 0),
@@ -416,6 +446,14 @@ mod tests {
             assert_eq!(shown(&undone, &found), left);
         }
         assert_eq!(undone.settled, project.settled);
+
+        let none = Change::RefuseZoom(None);
+        let none = Editor::new(&project)
+            .over(found.clone())
+            .apply(&project, none)
+            .unwrap();
+        assert_eq!(shown(&none, &found), []);
+        assert!(none.zooms.is_empty() && again(&none));
 
         for bad in [vec![-1], vec![30 * SECOND], vec![5, 5], vec![6, 5]] {
             project.settled = bad;

@@ -29,18 +29,15 @@ function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
   return { silence: { index, span } };
 }
 
-export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span): Aiming {
+/** `suggested`: a new zoom starts from this one. */
+export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span, suggested?: Zoom): Aiming {
   const [w, h] = size;
   if (lane === "zoom") {
-    const { center, factor } = index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1];
+    const { center, factor } = suggested ?? (index === null ? { center: [w / 2, h / 2] as [number, number], factor: 2 } : edit.zooms[index][1]);
     return { lane, index, span, rect: zoomRect(size, center, factor) };
   }
   return { lane, index, span, rect: index === null ? [w * 0.4, h * 0.4, w * 0.6, h * 0.6] : edit.masks[index][1] };
 }
-
-/** A suggested zoom on the picture: applied, it joins the film. */
-export const aimSuggested = (size: Size, [span, { center, factor }]: Edit["suggestions"][number]): Aiming =>
-  ({ lane: "zoom", index: null, span, rect: zoomRect(size, center, factor) });
 
 export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aiming): ProjectChange {
   if (lane === "mask") return { mask: { index, span, rect } };

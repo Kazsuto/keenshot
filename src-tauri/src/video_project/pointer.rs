@@ -124,8 +124,7 @@ impl Look {
 impl Pointer {
     pub fn new(scale: f64) -> Self {
         Self {
-            // A number with more digits can come back from a file as its neighbour.
-            scale: (scale.clamp(0.01, 10.) * 1000.).round() / 1000.,
+            scale: scale.clamp(0.01, 10.),
             look: Look::default(),
         }
     }

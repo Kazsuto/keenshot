@@ -72,7 +72,8 @@ pub struct EditView {
     splits: Vec<i64>,
     // Where each item shows, or nowhere once its passage is all cut.
     zooms: Vec<(Option<Range<i64>>, Zoom)>,
-    suggestions: Vec<(Range<i64>, Zoom)>,
+    /// With the first moment each one answers, on the same clock.
+    suggestions: Vec<(Range<i64>, Zoom, i64)>,
     /// Whether `SuggestAgain` would bring any back.
     settled: bool,
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
@@ -209,7 +210,7 @@ impl Editor {
                 .collect(),
             suggestions: propose(&project.settled)
                 .into_iter()
-                .map(|s| (s.shown, s.zoom))
+                .map(|s| (s.shown, s.zoom, s.at))
                 .collect(),
             settled: propose(&[]).iter().any(|s| s.moments.iter().any(settled)),
             masks: project
@@ -330,8 +331,16 @@ impl Editor {
                         };
                         let span = zoom.span.clone();
                         put(&mut next.zooms, index, zoom)?;
+                        // Over a suggestion, it answers all that one does.
+                        let made = suggestions::propose(
+                            &self.moments,
+                            current,
+                            &timeline,
+                            &current.settled,
+                        );
+                        let answered = made.iter().find(|s| s.zoom.span == span);
                         suggestions::settle(&self.moments, &mut next.settled, |at| {
-                            span.contains(&at)
+                            span.contains(&at) || answered.is_some_and(|s| s.moments.contains(&at))
                         });
                         next.zooms.sort_by_key(|z| z.span.start);
                     }

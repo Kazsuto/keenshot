@@ -664,7 +664,7 @@
   "project.acceptAll": "Accept all",
   "project.refuseAll": "Refuse all",
   "project.suggestAgain": "Suggest again",
-  "project.suggestAgainHint": "Brings back the suggestions refused and the zooms deleted",
+  "project.suggestAgainHint": "Brings back the suggestions refused, and those accepted then deleted",
   "project.markZoom": "Zoom at this mark",
   "project.aimZoom": "Zoom target",
   "project.aimMask": "Masked area",

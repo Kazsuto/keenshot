@@ -7,7 +7,7 @@ import { clamp } from "../editor/annotations";
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
 import { around } from "./framing";
-import { Aim, aimAt, aimed, aimSuggested, Items, Lanes, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
+import { Aim, aimAt, aimed, Items, Lanes, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
@@ -109,13 +109,17 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   // Those of a removed passage have no place in the film, and come back with it.
   const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
   const marked = marks.find(({ time }) => time === at);
-  const beside = marked && around(view.edit.zooms.flatMap(([span]) => span ?? []), marked.time, duration, second);
+  // A zoom whose whole passage is removed still holds its place, at the join.
+  const placed = view.edit.zooms.map(([span, zoom]) => {
+    const [time = 0] = cuts.find(([, c]) => c.start <= zoom.span.start && zoom.span.start < c.end) ?? [];
+    return span ?? { start: time, end: time };
+  });
+  const beside = marked && around(placed, marked.time, duration, second);
   const aim = (next: Aiming) => { setError(false); setAiming(next); };
   const seeSuggested = (index: number) => {
-    const [span] = view.edit.suggestions[index];
-    // Where it answers something, rather than on its way there.
-    seek(Math.min(span.start + second * 0.8, span.end - 1));
-    aim(aimSuggested(view.size, view.edit.suggestions[index]));
+    const [span, zoom, time] = view.edit.suggestions[index];
+    seek(time);
+    aim(aimAt(view.edit, view.size, "zoom", null, span, zoom));
   };
   const still = (kind: "still" | "bare" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.

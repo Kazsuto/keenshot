@@ -664,7 +664,7 @@
   "project.acceptAll": "Tout accepter",
   "project.refuseAll": "Tout refuser",
   "project.suggestAgain": "Proposer à nouveau",
-  "project.suggestAgainHint": "Ramène les propositions refusées et les zooms supprimés",
+  "project.suggestAgainHint": "Ramène les propositions refusées, et celles acceptées puis supprimées",
   "project.markZoom": "Zoomer à cette marque",
   "project.aimZoom": "Cible du zoom",
   "project.aimMask": "Zone masquée",

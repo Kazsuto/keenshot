@@ -35,6 +35,11 @@ test("a zoom placed at a mark stays between its neighbours", () => {
   assert.deepEqual(around(spans, 195, 200, 10), { start: 187, end: 200 });
   assert.equal(around(spans, 110, 200, 10), undefined);
   assert.deepEqual(around(spans, 120, 200, 10), { start: 120, end: 140 });
+  // One whose whole passage is removed holds the join.
+  const hidden = [{ start: 130, end: 130 }];
+  assert.deepEqual(around(hidden, 135, 200, 10), { start: 130, end: 155 });
+  assert.deepEqual(around(hidden, 130, 200, 10), { start: 130, end: 150 });
+  assert.deepEqual(around(hidden, 125, 200, 10), { start: 117, end: 130 });
 });
 
 test("a zoom stretched against its neighbours or shortened stays valid", () => {
