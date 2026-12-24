@@ -146,6 +146,8 @@ impl Storage<'_> {
                     // Without its path there is nothing to draw it from.
                     project.pointer = None;
                     project.settled.clear();
+                    // Each one stays where it started.
+                    project.zooms.iter_mut().for_each(|zoom| zoom.follow = None);
                     project.revision =
                         project.revision.checked_add(1).ok_or("revision overflow")?;
                     replace(
@@ -215,6 +217,8 @@ mod tests {
         for slot in [Slot::Saved, Slot::Recovery] {
             let project = slot.open(&folder).unwrap();
             assert!(project.gestures.is_none() && project.settled.is_empty());
+            assert_eq!(project.zooms.len(), 1);
+            assert_eq!(project.zooms[0].follow, None);
             assert_eq!(project.revision, 2);
         }
         println!(
@@ -244,6 +248,18 @@ mod tests {
         fs::write(folder.join(NAME), row).unwrap();
         project.gestures = Some(Sha256::digest(row).into());
         project.settled = vec![0];
+        project.zooms.push(Zoom {
+            span: 0..media::SECOND,
+            center: [160., 90.],
+            factor: 2.,
+            enter: 0,
+            exit: 0,
+            smooth: false,
+            follow: Some(crate::timeline::Follow {
+                sensitivity: 50,
+                softness: 50,
+            }),
+        });
         Slot::Saved.save(&folder, &project).unwrap();
         Slot::Recovery.save(&folder, &project).unwrap();
         let document = member(&folder, Slot::Saved.name()).unwrap();

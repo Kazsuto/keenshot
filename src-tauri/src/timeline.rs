@@ -36,6 +36,19 @@ pub struct Zoom {
     pub enter: i64,
     pub exit: i64,
     pub smooth: bool,
+    /// Left out, the frame stays around `center`. Else it starts there, moved towards the pointer as `sensitivity` asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
+}
+
+/// How a zoom follows the pointer, in percent.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Follow {
+    /// 100 keeps the pointer in the middle, 0 only moves the frame near its edges.
+    pub sensitivity: u8,
+    /// How long each move takes.
+    pub softness: u8,
 }
 
 impl Zoom {
@@ -50,6 +63,10 @@ impl Zoom {
             && (1.01..=8.).contains(&self.factor)
             && (0. ..=f64::from(w)).contains(&self.center[0])
             && (0. ..=f64::from(h)).contains(&self.center[1])
+            && self
+                .follow
+                .as_ref()
+                .is_none_or(|follow| follow.sensitivity <= 100 && follow.softness <= 100)
     }
 
     /// Whether the framing can change while this source range is shown.
@@ -215,6 +232,7 @@ mod tests {
                     enter: SECOND,
                     exit: SECOND / 2,
                     smooth,
+                    follow: None,
                 };
                 assert_eq!(zoom.crop(20 * SECOND - 1, size), None);
                 assert_eq!(zoom.crop(23 * SECOND, size), None);

@@ -262,7 +262,13 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
         {ramp("enter", zoom.exit)}
         {ramp("exit", zoom.enter)}
         <label className="flex items-center gap-2"><input type="checkbox" checked={zoom.smooth} onChange={e => rezoom({ smooth: e.target.checked })} />{t("project.smooth")}</label>
-        <p className="text-gc-ink-2">{t("project.zoomContent")}</p>
+        {edit.follows && <label className="flex items-center gap-2"><input type="checkbox" checked={!!zoom.follow}
+          onChange={e => rezoom({ follow: e.target.checked ? { sensitivity: 50, softness: 50 } : undefined })} />{t("project.follow")}</label>}
+        {zoom.follow && <>
+          <Numeric label={t("project.sensitivity")} value={zoom.follow.sensitivity} min={0} max={100} commit={sensitivity => rezoom({ follow: { ...zoom.follow!, sensitivity } })} />
+          <Numeric label={t("project.softness")} value={zoom.follow.softness} min={0} max={100} commit={softness => rezoom({ follow: { ...zoom.follow!, softness } })} />
+        </>}
+        <p className="text-gc-ink-2">{t(zoom.follow ? "project.followHint" : "project.zoomContent")}</p>
       </>}
       <div className="flex flex-wrap gap-1">
         {pick.lane !== "silence" && <button className={button} onClick={() => onAim(pick.lane as "zoom" | "mask", pick.index, span)}>{t("project.redraw")}</button>}

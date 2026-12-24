@@ -186,6 +186,7 @@ pub(super) fn propose(
                 enter: RAMP,
                 exit: RAMP,
                 smooth: true,
+                follow: None,
             },
             at: start,
             moments: group.moments,
@@ -346,6 +347,7 @@ mod tests {
             enter: 0,
             exit: 0,
             smooth: false,
+            follow: None,
         };
         edited.cuts.push(16 * SECOND..17 * SECOND);
         edited.zooms = vec![
@@ -381,6 +383,7 @@ mod tests {
             enter: 0,
             exit: 0,
             smooth: false,
+            follow: None,
         };
         let edited = editor.apply(&project, change).unwrap();
         assert_eq!(shown(&edited, &found), all[1..]);

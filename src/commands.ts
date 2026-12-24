@@ -365,8 +365,14 @@ export type PointerLook = {
   light: boolean; size: number; steady: boolean; smoothing: number; hide: boolean; press: boolean; halo: boolean; wave: boolean;
   color: [number, number, number]; duration: number; eased: boolean; blur: number; click: boolean;
 };
-/** Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. */
-export type Zoom = { span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean };
+/**
+ * Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. With
+ * `follow`, in percent, it starts there, moved towards the pointer as `sensitivity` asks, and goes with it.
+ */
+export type Zoom = {
+  span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
+  follow?: { sensitivity: number; softness: number };
+};
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
 /** What an export would give. */
@@ -375,7 +381,8 @@ export type ProjectView = {
   /** Zooms, masks, silences and drawings come with where they show, null once their whole passage is removed. */
   edit: {
     duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
-    zooms: [Span | null, Zoom][]; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
+    /** `follows`: a zoom can follow the pointer, whose gestures were kept. */
+    zooms: [Span | null, Zoom][]; follows: boolean; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
     /** Zooms over the marks and double clicks, with the time of the first one, out of the film until accepted. `settled`: "suggestAgain" would bring some back. */
     suggestions: [Span, Zoom, number][]; settled: boolean;
     /** From the back to the front, by the name of their record. */
