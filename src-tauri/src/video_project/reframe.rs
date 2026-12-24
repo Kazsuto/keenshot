@@ -1,7 +1,6 @@
 //! The part of the picture the film keeps, and which way up it is: the same for the whole film. It comes last, over
 //! a picture whose masks and drawings are already laid.
 use super::*;
-use image::{imageops, ImageBuffer, Rgba};
 
 /// The smallest side of a crop, unless the picture itself is smaller: Windows encodes nothing much under 48 pixels,
 /// and the preview halves the film.
@@ -54,22 +53,11 @@ impl Reframe {
         let [.., w, h] = self.area(size);
         self.turned((w as u32, h as u32))
     }
+}
 
-    /// Puts the part kept the right way up. Four bytes a pixel, whatever their order.
-    pub fn turn(&self, pixels: Vec<u8>, (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
-        let mut image =
-            ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, pixels).ok_or("truncated picture")?;
-        if self.mirror {
-            imageops::flip_horizontal_in_place(&mut image);
-        }
-        Ok(match self.turns {
-            1 => imageops::rotate90(&image),
-            2 => imageops::rotate180(&image),
-            3 => imageops::rotate270(&image),
-            _ => image,
-        }
-        .into_raw())
-    }
+/// Whether the film keeps this place, `area` being the part it keeps.
+pub fn keeps([x, y, w, h]: [f64; 4], place: [f64; 2]) -> bool {
+    (x..x + w).contains(&place[0]) && (y..y + h).contains(&place[1])
 }
 
 #[cfg(test)]
@@ -139,7 +127,8 @@ mod tests {
                 mirror,
                 turns,
             };
-            let turned = framing.turn(pixels.clone(), (3, 2)).unwrap();
+            let (whole, film) = (framing.area((3, 2)), framing.film((3, 2)));
+            let turned = media::magnify(&pixels, (3, 2), whole, film, &framing).unwrap();
             let turned: Vec<_> = turned.iter().step_by(4).copied().collect();
             assert_eq!(turned, expected, "{mirror} {turns}");
         }

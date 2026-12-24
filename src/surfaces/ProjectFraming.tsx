@@ -38,14 +38,15 @@ export const AIMS: Record<Aiming["lane"], { title: Key; hint: Key }> = {
 };
 
 /** What the film keeps of the picture. */
-const kept = ([w, h]: Size, { crop }: Reframe): Rect => crop ?? [0, 0, w, h];
+const kept = ([w, h]: Size, { crop }: { crop?: Reframe["crop"] }): Rect => crop ?? [0, 0, w, h];
 
-/** The size of the picture to aim on: a zoom only moves over what the film keeps. */
-export function aimSize(edit: Edit, size: Size, lane: Aiming["lane"]): Size {
-  if (lane !== "zoom") return size;
-  const [left, top, right, bottom] = kept(size, edit.reframe);
+export function keptSize(size: Size, reframe: { crop?: Reframe["crop"] }): Size {
+  const [left, top, right, bottom] = kept(size, reframe);
   return [right - left, bottom - top];
 }
+
+/** The size of the picture to aim on: a zoom only moves over what the film keeps. */
+export const aimSize = (edit: Edit, size: Size, lane: Aiming["lane"]) => lane === "zoom" ? keptSize(size, edit.reframe) : size;
 
 /** The crop, over the whole film. */
 export const cropAt = (edit: Edit, size: Size): Aiming => ({ lane: "crop", index: null, span: { start: 0, end: edit.duration }, rect: kept(size, edit.reframe) });
@@ -121,7 +122,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
         onKeyDown={nudge} onPointerDown={e => grab(point(e), rect)(e)}
         vectorEffect="non-scaling-stroke" strokeWidth={2}
         className={"cursor-move stroke-gc-primary focus-visible:stroke-white " + (lane === "mask" ? "fill-black/70" : "fill-transparent")} />
-      {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={w / 90} onPointerDown={grab(corners[(i + 2) % 4])}
+      {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={Math.max(w, h * 16 / 9) / 90} onPointerDown={grab(corners[(i + 2) % 4])}
         className={"fill-white stroke-gc-primary " + (i % 2 ? "cursor-nesw-resize" : "cursor-nwse-resize")} vectorEffect="non-scaling-stroke" strokeWidth={2} />)}
     </svg>
   </>;

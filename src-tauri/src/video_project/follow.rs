@@ -113,9 +113,7 @@ impl<'a> Camera<'a> {
     /// The frame stays while the pointer is well inside, out of what the film keeps or under a mask.
     fn step(&mut self, at: i64) {
         let seen = |place: &[f64; 2]| {
-            let [x, y, w, h] = self.area;
-            let inside = (x..x + w).contains(&place[0]) && (y..y + h).contains(&place[1]);
-            inside && !covered(&self.masks, at, *place)
+            reframe::keeps(self.area, *place) && !covered(&self.masks, at, *place)
         };
         if let Some(place) = self.now.filter(seen) {
             let still = STILL * (1. - f64::from(self.follow.sensitivity) / 100.);

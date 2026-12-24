@@ -103,9 +103,8 @@ pub(super) fn propose(
     timeline: &Timeline,
     settled: &[i64],
 ) -> Vec<Suggestion> {
-    let [x, y, w, h] = project.reframe.area(project.size);
-    let size = [w, h];
-    let kept = |place: [f64; 2]| (x..x + w).contains(&place[0]) && (y..y + h).contains(&place[1]);
+    let area = project.reframe.area(project.size);
+    let size = [area[2], area[3]];
     let mut groups: Vec<Group> = Vec::new();
     let mut before = 0;
     for moment in moments {
@@ -113,7 +112,7 @@ pub(super) fn propose(
         if settled.binary_search(&at).is_ok()
             || mark && project.marks.binary_search(&at).is_err()
             || project.zooms.iter().any(|zoom| zoom.span.contains(&at))
-            || !kept(place)
+            || !reframe::keeps(area, place)
             || pointer::covered(&project.masks, at, place)
         {
             continue;

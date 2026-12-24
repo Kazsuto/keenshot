@@ -1,13 +1,13 @@
 import { Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyPress, type PointerEvent, type ReactNode } from "react";
-import { call, type AudioTrack, type PlayerEvent, type PlayerOrder, type ProjectChange, type ProjectView, type Rect, type Span } from "../commands";
+import { call, type AudioTrack, type PlayerEvent, type PlayerOrder, type ProjectChange, type ProjectView, type Span } from "../commands";
 import { t } from "../i18n";
 import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
 import { around, cropOf } from "./framing";
-import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, Lanes, Reframing, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
+import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
@@ -47,12 +47,6 @@ const Wave = memo(function Wave({ url }: { url?: string }) {
   </svg>;
 });
 
-/** What a crop being drawn will keep. */
-function croppedSize(size: [number, number], rect: Rect) {
-  const [left, top, right, bottom] = cropOf(size, rect) ?? [0, 0, ...size];
-  return [right - left, bottom - top];
-}
-
 type Props = {
   view: ProjectView;
   poster: ReactNode;
@@ -84,8 +78,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [play, setPlay] = useState<{ start: number; running: boolean }>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState(false);
-  /** The copy of the picture shown: under way, on the clipboard or not. It is said until the film moves. */
-  const [copied, setCopied] = useState<"running" | "done" | "failed">();
+  /** The last copy of a picture. How it ended is only said beside that picture. */
+  const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
@@ -140,7 +134,6 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     dragged.current = null;
     setFailed(false);
     setScrub(undefined);
-    setCopied(undefined);
     setAt(time);
     setPlay({ start: time, running });
   };
@@ -156,16 +149,18 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     if (play?.running) seek(at);
     else seek(loop && (at < range.start || at >= range.end) ? range.start : at === duration ? 0 : at, true);
   };
+  const told = copied?.at === at && copied.preview === view.preview ? copied.state : undefined;
   const copy = async () => {
     // What is copied stays in sight. The end of the film shows its last picture.
     if (play?.running) seek(at);
-    setCopied("running");
+    const picture = { preview: view.preview, at };
+    setCopied({ ...picture, state: "running" });
     try {
       await call("project_document", { action: { copy: { preview: view.preview!, at: Math.min(at, duration - 1) } } });
-      setCopied("done");
+      setCopied({ ...picture, state: "done" });
     } catch (error) {
       console.error(error);
-      setCopied("failed");
+      setCopied({ ...picture, state: "failed" });
     }
   };
   const clock = useRef<AudioContext | null>(null);
@@ -628,8 +623,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         <strong>{t(AIMS[aiming.lane].title)}</strong>
         <p>{t("project.aimHint")}</p>
         <p>{t(AIMS[aiming.lane].hint)}</p>
-        {aiming.lane === "crop" && <p className="tabular-nums">{croppedSize(view.size, aiming.rect).join(" × ")}</p>}
-        {(view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
+        {aiming.lane === "crop" && <p className="tabular-nums">{keptSize(view.size, { crop: cropOf(view.size, aiming.rect) }).join(" × ")}</p>}
+        {(aiming.lane === "mask" && view.edit.reframe.crop || view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
@@ -678,8 +673,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       <button className={button} disabled={drawing} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
       <Time label={t("project.position")} value={at} max={duration} commit={n => seek(n)} />
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
-      <span role={copied === "failed" ? "alert" : "status"} className={copied === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{copied === "done" ? t("prefs.copied") : copied === "failed" ? t("project.copyFailed") : ""}</span>
-      <button className={button} disabled={drawing || copied === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
+      <span role={told === "failed" ? "alert" : "status"} className={told === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{told === "done" ? t("prefs.copied") : told === "failed" ? t("project.copyFailed") : ""}</span>
+      <button className={button} disabled={drawing || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>
       <button className={button} aria-pressed={snap} onClick={() => setSnap(!snap)}>{t("project.snap")}</button>
       <button className={button} disabled={!undo} onClick={() => edit("undo")}>{t("editor.undo")}</button>

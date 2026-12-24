@@ -1392,33 +1392,48 @@ pub(crate) fn fitted_width((w, h): (u32, u32), width: u32) -> (u32, u32) {
 
 /// Enlarge a fractional part of an already protected picture. A blend of
 /// two equal colours is that exact colour, so a black mask stays black.
-/// Nothing outside `area`, which the film leaves out, is blended in.
+/// Nothing the film leaves out is blended in, and the result is the way up of the film.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-fn magnify(
+pub(crate) fn magnify(
     pixels: &[u8],
     (w, h): (u32, u32),
-    area: [f64; 4],
     [x, y, width, height]: [f64; 4],
     (ow, oh): (u32, u32),
+    reframe: &crate::video_project::reframe::Reframe,
 ) -> Result<Vec<u8>, String> {
     let source = pixels.as_chunks::<4>().0;
     if source.len() < w as usize * h as usize {
         return Err("truncated source".into());
     }
-    // The two neighbours of each output pixel's centre, and their share.
-    let taps = |start: f64, length: f64, count: u32, first: f64, side: f64| {
+    // Where the two neighbours of each output pixel's centre are, and their share.
+    let taps = |start: f64, length: f64, count: u32, first: f64, side: f64, step: u32| {
+        let step = step as usize;
         let last = (first + side) as usize - 1;
         (0..count)
             .map(|i| {
                 let at = start + (f64::from(i) + 0.5) * length / f64::from(count) - 0.5;
                 let at = at.clamp(first, last as f64);
                 let near = at as usize;
-                (near, (near + 1).min(last), (at.fract() * 256.) as u32)
+                let next = (near + 1).min(last);
+                (near * step, next * step, (at.fract() * 256.) as u32)
             })
             .collect::<Vec<(usize, usize, u32)>>()
     };
-    let columns = taps(x, width, ow, area[0], area[2]);
-    let rows = taps(y, height, oh, area[1], area[3]);
+    let area = reframe.area((w, h));
+    let (across, down) = reframe.turned((ow, oh));
+    let mut columns = taps(x, width, across, area[0], area[2], 1);
+    let mut rows = taps(y, height, down, area[1], area[3], w);
+    // Written the right way up at once: a pass of its own over each picture took longer than the zoom.
+    if reframe.mirror != (reframe.turns >= 2) {
+        columns.reverse();
+    }
+    if matches!(reframe.turns, 1 | 2) {
+        rows.reverse();
+    }
+    let (lines, dots) = match reframe.turns % 2 {
+        1 => (columns, rows),
+        _ => (rows, columns),
+    };
     // Two of the four channels at a time in one integer.
     let blend = |a: u32, b: u32, share: u32| {
         const PAIR: u32 = 0x00ff_00ff;
@@ -1428,25 +1443,24 @@ fn magnify(
     };
     let mut out = vec![0; ow as usize * oh as usize * 4];
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let band = rows.len().div_ceil(workers);
+    let band = lines.len().div_ceil(workers);
     std::thread::scope(|scope| {
-        for (out, rows) in out
+        for (out, lines) in out
             .chunks_mut(band * ow as usize * 4)
-            .zip(rows.chunks(band))
+            .zip(lines.chunks(band))
         {
-            let columns = &columns;
+            let dots = &dots;
             scope.spawn(move || {
-                for (line, &(top, bottom, down)) in out.chunks_exact_mut(ow as usize * 4).zip(rows)
+                for (line, &(near, far, between)) in
+                    out.chunks_exact_mut(ow as usize * 4).zip(lines)
                 {
-                    let top = &source[top * w as usize..][..w as usize];
-                    let bottom = &source[bottom * w as usize..][..w as usize];
                     let line = line.as_chunks_mut::<4>().0;
-                    for (pixel, &(left, right, across)) in line.iter_mut().zip(columns) {
-                        let read = |row: &[[u8; 4]]| {
-                            let (a, b) = (row[left], row[right]);
-                            blend(u32::from_le_bytes(a), u32::from_le_bytes(b), across)
+                    for (pixel, &(first, second, share)) in line.iter_mut().zip(dots) {
+                        let read = |line: usize| {
+                            let (a, b) = (source[line + first], source[line + second]);
+                            blend(u32::from_le_bytes(a), u32::from_le_bytes(b), share)
                         };
-                        *pixel = blend(read(top), read(bottom), down).to_le_bytes();
+                        *pixel = blend(read(near), read(far), between).to_le_bytes();
                     }
                 }
             });
@@ -2437,9 +2451,8 @@ fn render_to(
                     if trial.cropped().is_some() || plain {
                         return Ok(std::borrow::Cow::Borrowed(pixels));
                     }
-                    let laid = trial.reframe.turned(input);
-                    let shown = magnify(pixels, source, area, crop.unwrap_or(area), laid)?;
-                    let shown = trial.reframe.turn(shown, laid)?;
+                    let shown =
+                        magnify(pixels, source, crop.unwrap_or(area), input, &trial.reframe)?;
                     Ok(std::borrow::Cow::Owned(shown))
                 };
                 match &mut sink {
