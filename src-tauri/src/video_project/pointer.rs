@@ -124,7 +124,8 @@ impl Look {
 impl Pointer {
     pub fn new(scale: f64) -> Self {
         Self {
-            scale: scale.clamp(0.01, 10.),
+            // Three decimals are far below what shows.
+            scale: (scale.clamp(0.01, 10.) * 1000.).round() / 1000.,
             look: Look::default(),
         }
     }
