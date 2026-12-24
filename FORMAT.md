@@ -189,6 +189,8 @@ Three kinds change the film under them, between `x1`, `y1` and `x2`, `y2`. Their
 | `zoom` | Loupe | Magnification, from 1 to 10 |
 | `spot` | Spotlight | Darkness around it in percent, from 0 to 100 |
 
+Their `style` is ignored: a `mask` is always a mosaic, even with `black` or `safe`, and a `spot` is always a rectangle. Only a mask of the film hides something.
+
 KeenShot applies them in this order, whatever their place in `drawings`, to the film once its masks are on it, and before the other drawings. A loupe never shows what a mask hides, nor another loupe. All the spotlights of an instant share one veil.
 
 A PNG has sides of 8,192 pixels at most and 33,554,432 pixels in all. It takes at most 4 bytes for each of its pixels, plus 1 MiB.

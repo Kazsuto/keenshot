@@ -323,7 +323,7 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - For a mark without a suggestion, go to the mark, choose **Zoom** beside **Marks** and draw the target.
 5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. A mask also hides the drawings under it. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
 6. Choose **Draw** to change the drawings of the film or add new ones, which last for the whole selection. Pick one on the picture or in the list, then drag it, use the arrow keys, `Shift` and the arrow keys for its size, or `Delete`. Set when it shows with **Start** and **End**, then choose **Done**.
-   - Besides the tools of a take, you can add a number, a loupe, a spotlight or a mosaic. Numbers follow one another. Select one of these to change its value. A loupe never shows what a mask hides.
+   - Besides the tools of a take, you can add a **Counter**, a **Magnifier**, a **Spotlight** or a **Mosaic**. Each counter takes the number after the highest in the film. Select one of these drawings to change its value. A magnifier never shows what a mask hides.
    - **A mosaic is only an effect:** what it covers can sometimes be guessed. To hide a secret, use **Mask**.
    - Each drawing is a block of the **Drawings** row under the timeline. Drag it to move it in time, or its edges to change its length. **Fade in** and **Fade out** beside the picture make it appear and go away little by little.
    - The eye button of the row takes all the drawings out of the film and the exports, or puts them back. Masks stay.

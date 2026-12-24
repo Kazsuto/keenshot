@@ -1153,6 +1153,8 @@ mod tests {
             shape("older", &picture),
             shape("initial", &"0".repeat(64)),
         ];
+        let number = |grant: &str| portion("portions", &format!("{grant}/number/5/0/1/mix"));
+        let numbers = [number("initial"), number("older")];
         let end = format!("initial/frame/3/{}/{film}/mix", film - 1);
         let end = portion("portions", &end);
         let play = read("play", 1, "mix");
@@ -1161,6 +1163,9 @@ mod tests {
         assert!(missing.is_err());
         assert!(wave.is_ok(), "{:?}", wave.err());
         assert!(zero.is_err() && oversized.is_err());
+        let [known, refused] = numbers;
+        assert_eq!(known.unwrap().0, b"0");
+        assert_eq!(refused.unwrap_err(), "invalid preview");
         assert_eq!(stale.unwrap_err(), "invalid preview");
         assert_eq!(locked.unwrap_err(), "invalid preview");
         // The page draws over the picture without its drawings, and gets the shape of those of the film alone.

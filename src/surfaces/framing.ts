@@ -1,5 +1,5 @@
 // The geometry of the zooms and masks of a video project. It imports only types, so `node --test` reads it.
-import type { Rect, Span } from "../commands";
+import type { Drawn, ProjectChange, Rect, Span } from "../commands";
 
 export type Size = [number, number];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -89,3 +89,7 @@ export function ramps(length: number, enter: number, exit: number) {
   const share = Math.min(1, length / Math.max(1, enter + exit));
   return { enter: Math.floor(enter * share), exit: Math.floor(exit * share) };
 }
+
+/** The same drawing over another passage. */
+export const drawingChange = (index: number, { picture, enter = 0, exit = 0 }: Drawn, span: Span): ProjectChange =>
+  ({ drawing: { index, span, picture, ...ramps(span.end - span.start, enter, exit) } });

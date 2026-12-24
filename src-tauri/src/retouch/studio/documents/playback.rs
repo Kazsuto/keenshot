@@ -90,6 +90,15 @@ fn drawing(label: &str, picture: &str) -> Result<Vec<u8>, String> {
     drawings::read(copy.source.parent().ok_or("missing project")?, picture)
 }
 
+// The highest number this revision shows anywhere, for the next one to follow it.
+fn highest(label: &str) -> Result<Vec<u8>, String> {
+    let session = with_session(label, |s| s.clone())?;
+    let locked = session.source.read().map_err(text)?;
+    let copy = locked.as_ref().ok_or("missing source")?;
+    let folder = copy.source.parent().ok_or("missing project")?;
+    drawings::highest(folder, &session.project.drawings).map(|n| n.to_string().into_bytes())
+}
+
 // The grant belongs to one window and one revision. A newer seek cancels
 // rendering without waiting for the encoder.
 pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), String> {
@@ -106,6 +115,10 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         "drawing" => {
             session(label, Some(grant), id.parse().map_err(text)?)?;
             return drawing(label, track).map(|bytes| (bytes, "application/octet-stream"));
+        }
+        "number" => {
+            session(label, Some(grant), id.parse().map_err(text)?)?;
+            return highest(label).map(|bytes| (bytes, "text/plain"));
         }
         _ => return Err("unknown request".into()),
     };

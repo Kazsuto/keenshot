@@ -176,7 +176,9 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
       return setDraft(now.next);
     }
     const p = point(e);
-    const { one, grab, key } = now;
+    const { grab, key } = now;
+    // The press itself can apply a value typed for it.
+    const one = items.find(({ id }) => id === now.one.id) ?? now.one;
     if (!now.next && Math.hypot(p.x - grab.x, p.y - grab.y) * k < 2) return;
     now.next = { ...one, item: key ? pulled(one.item, key, grab, p, e.shiftKey, one.scale) : moved(one.item, p.x - grab.x, p.y - grab.y) };
     setDraft(now.next);
@@ -185,7 +187,7 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
     if (!gesture.current) return;
     const done = gesture.current.next;
     stop();
-    if (done && !tiny(done.item)) put(done);
+    if (done && !tiny(done.item) && !(acts(done.item) && (done.item.x1 === done.item.x2 || done.item.y1 === done.item.y2))) put(done);
   };
 
   const press = (e: React.KeyboardEvent) => {

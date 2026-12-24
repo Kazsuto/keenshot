@@ -7,7 +7,7 @@ import { type Drawing, type Pen, type Size, PROJECT_TOOLS, fresh, opened, pasted
 import { type Key, t } from "../i18n";
 import { Board, type BoardHandle } from "./Board";
 import { DrawTools } from "./DrawTools";
-import { ramps } from "./framing";
+import { drawingChange } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { stamp } from "./projectTime";
@@ -90,8 +90,21 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
   /** Its place in the project, once it is there. */
   const index = chosen === undefined ? -1 : ids.indexOf(chosen);
   const item = shown.find(({ id }) => id === chosen)?.item;
-  /** After the highest number read so far. */
-  const number = 1 + Math.max(0, ...[...edit.drawings.map(([, { picture }]) => known.get(picture)), ...shown].map((one) => (one?.item.kind === "count" ? one.item.value : 0)));
+  /** The highest number of the whole project: it holds others than those shown here. */
+  const [highest, setHighest] = useState(0);
+  const counting = pen.tool === "count";
+  useEffect(() => {
+    if (!counting || busy) return;
+    const controller = new AbortController();
+    fetch(`${url}/number/${fresh()}/0/1/mix`, { signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw Error();
+        setHighest(Number(await response.text()));
+      })
+      .catch(() => { if (!controller.signal.aborted) setFailed("project.drawUnread"); });
+    return () => controller.abort();
+  }, [counting, url, busy]);
+  const number = Math.min(999, 1 + Math.max(highest, ...shown.map(({ item }) => (item.kind === "count" ? item.value : 0))));
   const masks = useMemo(() => edit.masks.flatMap(([span, rect]) => (span && span.start <= at && at < span.end ? [rect] : [])), [edit.masks, at]);
   const full = edit.drawings.length >= MOST;
   const pending = steps.length > 0 || pasting;
@@ -108,6 +121,11 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
     applyTyped();
     forgive();
     setSteps((steps) => [...steps, step]);
+  };
+  /** What is typed for the one picked before applies to it first. */
+  const pick = (id?: number) => {
+    applyTyped();
+    setPicked(id);
   };
   const put = (one: Drawing) => {
     follow({ put: one, span: at >= range.start && at < range.end ? range : { start: at, end: edit.duration } });
@@ -174,8 +192,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
   const tip = (text: string) => ({ "aria-label": text, title: text });
   const span = edit.drawings[index]?.[0];
   const respan = (next: Span) => {
-    const old = edit.drawings[index][1];
-    if (next.start < next.end) void onChange({ drawing: { ...old, index, span: next, ...ramps(next.end - next.start, old.enter ?? 0, old.exit ?? 0) } });
+    if (next.start < next.end) void onChange(drawingChange(index, edit.drawings[index][1], next));
   };
   const values = item && VALUES[item.kind];
   return <>
@@ -184,7 +201,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
       <div className="relative" style={{ width: `min(100cqw, 100cqh * ${film[0] / film[1]})` }}>
         {!busy && <Still key={url} address={still} at={at} label={t("project.aimPicture")} className="absolute inset-0 size-full" />}
         <Board ref={board} keys film={film} scale={film[1] / 1080} pen={pen} active={!missing && (!busy || pending)} items={shown} masks={masks} full={full} number={number} picked={chosen}
-          onPick={setPicked} onPut={put} onRemove={remove} />
+          onPick={pick} onPut={put} onRemove={remove} />
       </div>
     </div>, stage.current)}
     <fieldset disabled={busy || pending} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
@@ -200,7 +217,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
       {chosen !== undefined && span && <>
         <Time key={"start" + chosen} label={t("retouch.start")} value={span.start} max={edit.duration} commit={(start) => start !== span.start && void respan({ ...span, start })} />
         <Time key={"end" + chosen} label={t("retouch.end")} value={span.end} max={edit.duration} commit={(end) => end !== span.end && void respan({ ...span, end })} />
-        {item && values && <Numeric label={t(values.label)} value={item.value} min={values.min} max={values.max} step={values.step} commit={(value) => board.current?.restyle({ value })} />}
+        {item && values && <Numeric key={chosen} label={t(values.label)} value={item.value} min={values.min} max={values.max} step={values.step} commit={(value) => board.current?.restyle({ value })} />}
         <div className="flex gap-1">
           <button className={button + " flex-1"} disabled={!item || !turns(item)} {...tip(t("project.drawLeft"))} onClick={() => board.current?.restyle({ turn: -Math.PI / 12 })}>↺ 15°</button>
           <button className={button + " flex-1"} disabled={!item || !turns(item)} {...tip(t("project.drawRight"))} onClick={() => board.current?.restyle({ turn: Math.PI / 12 })}>↻ 15°</button>

@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { icons } from "../components/icon";
-import type { Drawn, ProjectChange, ProjectView, Rect, Span, Zoom } from "../commands";
+import type { ProjectChange, ProjectView, Rect, Span, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { t, type Key } from "../i18n";
-import { drawn, FACTOR, gap, moved, ramps, room, stacked, zoomOf, zoomRect, type Size } from "./framing";
+import { drawingChange, drawn, FACTOR, gap, moved, ramps, room, stacked, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
@@ -22,9 +22,6 @@ const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
 
 const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
   ({ zoom: { ...zoom, index, span, ...ramps(span.end - span.start, zoom.enter, zoom.exit) } });
-
-const drawingChange = (index: number, { picture, enter = 0, exit = 0 }: Drawn, span: Span): ProjectChange =>
-  ({ drawing: { index, span, picture, ...ramps(span.end - span.start, enter, exit) } });
 
 /** The same item over another passage. */
 function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {

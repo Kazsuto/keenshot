@@ -6,6 +6,7 @@ use super::*;
 use admission::member;
 use effects::Effect;
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::os::windows::fs::OpenOptionsExt;
@@ -109,6 +110,8 @@ struct Shape {
     /// The record of the picture that was pasted, for an image alone.
     pasted: Option<String>,
     item: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    effect: Option<Effect>,
 }
 
 /// The body of a drawing: the length of its shape, the shape, its picture.
@@ -144,7 +147,7 @@ fn shape(body: &[u8], (w, h): (u32, u32)) -> Result<Shape, String> {
     if shape.len() > MAX_SHAPE {
         return Err("drawing too large".into());
     }
-    let shape: Shape = serde_json::from_slice(shape).map_err(text)?;
+    let mut shape: Shape = serde_json::from_slice(shape).map_err(text)?;
     let [x, y, width, height] = shape.at;
     let kind = shape.item.get("kind").and_then(|kind| kind.as_str());
     let kind = kind.filter(|kind| KINDS.contains(kind));
@@ -160,7 +163,7 @@ fn shape(body: &[u8], (w, h): (u32, u32)) -> Result<Shape, String> {
     {
         return Err("invalid drawing".into());
     }
-    Effect::of(&shape.item, shape.scale)?;
+    shape.effect = Effect::of(&shape.item, shape.scale)?;
     Ok(shape)
 }
 
@@ -494,26 +497,55 @@ pub(crate) fn read(folder: &Path, picture: &str) -> Result<Vec<u8>, String> {
 /// A drawing as a rendering needs it: its place in the film, its pixels, and what it does to the picture under it.
 pub(crate) type Flat = ([u32; 4], image::RgbaImage, Option<Effect>);
 
-/// Gives `show` the name of each of these drawings, one at a time, and what reads it. The file is never held during a
-/// rendering: the page can add a drawing meanwhile.
+/// Gives `show` the name of each of these drawings, one at a time, and what reads it. The file is only opened for one
+/// that is read, and never held during a rendering: the page can add a drawing meanwhile.
 pub(crate) fn each<'n>(
     folder: &Path,
     names: impl IntoIterator<Item = &'n str>,
     film: (u32, u32),
     mut show: impl FnMut(&'n str, &dyn Fn() -> Result<Flat, String>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let file = patiently(|| member(folder, NAME))?;
-    let records = Records::of(&file)?;
+    let (file, records) = (OnceCell::new(), OnceCell::new());
+    let index = || {
+        if file.get().is_none() {
+            let _ = file.set(patiently(|| member(folder, NAME))?);
+        }
+        if let (None, Some(file)) = (records.get(), file.get()) {
+            let _ = records.set(Records::of(file)?);
+        }
+        records.get().ok_or_else(|| String::from("missing drawing"))
+    };
     for picture in names {
         show(picture, &|| {
+            let records = index()?;
             let body = records.get(picture)?.ok_or("missing drawing")?;
             let shape = shape(&body, film)?;
             let (_, png) = parts(&body).ok_or("truncated drawing")?;
-            let effect = Effect::of(&shape.item, shape.scale)?;
-            Ok((shape.at, decode(png)?, effect))
+            Ok((shape.at, decode(png)?, shape.effect))
         })?;
     }
     Ok(())
+}
+
+/// The highest number among the counters of `drawings`, 0 without any.
+pub(crate) fn highest(folder: &Path, drawings: &[Drawing]) -> Result<u32, String> {
+    if drawings.is_empty() {
+        return Ok(0);
+    }
+    let file = patiently(|| member(folder, NAME))?;
+    let records = Records::of(&file)?;
+    let names: HashSet<_> = drawings.iter().map(|d| d.picture.as_str()).collect();
+    let mut highest = 0;
+    for name in names {
+        let body = records.get(name)?.ok_or("missing drawing")?;
+        let (shape, _) = parts(&body).ok_or("truncated drawing")?;
+        let shape: Shape = serde_json::from_slice(shape).map_err(text)?;
+        if shape.item.get("kind").is_some_and(|kind| kind == "count") {
+            let value = shape.item.get("value").and_then(serde_json::Value::as_f64);
+            highest = highest.max(value.unwrap_or(0.) as u32);
+        }
+    }
+    Ok(highest)
 }
 
 /// Those of `drawings` on screen at `at` that change the picture under them, whole: the page draws the others itself.
@@ -533,8 +565,7 @@ pub(crate) fn acting(
     for one in &acting {
         if !known.contains_key(&one.picture) {
             let body = records.get(&one.picture)?.ok_or("missing drawing")?;
-            let shape = shape(&body, film)?;
-            let acts = Effect::of(&shape.item, shape.scale)?.is_some();
+            let acts = shape(&body, film)?.effect.is_some();
             known.insert(one.picture.clone(), acts);
         }
     }
@@ -646,6 +677,30 @@ pub(crate) mod tests {
             add(folder, &flat((2, 1), colour), film).unwrap();
         }
         add(folder, &sample(kind, at, colour), film).unwrap()
+    }
+
+    #[test]
+    fn the_highest_number_counts_the_whole_film() {
+        let dir = scratch("numbers");
+        let count = |value: u32| Drawing {
+            span: i64::from(value)..i64::from(value) + 1,
+            picture: act(&dir, serde_json::json!({"kind": "count", "value": value})),
+            ..Default::default()
+        };
+        let mut all = vec![count(3), count(12), count(7)];
+        // Its value is a strength, not a number.
+        all.push(Drawing {
+            picture: act(
+                &dir,
+                serde_json::json!({"kind": "spot", "value": 90, "x1": 0, "y1": 0, "x2": 9, "y2": 9}),
+            ),
+            ..count(1)
+        });
+        assert_eq!(highest(&dir, &all), Ok(12));
+        all.remove(1);
+        assert_eq!(highest(&dir, &all), Ok(7));
+        assert_eq!(highest(&dir, &[]), Ok(0));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
