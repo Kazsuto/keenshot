@@ -2165,7 +2165,9 @@ fn render_to(
     let mut drawn = Drawn::open(from, trial, source, &pictures)?;
     let mut cameras = Vec::new();
     for zoom in &trial.zooms {
-        let near = zoom.span.start < pictures.end && zoom.span.end > pictures.start;
+        // The first picture can be the one its source shows from just before.
+        let first = pictures.start - SECOND / i64::from(fps);
+        let near = zoom.span.start < pictures.end && zoom.span.end > first;
         let camera = near
             .then(|| Camera::open(from, zoom, &trial.masks, source, timeline))
             .transpose()?;
@@ -2335,7 +2337,7 @@ fn render_to(
                 moving |= pointer.moves(&since)?;
             }
             for camera in cameras.iter_mut().flatten() {
-                moving |= camera.moves(&since)?;
+                moving |= camera.moves(&since, &cancelled)?;
             }
             let mut index = if moving {
                 i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
@@ -2363,7 +2365,7 @@ fn render_to(
                 let mut crop = None;
                 for (zoom, camera) in trial.zooms.iter().zip(&mut cameras) {
                     crop = match camera {
-                        Some(camera) => camera.crop(instant, source)?,
+                        Some(camera) => camera.crop(instant, source, &cancelled)?,
                         None => zoom.crop(instant, source),
                     };
                     if crop.is_some() {
@@ -3235,7 +3237,7 @@ pub(crate) mod tests {
         // The same pictures under a frame that goes with the pointer, in the film and in one picture alone.
         use crate::video_project::gestures::{Event, Motion::Move, Shape::Arrow, NAME};
         let mut journal = File::create_new(dir.join(NAME)).unwrap();
-        for (at, x) in [(0, 10), (SECOND, 310)] {
+        for (at, x) in [(0, 10), (SECOND, 310), (SECOND * 3 / 2, 309)] {
             let event = Event(at, Some((x, 90, Arrow, Move)));
             event.append(&mut journal).unwrap();
         }
@@ -3285,6 +3287,14 @@ pub(crate) mod tests {
             );
         }
         drop(reader);
+        // A picture that starts under the zoom and is asked for just after its end.
+        let mut ended = trial(None);
+        ended.zooms[0].span.end = SECOND * 151 / 100;
+        ended.pointer = Some((crate::video_project::pointer::Pointer::new(1.), size));
+        let at = SECOND * 152 / 100;
+        let (image, _) = project_still(&path, &edit, ended, at, || false).unwrap();
+        let edge = bright(&mut (0..320).map(|x| image.get_pixel(x, 10)[0]));
+        assert!(edge <= 2, "{edge}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

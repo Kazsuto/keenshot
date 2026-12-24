@@ -654,7 +654,7 @@
   "project.follow": "Follow the pointer",
   "project.sensitivity": "Sensitivity (%)",
   "project.softness": "Softness (%)",
-  "project.followHint": "The frame starts at the target and stays put while the pointer is well in view. The higher the sensitivity, the sooner it moves.",
+  "project.followHint": "The frame starts at the target, or as near as it can if the pointer is elsewhere. It stays put while the pointer is well in view. The higher the sensitivity, the sooner it moves.",
   "project.redraw": "Place…",
   "project.duplicate": "Duplicate",
   "project.factorAll": "Same magnification for all",

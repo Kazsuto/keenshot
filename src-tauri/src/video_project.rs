@@ -193,11 +193,6 @@ impl Project {
         (width, (height as u32 & !1).max(2))
     }
 
-    /// It follows a pointer whose journal is gone.
-    fn lost(&self, zoom: &Zoom) -> bool {
-        zoom.follow.is_some() && self.gestures.is_none()
-    }
-
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.gestures == other.gestures
@@ -244,11 +239,10 @@ impl Project {
         {
             return Err("invalid protection".into());
         }
-        if self
-            .zooms
-            .iter()
-            .any(|zoom| !zoom.valid(self.size, self.duration) || self.lost(zoom))
-        {
+        if self.zooms.iter().any(|zoom| {
+            !zoom.valid(self.size, self.duration)
+                || zoom.follow.is_some() && self.gestures.is_none()
+        }) {
             return Err("invalid zoom".into());
         }
         if self

@@ -168,7 +168,7 @@ impl Trail {
     }
 
     /// Where the last row before `at` starts, or the first of all, and where the next one does.
-    pub fn find(&mut self, at: i64) -> Result<(u64, u64), String> {
+    fn find(&mut self, at: i64) -> Result<(u64, u64), String> {
         let end = self.file.get_ref().metadata().map_err(text)?.len();
         let (mut before, mut low, mut high, mut found) = (0, 0, end, end);
         while low < high {
@@ -195,7 +195,7 @@ impl Trail {
     }
 
     /// Starts again at the last row before `at`.
-    fn seek(&mut self, at: i64) -> Result<(), String> {
+    pub fn seek(&mut self, at: i64) -> Result<(), String> {
         let (before, _) = self.find(at)?;
         self.file.seek(SeekFrom::Start(before)).map_err(text)?;
         self.events.clear();

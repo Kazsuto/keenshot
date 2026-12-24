@@ -5,7 +5,6 @@ use super::*;
 use crate::media::SECOND;
 use crate::timeline::Follow;
 use std::collections::VecDeque;
-use std::io::SeekFrom;
 
 /// How far the softness looks on each side, at 100 %.
 const SOFT: i64 = SECOND;
@@ -33,7 +32,7 @@ fn before(u: f64) -> f64 {
 
 /// The frame of one zoom, from the first picture asked for to the last: it only goes forward.
 /// ponytail: it always starts at the head of the zoom, so a portion late in one that lasts for hours reads all its
-/// journal. Keep a few states along the way if that shows.
+/// journal: 0.4 s after an hour of moves in a debug build. Keep a few states along the way if that shows.
 pub(crate) struct Camera<'a> {
     zoom: &'a Zoom,
     follow: &'a Follow,
@@ -125,7 +124,13 @@ impl<'a> Camera<'a> {
     }
 
     /// Reads the passage `run` up to `until`, and keeps what counts from `from` on.
-    fn walk(&mut self, run: &Range<i64>, from: i64, until: i64) -> Result<(), String> {
+    fn walk(
+        &mut self,
+        run: &Range<i64>,
+        from: i64,
+        until: i64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         // A picture more: the next one looks at how the last one ended.
         let from = from - self.reach() - PICTURE;
         if !self.reading {
@@ -133,9 +138,7 @@ impl<'a> Camera<'a> {
             self.reading = true;
             self.now = None;
             self.steps.clear();
-            let (start, _) = self.trail.find(run.start)?;
-            let file = &mut self.trail.file;
-            file.seek(SeekFrom::Start(start)).map_err(text)?;
+            self.trail.seek(run.start)?;
             self.read()?;
             while let Some(event) = self.next.filter(|event| event.0 <= run.start) {
                 self.now = point(&event);
@@ -144,11 +147,15 @@ impl<'a> Camera<'a> {
             self.step(run.start);
             self.bare.retain(|at| *at > run.start);
         }
-        loop {
+        for row in 1_u64.. {
+            // A newer preview waits for this one to give up.
+            if row % 4096 == 0 && cancelled() {
+                return Err(media::SUPERSEDED.into());
+            }
             let event = self.next.map_or(i64::MAX, |event| event.0);
             let at = event.min(self.bare.first().copied().unwrap_or(i64::MAX));
             if at > until || at >= run.end {
-                return Ok(());
+                break;
             }
             if let Some(event) = self.next.filter(|event| event.0 == at) {
                 self.now = point(&event);
@@ -164,15 +171,17 @@ impl<'a> Camera<'a> {
                 return Err("gesture track too dense".into());
             }
         }
+        Ok(())
     }
 
-    fn hold(&mut self, from: i64, until: i64) -> Result<(), String> {
+    fn hold(&mut self, from: i64, until: i64, cancelled: &impl Fn() -> bool) -> Result<(), String> {
         while let Some(run) = self.runs.front().cloned() {
             if run.end > from {
-                return self.walk(&run, from, until.saturating_add(self.reach()));
+                let until = until.saturating_add(self.reach());
+                return self.walk(&run, from, until, cancelled);
             }
             // The next passage starts with the frame this one ends with.
-            self.walk(&run, from, run.end)?;
+            self.walk(&run, from, run.end, cancelled)?;
             self.runs.pop_front();
             self.reading = false;
         }
@@ -180,13 +189,22 @@ impl<'a> Camera<'a> {
     }
 
     /// Whether it changes while this source range is shown.
-    pub fn moves(&mut self, shown: &Range<i64>) -> Result<bool, String> {
-        let from = shown.start.max(self.zoom.span.start);
+    pub fn moves(
+        &mut self,
+        shown: &Range<i64>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<bool, String> {
         let until = shown.end.min(self.zoom.span.end);
+        // Never from before a join: the passage that ends there says nothing of this one.
+        let runs = self.runs.iter().take_while(|run| run.start < until);
+        let Some(run) = runs.last() else {
+            return Ok(false);
+        };
+        let from = shown.start.max(run.start);
         if from >= until {
             return Ok(false);
         }
-        self.hold(from, until)?;
+        self.hold(from, until, cancelled)?;
         let around = from - self.reach()..=until + self.reach();
         let mut pairs = self.steps.iter().zip(self.steps.iter().skip(1));
         Ok(pairs.any(|(a, b)| a.center != b.center && around.contains(&b.at)))
@@ -214,11 +232,16 @@ impl<'a> Camera<'a> {
     }
 
     /// Like `Zoom::crop`, around the pointer.
-    pub fn crop(&mut self, at: i64, size: (u32, u32)) -> Result<Option<[f64; 4]>, String> {
+    pub fn crop(
+        &mut self,
+        at: i64,
+        size: (u32, u32),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<[f64; 4]>, String> {
         if !self.zoom.span.contains(&at) {
             return Ok(None);
         }
-        self.hold(at, at)?;
+        self.hold(at, at, cancelled)?;
         let reach = self.reach();
         let center = self.mean(at, reach, |step| step.center);
         let place = self.mean(at, reach / 2, |step| step.place);
@@ -286,7 +309,7 @@ mod tests {
             .unwrap();
         let mut found = Vec::new();
         for at in times {
-            let [x, y, w, h] = camera.crop(at * MS, FILM).unwrap().unwrap();
+            let [x, y, w, h] = camera.crop(at * MS, FILM, &|| false).unwrap().unwrap();
             assert!(x >= 0. && y >= 0. && x + w <= 1920.001 && y + h <= 1080.001);
             found.push([x + w / 2., y + h / 2.]);
         }
@@ -366,7 +389,7 @@ mod tests {
             (19_000, 20_000, false),
         ] {
             let shown = from * MS..to * MS;
-            assert_eq!(camera.moves(&shown).unwrap(), moves, "{from}");
+            assert_eq!(camera.moves(&shown, &|| false).unwrap(), moves, "{from}");
         }
         drop(camera);
         fs::remove_dir_all(folder).unwrap();
@@ -448,8 +471,19 @@ mod tests {
         let mut camera = Camera::open(&source, &quick, &[], FILM, &timeline)
             .unwrap()
             .unwrap();
-        assert!(camera.moves(&(11 * SECOND..13 * SECOND)).unwrap());
-        assert!(!camera.moves(&(14 * SECOND..16 * SECOND)).unwrap());
+        let mut moves = |from, to| camera.moves(&(from * MS..to * MS), &|| false).unwrap();
+        assert!(moves(11_000, 13_000));
+        assert!(!moves(14_000, 16_000));
+        drop(camera);
+
+        // Less than a picture is removed: what counts comes after it, not in the passage that ends there.
+        let cut = 11_000 * MS..11_010 * MS;
+        let timeline = Timeline::from_cuts(20 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let mut camera = Camera::open(&source, &quick, &[], FILM, &timeline)
+            .unwrap()
+            .unwrap();
+        let shown = 10_980 * MS..13_000 * MS;
+        assert!(camera.moves(&shown, &|| false).unwrap());
         drop(camera);
         fs::remove_dir_all(folder).unwrap();
     }
