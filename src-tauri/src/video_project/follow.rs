@@ -78,9 +78,9 @@ impl<'a> Camera<'a> {
         let masks: Vec<_> = masks.iter().filter(|m| hides(&m.0)).cloned().collect();
         let mut bare: Vec<_> = masks.iter().map(|(span, _)| span.end + PICTURE).collect();
         bare.sort_unstable();
-        let runs = timeline.segments().iter().filter_map(|segment| {
-            let start = segment.source.start.max(zoom.span.start);
-            let end = segment.source.end.min(zoom.span.end);
+        let runs = timeline.runs().iter().filter_map(|run| {
+            let start = run.start.max(zoom.span.start);
+            let end = run.end.min(zoom.span.end);
             (start < end).then_some(start..end)
         });
         Ok(Some(Self {

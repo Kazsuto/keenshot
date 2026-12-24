@@ -8,21 +8,94 @@ use serde::{Deserialize, Serialize};
 pub struct Segment {
     pub source: Range<i64>,
     pub output: Range<i64>,
+    /// The film leaves its sound out.
+    pub muted: bool,
+}
+
+/// Where the tick `n` of `from` is in `to`, also past its ends. Each tick of the shorter one keeps a tick of the longer
+/// one that leads back to it, so going there and back never drifts.
+fn scaled(n: i64, from: &Range<i64>, to: &Range<i64>) -> i64 {
+    let [length, wanted] = [from, to].map(|r| i128::from(r.end) - i128::from(r.start));
+    let far = (i128::from(n) - i128::from(from.start)) * wanted;
+    let up = if length < wanted { length - 1 } else { 0 };
+    to.start
+        .saturating_add((far + up).div_euclid(length) as i64)
 }
 
 impl Segment {
+    pub fn source_of(&self, output: i64) -> i64 {
+        scaled(output, &self.output, &self.source)
+    }
+
+    pub fn output_of(&self, source: i64) -> i64 {
+        scaled(source, &self.source, &self.output)
+    }
+
+    /// Played faster than it was recorded: several pictures can share an instant of the film.
+    pub fn fast(&self) -> bool {
+        !self.steady() && self.output.end - self.output.start < self.source.end - self.source.start
+    }
+
+    /// Played as it was recorded.
+    pub fn steady(&self) -> bool {
+        self.output.end - self.output.start == self.source.end - self.source.start
+    }
+
+    /// Where the part `source` of this segment shows. Empty when there is none.
+    fn shown(&self, source: &Range<i64>) -> Option<Range<i64>> {
+        let start = source.start.max(self.source.start);
+        let end = source.end.min(self.source.end);
+        // The last tick, not the next one: going faster, they can show together.
+        let last = if self.fast() {
+            self.output_of(end - 1) + 1
+        } else {
+            self.output_of(end)
+        };
+        (start < end).then(|| self.output_of(start)..last)
+    }
+
     /// Round a protected span outwards on the global output sample grid.
     pub fn muted_samples(&self, span: &Range<i64>, rate: u32) -> Option<Range<usize>> {
-        let start = span.start.max(self.source.start);
-        let end = span.end.min(self.source.end);
-        if start >= end {
-            return None;
-        }
-        let position =
-            |t| i128::from(self.output.start + (t - self.source.start)) * i128::from(rate);
+        let shown = self.shown(span)?;
+        let position = |t| i128::from(t) * i128::from(rate);
         let second = i128::from(crate::media::SECOND);
-        Some((position(start) / second) as usize..((position(end) + second - 1) / second) as usize)
+        Some(
+            (position(shown.start) / second) as usize
+                ..((position(shown.end) + second - 1) / second) as usize,
+        )
     }
+}
+
+/// A passage of the source played faster or slower.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Speed {
+    pub span: Range<i64>,
+    /// 200 plays it twice as fast.
+    pub percent: u16,
+    /// Leaves its sound out. Else voices keep their pitch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+
+impl Speed {
+    pub fn valid(&self, duration: i64) -> bool {
+        (25..=1600).contains(&self.percent)
+            && self.span.start >= 0
+            && !self.span.is_empty()
+            && self.span.end <= duration
+    }
+}
+
+/// Ramps too long for `span` shrink together. Those of a forged change stay invalid.
+pub fn fitted(span: &Range<i64>, enter: i64, exit: i64) -> (i64, i64) {
+    let length = span.end.saturating_sub(span.start);
+    let both = i128::from(enter) + i128::from(exit);
+    if enter < 0 || exit < 0 || length < 0 || both <= i128::from(length) {
+        return (enter, exit);
+    }
+    let share = |ramp: i64| (i128::from(ramp) * i128::from(length) / both) as i64;
+    (share(enter), share(exit))
 }
 
 /// Enlarge the picture around `center` (source pixels). Times use the source
@@ -123,44 +196,98 @@ impl Zoom {
 
 pub struct Timeline {
     segments: Vec<Segment>,
+    /// The passages kept between two cuts, whatever their speeds.
+    runs: Vec<Range<i64>>,
     duration: i64,
 }
+
+/// A speed gives fractions of a tick. They add up in this unit, so many passages never drift.
+const FINE: i128 = 1 << 32;
 
 impl Timeline {
     /// The caller keeps the original cut boundaries. To restore a cut, omit it
     /// from this list without changing the source times of any other cut.
     pub fn from_cuts(source_duration: i64, cuts: &[Range<i64>]) -> Option<Self> {
-        let mut timeline = Self {
-            segments: Vec::new(),
-            duration: 0,
-        };
+        Self::new(source_duration, cuts, &[])
+    }
+
+    /// The speeds are valid, in order and apart.
+    pub fn new(source_duration: i64, cuts: &[Range<i64>], speeds: &[Speed]) -> Option<Self> {
+        let mut runs = Vec::new();
         let mut start = 0;
         for cut in cuts {
             if cut.start < start || cut.is_empty() || cut.end > source_duration {
                 return None;
             }
-            timeline.keep(start..cut.start);
+            runs.push(start..cut.start);
             start = cut.end;
         }
-        timeline.keep(start..source_duration);
+        runs.push(start..source_duration);
+        runs.retain(|run| !run.is_empty());
+        let mut timeline = Self {
+            segments: Vec::new(),
+            runs,
+            duration: 0,
+        };
+        let mut fine = 0;
+        for run in timeline.runs.clone() {
+            let mut at = run.start;
+            let first = speeds.partition_point(|speed| speed.span.end <= run.start);
+            for speed in speeds[first..].iter() {
+                if speed.span.start >= run.end {
+                    break;
+                }
+                let (start, end) = (speed.span.start.max(run.start), speed.span.end.min(run.end));
+                timeline.keep(at..start, 100, false, &mut fine)?;
+                timeline.keep(start..end, speed.percent, speed.muted, &mut fine)?;
+                at = end;
+            }
+            timeline.keep(at..run.end, 100, false, &mut fine)?;
+        }
         (timeline.duration > 0).then_some(timeline)
     }
 
-    fn keep(&mut self, source: Range<i64>) {
+    /// A passage too short to show at its speed leaves no segment.
+    fn keep(
+        &mut self,
+        source: Range<i64>,
+        percent: u16,
+        muted: bool,
+        fine: &mut i128,
+    ) -> Option<()> {
         if source.is_empty() {
-            return;
+            return Some(());
         }
         let start = self.duration;
-        // The kept intervals are disjoint, so their sum fits the source duration.
-        self.duration += source.end - source.start;
-        self.segments.push(Segment {
-            source,
-            output: start..self.duration,
-        });
+        *fine += i128::from(source.end - source.start) * FINE * 100 / i128::from(percent);
+        self.duration = i64::try_from((*fine + FINE / 2) / FINE).ok()?;
+        if start < self.duration {
+            self.segments.push(Segment {
+                source,
+                output: start..self.duration,
+                muted,
+            });
+        }
+        Some(())
     }
 
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    pub fn runs(&self) -> &[Range<i64>] {
+        &self.runs
+    }
+
+    /// The passage between two cuts that holds this segment.
+    pub fn run(&self, segment: &Segment) -> Range<i64> {
+        let index = self
+            .runs
+            .partition_point(|run| run.end <= segment.source.start);
+        self.runs
+            .get(index)
+            .cloned()
+            .unwrap_or(segment.source.clone())
     }
 
     pub fn duration(&self) -> i64 {
@@ -174,37 +301,45 @@ impl Timeline {
         segment
             .source
             .contains(&source)
-            .then(|| segment.output.start + (source - segment.source.start))
+            .then(|| segment.output_of(source))
+    }
+
+    /// Where the film is once it has shown all that comes before `source`: for a cut, its join.
+    pub fn reached(&self, source: i64) -> i64 {
+        let index = self.segments.partition_point(|s| s.source.end <= source);
+        self.segments.get(index).map_or(self.duration, |segment| {
+            segment.output_of(source.max(segment.source.start))
+        })
     }
 
     /// A join belongs to the segment that starts there.
-    pub fn source_at(&self, output: i64) -> Option<i64> {
+    pub fn at(&self, output: i64) -> Option<&Segment> {
         let index = self.segments.partition_point(|s| s.output.end <= output);
-        let segment = self.segments.get(index)?;
-        segment
-            .output
-            .contains(&output)
-            .then(|| segment.source.start + (output - segment.output.start))
+        self.segments
+            .get(index)
+            .filter(|segment| segment.output.contains(&output))
+    }
+
+    pub fn source_at(&self, output: i64) -> Option<i64> {
+        Some(self.at(output)?.source_of(output))
     }
 
     /// Where a source span shows, joins folded. None once it is all cut.
     pub fn shown(&self, source: &Range<i64>) -> Option<Range<i64>> {
-        let mut parts = self.segments.iter().filter_map(|s| {
-            let start = source.start.max(s.source.start);
-            let end = source.end.min(s.source.end);
-            let offset = s.output.start - s.source.start;
-            (start < end).then(|| start + offset..end + offset)
-        });
+        let mut parts = self.segments.iter().filter_map(|s| s.shown(source));
         let first = parts.next()?;
         Some(first.start..parts.next_back().map_or(first.end, |last| last.end))
     }
 
     /// The source span behind an output range, removed passages included.
+    /// Two ranges that only touch give two spans that only touch.
     pub fn covered(&self, output: &Range<i64>) -> Option<Range<i64>> {
         if output.is_empty() {
             return None;
         }
-        Some(self.source_at(output.start)?..self.source_at(output.end - 1)? + 1)
+        let start = self.source_at(output.start)?;
+        let end = self.at(output.end - 1)?.source_of(output.end);
+        Some(start..end.max(start + 1))
     }
 }
 
@@ -284,14 +419,17 @@ mod tests {
                 Segment {
                     source: 0..5 * SECOND,
                     output: 0..5 * SECOND,
+                    muted: false,
                 },
                 Segment {
                     source: 7 * SECOND..16 * SECOND,
                     output: 5 * SECOND..14 * SECOND,
+                    muted: false,
                 },
                 Segment {
                     source: 19 * SECOND..30 * SECOND,
                     output: 14 * SECOND..25 * SECOND,
+                    muted: false,
                 },
             ]
         );
@@ -383,5 +521,107 @@ mod tests {
         assert_eq!(edit.source_at(end - SECOND - 2), Some(end - 1));
         assert_eq!(edit.output_at(i64::MIN), None);
         assert_eq!(edit.source_at(i64::MIN), None);
+    }
+    fn speed(span: Range<i64>, percent: u16) -> Speed {
+        Speed {
+            span,
+            percent,
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn four_seconds_twice_as_fast_leave_23_and_every_track_agrees() {
+        let cuts = [5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND];
+        let fast = [speed(8 * SECOND..12 * SECOND, 200)];
+        let edit = Timeline::new(30 * SECOND, &cuts, &fast).unwrap();
+        assert_eq!(edit.duration(), 23 * SECOND);
+        for (source, output) in [(7, 5), (8, 6), (10, 7), (12, 8), (21, 14), (23, 16)] {
+            assert_eq!(edit.output_at(source * SECOND), Some(output * SECOND));
+            assert_eq!(edit.source_at(output * SECOND), Some(source * SECOND));
+        }
+        assert_eq!(edit.output_at(17 * SECOND), None);
+        assert_eq!(edit.reached(16 * SECOND), 12 * SECOND);
+        // Its limits are no cut: the picture goes on through them.
+        assert_eq!(
+            edit.runs(),
+            [
+                0..5 * SECOND,
+                7 * SECOND..16 * SECOND,
+                19 * SECOND..30 * SECOND
+            ]
+        );
+        // A cut across a limit only takes its part of the passage.
+        let cut = 10 * SECOND..14 * SECOND;
+        let edit = Timeline::new(30 * SECOND, std::slice::from_ref(&cut), &fast).expect("a film");
+        assert_eq!(edit.duration(), 25 * SECOND);
+        assert_eq!(edit.output_at(14 * SECOND), Some(9 * SECOND));
+        // The protected sound follows, rounded outwards.
+        let across = 9 * SECOND + 1..15 * SECOND;
+        let muted = |s: &Segment| s.muted_samples(&across, 48000);
+        let muted: Vec<_> = edit.segments().iter().filter_map(muted).collect();
+        assert_eq!(muted, [408_000..432_000, 432_000..480_000]);
+    }
+
+    #[test]
+    fn any_speed_goes_there_and_back_and_never_drifts() {
+        for percent in [25, 30, 75, 133, 150, 700, 1600] {
+            let edit = Timeline::new(1000, &[], &[speed(100..900, percent)]).unwrap();
+            let slow = percent < 100;
+            let mut before = -1;
+            for n in 0..edit.duration() {
+                let source = edit.source_at(n).unwrap();
+                assert!(source >= before && source < 1000, "{percent} {n}");
+                before = source;
+                if !slow {
+                    assert_eq!(edit.output_at(source), Some(n), "{percent}");
+                }
+            }
+            if slow {
+                for source in 0..1000 {
+                    let output = edit.output_at(source).unwrap();
+                    assert_eq!(edit.source_at(output), Some(source), "{percent}");
+                }
+            }
+            // Two items that touch on the ruler never share a tick of the source.
+            for join in 1..edit.duration() {
+                let left = edit.covered(&(0..join)).unwrap();
+                let right = edit.covered(&(join..edit.duration())).unwrap();
+                assert!(left.end <= right.start.max(1), "{percent} {join}");
+                if !slow {
+                    assert_eq!(edit.shown(&left), Some(0..join), "{percent}");
+                }
+            }
+        }
+        // Three thousand passages whose lengths all have a remainder.
+        let speeds: Vec<_> = (0..3000)
+            .map(|n| speed(n * 1000..n * 1000 + 500, 300))
+            .collect();
+        let edit = Timeline::new(3_000_000, &[], &speeds).unwrap();
+        assert_eq!(edit.duration(), 1_500_000 + 500_000);
+        assert!(edit
+            .segments()
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .all(Segment::steady));
+    }
+
+    #[test]
+    fn a_passage_too_short_or_too_slow_to_show_breaks_nothing() {
+        let edit = Timeline::new(100, &[], &[speed(50..51, 1600)]).unwrap();
+        assert_eq!((edit.duration(), edit.output_at(50)), (99, None));
+        assert_eq!(edit.reached(50), 50);
+        assert_eq!(edit.runs(), std::slice::from_ref(&(0..100)));
+        assert!(Timeline::new(1, &[], &[speed(0..1, 1600)]).is_none());
+        assert!(Timeline::new(i64::MAX, &[], &[speed(0..i64::MAX, 25)]).is_none());
+    }
+
+    #[test]
+    fn ramps_that_no_longer_fit_shrink_together() {
+        assert_eq!(fitted(&(5..15), 4, 6), (4, 6));
+        assert_eq!(fitted(&(0..7), 5, 5), (3, 3));
+        assert_eq!(fitted(&(0..1), i64::MAX, i64::MAX), (0, 0));
+        assert_eq!(fitted(&(0..1), -5, 9), (-5, 9));
     }
 }

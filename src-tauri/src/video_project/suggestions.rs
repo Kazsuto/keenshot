@@ -179,14 +179,15 @@ pub(super) fn propose(
         if project.zooms.iter().any(crosses) {
             continue;
         }
+        let (enter, exit) = crate::timeline::fitted(&span, RAMP, RAMP);
         made.push(Suggestion {
             shown,
             zoom: Zoom {
                 span,
                 center: [0, 1].map(|n| (group.low[n] + group.high[n]) / 2.),
                 factor: FACTOR,
-                enter: RAMP,
-                exit: RAMP,
+                enter,
+                exit,
                 smooth: true,
                 follow: None,
             },

@@ -7,7 +7,6 @@ import { type Drawing, type Pen, type Size, PROJECT_TOOLS, fresh, opened, pasted
 import { type Key, t } from "../i18n";
 import { Board, type BoardHandle } from "./Board";
 import { DrawTools } from "./DrawTools";
-import { drawingChange } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { stamp } from "./projectTime";
@@ -197,7 +196,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
   const tip = (text: string) => ({ "aria-label": text, title: text });
   const span = edit.drawings[index]?.[0];
   const respan = (next: Span) => {
-    if (next.start < next.end) void onChange(drawingChange(index, edit.drawings[index][1], next));
+    if (next.start < next.end) void onChange({ drawing: { ...edit.drawings[index][1], index, span: next } });
   };
   const values = item && VALUES[item.kind];
   return <>

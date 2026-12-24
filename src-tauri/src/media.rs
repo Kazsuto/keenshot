@@ -15,6 +15,8 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt64, PROPVARIANT};
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+use crate::stretch::Stretch;
 use crate::text;
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 use crate::video_project::{
@@ -646,6 +648,10 @@ impl Frames {
         let Some((time, read)) = self.next_sample(from)? else {
             return Ok(None);
         };
+        Ok(Some((time, self.bgra(&read)?)))
+    }
+
+    fn bgra(&self, read: &IMFSample) -> Result<Vec<u8>, String> {
         // SAFETY: Each buffer stays locked while reading. Its length is checked against
         // `height` rows of `width` * 4 bytes at the pitch used, and next_sample checks the size.
         unsafe {
@@ -704,7 +710,7 @@ impl Frames {
                 (_, Some(plain)) => plain.Unlock().map_err(text)?,
                 _ => {}
             }
-            Ok(Some((time, bgra)))
+            Ok(bgra)
         }
     }
 }
@@ -1303,15 +1309,15 @@ impl ProjectSound {
     fn feed(
         &mut self,
         writer: &mut Writer,
-        mut mix: Option<&mut Mix>,
+        mut voice: Option<&mut Voice>,
         until: i64,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
         let target = sample_at(until);
         while self.written < target {
             let next = (self.written + RATE as usize / 10).min(target);
-            let mut pcm = match &mut mix {
-                Some(mix) => mix.take_until(mix.taken + (next - self.written), cancelled)?,
+            let mut pcm = match &mut voice {
+                Some(voice) => voice.take(next - self.written, cancelled)?,
                 None => vec![0; 2 * (next - self.written)],
             };
             let first = self
@@ -1760,6 +1766,10 @@ impl ProjectTrial {
             if sample_at(segment.output.end) < first || segment.output.start >= range.end {
                 continue;
             }
+            if segment.muted {
+                muted.extend(segment.muted_samples(&segment.source, RATE));
+                continue;
+            }
             muted.extend(
                 self.silence
                     .iter()
@@ -1788,22 +1798,26 @@ impl ProjectTrial {
         for segment in timeline.segments() {
             let a = segment.output.start.max(range.start);
             let b = segment.output.end.min(range.end);
-            if a >= b {
+            if a >= b || segment.muted {
                 continue;
             }
             if cancelled() {
                 return Err("expired waveform".into());
             }
-            let start = segment.source.start + (a - segment.output.start);
+            let (start, end) = (segment.source_of(a), segment.source_of(b));
             let mut mix = self
-                .mix(path, levels, start, start + (b - a), 0)?
+                .mix(path, levels, start, end, 0)?
                 .ok_or("missing track")?;
-            mix.length = sample_at(b) - sample_at(a);
+            let shown = sample_at(b) - sample_at(a);
+            if segment.steady() {
+                mix.length = shown;
+            }
             while mix.taken < mix.length {
-                let offset = sample_at(a) + mix.taken;
+                let offset = mix.taken;
                 let pcm = mix.take_until(mix.taken + RATE as usize / 10, &cancelled)?;
                 for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
-                    let at = offset + i;
+                    // A peak needs no stretched sound, only its place.
+                    let at = sample_at(a) + (offset + i) * shown / mix.length;
                     if muted
                         .get(muted.partition_point(|s| s.end <= at))
                         .is_some_and(|s| s.contains(&at))
@@ -1943,6 +1957,66 @@ impl ProjectTrial {
             .collect();
         merge_spans(&mut mix.silence);
         Ok(Some(mix))
+    }
+}
+
+/// The sound of one segment, at its speed.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+struct Voice {
+    mix: Mix,
+    /// And the sample of the source `mix` starts at.
+    stretch: Option<(Stretch, usize)>,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl Voice {
+    /// What `segment` plays from `first` to `last`, on the clock of the film.
+    fn open(
+        trial: &ProjectTrial,
+        path: &Path,
+        levels: &[TrackLevel],
+        segment: &crate::timeline::Segment,
+        (first, last): (i64, i64),
+        origin: i64,
+    ) -> Result<Option<Self>, String> {
+        if segment.muted {
+            return Ok(None);
+        }
+        let kept = segment.source.start - origin;
+        let length = sample_at(last) - sample_at(first);
+        if segment.steady() {
+            let start = segment.source_of(first) - origin;
+            let mix = trial.mix(path, levels, start, start + (last - first), origin)?;
+            return Ok(mix.map(|mut mix| {
+                // Subtract rounded endpoints, not separately rounded lengths.
+                mix.length = length;
+                Self { mix, stretch: None }
+            }));
+        }
+        let begin = sample_at(segment.output.start);
+        let stretch = Stretch::new(
+            sample_at(segment.source.end - segment.source.start),
+            sample_at(segment.output.end) - begin,
+            sample_at(first) - begin,
+        );
+        // Never past the segment: what follows can be cut.
+        let from = stretch.first();
+        let start = kept + boundary(from as i64, RATE);
+        let mix = trial.mix(path, levels, start, segment.source.end - origin, origin)?;
+        Ok(mix.map(|mix| Self {
+            mix,
+            stretch: Some((stretch, from)),
+        }))
+    }
+
+    fn take(&mut self, count: usize, cancelled: &impl Fn() -> bool) -> Result<Vec<i16>, String> {
+        let mix = &mut self.mix;
+        match &mut self.stretch {
+            Some((stretch, from)) => stretch.take(count, |until| {
+                mix.take_until(until.saturating_sub(*from), cancelled)
+            }),
+            None => mix.take_until(mix.taken + count, cancelled),
+        }
     }
 }
 
@@ -2156,6 +2230,24 @@ fn film_picture(mut pixels: Vec<u8>, (w, h): (u32, u32)) -> Result<RgbaImage, St
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) const MOVING: u32 = 30;
 
+/// The instant of the film whose picture shows at `at`: a passage played faster keeps one at each step of `fps`.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn paced(segment: &crate::timeline::Segment, at: i64, fps: u32) -> i64 {
+    if !segment.fast() {
+        return at;
+    }
+    let since = at - segment.output.start;
+    let step = |index| boundary(index, fps);
+    // Rounding can put a boundary one step back.
+    let index = (i128::from(since) * i128::from(fps) / i128::from(SECOND)) as i64;
+    segment.output.start
+        + if step(index + 1) <= since {
+            step(index + 1)
+        } else {
+            step(index)
+        }
+}
+
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 fn render_to(
     from: &Path,
@@ -2172,6 +2264,7 @@ fn render_to(
         Output::Gif(..) => (&[][..], false),
         Output::Still(_) => (&[][..], true),
     };
+    let faster = timeline.segments().iter().any(|segment| segment.fast());
     // Let the converter shrink unprotected previews before allocating RGB
     // frames. Masks and crops always operate on full-size source pixels.
     let width = trial
@@ -2181,7 +2274,13 @@ fn render_to(
     // Full-size protected seeks need the same ordered frames as exports.
     // MF_LOW_LATENCY can return timestamps out of order after a seek.
     let mut frames = Frames::decode(from, width, true)?;
-    if trial.preview && trial.preview_width.is_some() {
+    let heavy = timeline.segments().iter().any(|segment| {
+        let portion = trial.portion.as_ref();
+        segment.fast()
+            && portion.is_none_or(|p| segment.output.start < p.end && p.start < segment.output.end)
+    });
+    // A faster passage decodes many pictures for each one it shows: it takes all the threads.
+    if trial.preview && trial.preview_width.is_some() && !heavy {
         preview_workers(&frames.reader).map_err(text)?;
     }
     let source = (frames.width, frames.height);
@@ -2201,7 +2300,7 @@ fn render_to(
         input = size;
     }
     let mut fps = (frames.fps.round() as u32).clamp(1, 120);
-    if !(trial.zooms.is_empty() && trial.drawings.is_empty() && trial.pointer.is_none()) {
+    if !(trial.zooms.is_empty() && trial.drawings.is_empty() && trial.pointer.is_none()) || faster {
         fps = fps.max(MOVING);
     }
     let clicks = trial.clicks() && matches!(to, Output::Movie(_));
@@ -2218,8 +2317,10 @@ fn render_to(
     }
     let offset = portion.start;
     // From the first picture of the portion to its last one, on the source clock.
-    let of = |at| timeline.source_at(at).ok_or("invalid preview range");
-    let pictures = of(portion.start)?..of(portion.end - 1)?.saturating_add(1);
+    let of = |at| timeline.at(at).ok_or("invalid preview range");
+    let last = of(portion.end - 1)?.source_of(portion.end - 1);
+    let pictures = of(portion.start).map(|s| s.source_of(paced(s, portion.start, fps)))?
+        ..last.saturating_add(1);
     let mut drawn = Drawn::open(from, trial, source, &pictures)?;
     let mut cameras = Vec::new();
     for zoom in &trial.zooms {
@@ -2308,19 +2409,18 @@ fn render_to(
         if first >= last {
             continue;
         }
-        let start = segment.source.start - origin + (first - segment.output.start);
-        let end = start + (last - first);
+        let fast = segment.fast();
+        let run = timeline.run(segment);
+        let start = segment.source_of(paced(segment, first, fps)) - origin;
+        let end = segment.source_of(last) - origin;
         if let Some(pointer) = &mut pointer {
-            pointer.enter(origin + start, &segment.source)?;
+            pointer.enter(origin + start, &run)?;
         }
-        let mut mix = trial.mix(from, levels, start, end, origin)?;
-        if let Some(mix) = &mut mix {
-            // Subtract rounded endpoints, not separately rounded lengths.
-            mix.length = sample_at(last) - sound.written;
-        }
+        let mut voice = Voice::open(trial, from, levels, segment, (first, last), origin)?;
         // A portion can start inside a retained frame, even a tick before
-        // the next cut. Never extend a frame from outside this segment.
-        let kept = segment.source.start - origin;
+        // the next cut. Never extend a frame from outside this passage. One
+        // goes on through the limit of a speed, which cuts nothing.
+        let kept = run.start - origin;
         let mut lower = start;
         if (trial.preview || still) && start > kept {
             lower = kept.max(start - 2 * SECOND / i64::from(fps));
@@ -2330,14 +2430,14 @@ fn render_to(
         if start > 0 {
             frames.seek((lower - 1).max(0))?;
         }
-        let mut candidate = frames.next_bgra(lower)?;
+        let mut candidate = frames.next_sample(lower)?;
         if lower > kept && candidate.as_ref().is_none_or(|(t, _)| *t > start) {
             // Sparse source: recover the preceding picture at its actual timestamp.
             frames.seek((lower - 1).max(0))?;
-            candidate = frames.next_bgra(kept)?;
+            candidate = frames.next_sample(kept)?;
         }
-        let Some((mut time, mut pixels)) =
-            candidate.filter(|(time, _)| *time < segment.source.end - origin)
+        // Copied out once it shows: a faster passage leaves most of them.
+        let Some((mut time, mut read)) = candidate.filter(|(time, _)| *time < run.end - origin)
         else {
             return Err("no frame in a kept interval".into());
         };
@@ -2355,7 +2455,7 @@ fn render_to(
             if !trial
                 .masks
                 .iter()
-                .any(|(span, _)| span.start < origin + time && span.end > segment.source.start)
+                .any(|(span, _)| span.start < origin + time && span.end > run.start)
             {
                 return Ok(false);
             }
@@ -2376,11 +2476,14 @@ fn render_to(
             }
             let source_start = origin + if is_first(time)? { kept } else { time };
             // Redraw a lasting picture at a regular pace while a zoom
-            // moves, on the picture's own clock: a portion that starts in
-            // the middle frames it like the export.
-            let to_source = origin + start - first;
-            let grid = source_start.min(to_source + at);
-            let shown = to_source + at..to_source + until;
+            // moves, from where the film shows it first: a portion that
+            // starts in the middle frames it like the export.
+            let grid = if fast {
+                paced(segment, at, fps)
+            } else {
+                segment.output_of(source_start).min(at)
+            };
+            let shown = segment.source_of(at)..segment.source_of(until);
             // The drawings are part of what a mask hides, whatever was pasted in them.
             let layered = pointer.is_some() || drawn.show(&shown);
             let mut pixels: Vec<u8> = pixels;
@@ -2390,7 +2493,7 @@ fn render_to(
             let mut moving =
                 drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
             // From one picture before: a portion that starts in the middle of a move ends it like the export.
-            let since = shown.start - SECOND / i64::from(fps)..shown.end;
+            let since = segment.source_of(at - SECOND / i64::from(fps))..shown.end;
             moving |= drawn.fades(&since);
             if let Some(pointer) = &mut pointer {
                 moving |= pointer.moves(&since)?;
@@ -2399,25 +2502,25 @@ fn render_to(
                 moving |= camera.moves(&since, &cancelled)?;
             }
             let mut index = if moving {
-                i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
+                i128::from(at - grid) * i128::from(fps) / i128::from(SECOND)
             } else {
                 0
             } as i64;
             // Rounding can put a boundary one picture back.
-            while moving && grid + boundary(index + 1, fps) <= shown.start {
+            while moving && grid + boundary(index + 1, fps) <= at {
                 index += 1;
             }
             let mut at = at;
             while at < until {
                 let instant = if moving {
-                    grid + boundary(index, fps)
+                    segment.source_of(grid + boundary(index, fps))
                 } else {
                     shown.start
                 }
                 .max(segment.source.start);
                 index += 1;
                 let mut end = until;
-                let next = grid + boundary(index, fps) - to_source;
+                let next = grid + boundary(index, fps);
                 if moving && until - next >= SECOND / i64::from(fps) / 2 {
                     end = next;
                 }
@@ -2465,7 +2568,7 @@ fn render_to(
                         }
                         writer.video_for(&pixels, at - offset, end - at)?;
                         if voiced {
-                            sound.feed(writer, mix.as_mut(), end, &cancelled)?;
+                            sound.feed(writer, voice.as_mut(), end, &cancelled)?;
                         }
                     }
                     Sink::Gif(film) => {
@@ -2505,7 +2608,7 @@ fn render_to(
         // Clip playback at the join, but protect the entire source frame.
         // With no successor, include any remaining masks through EOF.
         let mut source_end = i64::MAX;
-        while let Some((next, image)) = frames.next_bgra(i64::MIN)? {
+        while let Some((next, image)) = frames.next_sample(i64::MIN)? {
             if next >= end {
                 source_end = origin.saturating_add(next);
                 break;
@@ -2514,14 +2617,32 @@ fn render_to(
                 return Err("video timestamps are out of order".into());
             }
             if next <= start {
-                (time, pixels) = (next, image);
+                (time, read) = (next, image);
                 continue;
             }
-            let until = first + (next - start);
-            emit(pixels, time, at, until, origin + next)?;
-            (time, pixels, at) = (next, image, until);
+            let mut until = segment.output_of(origin + next);
+            if fast {
+                // The film has no room for them all: each of its instants takes the picture shown there.
+                let here = paced(segment, until, fps);
+                let after = paced(segment, here + 2 * SECOND / i64::from(fps) - 1, fps);
+                until = if segment.source_of(here) < origin + next {
+                    after
+                } else {
+                    here
+                };
+                if until <= at {
+                    (time, read) = (next, image);
+                    continue;
+                }
+            }
+            if until >= last {
+                source_end = origin + next;
+                break;
+            }
+            emit(frames.bgra(&read)?, time, at, until, origin + next)?;
+            (time, read, at) = (next, image, until);
         }
-        emit(pixels, time, at, last, source_end)?;
+        emit(frames.bgra(&read)?, time, at, last, source_end)?;
     }
     #[cfg(test)]
     if let Some(trace) = &mut sound.trace {
@@ -3002,6 +3123,319 @@ pub(crate) mod tests {
             let level = pixels[4 * (192 * 48 + bit * 16 + 8)];
             code | (i64::from(level > 128) << bit)
         })
+    }
+
+    fn speed(span: std::ops::Range<i64>, percent: u16) -> crate::timeline::Speed {
+        crate::timeline::Speed {
+            span,
+            percent,
+            muted: false,
+        }
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_each_speed_shows_the_picture_due_and_nothing_a_cut_removed() {
+        let dir = crate::video_project::tests::scratch("speeds");
+        let cuts = [5 * SECOND..7 * SECOND, 16 * SECOND..19 * SECOND];
+        // The film of 23 s, then one of every speed, whose limits fall inside a picture.
+        let odd = SECOND + SECOND / 77;
+        let twice = vec![speed(8 * SECOND..12 * SECOND, 200)];
+        let many = vec![
+            speed(odd..odd + SECOND, 25),
+            speed(4 * SECOND..8 * SECOND + 7, 1600),
+            speed(8 * SECOND + 7..9 * SECOND, 133),
+            speed(20 * SECOND..20 * SECOND + 40_000, 50),
+            speed(21 * SECOND + 3..27 * SECOND, 1600),
+        ];
+        for (fps, variable) in [(30, true), (60, false)] {
+            let input = dir.join(format!("input-{fps}.mp4"));
+            numbered_clip(&input, fps, variable);
+            let mut dates = Vec::new();
+            let mut source = Frames::decode(&input, Some(64), true).unwrap();
+            while let Some((at, _)) = source.next_sample(i64::MIN).unwrap() {
+                dates.push(at);
+            }
+            // The picture of the source that shows at each instant: the first one kept, before it.
+            let due = |edit: &Timeline, at: i64| {
+                let segment = edit.at(at).unwrap();
+                let run = edit.run(segment);
+                let source = segment.source_of(at);
+                let first = dates.partition_point(|date| *date < run.start);
+                (dates.partition_point(|date| *date <= source) - 1).max(first) as i64
+            };
+            for speeds in [&twice, &many] {
+                let edit = Timeline::new(30 * SECOND, &cuts, speeds).unwrap();
+                let output = dir.join(format!("output-{fps}.mp4"));
+                render_project(&input, &output, &edit, &[]).unwrap();
+                let mut film = Frames::decode(&output, None, true).unwrap();
+                let length = film.length(&output).unwrap();
+                assert!(
+                    (length - edit.duration()).abs() < 1000,
+                    "{length} {}",
+                    edit.duration()
+                );
+                let mut shown = Vec::new();
+                while let Some((at, pixels)) = film.next_bgra(i64::MIN).unwrap() {
+                    // The container rounds dates to its own units.
+                    let at = (0..2000)
+                        .map(|n| at - 1000 + n)
+                        .find(|at| {
+                            *at >= 0 && *at < edit.duration() && due(&edit, *at) == number(&pixels)
+                        })
+                        .unwrap_or_else(|| panic!("{} shows at {at}", number(&pixels)));
+                    shown.push((at, number(&pixels)));
+                }
+                // None is missing: where the film is no faster, each one starts when it is due.
+                for pair in shown.windows(2) {
+                    let [(at, _), (next, _)] = pair else { panic!() };
+                    let faster = edit.at(*at).unwrap().fast();
+                    let most = if faster {
+                        SECOND / fps + 2000
+                    } else {
+                        i64::MAX
+                    };
+                    assert!(next - at <= most, "{fps} {at} {next}");
+                    // Never more of them than its rate.
+                    let same = edit.at(*at).unwrap() == edit.at(*next).unwrap();
+                    assert!(!faster || !same || next - at >= SECOND / fps - 2000);
+                }
+                let steady = |n: &&i64| {
+                    let at = edit.output_at(**n);
+                    // The first one of a passage already fills what comes before it.
+                    at.is_some_and(|at| at > 0 && !edit.at(at).unwrap().fast())
+                        && due(&edit, at.unwrap() - 1) != due(&edit, at.unwrap())
+                };
+                for date in dates.iter().filter(steady) {
+                    let at = edit.output_at(*date).unwrap();
+                    assert!(
+                        shown.iter().any(|(start, _)| (start - at).abs() < 2000),
+                        "{at}"
+                    );
+                }
+                // A copied picture, and portions that start anywhere, show what the export does.
+                let at = |time: i64| shown[shown.partition_point(|(at, _)| *at <= time) - 1].1;
+                let still = |time| {
+                    let trial = ProjectTrial::default();
+                    let image = project_still(&input, &edit, trial, time, || false)
+                        .unwrap()
+                        .0;
+                    let bgra: Vec<_> = image.into_raw();
+                    number(&bgra)
+                };
+                let portion = dir.join("portion.mp4");
+                let mut seed = 7;
+                for _ in 0..4 {
+                    seed = seed * 48_271 % 2_147_483_647;
+                    let start = seed * 1000 % (edit.duration() - SECOND / 2);
+                    assert_eq!(still(start), at(start + 10), "{fps} {start}");
+                    let part = ProjectTrial {
+                        portion: Some(start..start + SECOND / 5),
+                        ..Default::default()
+                    };
+                    render_trial(&input, &portion, &edit, &[], 0, &part).unwrap();
+                    let mut frames = Frames::decode(&portion, None, true).unwrap();
+                    while let Some((time, pixels)) = frames.next_bgra(i64::MIN).unwrap() {
+                        let (time, shown) = (start + time, number(&pixels));
+                        assert!(
+                            [at(time), at(time + 1000)].contains(&shown),
+                            "{time} {shown}"
+                        );
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_masked_secret_stays_out_of_a_faster_or_slower_passage() {
+        let dir = crate::video_project::tests::scratch("speed-secret");
+        let (path, film) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..90 {
+            let mut bgra = vec![200; 320 * 180 * 4];
+            if (41..46).contains(&n) {
+                for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    if (80..240).contains(&(i % 320)) {
+                        *pixel = [0, 0, 255, 255];
+                    }
+                }
+            }
+            let (at, until) = (boundary(n, 30), boundary(n + 1, 30));
+            writer.video_for(&bgra, at, until - at).unwrap();
+        }
+        writer.finish().unwrap();
+        // Just these five pictures: the ones beside them are left as they are.
+        let secret = (
+            boundary(41, 30) + 1..boundary(46, 30) - 1,
+            [78., 0., 242., 180.],
+        );
+        let trial = |masked: bool| ProjectTrial {
+            masks: Vec::from_iter(masked.then_some(secret.clone())),
+            ..Default::default()
+        };
+        let red = |rgba: &[u8], [r, b]: [usize; 2]| {
+            let pixels = rgba.as_chunks::<4>().0.iter();
+            pixels
+                .filter(|p| p[3] > 0 && p[r] > p[b].saturating_add(60))
+                .count()
+        };
+        for percent in [40, 200, 400] {
+            let speeds = [speed(SECOND / 2..SECOND * 5 / 2, percent)];
+            let edit = Timeline::new(3 * SECOND, &[], &speeds).unwrap();
+            let shown = edit.shown(&secret.0).unwrap();
+            for masked in [false, true] {
+                let mut found = 0;
+                let count = |path: &Path| {
+                    let mut red_ones = 0;
+                    let mut frames = Frames::decode(path, None, true).unwrap();
+                    while let Some((_, pixels)) = frames.next_bgra(i64::MIN).unwrap() {
+                        let opaque: Vec<_> = pixels
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .flat_map(|p| [p[0], p[1], p[2], 255])
+                            .collect();
+                        red_ones += red(&opaque, [2, 0]);
+                    }
+                    red_ones
+                };
+                render_trial(&path, &film, &edit, &[], 0, &trial(masked)).unwrap();
+                found += count(&film);
+                for start in [
+                    shown.start - SECOND / 90,
+                    shown.start + 40_000,
+                    shown.end - 5,
+                ] {
+                    let part = ProjectTrial {
+                        preview: true,
+                        preview_width: Some(160),
+                        portion: Some(start..start + SECOND / 5),
+                        ..trial(masked)
+                    };
+                    render_trial(&path, &film, &edit, &[], 0, &part).unwrap();
+                    found += count(&film);
+                    let still = project_still(&path, &edit, trial(masked), start, || false);
+                    found += red(still.unwrap().0.as_raw(), [0, 2]);
+                }
+                let gif = dir.join("film.gif");
+                let options = GifOptions {
+                    fps: 30,
+                    width: 160,
+                    optimize: true,
+                    quality: 90,
+                };
+                export_project(
+                    &path,
+                    &gif,
+                    &edit,
+                    &[],
+                    &trial(masked),
+                    Some(options),
+                    || false,
+                )
+                .unwrap();
+                let mut decoder = gif::DecodeOptions::new();
+                decoder.set_color_output(gif::ColorOutput::RGBA);
+                let mut decoder = decoder.read_info(File::open(&gif).unwrap()).unwrap();
+                while let Some(frame) = decoder.read_next_frame().unwrap() {
+                    found += red(&frame.buffer, [0, 2]);
+                }
+                assert_eq!(found > 1000, !masked, "{percent} {found}");
+                assert!(!masked || found == 0, "{percent} {found}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_faster_passage_keeps_its_pitch_and_neither_a_silence_nor_a_cut_comes_back() {
+        let dir = crate::video_project::tests::scratch("speed-sound");
+        let (path, film) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[2], SCREEN_BPP, true).unwrap();
+        // A voice, then in tenths of a second: a secret, and what the cut takes.
+        let sound = |n: usize| {
+            let hertz = match n / 4800 {
+                26..30 => 3000.,
+                36..44 => 2000.,
+                _ => 440.,
+            };
+            let at = n as f64 / f64::from(RATE);
+            (9000. * (at * hertz * std::f64::consts::TAU).sin()) as i16
+        };
+        // The writer waits for the track that is late: both go forward together.
+        for n in 0..60 {
+            for picture in 3 * n..3 * n + 3 {
+                let (at, until) = (boundary(picture, 30), boundary(picture + 1, 30));
+                writer
+                    .video_for(&vec![90; 320 * 180 * 4], at, until - at)
+                    .unwrap();
+            }
+            let samples = n as usize * 4800..(n as usize + 1) * 4800;
+            let pcm: Vec<_> = samples.flat_map(|n| [sound(n); 2]).collect();
+            writer.audio(0, &pcm, n * SECOND / 10).unwrap();
+        }
+        writer.finish().unwrap();
+        let tenth = SECOND / 10;
+        let trial = ProjectTrial {
+            silence: Vec::from_iter(Some(26 * tenth..30 * tenth)),
+            ..Default::default()
+        };
+        let levels = crate::retouch::project_levels(&path).unwrap();
+        for (percent, muted) in [
+            (50, false),
+            (150, false),
+            (200, false),
+            (1600, false),
+            (200, true),
+        ] {
+            let speeds = [crate::timeline::Speed {
+                muted,
+                ..speed(10 * tenth..50 * tenth, percent)
+            }];
+            let cut = 36 * tenth..44 * tenth;
+            let edit = Timeline::new(6 * SECOND, std::slice::from_ref(&cut), &speeds).unwrap();
+            render_trial(&path, &film, &edit, &levels, 0, &trial).unwrap();
+            let mut mix = Mix::open(&film, 0, edit.duration()).unwrap().unwrap();
+            let pcm = mix.take(usize::MAX).unwrap();
+            let part = |from: i64, to: i64| {
+                let at = |time| 2 * sample_at(edit.reached(time));
+                &pcm[at(from)..at(to)]
+            };
+            let said = format!("{percent} {muted}");
+            assert!(tone_strength(part(0, 9 * tenth), 440.) > 1e7, "{said}");
+            assert!(
+                tone_strength(part(51 * tenth, 59 * tenth), 440.) > 1e7,
+                "{said}"
+            );
+            for hertz in [3000., 2000.] {
+                let strength = tone_strength(&pcm, hertz);
+                assert!(strength < 1e5, "{said} {strength}");
+            }
+            let hushed = part(27 * tenth, 29 * tenth);
+            // Shorter than a packet of AAC at the highest speed, it takes some of the noise of its neighbours.
+            let quiet = hushed.iter().all(|n| n.unsigned_abs() < 40);
+            assert!(quiet || percent > 200, "{said}");
+            let voice = part(11 * tenth, 25 * tenth);
+            if muted {
+                assert!(voice.iter().all(|n| n.unsigned_abs() < 40), "{said}");
+            } else {
+                assert!(tone_strength(voice, 440.) > 1e7, "{said}");
+            }
+            // The wave under the ruler shows the same.
+            let all = 0..edit.duration();
+            let peaks = trial.peaks(&path, &edit, &levels, all, || false).unwrap();
+            let slot = |time| (edit.reached(time) * 512 / edit.duration()) as usize;
+            assert!(peaks[slot(5 * tenth)] > 50 && peaks[slot(55 * tenth)] > 50);
+            assert_eq!(peaks[slot(20 * tenth)] > 50, !muted, "{said}");
+            assert!(percent > 200 || peaks[slot(28 * tenth)] == 0, "{said}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
