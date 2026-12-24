@@ -61,7 +61,7 @@ test("a zoom stretched against its neighbours stays between them", () => {
 test("a time of the film finds its place in the source, through cuts and speeds", () => {
   const span = (start, end) => ({ start, end });
   const parts = [[span(0, 100), span(0, 100)], [span(200, 300), span(100, 150)], [span(300, 310), span(150, 190)]];
-  assert.deepEqual([0, 99, 100, 125, 150, 170, 190].map((at) => sourceAt(parts, at)), [0, 99, 200, 250, 300, 305, 310]);
+  assert.deepEqual([0, 99, 100, 125, 150, 169, 170, 190].map((at) => sourceAt(parts, at)), [0, 99, 200, 250, 300, 304, 305, 310]);
   assert.equal(nearest([span(0, 5), null, span(9, 20), span(20, 30)], 10), 2);
 });
 

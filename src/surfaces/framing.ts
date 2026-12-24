@@ -97,10 +97,11 @@ export function nearest(spans: (Span | null)[], at: number): number {
   return spans.reduce((best, _, i) => (far(i) < far(best) ? i : best), 0);
 }
 
-/** The time in the source of what the film shows at `at`. */
+/** The time in the source of what the film shows at `at`, rounded down like `Segment::source_of`. */
 export function sourceAt(parts: [Span, Span][], at: number): number {
   const [source, shown] = parts.find(([, shown]) => at < shown.end) ?? parts[parts.length - 1];
-  return Math.round(source.start + ((at - shown.start) * (source.end - source.start)) / (shown.end - shown.start));
+  const [far, length, wanted] = [at - shown.start, shown.end - shown.start, source.end - source.start].map(BigInt);
+  return source.start + Number((far * wanted) / length);
 }
 
 /** The row of each span, so that none covers another: the first one that is free, in the order they start. */

@@ -396,8 +396,9 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         else adrift ??= time;
         // The next portion must be scheduled before the sound runs out.
         if (audioTime >= covered && (!context || context.state === "running")) {
-          // The loop below goes on with it as soon as it comes, unless the native surface would give up first.
-          if (audioTime - covered >= 1.5) return late();
+          // The loop below goes on with it as soon as it comes, unless the native surface would give up first:
+          // 2 s after its last picture, which can have been there for all of a portion.
+          if (audioTime - covered >= 1) return late();
           frame = requestAnimationFrame(follow);
           return;
         }

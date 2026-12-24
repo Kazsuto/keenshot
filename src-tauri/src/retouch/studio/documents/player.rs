@@ -454,7 +454,7 @@ impl Run {
         loop {
             let (start, end, repeat, last, decoder) = match prepared.take() {
                 Some(clip) => clip,
-                None => prepare(rx.recv_timeout(Duration::from_secs(2)).map_err(text)?)?,
+                None => prepare(rx.recv_timeout(PREPARE).map_err(text)?)?,
             };
             self.check()?;
             let mut frame = decoder.decode().map_err(text)?.ok_or("missing picture")?;
