@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { type ProjectChange, type ProjectView, type Span, DRAW_FULL, projectDrawing, projectPaste } from "../commands";
 import { icons } from "../components/icon";
 import type { Kind } from "../editor/annotations";
@@ -91,20 +91,25 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
   const index = chosen === undefined ? -1 : ids.indexOf(chosen);
   const item = shown.find(({ id }) => id === chosen)?.item;
   /** The highest number of the whole project: it holds others than those shown here. */
-  const [highest, setHighest] = useState(0);
+  const [highest, setHighest] = useState<number>();
   const counting = pen.tool === "count";
   useEffect(() => {
-    if (!counting || busy) return;
+    // Read at the start, so that it is there for the first one, then after each change while numbers are laid.
+    if (busy || (!counting && highest !== undefined)) return;
     const controller = new AbortController();
     fetch(`${url}/number/${fresh()}/0/1/mix`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw Error();
         setHighest(Number(await response.text()));
       })
-      .catch(() => { if (!controller.signal.aborted) setFailed("project.drawUnread"); });
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setHighest((highest) => highest ?? 0);
+        setFailed("project.drawUnread");
+      });
     return () => controller.abort();
   }, [counting, url, busy]);
-  const number = Math.min(999, 1 + Math.max(highest, ...shown.map(({ item }) => (item.kind === "count" ? item.value : 0))));
+  const number = Math.min(999, 1 + Math.max(highest ?? 0, ...[...edit.drawings.map(([, { picture }]) => known.get(picture)), ...shown].map((one) => (one?.item.kind === "count" ? one.item.value : 0))));
   const masks = useMemo(() => edit.masks.flatMap(([span, rect]) => (span && span.start <= at && at < span.end ? [rect] : [])), [edit.masks, at]);
   const full = edit.drawings.length >= MOST;
   const pending = steps.length > 0 || pasting;
@@ -122,9 +127,9 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
     forgive();
     setSteps((steps) => [...steps, step]);
   };
-  /** What is typed for the one picked before applies to it first. */
+  /** What is typed for the one picked before applies to it first, and the number of the next one counts it. */
   const pick = (id?: number) => {
-    applyTyped();
+    flushSync(applyTyped);
     setPicked(id);
   };
   const put = (one: Drawing) => {
@@ -200,7 +205,7 @@ export function Drawings({ edit, url, first, film, at, range, busy, still, stage
       {/* The largest box of the film's shape. */}
       <div className="relative" style={{ width: `min(100cqw, 100cqh * ${film[0] / film[1]})` }}>
         {!busy && <Still key={url} address={still} at={at} label={t("project.aimPicture")} className="absolute inset-0 size-full" />}
-        <Board ref={board} keys film={film} scale={film[1] / 1080} pen={pen} active={!missing && (!busy || pending)} items={shown} masks={masks} full={full} number={number} picked={chosen}
+        <Board ref={board} keys film={film} scale={film[1] / 1080} pen={pen} active={!missing && (!busy || pending) && !(counting && highest === undefined)} items={shown} masks={masks} full={full} number={number} picked={chosen}
           onPick={pick} onPut={put} onRemove={remove} />
       </div>
     </div>, stage.current)}

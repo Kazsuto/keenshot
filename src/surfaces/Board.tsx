@@ -74,6 +74,9 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
     }
   }, [items, masks, draft, typing, w, h]);
 
+  // A press reads it again once it has applied what was typed.
+  const following = useRef(number);
+  useLayoutEffect(() => { following.current = number; }, [number]);
   const stop = () => {
     gesture.current = null;
     setDraft(undefined);
@@ -160,7 +163,7 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
         e.preventDefault();
         return type({ id, scale, item });
       }
-      if (pen.tool === "count") return put({ id, scale, item: { ...item, value: number } });
+      if (pen.tool === "count") return put({ id, scale, item: { ...item, value: following.current } });
       gesture.current = { stroke: started(item, p) };
     }
     sheet.current!.setPointerCapture(e.pointerId);
