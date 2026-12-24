@@ -4,6 +4,7 @@
 //! more leave when the project is saved or received, or when the file is full.
 use super::*;
 use admission::member;
+use effects::Effect;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
@@ -21,16 +22,66 @@ const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 100_000;
 /// The digest, then the length of the body.
 const HEAD: usize = 32 + 4;
-const KINDS: [&str; 9] = [
-    "pencil", "hl", "arrow", "rect", "rectf", "ell", "ellf", "text", "image",
+const KINDS: [&str; 13] = [
+    "pencil", "hl", "arrow", "rect", "rectf", "ell", "ellf", "text", "image", "count", "mask",
+    "zoom", "spot",
 ];
 
 /// One drawing on the source clock. `picture` names its record: the SHA-256 of its body.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Drawing {
     pub span: Range<i64>,
     pub picture: String,
+    /// How long it takes to appear, and to go away.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub enter: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exit: i64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference.
+fn is_zero(ticks: &i64) -> bool {
+    *ticks == 0
+}
+
+impl Drawing {
+    pub(super) fn valid(&self, duration: i64) -> bool {
+        let Range { start, end } = self.span;
+        0 <= start
+            && start < end
+            && end <= duration
+            && named(&self.picture)
+            && self.enter >= 0
+            && self.exit >= 0
+            && self
+                .enter
+                .checked_add(self.exit)
+                .is_some_and(|fades| fades <= end - start)
+    }
+
+    /// How much of it shows at `at`, of 255.
+    pub(crate) fn share(&self, at: i64) -> u8 {
+        if !self.span.contains(&at) {
+            return 0;
+        }
+        let ramp = |elapsed: i64, length: i64| {
+            if elapsed >= length {
+                1.
+            } else {
+                elapsed as f64 / length as f64
+            }
+        };
+        let shown = ramp(at - self.span.start, self.enter).min(ramp(self.span.end - at, self.exit));
+        (shown * 255.).round() as u8
+    }
+
+    /// It appears or goes away little by little during `shown`.
+    pub(crate) fn fades(&self, shown: &Range<i64>) -> bool {
+        let Range { start, end } = self.span;
+        let during = |from: i64, to: i64| from < to && shown.start < to && from < shown.end;
+        during(start, start + self.enter) || during(end - self.exit, end)
+    }
 }
 
 pub(crate) fn named(picture: &str) -> bool {
@@ -109,6 +160,7 @@ fn shape(body: &[u8], (w, h): (u32, u32)) -> Result<Shape, String> {
     {
         return Err("invalid drawing".into());
     }
+    Effect::of(&shape.item, shape.scale)?;
     Ok(shape)
 }
 
@@ -439,8 +491,8 @@ pub(crate) fn read(folder: &Path, picture: &str) -> Result<Vec<u8>, String> {
     Ok([&(body.len() as u32).to_le_bytes()[..], &body, &image].concat())
 }
 
-/// A drawing as a rendering needs it: its place in the film, and its pixels.
-pub(crate) type Flat = ([u32; 4], image::RgbaImage);
+/// A drawing as a rendering needs it: its place in the film, its pixels, and what it does to the picture under it.
+pub(crate) type Flat = ([u32; 4], image::RgbaImage, Option<Effect>);
 
 /// Gives `show` the name of each of these drawings, one at a time, and what reads it. The file is never held during a
 /// rendering: the page can add a drawing meanwhile.
@@ -455,12 +507,44 @@ pub(crate) fn each<'n>(
     for picture in names {
         show(picture, &|| {
             let body = records.get(picture)?.ok_or("missing drawing")?;
-            let at = shape(&body, film)?.at;
+            let shape = shape(&body, film)?;
             let (_, png) = parts(&body).ok_or("truncated drawing")?;
-            Ok((at, decode(png)?))
+            let effect = Effect::of(&shape.item, shape.scale)?;
+            Ok((shape.at, decode(png)?, effect))
         })?;
     }
     Ok(())
+}
+
+/// Those of `drawings` on screen at `at` that change the picture under them, whole: the page draws the others itself.
+pub(crate) fn acting(
+    folder: &Path,
+    drawings: &[Drawing],
+    at: i64,
+    film: (u32, u32),
+) -> Result<Vec<Drawing>, String> {
+    let mut acting: Vec<_> = drawings.iter().filter(|d| d.span.contains(&at)).collect();
+    if acting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let file = patiently(|| member(folder, NAME))?;
+    let records = Records::of(&file)?;
+    let mut known = HashMap::new();
+    for one in &acting {
+        if !known.contains_key(&one.picture) {
+            let body = records.get(&one.picture)?.ok_or("missing drawing")?;
+            let shape = shape(&body, film)?;
+            let acts = Effect::of(&shape.item, shape.scale)?.is_some();
+            known.insert(one.picture.clone(), acts);
+        }
+    }
+    acting.retain(|d| known.get(&d.picture) == Some(&true));
+    let whole = |d: &Drawing| Drawing {
+        enter: 0,
+        exit: 0,
+        ..d.clone()
+    };
+    Ok(acting.into_iter().map(whole).collect())
 }
 
 /// At launch: what a stop left of a file being written again.
@@ -547,6 +631,14 @@ pub(crate) mod tests {
         [&length[..], &shape, &flat((at[2], at[3]), colour)].concat()
     }
 
+    /// One that changes the picture under it, with nothing to lay over it.
+    pub(crate) fn act(folder: &Path, item: serde_json::Value) -> String {
+        let shape = serde_json::json!({"at": [0, 0, 1, 1], "scale": 1, "item": item}).to_string();
+        let length = (shape.len() as u32).to_le_bytes();
+        let body = [&length[..], shape.as_bytes(), &flat((1, 1), [0; 4])].concat();
+        add(folder, &body, (320, 180)).unwrap()
+    }
+
     /// The same, in a draft: the picture it was pasted from goes first.
     pub(crate) fn lay(folder: &Path, kind: &str, at: [u32; 4], colour: [u8; 4]) -> String {
         let film = (320, 180);
@@ -564,7 +656,8 @@ pub(crate) mod tests {
         assert_eq!(size, (320, 180));
         let good = sample("rect", [10, 20, 30, 40], [255, 0, 0, 255]);
         for (why, bad) in [
-            ("kind", sample("mask", [10, 20, 30, 40], [0; 4])),
+            ("kind", sample("bubble", [10, 20, 30, 40], [0; 4])),
+            ("effect", sample("zoom", [10, 20, 30, 40], [0; 4])),
             ("outside", sample("rect", [300, 20, 30, 40], [0; 4])),
             ("pasted from nothing", sample("image", [0, 0, 8, 8], [0; 4])),
             ("empty", good[..20].to_vec()),
@@ -589,6 +682,7 @@ pub(crate) mod tests {
         let show = |picture: &str| Drawing {
             span: 0..10,
             picture: picture.into(),
+            ..Default::default()
         };
         project.drawings = vec![show(&last), show(&first), show(&last)];
         project.timeline().unwrap();
@@ -596,7 +690,7 @@ pub(crate) mod tests {
         let mut places = Vec::new();
         let names = project.drawings.iter().map(|d| d.picture.as_str());
         each(&dir, names, size, |_, open| {
-            let (at, picture) = open()?;
+            let (at, picture, _) = open()?;
             places.push((at, picture.dimensions()));
             Ok(())
         })

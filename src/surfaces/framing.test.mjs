@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, drawn, gap, moved, ramps, room, zoomOf, zoomRect } from "./framing.ts";
+import { around, drawn, gap, moved, ramps, room, stacked, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -40,6 +40,14 @@ test("a zoom placed at a mark stays between its neighbours", () => {
   assert.deepEqual(around(hidden, 135, 200, 10), { start: 130, end: 155 });
   assert.deepEqual(around(hidden, 130, 200, 10), { start: 130, end: 150 });
   assert.deepEqual(around(hidden, 125, 200, 10), { start: 117, end: 130 });
+});
+
+test("drawings that show together never share a row, and one that follows takes the row back", () => {
+  const span = (start, end) => ({ start, end });
+  assert.deepEqual(stacked([span(0, 10), span(5, 20), null, span(10, 12), span(11, 30), span(20, 25)]), [0, 1, 0, 0, 2, 0]);
+  // Whatever the order they were drawn in.
+  assert.deepEqual(stacked([span(20, 30), span(0, 20)]), [0, 0]);
+  assert.deepEqual(stacked([]), []);
 });
 
 test("a zoom stretched against its neighbours or shortened stays valid", () => {

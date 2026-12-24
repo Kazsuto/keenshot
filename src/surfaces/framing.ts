@@ -71,6 +71,19 @@ export function around(spans: Span[], at: number, duration: number, second: numb
   };
 }
 
+/** The row of each span, so that none covers another: the first one that is free, in the order they start. */
+export function stacked(spans: (Span | null)[]): number[] {
+  const free: number[] = [];
+  const rows = spans.map(() => 0);
+  const order = spans.flatMap((span, index) => (span ? [{ span, index }] : [])).sort((a, b) => a.span.start - b.span.start);
+  for (const { span, index } of order) {
+    const row = free.findIndex((end) => end <= span.start);
+    rows[index] = row < 0 ? free.length : row;
+    free[rows[index]] = span.end;
+  }
+  return rows;
+}
+
 /** Ramps that no longer fit `length` shrink together. */
 export function ramps(length: number, enter: number, exit: number) {
   const share = Math.min(1, length / Math.max(1, enter + exit));

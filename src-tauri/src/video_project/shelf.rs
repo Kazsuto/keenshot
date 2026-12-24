@@ -385,6 +385,7 @@ mod tests {
         next.drawings.push(drawings::Drawing {
             span: 0..100,
             picture: kept.clone(),
+            ..Default::default()
         });
         Slot::Recovery.save(&folder, &next).unwrap();
         assert!(store.save_current(id, &project, &root, "stale").is_err());

@@ -58,8 +58,14 @@ pub enum Change {
         index: Option<usize>,
         span: Range<i64>,
         picture: String,
+        #[serde(default)]
+        enter: i64,
+        #[serde(default)]
+        exit: i64,
     },
     RemoveDrawing(usize),
+    /// Takes the whole row out of the film, or puts it back.
+    HideDrawings(bool),
     /// Only in a film that has one to draw.
     Pointer(pointer::Look),
     Undo,
@@ -84,7 +90,8 @@ pub struct EditView {
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
     marks: Vec<Option<i64>>,
-    drawings: Vec<(Option<Range<i64>>, String)>,
+    drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
+    drawings_hidden: bool,
     pointer: Option<pointer::Look>,
     undo: bool,
     redo: bool,
@@ -102,6 +109,7 @@ struct State {
     marks: Vec<i64>,
     settled: Vec<i64>,
     drawings: Vec<drawings::Drawing>,
+    drawings_hidden: bool,
     pointer: Option<pointer::Pointer>,
 }
 
@@ -160,6 +168,7 @@ impl Editor {
                 marks: project.marks.clone(),
                 settled: project.settled.clone(),
                 drawings: project.drawings.clone(),
+                drawings_hidden: project.drawings_hidden,
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
@@ -233,8 +242,9 @@ impl Editor {
             drawings: project
                 .drawings
                 .iter()
-                .map(|d| (timeline.shown(&d.span), d.picture.clone()))
+                .map(|d| (timeline.shown(&d.span), d.clone()))
                 .collect(),
+            drawings_hidden: project.drawings_hidden,
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
@@ -395,16 +405,24 @@ impl Editor {
                         index,
                         span,
                         picture,
+                        enter,
+                        exit,
                     } => {
                         let old = index.and_then(|i| next.drawings.get(i)).map(|d| &d.span);
                         let span = placed(&timeline, &span, old)?;
                         put(
                             &mut next.drawings,
                             index,
-                            drawings::Drawing { span, picture },
+                            drawings::Drawing {
+                                span,
+                                picture,
+                                enter,
+                                exit,
+                            },
                         )?;
                     }
                     Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
+                    Change::HideDrawings(hidden) => next.drawings_hidden = hidden,
                     Change::Pointer(look) => {
                         next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
                     }
@@ -427,6 +445,7 @@ impl Editor {
         p.marks.clone_from(&self.state.marks);
         p.settled.clone_from(&self.state.settled);
         p.drawings.clone_from(&self.state.drawings);
+        p.drawings_hidden = self.state.drawings_hidden;
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision

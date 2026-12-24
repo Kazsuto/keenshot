@@ -354,7 +354,7 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
-  | { drawing: { index: number | null; span: Span; picture: string } } | { removeDrawing: number }
+  | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
   | { pointer: PointerLook };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
@@ -373,6 +373,8 @@ export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
   follow?: { sensitivity: number; softness: number };
 };
+/** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
+export type Drawn = { span: Span; picture: string; enter?: number; exit?: number };
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
 /** What an export would give. */
@@ -385,8 +387,8 @@ export type ProjectView = {
     zooms: [Span | null, Zoom][]; follows: boolean; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
     /** Zooms over the marks and double clicks, with the time of the first one, out of the film until accepted. `settled`: "suggestAgain" would bring some back. */
     suggestions: [Span, Zoom, number][]; settled: boolean;
-    /** From the back to the front, by the name of their record. */
-    drawings: [Span | null, string][];
+    /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */
+    drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
     /** Null when the film has the pointer it was recorded with, or none. */
     pointer: PointerLook | null;
     undo: boolean; redo: boolean;

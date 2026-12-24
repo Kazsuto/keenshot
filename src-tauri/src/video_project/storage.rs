@@ -396,6 +396,7 @@ impl Storage<'_> {
             marks: vec![],
             settled: vec![],
             drawings: vec![],
+            drawings_hidden: false,
             output_scale: 1.,
         })
     }
@@ -929,6 +930,7 @@ mod tests {
         project.drawings.push(drawings::Drawing {
             span: 0..100,
             picture: kept.clone(),
+            ..Default::default()
         });
         Slot::Saved.save(&folder, &project).unwrap();
         let torn = folder.join(Slot::Recovery.name());

@@ -894,6 +894,7 @@ fn revise<T>(
         && current.masks == next.masks
         && current.zooms == next.zooms
         && current.drawings == next.drawings
+        && current.drawings_hidden == next.drawings_hidden
         && current.pointer == next.pointer
     {
         let fps = session.screen.fps.load(Ordering::SeqCst);
@@ -1101,6 +1102,7 @@ mod tests {
         drawn.drawings.push(drawings::Drawing {
             span: 0..SECOND,
             picture: picture.clone(),
+            ..Default::default()
         });
         session.project = Arc::new(drawn);
         let track = session.project.audio[0].stream;
@@ -1227,6 +1229,8 @@ mod tests {
                 index: None,
                 span: 0..SECOND,
                 picture: "0".repeat(64),
+                enter: 0,
+                exit: 0,
             },
         );
         with_session("edits", |s| s.view.read_only = true).unwrap();
@@ -1561,7 +1565,11 @@ mod tests {
         let mut project = store.resume(drawn).unwrap().copy.project.clone();
         project.revision += 1;
         let span = 0..100;
-        project.drawings.push(drawings::Drawing { span, picture });
+        project.drawings.push(drawings::Drawing {
+            span,
+            picture,
+            ..Default::default()
+        });
         Slot::Recovery.save(&work, &project).unwrap();
         publish(&store, drawn, &project, &root, history).unwrap();
         let path = folder(drawn).join(drawings::NAME);
@@ -1649,6 +1657,7 @@ mod tests {
         project.drawings.push(drawings::Drawing {
             span: 0..SECOND,
             picture,
+            ..Default::default()
         });
         let rates = [Duration::from_secs(60), Duration::ZERO].map(|limit| rate(&project, limit));
         fs::remove_dir_all(root).unwrap();

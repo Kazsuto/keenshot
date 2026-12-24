@@ -100,7 +100,7 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
     let (wave, still) = match *kind {
         "wave" => (true, false),
         "play" => (false, false),
-        // One protected picture: whole, without its zoom, to aim at, without its drawings either, to draw on, or as
+        // One protected picture: whole, without its zoom, to aim at, with only the drawings that change it, to draw on, or as
         // in the film while the ruler moves.
         "still" | "bare" | "frame" => (false, true),
         "drawing" => {
@@ -156,7 +156,12 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
             options.zooms.clear();
         }
         if *kind == "bare" {
-            options.drawings.clear();
+            // The page draws the others itself, over what these do to the picture.
+            let project = &session.project;
+            let at = project.timeline()?.source_at(range.start);
+            let folder = copy.source.parent().ok_or("missing project")?;
+            let at = at.ok_or("invalid preview")?;
+            options.drawings = drawings::acting(folder, &project.drawings, at, project.size)?;
         }
         let side = if aim { 1920. } else { 960. };
         picture(copy, &session.project, options, range.start, side, stale)?.0

@@ -164,6 +164,8 @@ The drawings made over a recording are not in the picture of `source.mp4`. The `
 | `drawings` | array | Up to 1,000 objects, from the back to the front. Left out when there are none. |
 | `drawings[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns: from `start`, up to `end` not included. Cuts don't change them. |
 | `drawings[].picture` | string | The SHA-256 of its record in `drawings.bin`, in 64 lowercase hexadecimal digits. |
+| `drawings[].enter`, `drawings[].exit` | number | How long it takes to appear and to go away, inside `span`, in units of 100 ns. Together, no longer than `span`. Left out when 0. |
+| `drawingsHidden` | boolean | `true` keeps every drawing out of the preview and the exports. Left out when `false`. |
 
 `drawings.bin` is a sequence of up to 100,000 records, 1 GiB in all. Each one starts with the 32 bytes of the SHA-256 of its body and the length of that body, an unsigned 32-bit little-endian integer. The body follows. It is one of two things:
 
@@ -177,13 +179,23 @@ The shape is UTF-8 JSON, 2 MiB at most:
 | `at` | array | Left, top, width and height of the picture, in pixels of the film. It stays inside the film, and the PNG has exactly that size. |
 | `scale` | number | What the sizes of the item are multiplied by. Above 0, up to 100. |
 | `pasted` | string | For the kind `image` only: the SHA-256 of the pasted picture's record, in 64 lowercase hexadecimal digits. |
-| `item` | object | An annotation as in `items` above, of the kind `pencil`, `hl`, `arrow`, `rect`, `rectf`, `ell`, `ellf`, `text` or `image`. Its positions are in pixels of the film. |
+| `item` | object | An annotation as in `items` above, of the kind `pencil`, `hl`, `arrow`, `rect`, `rectf`, `ell`, `ellf`, `text`, `image`, `count`, `mask`, `zoom` or `spot`. Its positions are in pixels of the film. |
+
+Three kinds change the film under them, between `x1`, `y1` and `x2`, `y2`. Their `value` is required:
+
+| Kind | Effect | `value` |
+| --- | --- | --- |
+| `mask` | Mosaic | Strength, from 1 to 10 |
+| `zoom` | Loupe | Magnification, from 1 to 10 |
+| `spot` | Spotlight | Darkness around it in percent, from 0 to 100 |
+
+KeenShot applies them in this order, whatever their place in `drawings`, to the film once its masks are on it, and before the other drawings. A loupe never shows what a mask hides, nor another loupe. All the spotlights of an instant share one veil.
 
 A PNG has sides of 8,192 pixels at most and 33,554,432 pixels in all. It takes at most 4 bytes for each of its pixels, plus 1 MiB.
 
 A record never changes: a drawing that is moved or recoloured gets a new one. When two records have the same SHA-256, the last one counts: it replaces one that was damaged. Saving a project keeps only the records it needs. When the file is full, the draft drops the records that neither the film nor an undo needs.
 
-A project opens without a drawing whose record is missing, damaged or outside these limits, and KeenShot says so. A project without `drawings` opens with none, and a build older than this field refuses a project that has it.
+A project opens without a drawing whose record is missing, damaged or outside these limits, and KeenShot says so. A project without `drawings` opens with none. A build older than one of these fields refuses a project that has it.
 
 ## Example
 

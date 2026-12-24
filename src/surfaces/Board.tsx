@@ -1,12 +1,12 @@
 import { type PointerEvent, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { type HandleKey, type Point, fieldStyle, frame, handlesOf, hits, make, moved, tiny } from "../editor/annotations";
-import { type Drawing, type Pen, type Size, type Stroke, finished, followed, fresh, paint, penned, pulled, rotated, sized, started, stretched } from "../editor/board";
+import { type Drawing, type Pen, type Size, type Stroke, acts, finished, followed, fresh, paint, penned, pulled, rotated, sized, started, stretched } from "../editor/board";
 import type { Rect } from "../commands";
 import { t } from "../i18n";
 
 export type BoardHandle = {
-  /** Gives the picked drawing another colour, size (1 to 3) or turn, and nothing else. */
-  restyle: (change: { color?: string; size?: number; turn?: number }) => void;
+  /** Gives the picked drawing another colour, size (1 to 3), turn or value, and nothing else. */
+  restyle: (change: { color?: string; size?: number; turn?: number; value?: number }) => void;
 };
 
 type Draft = Pick<Drawing, "id" | "item" | "scale" | "pasted">;
@@ -16,10 +16,10 @@ type Gesture = { next?: Draft } & ({ stroke: Stroke } | { grab: Point; one: Draw
 /**
  * The drawings over a film, or over a picture of it, and the hand that draws them. It keeps none: each change goes to
  * `onPut` as a finished drawing. `keys`: it can be used from the keyboard, where it may have it. `masks`: what the film
- * hides now, drawings included.
+ * hides now, drawings included. `number`: what the next counter says.
  */
-export function Board({ film, scale, pen, active, items, masks, picked, keys, full, onPick, onPut, onRemove, onTyping, ref }: {
-  film: Size; scale: number; pen: Pen; active: boolean; items: Drawing[]; masks?: Rect[]; picked?: number; keys?: boolean; full?: boolean;
+export function Board({ film, scale, pen, active, items, masks, picked, keys, full, number = 1, onPick, onPut, onRemove, onTyping, ref }: {
+  film: Size; scale: number; pen: Pen; active: boolean; items: Drawing[]; masks?: Rect[]; picked?: number; keys?: boolean; full?: boolean; number?: number;
   onPick: (id?: number) => void; onPut: (one: Drawing) => void; onRemove: (id: number) => void; onTyping?: (on: boolean) => void; ref?: Ref<BoardHandle>;
 }) {
   const sheet = useRef<HTMLDivElement>(null);
@@ -56,6 +56,17 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
       } else ctx.drawImage(one.flat, one.at[0], one.at[1]);
     }
     if (live && !placed) ctx.drawImage(live, 0, 0);
+    // The film shows it once it is finished: its place is enough until then.
+    if (draft && acts(draft.item)) {
+      const box = frame(draft.item, draft.scale);
+      ctx.lineWidth = 2 * Math.max(1, draft.scale);
+      for (const [color, dash] of [["#000", 0], ["#fff", 6 * ctx.lineWidth]] as const) {
+        ctx.strokeStyle = color;
+        ctx.setLineDash(dash ? [dash] : []);
+        ctx.strokeRect(box.x, box.y, box.w, box.h);
+      }
+      ctx.setLineDash([]);
+    }
     ctx.fillStyle = "#000";
     for (const [x, y, right, bottom] of masks ?? []) {
       const [left, top] = [Math.floor(x), Math.floor(y)];
@@ -100,11 +111,11 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
 
   const one = items.find(({ id }) => id === picked);
   useImperativeHandle(ref, () => ({
-    restyle: ({ color, size, turn }) => {
+    restyle: ({ color, size, turn, value }) => {
       if (!one || typing || !active) return;
       const { kind } = one.item;
-      const usual = size && penned(kind, { ...pen, size }).size;
-      const settings = kind === "image" ? {} : { ...(color && { color }), ...(usual && { size: usual }) };
+      const usual = penned(kind, { ...pen, size: size ?? 2 });
+      const settings = kind === "image" ? {} : { ...(color && usual.color && { color }), ...(size && usual.size && { size: usual.size }), ...(value !== undefined && { value }) };
       if (!turn && !Object.keys(settings).length) return;
       const item = { ...one.item, ...settings };
       put({ ...one, item: turn ? rotated(item, one.scale, turn) : item });
@@ -115,7 +126,11 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
     const box = sheet.current!.getBoundingClientRect();
     return { x: ((e.clientX - box.left) * w) / box.width, y: ((e.clientY - box.top) * h) / box.height };
   };
-  const under = (p: Point) => [...items].reverse().find(({ item, scale }) => hits(item, p, scale, 8 / k));
+  const under = (p: Point) => {
+    const all = items.filter(({ item, scale }) => hits(item, p, scale, 8 / k)).reverse();
+    // What changes the film is under all that is drawn on it.
+    return all.find(({ item }) => !acts(item)) ?? all[0];
+  };
   const type = (next: Draft) => {
     onPick();
     setDraft(next);
@@ -145,6 +160,7 @@ export function Board({ film, scale, pen, active, items, masks, picked, keys, fu
         e.preventDefault();
         return type({ id, scale, item });
       }
+      if (pen.tool === "count") return put({ id, scale, item: { ...item, value: number } });
       gesture.current = { stroke: started(item, p) };
     }
     sheet.current!.setPointerCapture(e.pointerId);
