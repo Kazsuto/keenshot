@@ -213,8 +213,11 @@ mod tests {
     use crate::video_project::tests::scratch;
     use serde_json::{json, Value};
 
-    /// A film of 30 s, 320 by 180, and the journal of what these say: a time in tenths of a second, then a place.
-    fn film(name: &str, events: &[(i64, Option<(u32, u32, Motion)>)]) -> (Project, Vec<Moment>) {
+    /// A time in tenths of a second, then what happened and where.
+    type Said = (i64, Option<(u32, u32, Motion)>);
+
+    /// A film of 30 s, 320 by 180, and the journal of what these say.
+    fn film(name: &str, events: &[Said]) -> (Project, Vec<Moment>) {
         let folder = scratch(&format!("suggested-{name}"));
         let mut file = File::create_new(folder.join(NAME)).unwrap();
         for (at, event) in events {
@@ -233,7 +236,7 @@ mod tests {
         (project, found)
     }
 
-    fn twice(at: i64, x: u32, y: u32) -> [(i64, Option<(u32, u32, Motion)>); 2] {
+    fn twice(at: i64, x: u32, y: u32) -> [Said; 2] {
         [at, at + 2].map(|at| (at, Some((x, y, Down(Left)))))
     }
 
@@ -317,7 +320,7 @@ mod tests {
 
         // A cut takes the moment it removes and moves the later ones. A mark removed takes its own.
         let mut edited = project.clone();
-        edited.cuts = vec![9 * SECOND..11 * SECOND];
+        edited.cuts.push(9 * SECOND..11 * SECOND);
         edited.marks.clear();
         let later = [
             one(20, 60, 50.5, 50.5),
@@ -344,7 +347,7 @@ mod tests {
             exit: 0,
             smooth: false,
         };
-        edited.cuts = vec![16 * SECOND..17 * SECOND];
+        edited.cuts.push(16 * SECOND..17 * SECOND);
         edited.zooms = vec![
             zoom(3 * SECOND..35 * SECOND / 10),
             zoom(95 * SECOND / 10..105 * SECOND / 10),
@@ -411,7 +414,7 @@ mod tests {
         assert_eq!(shown(&first, &found), [all[0], all[2]]);
         assert!(first.zooms.is_empty() && again(&first));
         let mut cut = first.clone();
-        cut.cuts = vec![11 * SECOND..19 * SECOND];
+        cut.cuts.push(11 * SECOND..19 * SECOND);
         assert_eq!(shown(&cut, &found).len(), 2);
 
         // Accepted as the page sends it, then deleted: it was an answer too.
