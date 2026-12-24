@@ -17,6 +17,7 @@ mod admission;
 pub(crate) mod editing;
 pub(crate) use admission::digest;
 pub(crate) mod drawings;
+pub(crate) mod follow;
 pub(crate) mod gestures;
 mod mp4;
 pub(crate) mod pointer;
@@ -192,6 +193,11 @@ impl Project {
         (width, (height as u32 & !1).max(2))
     }
 
+    /// It follows a pointer whose journal is gone.
+    fn lost(&self, zoom: &Zoom) -> bool {
+        zoom.follow.is_some() && self.gestures.is_none()
+    }
+
     fn same_source(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.gestures == other.gestures
@@ -241,7 +247,7 @@ impl Project {
         if self
             .zooms
             .iter()
-            .any(|zoom| !zoom.valid(self.size, self.duration))
+            .any(|zoom| !zoom.valid(self.size, self.duration) || self.lost(zoom))
         {
             return Err("invalid zoom".into());
         }
@@ -590,6 +596,7 @@ pub(crate) mod tests {
             enter: 0,
             exit: 0,
             smooth: true,
+            follow: None,
         };
         // Four to six seconds of the film hide the cut from five to seven.
         let across = || 4 * SECOND..6 * SECOND;
@@ -818,6 +825,7 @@ pub(crate) mod tests {
             enter: SECOND,
             exit: SECOND,
             smooth: false,
+            follow: None,
         });
         type Spoil = fn(&mut crate::timeline::Zoom);
         let read = |project: &Project| {
@@ -842,6 +850,21 @@ pub(crate) mod tests {
             let mut project = zoomed.clone();
             spoil(&mut project.zooms[0]);
             assert_eq!(read(&project).unwrap_err(), "invalid zoom", "{name}");
+        }
+        let mut following = zoomed.clone();
+        following.zooms[0].follow = Some(crate::timeline::Follow {
+            sensitivity: 100,
+            softness: 100,
+        });
+        // Without the journal there is nothing to follow.
+        assert_eq!(read(&following).unwrap_err(), "invalid zoom");
+        following.gestures = Some([0; 32]);
+        assert_eq!(read(&following).unwrap(), following);
+        for field in ["sensitivity", "softness"] {
+            let mut hostile = serde_json::to_value(&following).unwrap();
+            hostile["zooms"][0]["follow"][field] = 101.into();
+            let hostile: Project = serde_json::from_value(hostile).unwrap();
+            assert_eq!(hostile.timeline().err().unwrap(), "invalid zoom", "{field}");
         }
         let mut invalid = edit();
         for n in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {

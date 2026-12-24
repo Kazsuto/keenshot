@@ -1202,6 +1202,7 @@ mod tests {
             enter: 0,
             exit: 0,
             smooth: false,
+            follow: None,
         };
         let retired = std::cell::Cell::new(0);
         let edit = |grant: &str, change| {

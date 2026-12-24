@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, SeekFrom};
 /// the journal from its beginning.
 const BACK: i64 = 30 * SECOND;
 /// Far more than a mouse sends in that time. A received journal can hold anything.
-const MOST: usize = 400_000;
+pub(super) const MOST: usize = 400_000;
 const PRESS: i64 = SECOND * 8 / 100;
 const RELEASE: i64 = SECOND * 15 / 100;
 /// How much smaller the pointer gets while a button is held.
@@ -32,7 +32,7 @@ const HALO: f64 = 20.;
 const WAVE: [f64; 2] = [5., 28.];
 const RING: f64 = 3.;
 /// The longest a picture of a moving film lasts.
-const PICTURE: i64 = SECOND / 30;
+pub(super) const PICTURE: i64 = SECOND / 30;
 /// The most waves of one picture.
 const WAVES: usize = 32;
 const FADE: i64 = SECOND * 3 / 10;
@@ -141,15 +141,15 @@ impl Pointer {
 }
 
 /// The rows of the journal around one moment.
-struct Trail {
-    file: BufReader<File>,
+pub(super) struct Trail {
+    pub file: BufReader<File>,
     /// From the last one before the window to the first one after it.
     events: VecDeque<Event>,
     ended: bool,
 }
 
 impl Trail {
-    fn open(folder: &Path) -> Result<Self, String> {
+    pub fn open(folder: &Path) -> Result<Self, String> {
         Ok(Self {
             file: BufReader::new(admission::member(folder, NAME)?),
             events: VecDeque::new(),
@@ -157,7 +157,7 @@ impl Trail {
         })
     }
 
-    fn row(input: &mut impl BufRead) -> Result<Option<(Event, u64)>, String> {
+    pub fn row(input: &mut impl BufRead) -> Result<Option<(Event, u64)>, String> {
         let mut row = Vec::new();
         let read = input.take(MAX_ROW).read_until(b'\n', &mut row);
         if read.map_err(text)? == 0 {
@@ -168,7 +168,7 @@ impl Trail {
     }
 
     /// Where the last row before `at` starts, or the first of all, and where the next one does.
-    fn find(&mut self, at: i64) -> Result<(u64, u64), String> {
+    pub fn find(&mut self, at: i64) -> Result<(u64, u64), String> {
         let end = self.file.get_ref().metadata().map_err(text)?.len();
         let (mut before, mut low, mut high, mut found) = (0, 0, end, end);
         while low < high {
@@ -241,7 +241,7 @@ struct State {
 }
 
 /// When and where a film hides what it shows, in its own pixels.
-type Mask = (Range<i64>, [f64; 4]);
+pub(super) type Mask = (Range<i64>, [f64; 4]);
 
 /// Whether a mask covers this place in the picture `shown`: all of it, like what the mask paints.
 fn masked(masks: &[Mask], shown: &Range<i64>, [x, y]: [f64; 2]) -> bool {

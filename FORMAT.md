@@ -108,6 +108,14 @@ A video project is a folder, separate from the `.keenshot` file above. Its `proj
 
 A project without `marks` opens with none. A build older than this field refuses a project that has it.
 
+An item of `zooms` can follow the pointer recorded in `gestures.jsonl`, described below. The project stores how it follows, never where it goes.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `follow` | object | The frame starts around `center`, then goes with the pointer. It needs `gestures` and goes when they are erased. Left out, the frame stays around `center`. |
+| `follow.sensitivity` | number | In percent, 0 to 100: `100` keeps the pointer in the middle, `0` only moves the frame when the pointer comes near its edges. |
+| `follow.softness` | number | In percent, 0 to 100: how long each move of the frame takes. |
+
 KeenShot suggests zooms over the marks and the double clicks found in `gestures.jsonl`, described below. It works them out each time the project opens and stores none of them, only the moments already answered.
 
 | Field | Type | Meaning |

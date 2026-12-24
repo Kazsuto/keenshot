@@ -1,4 +1,5 @@
 use super::*;
+use crate::timeline::Follow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use suggestions::Moment;
@@ -30,6 +31,8 @@ pub enum Change {
         enter: i64,
         exit: i64,
         smooth: bool,
+        #[serde(default)]
+        follow: Option<Follow>,
     },
     ZoomFactor(f64),
     RemoveZoom(usize),
@@ -72,6 +75,8 @@ pub struct EditView {
     splits: Vec<i64>,
     // Where each item shows, or nowhere once its passage is all cut.
     zooms: Vec<(Option<Range<i64>>, Zoom)>,
+    /// Whether they can follow the pointer: its journal is there.
+    follows: bool,
     /// With the first moment each one answers, on the same clock.
     suggestions: Vec<(Range<i64>, Zoom, i64)>,
     /// Whether `SuggestAgain` would bring any back.
@@ -208,6 +213,7 @@ impl Editor {
                 .iter()
                 .map(|zoom| (timeline.shown(&zoom.span), zoom.clone()))
                 .collect(),
+            follows: project.gestures.is_some(),
             suggestions: propose(&project.settled)
                 .into_iter()
                 .map(|s| (s.shown, s.zoom, s.at))
@@ -319,6 +325,7 @@ impl Editor {
                         enter,
                         exit,
                         smooth,
+                        follow,
                     } => {
                         let old = index.and_then(|i| next.zooms.get(i)).map(|z| &z.span);
                         let zoom = Zoom {
@@ -328,6 +335,7 @@ impl Editor {
                             enter,
                             exit,
                             smooth,
+                            follow,
                         };
                         let span = zoom.span.clone();
                         put(&mut next.zooms, index, zoom)?;

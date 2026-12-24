@@ -16,6 +16,8 @@ use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt64, PROPVA
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::text;
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+use crate::video_project::follow::Camera;
 
 /// Audio samples per second, of every track.
 pub const RATE: u32 = 48_000;
@@ -2159,12 +2161,16 @@ fn render_to(
     let offset = portion.start;
     // From the first picture of the portion to its last one, on the source clock.
     let of = |at| timeline.source_at(at).ok_or("invalid preview range");
-    let mut drawn = Drawn::open(
-        from,
-        trial,
-        source,
-        &(of(portion.start)?..of(portion.end - 1)?.saturating_add(1)),
-    )?;
+    let pictures = of(portion.start)?..of(portion.end - 1)?.saturating_add(1);
+    let mut drawn = Drawn::open(from, trial, source, &pictures)?;
+    let mut cameras = Vec::new();
+    for zoom in &trial.zooms {
+        let near = zoom.span.start < pictures.end && zoom.span.end > pictures.start;
+        let camera = near
+            .then(|| Camera::open(from, zoom, &trial.masks, source, timeline))
+            .transpose()?;
+        cameras.push(camera.flatten());
+    }
     let mut pointer = trial
         .pointer
         .as_ref()
@@ -2323,10 +2329,13 @@ fn render_to(
             }
             let mut moving =
                 drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
+            // From one picture before: a portion that starts in the middle of a move ends it like the export.
+            let since = shown.start - SECOND / i64::from(fps)..shown.end;
             if let Some(pointer) = &mut pointer {
-                // From one picture before: a portion that starts in the middle of a move ends it like the export.
-                let since = shown.start - SECOND / i64::from(fps);
-                moving |= pointer.moves(&(since..shown.end))?;
+                moving |= pointer.moves(&since)?;
+            }
+            for camera in cameras.iter_mut().flatten() {
+                moving |= camera.moves(&since)?;
             }
             let mut index = if moving {
                 i128::from(shown.start - grid) * i128::from(fps) / i128::from(SECOND)
@@ -2351,10 +2360,16 @@ fn render_to(
                 if moving && until - next >= SECOND / i64::from(fps) / 2 {
                     end = next;
                 }
-                let crop = trial
-                    .zooms
-                    .iter()
-                    .find_map(|zoom| zoom.crop(instant, source));
+                let mut crop = None;
+                for (zoom, camera) in trial.zooms.iter().zip(&mut cameras) {
+                    crop = match camera {
+                        Some(camera) => camera.crop(instant, source)?,
+                        None => zoom.crop(instant, source),
+                    };
+                    if crop.is_some() {
+                        break;
+                    }
+                }
                 let mut painted = None;
                 if layered {
                     let mut copy = match end == until {
@@ -3047,6 +3062,7 @@ pub(crate) mod tests {
                 enter: SECOND,
                 exit: SECOND / 2,
                 smooth: true,
+                follow: None,
             }],
             ..Default::default()
         };
@@ -3195,6 +3211,7 @@ pub(crate) mod tests {
                 enter: SECOND / 2,
                 exit: SECOND / 2,
                 smooth: false,
+                follow: None,
             }],
             ..Default::default()
         };
@@ -3213,6 +3230,61 @@ pub(crate) mod tests {
             let expected = 160. * 2_f64.powf(ramp);
             assert!((edge as f64 - expected).abs() <= 2., "{at}: {edge}");
         }
+        drop(reader);
+
+        // The same pictures under a frame that goes with the pointer, in the film and in one picture alone.
+        use crate::video_project::gestures::{Event, Motion::Move, Shape::Arrow, NAME};
+        let mut journal = File::create_new(dir.join(NAME)).unwrap();
+        for (at, x) in [(0, 10), (SECOND, 310)] {
+            let event = Event(at, Some((x, 90, Arrow, Move)));
+            event.append(&mut journal).unwrap();
+        }
+        drop(journal);
+        let trial = |portion| ProjectTrial {
+            zooms: vec![crate::timeline::Zoom {
+                span: 0..2 * SECOND,
+                center: [80., 90.],
+                factor: 2.,
+                enter: 0,
+                exit: 0,
+                smooth: false,
+                follow: Some(crate::timeline::Follow {
+                    sensitivity: 0,
+                    softness: 50,
+                }),
+            }],
+            portion,
+            ..Default::default()
+        };
+        let film = dir.join("followed.mp4");
+        render_trial(&path, &film, &edit, &[], 0, &trial(None)).unwrap();
+        let bright = |row: &mut dyn Iterator<Item = u8>| row.filter(|p| *p > 125).count() as i64;
+        let mut reader = Frames::decode(&film, None, true).unwrap();
+        let mut edges = Vec::new();
+        while let Some((_, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+            let row = &pixels.as_chunks::<4>().0[320 * 90..320 * 91];
+            edges.push(bright(&mut row.iter().map(|p| p[0])));
+        }
+        assert_eq!(edges.len(), 60);
+        assert!(edges[..15].iter().all(|edge| *edge >= 318), "{edges:?}");
+        assert!(edges[46..].iter().all(|edge| *edge <= 2), "{edges:?}");
+        assert!(edges[20..40].windows(2).any(|e| e[0] - e[1] > 5));
+        assert!(
+            edges
+                .windows(2)
+                .all(|e| (0..80).contains(&(e[0] - e[1] + 2))),
+            "{edges:?}"
+        );
+        for n in [3, 25, 29, 33, 50] {
+            let (image, _) =
+                project_still(&path, &edit, trial(None), boundary(n, 30), || false).unwrap();
+            let edge = bright(&mut (0..320).map(|x| image.get_pixel(x, 90)[0]));
+            assert!(
+                (edge - edges[n as usize]).abs() <= 2,
+                "{n}: {edge} {edges:?}"
+            );
+        }
+        drop(reader);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3469,6 +3541,7 @@ pub(crate) mod tests {
                     enter: 0,
                     exit: 0,
                     smooth: false,
+                    follow: None,
                 })),
                 drawings: vec![drawings::Drawing {
                     span: span.clone(),
