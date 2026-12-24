@@ -3,7 +3,14 @@
 import { type HandleKey, type Item, type Kind, type Point, type Settings, DEFAULTS, ROTATES, bounds, centre, clamp, curvePoints, dragged, drawn, extent, frame, make, render, turn } from "./annotations";
 
 export const DRAW_TOOLS = ["select", "pencil", "hl", "arrow", "rect", "rectf", "ell", "ellf", "text"] as const;
-export type DrawTool = (typeof DRAW_TOOLS)[number];
+/** Those of a project: the last three change the picture of the film under them, so they need one that is there. */
+export const PROJECT_TOOLS = [...DRAW_TOOLS, "count", "zoom", "spot", "mask"] as const;
+export type DrawTool = (typeof PROJECT_TOOLS)[number];
+/** What the core does to the picture under the drawings, which the page asks it for. */
+export const acts = ({ kind }: Pick<Item, "kind">) => kind === "zoom" || kind === "spot" || kind === "mask";
+/** It has nothing of its own to lay over the film. */
+const bare = ({ kind }: Pick<Item, "kind">) => kind === "spot" || kind === "mask";
+export const turns = (item: Pick<Item, "kind">) => !acts(item) && item.kind !== "count";
 /** `size`: 1 to 3. */
 export type Pen = { tool: DrawTool; color: string; size: number };
 type Picture = ImageBitmap | OffscreenCanvas;
@@ -41,6 +48,7 @@ const blank = ([w, h]: Size) => {
 
 /** The item alone, on nothing, at the size of the film. */
 export function paint(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, film: Size, { item, scale, pasted }: Pick<Drawing, "item" | "scale" | "pasted">, typing = false) {
+  if (bare(item)) return ctx.clearRect(0, 0, ...film);
   const pictures = new Map(pasted && [[item.src, pasted.picture]]);
   render(ctx, { base: blank(film), pixels: null as unknown as ImageData, scale, pictures }, [item], typing ? item.id : undefined);
 }
@@ -49,7 +57,7 @@ export function paint(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingCo
 export function place(item: Item, scale: number, [w, h]: Size): Drawing["at"] | null {
   // The bounds only know the middle of a curve, which can swell past it.
   const box = item.kind === "arrow" ? extent(curvePoints(item)) : bounds(item, scale);
-  const room = item.kind === "image" ? 1 : item.size * scale * (item.kind === "arrow" ? 3 : 1) + 8 * Math.max(1, scale);
+  const room = item.kind === "image" || bare(item) ? 1 : item.kind === "zoom" ? 16 * Math.max(1, scale) : item.size * scale * (item.kind === "arrow" ? 3 : 1) + 8 * Math.max(1, scale);
   const [x, y] = [clamp(Math.floor(box.x - room), 0, w), clamp(Math.floor(box.y - room), 0, h)];
   const [right, bottom] = [clamp(Math.ceil(box.x + box.w + room), 0, w), clamp(Math.ceil(box.y + box.h + room), 0, h)];
   return right > x && bottom > y ? [x, y, right - x, bottom - y] : null;
@@ -150,6 +158,8 @@ export async function pastedOn(film: Size, { name, png }: { name: string; png: U
 
 /** What the pen gives an item of `kind`. */
 export const penned = (kind: Kind, { color, size }: Pen): Settings => {
+  // The ring of a loupe keeps its white, as in the editor.
+  if (acts({ kind })) return {};
   const usual = DEFAULTS[kind].size;
   return { color, ...(usual && { size: usual * [0.5, 1, 2][size - 1] }) };
 };
@@ -201,6 +211,7 @@ export function followed(stroke: Stroke, p: Point, shift: boolean): Stroke {
 
 /** An item turned about its centre. */
 export function rotated(item: Item, scale: number, angle: number): Item {
+  if (!turns(item)) return item;
   if (ROTATES.includes(item.kind)) return { ...item, rot: item.rot + angle };
   const c = centre(frame(item, scale));
   const [a, b] = [turn({ x: item.x1, y: item.y1 }, c, angle), turn({ x: item.x2, y: item.y2 }, c, angle)];
@@ -210,7 +221,9 @@ export function rotated(item: Item, scale: number, angle: number): Item {
 /** An item stretched from its first corner or point, for the keyboard. */
 export function stretched(item: Item, dx: number, dy: number, scale: number): Item {
   const box = frame(item, scale);
-  if (item.kind === "text") return { ...item, size: Math.max(4, item.size + (dx + dy) / scale) };
+  if (item.kind === "text" || item.kind === "count") return { ...item, size: Math.max(4, item.size + (dx + dy) / scale) };
+  // A loupe stays round.
+  if (item.kind === "zoom") dx = dy = dx + dy;
   if (item.points.length) {
     const [fx, fy] = [box.w ? Math.max(1, box.w + dx) / box.w : 1, box.h ? Math.max(1, box.h + dy) / box.h : 1];
     return { ...item, points: item.points.map((p) => ({ x: box.x + (p.x - box.x) * fx, y: box.y + (p.y - box.y) * fy })) };

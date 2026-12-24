@@ -17,6 +17,7 @@ mod admission;
 pub(crate) mod editing;
 pub(crate) use admission::digest;
 pub(crate) mod drawings;
+pub(crate) mod effects;
 pub(crate) mod follow;
 pub(crate) mod gestures;
 mod mp4;
@@ -139,6 +140,9 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, { drawings::MAX }>"
     )]
     pub drawings: Vec<drawings::Drawing>,
+    /// The film leaves them all aside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawings_hidden: bool,
     /// Only 1 until an export applies it.
     pub output_scale: f64,
 }
@@ -161,7 +165,7 @@ impl Project {
             masks: self.masks.clone(),
             silence: self.silence.clone(),
             zooms: self.zooms.clone(),
-            drawings: self.drawings.clone(),
+            drawings: self.shown_drawings().to_vec(),
             pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             ..Default::default()
@@ -181,11 +185,19 @@ impl Project {
         (options, levels)
     }
 
+    fn shown_drawings(&self) -> &[drawings::Drawing] {
+        if self.drawings_hidden {
+            &[]
+        } else {
+            &self.drawings
+        }
+    }
+
     /// The preview's largest size. Protection, framing and drawings need every
     /// source pixel, so only a film without them is shrunk while it is decoded. The pointer is drawn at any size.
     pub fn preview_size(&self) -> (u32, u32) {
         let (w, h) = self.size;
-        if !(self.masks.is_empty() && self.zooms.is_empty() && self.drawings.is_empty()) {
+        if !(self.masks.is_empty() && self.zooms.is_empty() && self.shown_drawings().is_empty()) {
             return media::halved(self.size);
         }
         let width = ((w / 2) & !1).clamp(2, 640);
@@ -267,10 +279,7 @@ impl Project {
             return Err("invalid settled moment".into());
         }
         if self.drawings.len() > drawings::MAX
-            || self
-                .drawings
-                .iter()
-                .any(|d| invalid(&d.span) || !drawings::named(&d.picture))
+            || self.drawings.iter().any(|d| !d.valid(self.duration))
         {
             return Err("invalid drawing".into());
         }
@@ -423,6 +432,7 @@ pub(crate) mod tests {
             marks: Vec::new(),
             settled: Vec::new(),
             drawings: Vec::new(),
+            drawings_hidden: false,
             output_scale: 1.,
         }
     }
@@ -767,6 +777,8 @@ pub(crate) mod tests {
             // On the output: 5 to 7 s of the source are cut.
             span: 4 * SECOND..6 * SECOND,
             picture: picture.repeat(64),
+            enter: SECOND,
+            exit: 0,
         };
         assert!(editor.clone().apply(&project, put(Some(0), "a")).is_err());
         assert!(editor.clone().apply(&project, put(None, "g")).is_err());
@@ -784,6 +796,54 @@ pub(crate) mod tests {
         let view = serde_json::to_value(editor.view(&back).unwrap()).unwrap();
         let shown = serde_json::json!({"start": 4 * SECOND, "end": 6 * SECOND});
         assert_eq!(view["drawings"][0][0], shown);
+
+        // The row leaves the film and comes back, with all it holds.
+        let hidden = editor.apply(&back, Change::HideDrawings(true)).unwrap();
+        assert_eq!(hidden.drawings, back.drawings);
+        assert!(hidden.render_settings(None).0.drawings.is_empty());
+        let read: Project = serde_json::from_slice(&serde_json::to_vec(&hidden).unwrap()).unwrap();
+        assert!(read == hidden && read.preview_size() == project.preview_size());
+        let shown = editor.apply(&hidden, Change::Undo).unwrap();
+        assert_eq!(shown.render_settings(None).0.drawings, back.drawings);
+    }
+
+    #[test]
+    fn a_drawing_appears_and_goes_away_at_its_own_pace() {
+        let project: Project = serde_json::from_str(UNMARKED).unwrap();
+        let one = |enter, exit| drawings::Drawing {
+            span: SECOND..3 * SECOND,
+            picture: "a".repeat(64),
+            enter,
+            exit,
+        };
+        let fading = one(SECOND, SECOND / 2);
+        for (at, share) in [
+            (SECOND - 1, 0),
+            (SECOND, 0),
+            (SECOND * 3 / 2, 128),
+            (2 * SECOND, 255),
+            (SECOND * 5 / 2, 255),
+            (SECOND * 11 / 4, 128),
+            (3 * SECOND, 0),
+        ] {
+            assert_eq!(fading.share(at), share, "{at}");
+        }
+        assert_eq!(one(0, 0).share(SECOND), 255);
+        assert_eq!(one(0, 0).share(3 * SECOND - 1), 255);
+        assert!(!one(0, 0).fades(&(0..4 * SECOND)));
+        assert!(!fading.fades(&(2 * SECOND..SECOND * 5 / 2)));
+        assert!(fading.fades(&(2 * SECOND..SECOND * 5 / 2 + 1)));
+        for (enter, exit, good) in [
+            (SECOND, SECOND, true),
+            (SECOND, SECOND + 1, false),
+            (-1, 0, false),
+            (0, -1, false),
+            (i64::MAX, 1, false),
+        ] {
+            let mut film = project.clone();
+            film.drawings = vec![one(enter, exit)];
+            assert_eq!(film.timeline().is_ok(), good, "{enter} {exit}");
+        }
     }
 
     #[test]

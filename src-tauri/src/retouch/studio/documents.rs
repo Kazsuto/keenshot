@@ -894,6 +894,7 @@ fn revise<T>(
         && current.masks == next.masks
         && current.zooms == next.zooms
         && current.drawings == next.drawings
+        && current.drawings_hidden == next.drawings_hidden
         && current.pointer == next.pointer
     {
         let fps = session.screen.fps.load(Ordering::SeqCst);
@@ -1101,6 +1102,7 @@ mod tests {
         drawn.drawings.push(drawings::Drawing {
             span: 0..SECOND,
             picture: picture.clone(),
+            ..Default::default()
         });
         session.project = Arc::new(drawn);
         let track = session.project.audio[0].stream;
@@ -1151,6 +1153,8 @@ mod tests {
             shape("older", &picture),
             shape("initial", &"0".repeat(64)),
         ];
+        let number = |grant: &str| portion("portions", &format!("{grant}/number/5/0/1/mix"));
+        let numbers = [number("initial"), number("older")];
         let end = format!("initial/frame/3/{}/{film}/mix", film - 1);
         let end = portion("portions", &end);
         let play = read("play", 1, "mix");
@@ -1159,6 +1163,9 @@ mod tests {
         assert!(missing.is_err());
         assert!(wave.is_ok(), "{:?}", wave.err());
         assert!(zero.is_err() && oversized.is_err());
+        let [known, refused] = numbers;
+        assert_eq!(known.unwrap().0, b"0");
+        assert_eq!(refused.unwrap_err(), "invalid preview");
         assert_eq!(stale.unwrap_err(), "invalid preview");
         assert_eq!(locked.unwrap_err(), "invalid preview");
         // The page draws over the picture without its drawings, and gets the shape of those of the film alone.
@@ -1227,6 +1234,8 @@ mod tests {
                 index: None,
                 span: 0..SECOND,
                 picture: "0".repeat(64),
+                enter: 0,
+                exit: 0,
             },
         );
         with_session("edits", |s| s.view.read_only = true).unwrap();
@@ -1561,7 +1570,11 @@ mod tests {
         let mut project = store.resume(drawn).unwrap().copy.project.clone();
         project.revision += 1;
         let span = 0..100;
-        project.drawings.push(drawings::Drawing { span, picture });
+        project.drawings.push(drawings::Drawing {
+            span,
+            picture,
+            ..Default::default()
+        });
         Slot::Recovery.save(&work, &project).unwrap();
         publish(&store, drawn, &project, &root, history).unwrap();
         let path = folder(drawn).join(drawings::NAME);
@@ -1649,6 +1662,7 @@ mod tests {
         project.drawings.push(drawings::Drawing {
             span: 0..SECOND,
             picture,
+            ..Default::default()
         });
         let rates = [Duration::from_secs(60), Duration::ZERO].map(|limit| rate(&project, limit));
         fs::remove_dir_all(root).unwrap();

@@ -1,5 +1,5 @@
 // The geometry of the zooms and masks of a video project. It imports only types, so `node --test` reads it.
-import type { Rect, Span } from "../commands";
+import type { Drawn, ProjectChange, Rect, Span } from "../commands";
 
 export type Size = [number, number];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -71,8 +71,25 @@ export function around(spans: Span[], at: number, duration: number, second: numb
   };
 }
 
+/** The row of each span, so that none covers another: the first one that is free, in the order they start. */
+export function stacked(spans: (Span | null)[]): number[] {
+  const free: number[] = [];
+  const rows = spans.map(() => 0);
+  const order = spans.flatMap((span, index) => (span ? [{ span, index }] : [])).sort((a, b) => a.span.start - b.span.start);
+  for (const { span, index } of order) {
+    const row = free.findIndex((end) => end <= span.start);
+    rows[index] = row < 0 ? free.length : row;
+    free[rows[index]] = span.end;
+  }
+  return rows;
+}
+
 /** Ramps that no longer fit `length` shrink together. */
 export function ramps(length: number, enter: number, exit: number) {
   const share = Math.min(1, length / Math.max(1, enter + exit));
   return { enter: Math.floor(enter * share), exit: Math.floor(exit * share) };
 }
+
+/** The same drawing over another passage. */
+export const drawingChange = (index: number, { picture, enter = 0, exit = 0 }: Drawn, span: Span): ProjectChange =>
+  ({ drawing: { index, span, picture, ...ramps(span.end - span.start, enter, exit) } });

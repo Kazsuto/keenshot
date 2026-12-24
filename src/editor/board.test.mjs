@@ -28,7 +28,7 @@ test("Shift straightens the end of a freehand stroke, and letting go keeps all t
 });
 
 test("Shift squares a box while it is held", () => {
-  for (const kind of ["rect", "rectf", "ell", "ellf"]) {
+  for (const kind of ["rect", "rectf", "ell", "ellf", "spot", "mask"]) {
     const [held, free] = draw(kind, [[180, 130, true], [180, 130]]);
     assert.deepEqual([held.x2, held.y2], [180, 180], kind);
     assert.deepEqual([free.x2, free.y2], [180, 130], kind);
@@ -57,6 +57,19 @@ test("a drawing turns, and the keyboard or a corner resizes it", () => {
   const stroke = { ...make("pencil", 1, "#fff", {}, from), points: [from, { x: 200, y: 150 }] };
   const double = pulled(stroke, "se", { x: 200, y: 150 }, { x: 300, y: 200 }, false, 1);
   assert.deepEqual(path(double), [[100, 100], [300, 200]]);
+});
+
+test("a loupe stays round and a counter keeps its place, however they are sized", () => {
+  const [free] = draw("zoom", [[180, 130]]);
+  assert.deepEqual([free.x2, free.y2], [180, 180]);
+  const larger = stretched(free, 10, 0, 1);
+  assert.equal(larger.x2 - larger.x1, larger.y2 - larger.y1);
+  assert.ok(larger.x2 > free.x2);
+  const counter = make("count", 1, "#fff", {}, from);
+  const { size, x1, y1 } = stretched(counter, 10, 0, 1);
+  assert.deepEqual([size > counter.size, x1, y1], [true, 100, 100]);
+  // They have no side to turn.
+  for (const one of [free, counter, make("spot", 1, "#fff", {}, from), make("mask", 1, "#fff", {}, from)]) assert.equal(rotated(one, 1, 1), one);
 });
 
 test("a record gives back what was packed, and its place stays in the film", () => {

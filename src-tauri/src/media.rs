@@ -17,7 +17,10 @@ use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::text;
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-use crate::video_project::follow::Camera;
+use crate::video_project::{
+    effects::{Effect, Kind},
+    follow::Camera,
+};
 
 /// Audio samples per second, of every track.
 pub const RATE: u32 = 48_000;
@@ -1498,14 +1501,17 @@ struct Drawn<'a> {
     folder: &'a Path,
     all: Vec<&'a crate::video_project::drawings::Drawing>,
     film: (u32, u32),
-    /// Those in `layer`, by their place in `all`.
-    now: Vec<usize>,
+    masks: &'a [(std::ops::Range<i64>, [f64; 4])],
+    /// Those in `layer`, by their place in `all`, and how much of each shows.
+    now: Vec<(usize, u8)>,
     /// RGBA, each colour already multiplied by its opacity.
     layer: Vec<u8>,
     /// The columns and the rows it covers.
     area: [std::ops::Range<usize>; 2],
     /// Those it may need again, by their record. The first to come stay: the last ones would push out those needed next.
     opened: std::collections::HashMap<&'a str, crate::video_project::drawings::Flat>,
+    /// What those read so far do to the picture under them.
+    effects: std::collections::HashMap<&'a str, Option<Effect>>,
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -1530,10 +1536,12 @@ impl<'a> Drawn<'a> {
             folder: source.parent().ok_or("missing project")?,
             all: trial.drawings.iter().filter(within).collect(),
             film,
+            masks: &trial.masks,
             now: Vec::new(),
             layer: Vec::new(),
             area: [0..0, 0..0],
             opened: Default::default(),
+            effects: Default::default(),
         })
     }
 
@@ -1545,6 +1553,10 @@ impl<'a> Drawn<'a> {
             .any(|one| inside(one.span.start) || inside(one.span.end))
     }
 
+    fn fades(&self, shown: &std::ops::Range<i64>) -> bool {
+        self.all.iter().any(|one| one.fades(shown))
+    }
+
     fn show(&self, shown: &std::ops::Range<i64>) -> bool {
         self.all
             .iter()
@@ -1553,12 +1565,13 @@ impl<'a> Drawn<'a> {
 
     fn lay(
         &mut self,
-        now: Vec<usize>,
+        now: Vec<(usize, u8)>,
         at: i64,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
         let width = self.film.0 as usize;
         let mut kept = self.now.len();
+        // ponytail: a fade lays all that shows again at each picture. Keep those under it apart if that ever lags.
         if !now.starts_with(&self.now) {
             self.layer.clear();
             self.area = [0..0, 0..0];
@@ -1568,9 +1581,13 @@ impl<'a> Drawn<'a> {
         let coming = self.all.iter().filter(|one| one.span.end > at);
         let coming: std::collections::HashSet<_> = coming.map(|one| one.picture.as_str()).collect();
         self.opened.retain(|name, _| coming.contains(name));
-        let mut held: usize = self.opened.values().map(|(_, one)| one.len()).sum();
-        let new = now.iter().skip(kept).filter_map(|&n| self.all.get(n));
+        let mut held: usize = self.opened.values().map(|(_, one, _)| one.len()).sum();
+        let new = now.iter().skip(kept).filter_map(|&(n, _)| self.all.get(n));
+        let mut shares = now.iter().skip(kept).map(|&(_, share)| share);
         let (layer, area, opened) = (&mut self.layer, &mut self.area, &mut self.opened);
+        let effects = &mut self.effects;
+        // Only a loupe has something to lay too: its ring.
+        let bare = |effect: &Option<Effect>| effect.is_some_and(|one| one.kind != Kind::Loupe);
         crate::video_project::drawings::each(
             self.folder,
             new.map(|one| one.picture.as_str()),
@@ -1579,11 +1596,19 @@ impl<'a> Drawn<'a> {
                 if cancelled() {
                     return Err(SUPERSEDED.into());
                 }
+                let shown = shares.next().unwrap_or(255);
+                if effects.get(name).is_some_and(bare) {
+                    return Ok(());
+                }
                 let alone;
-                let (at, picture) = match opened.get(name) {
+                let (at, picture, _) = match opened.get(name) {
                     Some(one) => one,
                     None => {
                         let one = open()?;
+                        effects.insert(name, one.2);
+                        if bare(&one.2) {
+                            return Ok(());
+                        }
                         if held + one.1.len() <= OPENED {
                             held += one.1.len();
                             opened.entry(name).or_insert(one)
@@ -1604,7 +1629,7 @@ impl<'a> Drawn<'a> {
                     for (under, over) in rows.zip(over.chunks_exact(w * 4)) {
                         let under = under.as_chunks_mut::<4>().0.iter_mut().skip(x);
                         for (under, over) in under.zip(over.as_chunks::<4>().0) {
-                            let share = over[3];
+                            let share = blend(0, over[3], 255 - shown);
                             for (under, over) in
                                 under.iter_mut().zip([over[0], over[1], over[2], 255])
                             {
@@ -1640,15 +1665,16 @@ impl<'a> Drawn<'a> {
         Ok(())
     }
 
-    /// Over the picture `pixels` of the source, in BGRA, before anything hides a part of it.
+    /// Over the picture `pixels` of the source, in BGRA, which lasts as long as `shown`. The masks still go over it all.
     fn over(
         &mut self,
         pixels: &mut [u8],
         at: i64,
+        shown: std::ops::Range<i64>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
         let on = |(n, one): (usize, &&crate::video_project::drawings::Drawing)| {
-            one.span.contains(&at).then_some(n)
+            one.span.contains(&at).then(|| (n, one.share(at)))
         };
         let now: Vec<_> = self.all.iter().enumerate().filter_map(on).collect();
         if now.is_empty() {
@@ -1656,6 +1682,16 @@ impl<'a> Drawn<'a> {
         }
         if now != self.now {
             self.lay(now, at, cancelled)?;
+        }
+        let acting = self.now.iter().filter_map(|&(n, share)| {
+            let effect = *self.effects.get(self.all.get(n)?.picture.as_str())?;
+            (share > 0).then_some((effect?, share))
+        });
+        let acting: Vec<_> = acting.collect();
+        if !acting.is_empty() {
+            // First: a loupe or a mosaic would carry what a mask hides out of it.
+            mask_picture(self.masks, pixels, self.film, shown)?;
+            crate::video_project::effects::apply(&acting, pixels, self.film, cancelled)?;
         }
         let [columns, rows] = &self.area;
         for row in rows.clone() {
@@ -2333,6 +2369,7 @@ fn render_to(
                 drawn.change(&shown) || trial.zooms.iter().any(|zoom| zoom.moves(&shown));
             // From one picture before: a portion that starts in the middle of a move ends it like the export.
             let since = shown.start - SECOND / i64::from(fps)..shown.end;
+            moving |= drawn.fades(&since);
             if let Some(pointer) = &mut pointer {
                 moving |= pointer.moves(&since)?;
             }
@@ -2382,7 +2419,7 @@ fn render_to(
                     if let Some(pointer) = &mut pointer {
                         pointer.over(&mut copy, instant, &(source_start..source_end))?;
                     }
-                    drawn.over(&mut copy, instant, &cancelled)?;
+                    drawn.over(&mut copy, instant, source_start..source_end, &cancelled)?;
                     painted = Some(trial.picture(copy, source, source_start..source_end)?);
                 }
                 let pixels = painted.as_ref().unwrap_or(&pixels);
@@ -3556,6 +3593,7 @@ pub(crate) mod tests {
                 drawings: vec![drawings::Drawing {
                     span: span.clone(),
                     picture: picture.clone(),
+                    ..Default::default()
                 }],
                 ..Default::default()
             };
@@ -3601,6 +3639,181 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A loupe or a mosaic reaches a masked secret from outside its mask. Neither may carry it out, wherever it leaves.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_no_loupe_or_mosaic_brings_a_masked_secret_back() {
+        use crate::video_project::drawings;
+        let dir = crate::video_project::tests::scratch("acting-drawings");
+        let path = dir.join("source.mp4");
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..2 {
+            let mut bgra = vec![200; 320 * 180 * 4];
+            for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if (100..140).contains(&(i % 320)) && (60..120).contains(&(i / 320)) {
+                    *pixel = [0, 0, 255, 255];
+                }
+            }
+            writer.video_for(&bgra, n * SECOND, SECOND).unwrap();
+        }
+        writer.finish().unwrap();
+        let area = |kind: &str, value: u32, [x1, y1, x2, y2]: [i32; 4]| {
+            let item = serde_json::json!({"kind": kind, "value": value, "x1": x1, "y1": y1, "x2": x2, "y2": y2});
+            drawings::tests::act(&dir, item)
+        };
+        // The disc and the first blocks go past the left edge of the mask.
+        let loupe = area("zoom", 2, [80, 20, 220, 160]);
+        let mosaic = area("mask", 10, [80, 50, 180, 130]);
+        let edit =
+            Timeline::from_cuts(2 * SECOND, std::slice::from_ref(&(SECOND / 2..SECOND))).unwrap();
+        // Just outside the mask, at its left.
+        let red = |pixels: &[u8], width: usize, k: usize, rgb: bool| {
+            let place = |(x, y): (usize, usize)| pixels.as_chunks::<4>().0[y / k * width + x / k];
+            let all = (82..90)
+                .step_by(2)
+                .flat_map(|x| (70..110).step_by(2).map(move |y| (x, y)));
+            all.map(place)
+                .map(|p| p[if rgb { 0 } else { 2 }].saturating_sub(p[1]))
+                .max()
+                .unwrap()
+        };
+        for picture in [&loupe, &mosaic] {
+            for masked in [false, true] {
+                let trial = || ProjectTrial {
+                    masks: Vec::from_iter(
+                        masked.then_some((0..2 * SECOND, [90., 50., 150., 130.])),
+                    ),
+                    drawings: vec![drawings::Drawing {
+                        span: 0..2 * SECOND,
+                        picture: picture.clone(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                let mut seen = Vec::new();
+                for at in [0, SECOND / 2, SECOND] {
+                    let (still, _) = project_still(&path, &edit, trial(), at, || false).unwrap();
+                    seen.push(red(still.as_raw(), 320, 1, true));
+                }
+                for preview in [false, true] {
+                    let film = dir.join("film.mp4");
+                    let options = ProjectTrial {
+                        preview,
+                        portion: Some(SECOND / 5..SECOND * 4 / 5),
+                        ..trial()
+                    };
+                    render_trial(&path, &film, &edit, &[], 0, &options).unwrap();
+                    let mut reader = Frames::decode(&film, None, true).unwrap();
+                    let k = if preview { 2 } else { 1 };
+                    while let Some((_, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                        seen.push(red(&pixels, 320 / k, k, false));
+                    }
+                    std::fs::remove_file(&film).unwrap();
+                }
+                let film = dir.join("film.gif");
+                let options = GifOptions {
+                    fps: 15,
+                    width: 320,
+                    optimize: true,
+                    quality: 90,
+                };
+                export_project(&path, &film, &edit, &[], &trial(), Some(options), || false)
+                    .unwrap();
+                let mut options = gif::DecodeOptions::new();
+                options.set_color_output(gif::ColorOutput::RGBA);
+                let mut gif = options.read_info(File::open(&film).unwrap()).unwrap();
+                let first = gif.read_next_frame().unwrap().unwrap();
+                seen.push(red(&first.buffer, 320, 1, true));
+                std::fs::remove_file(&film).unwrap();
+                assert!(seen.len() > 6, "{seen:?}");
+                // Without the mask, the same places do show it.
+                assert!(
+                    seen.iter().all(|&red| (red > 20) != masked),
+                    "{masked} {seen:?}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A veil comes little by little over a picture that stays, cut in its middle, and a portion shows what the film does.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_drawing_fades_over_a_picture_that_stays() {
+        use crate::video_project::drawings;
+        let dir = crate::video_project::tests::scratch("fading-drawings");
+        let path = dir.join("source.mp4");
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..4 {
+            writer
+                .video_for(&vec![200; 320 * 180 * 4], n * SECOND / 2, SECOND / 2)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let item =
+            serde_json::json!({"kind": "spot", "value": 100, "x1": 0, "y1": 0, "x2": 60, "y2": 60});
+        let veil = drawings::Drawing {
+            span: SECOND / 2..2 * SECOND,
+            picture: drawings::tests::act(&dir, item),
+            enter: SECOND,
+            exit: SECOND / 4,
+        };
+        let solid = drawings::Drawing {
+            picture: drawings::tests::lay(&dir, "rect", [100, 100, 60, 60], [255, 0, 0, 255]),
+            ..veil.clone()
+        };
+        // The cut takes 0.9 to 1.1 s of the source away.
+        let cut = SECOND * 9 / 10..SECOND * 11 / 10;
+        let edit = Timeline::from_cuts(2 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let film = |portion: Option<std::ops::Range<i64>>| {
+            let from = portion.as_ref().map_or(0, |portion| portion.start);
+            let trial = ProjectTrial {
+                drawings: vec![veil.clone(), solid.clone()],
+                portion,
+                ..Default::default()
+            };
+            let out = dir.join("film.mp4");
+            render_trial(&path, &out, &edit, &[], 0, &trial).unwrap();
+            let mut reader = Frames::decode(&out, None, true).unwrap();
+            let mut all = Vec::new();
+            while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                let [lit, dark, solid] = [(30, 30), (250, 90), (130, 130)]
+                    .map(|(x, y)| pixels.as_chunks::<4>().0[y * 320 + x]);
+                all.push((from + at, [lit[1], dark[1], solid[1], solid[2]]));
+            }
+            std::fs::remove_file(&out).unwrap();
+            all
+        };
+        let whole = film(None);
+        assert!(whole.len() >= 40, "{}", whole.len());
+        for (at, [lit, dark, green, red]) in &whole {
+            // The file rounds its times.
+            let source = edit.source_at(at + 1000).unwrap();
+            let share = f64::from(veil.share(source)) / 255.;
+            // One picture can lag its instant by a thirtieth of a second.
+            let near = |value: u8, wanted: f64| (f64::from(value) - wanted).abs() < 20.;
+            assert!(near(*lit, 200.), "{at}: {lit}");
+            assert!(near(*dark, 200. * (1. - share)), "{at}: {dark} {share}");
+            assert!(
+                near(*green, 200. * (1. - share) * (1. - share)),
+                "{at}: {green} {share}"
+            );
+            assert!(
+                near(*red, 200. * (1. - share) * (1. - share) + 255. * share),
+                "{at}: {red}"
+            );
+        }
+        for (at, colours) in film(Some(SECOND * 7 / 10..SECOND * 13 / 10)) {
+            let same = whole.iter().rfind(|(t, _)| *t <= at + 1000).unwrap();
+            for (one, other) in colours.iter().zip(same.1) {
+                assert!(one.abs_diff(other) < 14, "{at}: {colours:?} {same:?}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The Studio waits for a still: a new request must be able to stop it between two drawings.
     #[test]
     fn a_picture_with_many_drawings_stops_between_two_of_them() {
@@ -3611,6 +3824,7 @@ pub(crate) mod tests {
         let one = drawings::Drawing {
             span: 0..film.duration,
             picture,
+            ..Default::default()
         };
         let trial = || ProjectTrial {
             drawings: vec![one.clone(); 9],

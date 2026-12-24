@@ -311,7 +311,14 @@ impl Storage<'_> {
                     let place = open(above).unwrap_or(drawn.len());
                     let picture = picture.into();
                     let span = time..i64::MAX;
-                    drawn.insert(place, drawings::Drawing { span, picture });
+                    drawn.insert(
+                        place,
+                        drawings::Drawing {
+                            span,
+                            picture,
+                            ..Default::default()
+                        },
+                    );
                 } else if let Some(place) = open(picture) {
                     drawn[place].span.end = time;
                 }

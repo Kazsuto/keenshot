@@ -1,23 +1,24 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { icons } from "../components/icon";
 import type { ProjectChange, ProjectView, Rect, Span, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { t, type Key } from "../i18n";
-import { drawn, FACTOR, gap, moved, ramps, room, zoomOf, zoomRect, type Size } from "./framing";
+import { drawingChange, drawn, FACTOR, gap, moved, ramps, room, stacked, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
 
-export type Lane = "zoom" | "mask" | "silence";
+export type Lane = "zoom" | "mask" | "silence" | "drawing";
 export type Pick = { lane: Lane; index: number };
 /** The zoom or mask being placed on the picture; without an index, a new one over `span`. */
 export type Aiming = { lane: "zoom" | "mask"; index: number | null; span: Span; rect: Rect };
 type Edit = ProjectView["edit"];
 
-const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"]];
-const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence" };
+const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["drawing", "project.drawings"]];
+const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence", drawing: "project.drawn" };
 
 const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
-  lane === "silence" ? edit.silence : (lane === "zoom" ? edit.zooms : edit.masks).map(([span]) => span);
+  lane === "silence" ? edit.silence : { zoom: edit.zooms, mask: edit.masks, drawing: edit.drawings }[lane].map(([span]) => span);
 
 const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
   ({ zoom: { ...zoom, index, span, ...ramps(span.end - span.start, zoom.enter, zoom.exit) } });
@@ -26,6 +27,7 @@ const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange
 function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
   if (lane === "zoom") return zoomChange(index, edit.zooms[index][1], span);
   if (lane === "mask") return { mask: { index, span, rect: edit.masks[index][1] } };
+  if (lane === "drawing") return drawingChange(index, edit.drawings[index][1], span);
   return { silence: { index, span } };
 }
 
@@ -97,9 +99,11 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
   </>;
 }
 
-/** The zooms, masks and silences under the ruler: dragged, stretched by their edges, or moved with the arrows. */
-export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested }: {
-  onSuggested: (index: number) => void;
+/** The zooms, masks, silences and drawings under the ruler: dragged, stretched by their edges, or moved with the arrows. */
+export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested, onHide }: {
+  onSuggested: (index: number) => void; onHide: (hidden: boolean) => void;
+  /** They are being drawn: a row that comes would move the picture under the hand. */
+  drawing: boolean;
   edit: Edit; pick?: Pick; view: { left: number; size: number }; busy: boolean;
   snap: (time: number, width: number) => number; onPick: (pick: Pick) => void; onChange: (change: ProjectChange, span: Span) => void;
 }) {
@@ -108,7 +112,7 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
   // An edit can renumber the items: it ends the move under way, by the pointer or a held key.
   useLayoutEffect(() => { grabbed.current = null; setDraft(undefined); }, [edit, busy]);
   const reach = (item: Pick, side: keyof Span | "all", from: Span, by: number, width?: number) => {
-    // Zooms cannot overlap; masks and silences can.
+    // Zooms cannot overlap; the others can.
     const spans = item.lane === "zoom" ? spansOf(edit, "zoom") : [spansOf(edit, item.lane)[item.index]];
     const shown = spans.filter(s => s !== null);
     const free = room(shown, shown.indexOf(spans[item.lane === "zoom" ? item.index : 0]!), edit.duration);
@@ -125,6 +129,9 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
     const before = spansOf(edit, draft.lane)[draft.index];
     if (before && (before.start !== draft.span.start || before.end !== draft.span.end)) onChange(placed(edit, draft, draft.span), draft.span);
   };
+  // Drawings often last together: each one keeps a row where it can be seen and taken.
+  // ponytail: every block in view is a node, up to 1,000 drawings. Draw only the rows on screen if that ever lags.
+  const rows = useMemo(() => stacked(spansOf(edit, "drawing")), [edit]);
   const place = (time: number) => clamp(100 * (time - left) / size, 0, 100);
   const block = (lane: Lane, index: number, saved: Span) => {
     const chosen = pick?.lane === lane && pick.index === index;
@@ -160,7 +167,7 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
       onKeyUp: commit,
       onBlur: commit,
     });
-    return <div key={index} className={"absolute inset-y-0 flex min-w-2 overflow-hidden rounded " + (chosen ? "z-10 bg-gc-primary text-white" : "bg-gc-ink-2 text-gc-bg")}
+    return <div key={index} className={"absolute inset-y-0 flex min-w-2 overflow-hidden rounded " + (chosen ? "z-10 bg-gc-primary text-white" : "bg-gc-ink-2 text-gc-bg") + (lane === "drawing" && edit.drawingsHidden ? " opacity-40" : "")}
       style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}>
       <button aria-pressed={chosen} aria-label={`${t(NAMES[lane])} ${index + 1}, ${stamp(span.start)} – ${stamp(span.end)}`}
         className="min-w-0 flex-1 cursor-grab touch-none truncate px-3 text-left" onClick={() => onPick({ lane, index })} {...handle("all")}>
@@ -172,17 +179,22 @@ export function Lanes({ edit, pick, view: { left, size }, busy, snap, onPick, on
     </div>;
   };
   return <div className="max-h-[84px] shrink-0 space-y-1 overflow-y-auto">
-    {LANES.map(([lane, label]) => {
+    {LANES.filter(([lane]) => lane !== "drawing" || !drawing).map(([lane, label]) => {
       const spans = spansOf(edit, lane);
       const suggested = lane === "zoom" ? edit.suggestions : [];
-      return spans.length + suggested.length > 0 && <div key={lane} className="flex items-center gap-3 pr-2">
-        <span className="w-28 truncate">{t(label)}</span>
-        <div data-lane className="relative h-6 min-w-0 flex-1 rounded bg-gc-fill">{spans.map((span, i) => span && block(lane, i, span))}
+      const drawings = lane === "drawing";
+      const hide = t(edit.drawingsHidden ? "project.drawingsShow" : "project.drawingsHide");
+      return spans.length + suggested.length > 0 && <div key={lane} className="flex items-start gap-3 pr-2">
+        <span className="flex h-6 w-28 items-center gap-1"><span className="min-w-0 flex-1 truncate">{t(label)}</span>
+          {drawings && <button className={button + " px-1 py-0.5"} aria-label={hide} title={hide} aria-pressed={edit.drawingsHidden} disabled={busy} onClick={() => onHide(!edit.drawingsHidden)}>{icons.hide}</button>}
+        </span>
+        <div className="min-w-0 flex-1 space-y-1">{Array.from({ length: drawings ? 1 + Math.max(...rows) : 1 }, (_, row) =>
+        <div key={row} data-lane className="relative h-6 rounded bg-gc-fill">{spans.map((span, i) => span && (!drawings || rows[i] === row) && block(lane, i, span))}
           {suggested.map(([span], i) => span.end > left && span.start < left + size && <button key={"s" + i} disabled={busy} onClick={() => onSuggested(i)}
             className="absolute inset-y-0 min-w-2 truncate rounded border border-dashed border-gc-primary text-center hover:bg-gc-fill-h"
             style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}
             aria-label={`${t("project.suggestion")} ${i + 1}, ${stamp(span.start)} – ${stamp(span.end)}`} title={t("project.suggestionSee")}>?</button>)}
-        </div>
+        </div>)}</div>
       </div>;
     })}
   </div>;
@@ -220,7 +232,8 @@ export function Suggestions({ edit, onSee, onChange }: {
 
 /** Adds an item over the selection, and sets the chosen one. */
 export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
-  onDraw: () => void;
+  /** Over one of them, or the selection. */
+  onDraw: (span: Span) => void;
   edit: Edit; range: Span; pick?: Pick; onPick: (pick?: Pick) => void;
   onAim: (lane: "zoom" | "mask", index: number | null, span: Span) => void; onChange: (change: ProjectChange, span?: Span) => void;
 }) {
@@ -230,21 +243,25 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
   const crowded = zooms.some(({ start, end }) => start < range.end && range.start < end);
   const span = pick && spansOf(edit, pick.lane)[pick.index];
   const zoom = pick?.lane === "zoom" ? edit.zooms[pick.index]?.[1] : undefined;
+  const drawing = pick?.lane === "drawing" ? edit.drawings[pick.index]?.[1] : undefined;
   const length = span ? span.end - span.start : 0;
   const start = zoom && span ? gap(zooms, span.end, length, edit.duration) : undefined;
   const all = LANES.flatMap(([lane]) => spansOf(edit, lane).map((span, index) => ({ lane, index, span })));
   const respan = (next: Span) => pick && next.start < next.end && onChange(placed(edit, pick, next), next);
   const rezoom = (change: Partial<Zoom>) => zoom && span && pick && onChange({ zoom: { ...zoom, ...change, index: pick.index, span } }, span);
   // A ramp fits in the source passage, which a cut inside makes longer than what shows.
-  const inner = zoom ? zoom.span.end - zoom.span.start : 0;
-  const ramp = (side: "enter" | "exit", other: number) => zoom && <Time label={t(side === "enter" ? "project.enter" : "project.exit")}
-    value={zoom[side]} max={inner - other} commit={ticks => ticks !== zoom[side] && rezoom({ [side]: ticks })} />;
+  const faded = zoom ?? drawing;
+  const inner = faded ? faded.span.end - faded.span.start : 0;
+  const refade = (change: { enter?: number; exit?: number }) =>
+    drawing && span && pick ? onChange({ drawing: { ...drawing, ...change, index: pick.index, span } }, span) : rezoom(change);
+  const ramp = (side: "enter" | "exit", other = 0) => faded && <Time label={t(zoom ? side === "enter" ? "project.enter" : "project.exit" : side === "enter" ? "project.fadeIn" : "project.fadeOut")}
+    value={faded[side] ?? 0} max={inner - other} commit={ticks => ticks !== (faded[side] ?? 0) && refade({ [side]: ticks })} />;
   return <>
     <div className="flex flex-wrap gap-1 border-t border-gc-line pt-2">
       <button className={button} disabled={crowded} title={t(crowded ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
       <button className={button} title={t("project.onSelection")} onClick={() => onAim("mask", null, range)}>{t("project.addMask")}</button>
       <button className={button} title={t("project.silenceHint")} onClick={() => onChange({ silence: { index: null, span: range } }, range)}>{t("project.addSilence")}</button>
-      <button className={button} title={t("project.drawHint")} onClick={onDraw}>{t("project.drawMode")}</button>
+      <button className={button} title={t("project.drawHint")} onClick={() => onDraw(range)}>{t("project.drawMode")}</button>
     </div>
     {all.length > 0 && <select ref={chosen} className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.items")}
       value={pick ? pick.lane + pick.index : ""} onChange={e => onPick(all.find(({ lane, index }) => lane + index === e.target.value))}>
@@ -270,8 +287,14 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
         </>}
         <p className="text-gc-ink-2">{t(zoom.follow ? "project.followHint" : "project.zoomContent")}</p>
       </>}
+      {drawing && <>
+        {ramp("enter", drawing.exit)}
+        {ramp("exit", drawing.enter)}
+        {edit.drawingsHidden && <p role="status">{t("project.drawingsOut")}</p>}
+      </>}
       <div className="flex flex-wrap gap-1">
-        {pick.lane !== "silence" && <button className={button} onClick={() => onAim(pick.lane as "zoom" | "mask", pick.index, span)}>{t("project.redraw")}</button>}
+        {drawing && <button className={button} onClick={() => onDraw(span)}>{t("project.redrawn")}</button>}
+        {(pick.lane === "zoom" || pick.lane === "mask") && <button className={button} onClick={() => onAim(pick.lane as "zoom" | "mask", pick.index, span)}>{t("project.redraw")}</button>}
         {zoom && <>
           <button className={button} disabled={start === undefined} onClick={() => {
             const copy = { start: start!, end: start! + length };
@@ -284,7 +307,7 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
     {pick && <button className={button + " self-start text-gc-record"} onClick={() => {
       const { lane, index } = pick;
       onPick();
-      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : { removeSilence: index }, span ?? undefined);
+      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : lane === "drawing" ? { removeDrawing: index } : { removeSilence: index }, span ?? undefined);
     }}>{t("project.delete")}</button>}
   </>;
 }

@@ -5,6 +5,7 @@ import { type Key, t } from "../i18n";
 
 const LABELS: Record<DrawTool, Key> = {
   select: "project.drawSelect", pencil: "editor.pencil", hl: "editor.hl", arrow: "editor.arrow", rect: "editor.rect", rectf: "editor.rectf", ell: "editor.ell", ellf: "editor.ellf", text: "editor.text",
+  count: "editor.count", zoom: "editor.loupe", spot: "editor.spot", mask: "project.mosaic",
 };
 const COLORS: [string, Key][] = [
   ["#ff453a", "project.red"], ["#ff9f0a", "project.orange"], ["#ffd60a", "project.yellow"], ["#30d158", "project.green"], ["#0a84ff", "project.blue"], ["#ffffff", "project.white"],
@@ -25,17 +26,17 @@ export function Colors({ value, disabled, tip, onPick }: { value: string; disabl
   );
 }
 
-/** The drawing tools, the same in the bar of a take and in a project. `tip` says what a button does. */
-export function DrawTools({ pen, on, disabled, tip, onPen, onPaste, children }: {
+/** The drawing tools of a take, or all those of a project. `tip` says what a button does. */
+export function DrawTools({ tools = DRAW_TOOLS, pen, on, disabled, tip, onPen, onPaste, children }: {
   /** The pen is in hand: its tool shows as pressed. */
-  on: boolean; pen: Pen; disabled?: boolean; tip: (text: string) => object; onPen: (pen: Pen) => void; onPaste: () => void; children?: ReactNode;
+  on: boolean; tools?: readonly DrawTool[]; pen: Pen; disabled?: boolean; tip: (text: string) => object; onPen: (pen: Pen) => void; onPaste: () => void; children?: ReactNode;
 }) {
   const button = "grid size-7 place-items-center rounded-lg text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink aria-pressed:bg-gc-primary aria-pressed:text-white disabled:pointer-events-none disabled:opacity-40";
   return (
     <>
       <div role="group" aria-label={t("project.tools")} className="flex flex-wrap justify-center gap-0.5">
-        {DRAW_TOOLS.map((tool) => (
-          <button key={tool} className={button} disabled={disabled} aria-pressed={on && pen.tool === tool} {...tip(t(LABELS[tool]))} onClick={() => onPen({ ...pen, tool })}>{icons[tool]}</button>
+        {tools.map((tool) => (
+          <button key={tool} className={button} disabled={disabled} aria-pressed={on && pen.tool === tool} {...tip(t(LABELS[tool]))} onClick={() => onPen({ ...pen, tool })}>{icons[tool === "zoom" ? "loupe" : tool]}</button>
         ))}
         <button className={button} disabled={disabled} {...tip(t("project.drawPaste"))} onClick={onPaste}>{icons.image}</button>
       </div>

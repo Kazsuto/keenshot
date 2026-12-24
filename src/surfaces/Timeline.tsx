@@ -457,6 +457,9 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     }
     else if ("mask" in action) chosen({ lane: "mask", index: action.mask.index ?? next.edit.masks.length - 1 });
     else if ("silence" in action) chosen({ lane: "silence", index: action.silence.index ?? next.edit.silence.length - 1 });
+    else if ("drawing" in action) chosen({ lane: "drawing", index: action.drawing.index ?? next.edit.drawings.length - 1 });
+    // The others have another place now.
+    else if ("removeDrawing" in action) setPick(undefined);
     const total = next.edit.duration;
     const time = Math.min(total, target);
     if (typeof action === "object" && "split" in action) {
@@ -596,7 +599,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         {aiming && !busy && !closing && <Aim key={url} address={still("still")} at={aimedAt} size={view.size} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
         {failed && !aiming && !drawing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
-      {drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
+      {drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} first={pick?.lane === "drawing" ? pick.index : undefined} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
         onChange={change => edit(change)} onDone={() => setDrawing(false)} onRefused={onRefused}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
@@ -633,7 +636,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         </div>}
         <Suggestions edit={view.edit} onSee={seeSuggested} onChange={(change, span) => void edit(change, span?.start)} />
         <Items edit={view.edit} range={range} pick={pick} onPick={setPick}
-          onDraw={() => { stop.current(); setError(false); seek(at < range.start || at >= range.end ? range.start : at); setDrawing(true); }}
+          onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
@@ -683,8 +686,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           aria-label={t("project.restore")+" "+stamp(time)} style={{left:position(time)}} onClick={() => openJoin(i)}>↔</button>)}
       </div>
     </div>
-    <Lanes edit={view.edit} pick={pick} view={{ left, size }} busy={busy || hidden}
-      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={seeSuggested} onChange={(change, span) => void edit(change, span.start)} />
+    <Lanes edit={view.edit} drawing={drawing} pick={pick} view={{ left, size }} busy={busy || hidden || saving}
+      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={seeSuggested} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {
         const heard = JSON.stringify([left, right, cuts, view.edit.silence, a.percent, a.shiftMs]);

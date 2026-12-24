@@ -287,8 +287,14 @@ impl<'a> Take<'a> {
                 let picture = picture.clone();
                 let next = self.drawings.get(above).map(|d| d.picture.clone());
                 changes.push((picture.clone(), Some(next.unwrap_or_default())));
-                self.drawings
-                    .insert(above, drawings::Drawing { span, picture });
+                self.drawings.insert(
+                    above,
+                    drawings::Drawing {
+                        span,
+                        picture,
+                        ..Default::default()
+                    },
+                );
             }
         }
         for (picture, shows) in changes {
@@ -1067,6 +1073,7 @@ mod tests {
         let old = |n: usize| drawings::Drawing {
             span: 0..if n == 0 { i64::MAX } else { 1 },
             picture: n.to_string(),
+            ..Default::default()
         };
         take.drawings = (0..drawings::MAX).map(old).collect();
         take.draw(&["changed".into()]);
