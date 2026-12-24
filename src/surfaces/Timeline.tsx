@@ -78,7 +78,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [play, setPlay] = useState<{ start: number; running: boolean }>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState(false);
-  /** The last copy of a picture. How it ended is only said beside that picture. */
+  /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
   const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
   const levels = useRef(new Map<number, number>());
@@ -134,6 +134,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     dragged.current = null;
     setFailed(false);
     setScrub(undefined);
+    setCopied(now => now?.state === "failed" ? undefined : now);
     setAt(time);
     setPlay({ start: time, running });
   };
@@ -149,7 +150,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     if (play?.running) seek(at);
     else seek(loop && (at < range.start || at >= range.end) ? range.start : at === duration ? 0 : at, true);
   };
-  const told = copied?.at === at && copied.preview === view.preview ? copied.state : undefined;
+  const told = copied?.state === "failed" || (copied?.at === at && copied.preview === view.preview) ? copied.state : undefined;
   const copy = async () => {
     // What is copied stays in sight. The end of the film shows its last picture.
     if (play?.running) seek(at);
