@@ -421,6 +421,15 @@ pub(crate) mod tests {
         let dir = scratch("ticks");
         let path = dir.join("video.json");
         let mut project = edit();
+        // Drawn by hand: every digit comes back, or the edit would be refused.
+        project.masks = (1..200)
+            .map(|n| {
+                (
+                    5..6,
+                    [f64::from(n) / 7.3, 0.1, 300. - f64::from(n) / 3.7, 180.],
+                )
+            })
+            .collect();
         for duration in [30 * SECOND, 1800 * SECOND, 7202 * SECOND + 1] {
             project.duration = duration;
             let bytes = serde_json::to_vec(&project).unwrap();
