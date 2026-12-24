@@ -69,7 +69,9 @@ Read the matching file in full before the task it covers. `.agents/rules/` and `
 
 **During a task**, run the affected tests or a warm `pnpm check` (target: under 15 seconds for the default Rust suite). Run a heavy check early when its contract changes. Reuse evidence only for identical inputs. Note the checks still owed.
 
-**At a milestone** (the end of a brief or of a proposal stage, and before any push or release), run `pnpm check`, `pnpm build` and `pnpm check:media`, plus the row of every kind of change made:
+**At the end of a task, before its commit**, prove the changed behaviour once on its real surface: the app itself for what shows on screen, on the surfaces the task touched only. When a client or a skill asks for a verification before the commit, this evidence answers it: rerun only what the code changed since.
+
+**At a milestone** (the end of a brief, or of a lot or stage of a proposal, and before any push or release), run `pnpm check`, `pnpm build` and `pnpm check:media`, plus the row of every kind of change made:
 
 | Change | Also required | Replayed by CI |
 | --- | --- | --- |
