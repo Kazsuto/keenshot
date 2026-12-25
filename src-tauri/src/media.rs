@@ -4705,6 +4705,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "run with pnpm check:media"]
     fn media_e2e_a_smaller_and_slower_movie_keeps_its_clock_its_lines_and_its_mask() {
+        use crate::retouch::Quality;
         use crate::video_project::delivery::{Movie, Rate, Size};
         let dir = crate::video_project::tests::scratch("smaller");
         let (path, out) = (dir.join("source.mp4"), dir.join("film.mp4"));
@@ -4783,9 +4784,14 @@ pub(crate) mod tests {
             bgr.iter().filter(over).count()
         };
         let joined = boundary(66, 30);
+        let low = Movie {
+            rate: Rate::Quality(Quality::Low),
+            ..set(Size::Percent(75), Some(15))
+        };
         for (movie, steady, wanted, fps) in [
             (Movie::default(), None, (640, 360), 30),
-            (set(Size::Percent(75), Some(12)), Some(40), (480, 270), 12),
+            (set(Size::Percent(75), Some(12)), Some(80), (480, 270), 12),
+            (low, Some(40), (480, 270), 15),
             (set(Size::Percent(25), Some(24)), None, (160, 90), 24),
             (set(Size::Source, Some(60)), Some(80), (640, 360), 30),
         ] {
@@ -4813,7 +4819,8 @@ pub(crate) mod tests {
                     let line = 100 * made.0 as usize / 640;
                     let bright = row[line - 1..=line + 1].iter().map(|p| p[1]).max();
                     assert!(bright > Some(70), "{bright:?} {movie:?}");
-                    assert!(row[line + 6][1].abs_diff(40) < 5);
+                    // A low quality leaves traces of its own around a line.
+                    assert!(movie == low || row[line + 6][1].abs_diff(40) < 5);
                 }
                 assert_eq!(red > 0, !masked, "{movie:?}");
                 let heard = |from: i64, to: i64| {
@@ -4856,21 +4863,21 @@ pub(crate) mod tests {
                 30
             }
         };
-        let page: Vec<u8> = (0..320 * (180 + 70 * 9))
+        let page: Vec<u8> = (0..320 * (180 + 210 * 3))
             .flat_map(|i| [sign(i % 320, i / 320); 4])
             .collect();
         let half = Movie {
             size: Size::Percent(50),
             rate: Rate::Quality(Quality::Low),
-            fps: Some(5),
+            fps: Some(15),
         };
         let mut told = Vec::new();
         // The pictures between which it scrolls.
-        for (from, until) in [(70, 70), (35, 70), (0, 70)] {
-            let mut writer = Writer::open(&path, size, size, 10, &[], 1., true).unwrap();
-            for n in 0..70 {
-                let top = (n.clamp(from, until) - from) as usize * 9 * 320 * 4;
-                let (at, until) = (boundary(n, 10), boundary(n + 1, 10));
+        for (from, until) in [(210, 210), (105, 210), (0, 210)] {
+            let mut writer = Writer::open(&path, size, size, 30, &[], 1., true).unwrap();
+            for n in 0..210 {
+                let top = (n.clamp(from, until) - from) as usize * 3 * 320 * 4;
+                let (at, until) = (boundary(n, 30), boundary(n + 1, 30));
                 let shown = &page[top..top + 320 * 180 * 4];
                 writer.video_for(shown, at, until - at).unwrap();
             }
@@ -4882,7 +4889,7 @@ pub(crate) mod tests {
                     steady: Some(movie.care()),
                     ..Default::default()
                 };
-                let said = spent(&path, &edit, trial(), movie.fps(10), || false).unwrap();
+                let said = spent(&path, &edit, trial(), movie.fps(30), || false).unwrap();
                 export_project(&path, &out, &edit, &[], &trial(), None, || false).unwrap();
                 let made = std::fs::metadata(&out).unwrap().len() * 8 / 7;
                 std::fs::remove_file(&out).unwrap();
@@ -4890,7 +4897,7 @@ pub(crate) mod tests {
                 let share = f64::from(said) / made as f64;
                 assert!((0.75..1.3).contains(&share), "{share} {from} {movie:?}");
                 told.push(said);
-                let stopped = spent(&path, &edit, trial(), 10, || true);
+                let stopped = spent(&path, &edit, trial(), 30, || true);
                 assert_eq!(stopped, Err(SUPERSEDED.into()));
             }
             std::fs::remove_file(&path).unwrap();

@@ -2010,11 +2010,11 @@ mod tests {
         // The next one starts with what this one found.
         let next = with_session("lively", |s| s.rate()).unwrap();
         assert_eq!(next, (2_000_000, None));
+        produce("lively", &store, &folder, None, 0, |_| ()).unwrap();
         WINDOWS.lock().unwrap().retain(|s| s.draft != 714);
-        let made = fs::metadata(folder.join("film.mp4")).unwrap().len() * 8 / 10;
-        println!("{told} b/s told, {made} made");
-        // The 2 Mbit/s of the settings, with what an encoder that aims at a rate can exceed it by.
-        assert!((1_000_000..2_600_000).contains(&made), "{made}");
+        // It ends as one that never tried anything else.
+        let made = ["film.mp4", "film-2.mp4"].map(|n| fs::metadata(folder.join(n)).unwrap().len());
+        assert!(made[0].abs_diff(made[1]) < made[1] / 10, "{made:?}");
         fs::remove_dir_all(root).unwrap();
     }
 
