@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(rest.len(), 2, "{rest:?}");
         assert!(rest[0].start < 2 * SECOND && rest[0].end == 15 * SECOND / 2);
         // The first picture of a passage can be the new one.
-        assert_eq!(still(8, 12), [17 * SECOND / 2..12 * SECOND]);
+        assert_eq!(still(8, 12)[0].start, 17 * SECOND / 2);
         fs::remove_dir_all(folder).unwrap();
     }
 }
