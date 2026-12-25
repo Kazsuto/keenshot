@@ -1,11 +1,13 @@
 // The geometry of the zooms, the masks and the crop of a video project. It imports only types, so `node --test` reads it.
-import type { Drawn, ProjectChange, Rect, Reframe, Span } from "../commands";
+import type { Rect, Reframe, Span } from "../commands";
 
 export type Size = [number, number];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 /** The zoom factors `timeline.rs` accepts. */
 export const FACTOR = { min: 1.01, max: 8 };
+/** The speeds it accepts, as factors. */
+export const SPEED = { min: 0.25, max: 16 };
 const SMALLEST = 4;
 /** The smallest side of a crop, as in `reframe.rs`. */
 export const CROP = 96;
@@ -70,13 +72,13 @@ export function gap(spans: Span[], from: number, length: number, duration: numbe
   return starts.find((start) => start + length <= duration && spans.every((s) => start + length <= s.start || start >= s.end));
 }
 
-/** The free room around span `index`, which its neighbours limit. */
+/** The free room around span `index`, which its neighbours limit. Going faster, two that touch can share a tick. */
 export function room(spans: Span[], index: number, duration: number): Span {
   const { start, end } = spans[index];
   const others = spans.filter((_, i) => i !== index);
   return {
-    start: Math.max(0, ...others.filter((s) => s.end <= start).map((s) => s.end)),
-    end: Math.min(duration, ...others.filter((s) => s.start >= end).map((s) => s.start)),
+    start: Math.max(0, ...others.filter((s) => s.end <= start + 1).map((s) => s.end)),
+    end: Math.min(duration, ...others.filter((s) => s.start >= end - 1).map((s) => s.start)),
   };
 }
 
@@ -87,6 +89,20 @@ export function around(spans: Span[], at: number, duration: number, second: numb
     start: Math.max(0, at - 0.8 * second, ...spans.filter((s) => s.end <= at).map((s) => s.end)),
     end: Math.min(duration, at + 2 * second, ...spans.filter((s) => s.start > at).map((s) => s.start)),
   };
+}
+
+/** The span that starts nearest to `at`: a source passage can start between two ticks of the film. */
+export function nearest(spans: (Span | null)[], at: number): number {
+  const far = (i: number) => Math.abs((spans[i]?.start ?? Infinity) - at);
+  return spans.reduce((best, _, i) => (far(i) < far(best) ? i : best), 0);
+}
+
+/** The time in the source of what the film shows at `at`, rounded like `Segment::source_of`: up where it plays faster. */
+export function sourceAt(parts: [Span, Span][], at: number): number {
+  const [source, shown] = parts.find(([, shown]) => at < shown.end) ?? parts[parts.length - 1];
+  const [far, length, wanted] = [at - shown.start, shown.end - shown.start, source.end - source.start].map(BigInt);
+  const up = length < wanted ? length - 1n : 0n;
+  return source.start + Number((far * wanted + up) / length);
 }
 
 /** The row of each span, so that none covers another: the first one that is free, in the order they start. */
@@ -101,13 +117,3 @@ export function stacked(spans: (Span | null)[]): number[] {
   }
   return rows;
 }
-
-/** Ramps that no longer fit `length` shrink together. */
-export function ramps(length: number, enter: number, exit: number) {
-  const share = Math.min(1, length / Math.max(1, enter + exit));
-  return { enter: Math.floor(enter * share), exit: Math.floor(exit * share) };
-}
-
-/** The same drawing over another passage. */
-export const drawingChange = (index: number, { picture, enter = 0, exit = 0 }: Drawn, span: Span): ProjectChange =>
-  ({ drawing: { index, span, picture, ...ramps(span.end - span.start, enter, exit) } });

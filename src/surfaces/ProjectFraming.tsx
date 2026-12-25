@@ -1,33 +1,40 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { icons } from "../components/icon";
-import type { ProjectChange, ProjectView, Rect, Reframe, Span, Zoom } from "../commands";
+import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { t, type Key } from "../i18n";
-import { CROP, cropOf, drawingChange, drawn, FACTOR, flipped, gap, moved, ramps, room, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
+import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { second, stamp } from "./projectTime";
 
-export type Lane = "zoom" | "mask" | "silence" | "drawing";
+export type Lane = "zoom" | "mask" | "silence" | "speed" | "drawing";
 export type Pick = { lane: Lane; index: number };
 /** The zoom, the mask or the crop being placed on the picture; without an index, a new one over `span`. A zoom counts from the corner of what the film keeps. */
 export type Aiming = { lane: "zoom" | "mask" | "crop"; index: number | null; span: Span; rect: Rect };
 type Edit = ProjectView["edit"];
 
-const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["drawing", "project.drawings"]];
-const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence", drawing: "project.drawn" };
+const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["speed", "project.speeds"], ["drawing", "project.drawings"]];
+const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence", speed: "project.speed", drawing: "project.drawn" };
 
 const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
-  lane === "silence" ? edit.silence : { zoom: edit.zooms, mask: edit.masks, drawing: edit.drawings }[lane].map(([span]) => span);
+  lane === "silence" ? edit.silence : { zoom: edit.zooms, mask: edit.masks, speed: edit.speeds, drawing: edit.drawings }[lane].map(([span]) => span);
 
 const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
-  ({ zoom: { ...zoom, index, span, ...ramps(span.end - span.start, zoom.enter, zoom.exit) } });
+  ({ zoom: { ...zoom, index, span } });
+
+const speedChange = (index: number | null, { percent, muted = false }: Omit<Speed, "span">, span: Span): ProjectChange =>
+  ({ speed: { index, span, percent, muted } });
+
+/** Two of them never overlap: the other items can. */
+const alone = (lane: Lane) => lane === "zoom" || lane === "speed";
 
 /** The same item over another passage. */
 function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
   if (lane === "zoom") return zoomChange(index, edit.zooms[index][1], span);
   if (lane === "mask") return { mask: { index, span, rect: edit.masks[index][1] } };
-  if (lane === "drawing") return drawingChange(index, edit.drawings[index][1], span);
+  if (lane === "drawing") return { drawing: { ...edit.drawings[index][1], index, span } };
+  if (lane === "speed") return speedChange(index, edit.speeds[index][1], span);
   return { silence: { index, span } };
 }
 
@@ -128,7 +135,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
   </>;
 }
 
-/** The zooms, masks, silences and drawings under the ruler: dragged, stretched by their edges, or moved with the arrows. */
+/** The zooms, masks, silences, speeds and drawings under the ruler: dragged, stretched by their edges, or moved with the arrows. */
 export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested, onHide }: {
   onSuggested: (index: number) => void; onHide: (hidden: boolean) => void;
   /** They are being drawn: a row that comes would move the picture under the hand. */
@@ -141,10 +148,11 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
   // An edit can renumber the items: it ends the move under way, by the pointer or a held key.
   useLayoutEffect(() => { grabbed.current = null; setDraft(undefined); }, [edit, busy]);
   const reach = (item: Pick, side: keyof Span | "all", from: Span, by: number, width?: number) => {
-    // Zooms cannot overlap; the others can.
-    const spans = item.lane === "zoom" ? spansOf(edit, "zoom") : [spansOf(edit, item.lane)[item.index]];
+    const all = spansOf(edit, item.lane);
+    const saved = all[item.index]!;
+    const spans = alone(item.lane) ? all : [saved];
     const shown = spans.filter(s => s !== null);
-    const free = room(shown, shown.indexOf(spans[item.lane === "zoom" ? item.index : 0]!), edit.duration);
+    const free = room(shown, shown.indexOf(saved), edit.duration);
     const near = (time: number) => width ? snap(time, width) : time;
     const { start, end } = from;
     if (side === "start") return { start: clamp(near(start + by), free.start, end - 1), end };
@@ -166,6 +174,8 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
     const chosen = pick?.lane === lane && pick.index === index;
     const span = draft?.lane === lane && draft.index === index ? draft.span : saved;
     if (span.end <= left || span.start >= left + size) return null;
+    // The film's own time changes with a speed: only its edges move.
+    const still = lane === "speed";
     const handle = (side: keyof Span | "all") => ({
       onPointerDown: (e: PointerEvent) => {
         if (busy || e.button !== 0) return;
@@ -178,7 +188,7 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
       },
       onPointerMove: (e: PointerEvent) => {
         const from = grabbed.current;
-        if (from?.side !== side || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        if (still && side === "all" || from?.side !== side || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
         const width = e.currentTarget.closest("[data-lane]")!.getBoundingClientRect().width;
         const by = Math.round((e.clientX - from.at) * size / width);
         if (by || draft) setDraft({ lane, index, span: reach({ lane, index }, side, from.span, by, width) });
@@ -187,7 +197,7 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
       onLostPointerCapture: () => { grabbed.current = null; commit(); },
       onKeyDown: (e: KeyboardEvent) => {
         const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-        if (!way || busy) return;
+        if (!way || busy || still && side === "all") return;
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat && !draft) return;
@@ -199,8 +209,8 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
     return <div key={index} className={"absolute inset-y-0 flex min-w-2 overflow-hidden rounded " + (chosen ? "z-10 bg-gc-primary text-white" : "bg-gc-ink-2 text-gc-bg") + (lane === "drawing" && edit.drawingsHidden ? " opacity-40" : "")}
       style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}>
       <button aria-pressed={chosen} aria-label={`${t(NAMES[lane])} ${index + 1}, ${stamp(span.start)} – ${stamp(span.end)}`}
-        className="min-w-0 flex-1 cursor-grab touch-none truncate px-3 text-left" onClick={() => onPick({ lane, index })} {...handle("all")}>
-        {lane === "zoom" ? "×" + Number(edit.zooms[index][1].factor.toFixed(2)) : index + 1}
+        className={"min-w-0 flex-1 touch-none truncate px-3 text-left" + (still ? "" : " cursor-grab")} onClick={() => onPick({ lane, index })} {...handle("all")}>
+        {lane === "zoom" ? "×" + Number(edit.zooms[index][1].factor.toFixed(2)) : still ? "×" + edit.speeds[index][1].percent / 100 : index + 1}
       </button>
       {(["start", "end"] as const).map(side => <span key={side} role="slider" tabIndex={0} aria-label={`${t(NAMES[lane])} ${index + 1}, ${t(side === "start" ? "retouch.start" : "retouch.end")}`}
         aria-valuemin={0} aria-valuemax={edit.duration} aria-valuenow={span[side]} aria-valuetext={stamp(span[side])}
@@ -285,16 +295,20 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
   const chosen = useRef<HTMLSelectElement>(null);
   useEffect(() => { if (pick) chosen.current?.scrollIntoView({ block: "start" }); }, [pick?.lane, pick?.index]);
   const zooms = spansOf(edit, "zoom").filter(span => span !== null);
-  const crowded = zooms.some(({ start, end }) => start < range.end && range.start < end);
+  // Those of a passage removed inside the selection count too: they come back with it.
+  const [from, to] = [sourceAt(edit.parts, range.start), sourceAt(edit.parts, range.end - 1) + 1];
+  const crowded = (items: Edit["zooms"] | Edit["speeds"]) => items.some(([, { span }]) => span.start < to && from < span.end);
   const span = pick && spansOf(edit, pick.lane)[pick.index];
   const zoom = pick?.lane === "zoom" ? edit.zooms[pick.index]?.[1] : undefined;
   const drawing = pick?.lane === "drawing" ? edit.drawings[pick.index]?.[1] : undefined;
+  const speed = pick?.lane === "speed" ? edit.speeds[pick.index]?.[1] : undefined;
   const length = span ? span.end - span.start : 0;
   const start = zoom && span ? gap(zooms, span.end, length, edit.duration) : undefined;
   const all = LANES.flatMap(([lane]) => spansOf(edit, lane).map((span, index) => ({ lane, index, span })));
   const respan = (next: Span) => pick && next.start < next.end && onChange(placed(edit, pick, next), next);
   const rezoom = (change: Partial<Zoom>) => zoom && span && pick && onChange({ zoom: { ...zoom, ...change, index: pick.index, span } }, span);
-  // A ramp fits in the source passage, which a cut inside makes longer than what shows.
+  const respeed = (change: Partial<Speed>) => speed && span && pick && onChange(speedChange(pick.index, { ...speed, ...change }, span), span);
+  // A ramp fits in the source passage, whose length a cut or a speed inside changes.
   const faded = zoom ?? drawing;
   const inner = faded ? faded.span.end - faded.span.start : 0;
   const refade = (change: { enter?: number; exit?: number }) =>
@@ -303,9 +317,10 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
     value={faded[side] ?? 0} max={inner - other} commit={ticks => ticks !== (faded[side] ?? 0) && refade({ [side]: ticks })} />;
   return <>
     <div className="flex flex-wrap gap-1 border-t border-gc-line pt-2">
-      <button className={button} disabled={crowded} title={t(crowded ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
+      <button className={button} disabled={crowded(edit.zooms)} title={t(crowded(edit.zooms) ? "project.zoomCrowded" : "project.onSelection")} onClick={() => onAim("zoom", null, range)}>{t("project.zoom")}</button>
       <button className={button} title={t("project.onSelection")} onClick={() => onAim("mask", null, range)}>{t("project.addMask")}</button>
       <button className={button} title={t("project.silenceHint")} onClick={() => onChange({ silence: { index: null, span: range } }, range)}>{t("project.addSilence")}</button>
+      <button className={button} disabled={crowded(edit.speeds)} title={t(crowded(edit.speeds) ? "project.speedCrowded" : "project.speedAdd")} onClick={() => onChange(speedChange(null, { percent: 200 }, range), range)}>{t("project.speed")}</button>
       <button className={button} title={t("project.drawHint")} onClick={() => onDraw(range)}>{t("project.drawMode")}</button>
     </div>
     {all.length > 0 && <select ref={chosen} className="rounded-md border border-gc-line bg-gc-bg px-1.5 py-1" aria-label={t("project.items")}
@@ -332,6 +347,11 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
         </>}
         <p className="text-gc-ink-2">{t(zoom.follow ? "project.followHint" : "project.zoomContent")}</p>
       </>}
+      {speed && <>
+        <Numeric label={t("project.speedFactor")} value={speed.percent / 100} min={SPEED.min} max={SPEED.max} step={0.01} commit={factor => respeed({ percent: Math.round(factor * 100) })} />
+        <label className="flex items-center gap-2"><input type="checkbox" checked={!!speed.muted} onChange={e => respeed({ muted: e.target.checked })} />{t("project.speedMuted")}</label>
+        <p className="text-gc-ink-2">{t("project.speedHint")}</p>
+      </>}
       {drawing && <>
         {ramp("enter", drawing.exit)}
         {ramp("exit", drawing.enter)}
@@ -352,7 +372,7 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
     {pick && <button className={button + " self-start text-gc-record"} onClick={() => {
       const { lane, index } = pick;
       onPick();
-      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : lane === "drawing" ? { removeDrawing: index } : { removeSilence: index }, span ?? undefined);
+      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : lane === "drawing" ? { removeDrawing: index } : lane === "speed" ? { removeSpeed: index } : { removeSilence: index }, span ?? undefined);
     }}>{t("project.delete")}</button>}
   </>;
 }

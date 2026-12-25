@@ -1,5 +1,5 @@
 use super::*;
-use crate::timeline::Follow;
+use crate::timeline::{fitted, Follow};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use suggestions::Moment;
@@ -52,6 +52,13 @@ pub enum Change {
         span: Range<i64>,
     },
     RemoveSilence(usize),
+    Speed {
+        index: Option<usize>,
+        span: Range<i64>,
+        percent: u16,
+        muted: bool,
+    },
+    RemoveSpeed(usize),
     RemoveMark(usize),
     /// `picture` is a record the page has just added.
     Drawing {
@@ -78,6 +85,8 @@ pub enum Change {
 #[serde(rename_all = "camelCase")]
 pub struct EditView {
     duration: i64,
+    /// Each part of the source, then where it shows.
+    parts: Vec<(Range<i64>, Range<i64>)>,
     audio: Vec<Track>,
     cuts: Vec<(i64, Range<i64>)>,
     splits: Vec<i64>,
@@ -91,6 +100,7 @@ pub struct EditView {
     settled: bool,
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
+    speeds: Vec<(Option<Range<i64>>, Speed)>,
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
     drawings_hidden: bool,
@@ -111,6 +121,7 @@ struct State {
     zooms: Vec<Zoom>,
     masks: Vec<(Range<i64>, [f64; 4])>,
     silence: Vec<Range<i64>>,
+    speeds: Vec<Speed>,
     marks: Vec<i64>,
     settled: Vec<i64>,
     drawings: Vec<drawings::Drawing>,
@@ -171,6 +182,7 @@ impl Editor {
                 zooms: project.zooms.clone(),
                 masks: project.masks.clone(),
                 silence: project.silence.clone(),
+                speeds: project.speeds.clone(),
                 marks: project.marks.clone(),
                 settled: project.settled.clone(),
                 drawings: project.drawings.clone(),
@@ -200,23 +212,23 @@ impl Editor {
     pub fn view(&self, project: &Project) -> Result<EditView, String> {
         let timeline = project.timeline()?;
         // Never send a rounded position through the JS bridge.
-        if project.duration > (1_i64 << 53) - 1 {
+        if project.duration.max(timeline.duration()) > (1_i64 << 53) - 1 {
             return Err("unsupported time precision".into());
         }
         let propose = |settled| suggestions::propose(&self.moments, project, &timeline, settled);
         let settled = |at: &i64| project.settled.binary_search(at).is_ok();
-        let mut removed = 0;
         Ok(EditView {
             duration: timeline.duration(),
+            parts: timeline
+                .segments()
+                .iter()
+                .map(|s| (s.source.clone(), s.output.clone()))
+                .collect(),
             audio: project.audio.clone(),
             cuts: project
                 .cuts
                 .iter()
-                .map(|cut| {
-                    let position = cut.start - removed;
-                    removed += cut.end - cut.start;
-                    (position, cut.clone())
-                })
+                .map(|cut| (timeline.reached(cut.start), cut.clone()))
                 .collect(),
             splits: self
                 .state
@@ -241,6 +253,11 @@ impl Editor {
                 .map(|(span, rect)| (timeline.shown(span), *rect))
                 .collect(),
             silence: project.silence.iter().map(|s| timeline.shown(s)).collect(),
+            speeds: project
+                .speeds
+                .iter()
+                .map(|speed| (timeline.shown(&speed.span), speed.clone()))
+                .collect(),
             marks: project
                 .marks
                 .iter()
@@ -294,14 +311,23 @@ impl Editor {
                         if span.is_empty() || span.start < 0 || span.end > timeline.duration() {
                             return Err("invalid selection".into());
                         }
+                        let mut cuts = Vec::<Range<i64>>::new();
                         for s in timeline.segments() {
-                            let a = span.start.max(s.output.start);
-                            let b = span.end.min(s.output.end);
-                            if a < b {
-                                let start = s.source.start + (a - s.output.start);
-                                next.cuts.push(start..start + (b - a));
+                            let a = s.source_of(span.start.max(s.output.start));
+                            let b = s.source_of(span.end.min(s.output.end));
+                            if a >= b {
+                                continue;
+                            }
+                            // One cut, whatever the speeds it goes through.
+                            match cuts.last_mut().filter(|cut| cut.end == a) {
+                                Some(cut) => cut.end = b,
+                                None => cuts.push(a..b),
                             }
                         }
+                        if cuts.is_empty() {
+                            return Err("invalid selection".into());
+                        }
+                        next.cuts.extend(cuts);
                         next.cuts.sort_by_key(|s| s.start);
                     }
                     Change::Restore { index, left, ticks } => {
@@ -327,7 +353,8 @@ impl Editor {
                     }
                     Change::Shift { stream, ms } => {
                         // Both follow the picture: a sound moved under them would let out what they take away.
-                        if !current.silence.is_empty() || !current.cuts.is_empty() {
+                        let muted = current.speeds.iter().any(|speed| speed.muted);
+                        if muted || !current.silence.is_empty() || !current.cuts.is_empty() {
                             return Err("review protected sound before shifting".into());
                         }
                         next.audio
@@ -347,8 +374,10 @@ impl Editor {
                         follow,
                     } => {
                         let old = index.and_then(|i| next.zooms.get(i)).map(|z| &z.span);
+                        let span = placed(&timeline, &span, old)?;
+                        let (enter, exit) = fitted(&span, enter, exit);
                         let zoom = Zoom {
-                            span: placed(&timeline, &span, old)?,
+                            span,
                             center,
                             factor,
                             enter,
@@ -409,6 +438,23 @@ impl Editor {
                         put(&mut next.silence, index, span)?;
                     }
                     Change::RemoveSilence(index) => take(&mut next.silence, index)?,
+                    Change::Speed {
+                        index,
+                        span,
+                        percent,
+                        muted,
+                    } => {
+                        let old = index.and_then(|i| next.speeds.get(i)).map(|s| &s.span);
+                        let span = placed(&timeline, &span, old)?;
+                        let speed = Speed {
+                            span,
+                            percent,
+                            muted,
+                        };
+                        put(&mut next.speeds, index, speed)?;
+                        next.speeds.sort_by_key(|speed| speed.span.start);
+                    }
+                    Change::RemoveSpeed(index) => take(&mut next.speeds, index)?,
                     Change::RemoveMark(index) => take(&mut next.marks, index)?,
                     Change::Drawing {
                         index,
@@ -419,6 +465,7 @@ impl Editor {
                     } => {
                         let old = index.and_then(|i| next.drawings.get(i)).map(|d| &d.span);
                         let span = placed(&timeline, &span, old)?;
+                        let (enter, exit) = fitted(&span, enter, exit);
                         put(
                             &mut next.drawings,
                             index,
@@ -452,6 +499,7 @@ impl Editor {
         p.zooms.clone_from(&self.state.zooms);
         p.masks.clone_from(&self.state.masks);
         p.silence.clone_from(&self.state.silence);
+        p.speeds.clone_from(&self.state.speeds);
         p.marks.clone_from(&self.state.marks);
         p.settled.clone_from(&self.state.settled);
         p.drawings.clone_from(&self.state.drawings);

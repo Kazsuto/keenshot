@@ -214,6 +214,21 @@ KeenShot applies it last, over the masks, the pointer and the drawings: the crop
 
 A project without `reframe` opens with the whole picture. A build older than this field refuses a project that has it.
 
+## Video project speeds (Studio development builds only)
+
+The `project.json` of a video project can play passages faster or slower. `source.mp4` doesn't change, and every other time in the project stays on its clock.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `speeds` | array | Passages in the order they start, without overlap. They count, with the cuts, zooms, masks and silences, towards the 4,096 edits of a project. Left out when there are none. |
+| `speeds[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns, from `0` to `duration`. |
+| `speeds[].percent` | number | Whole percent of the recorded speed, 25 to 1,600: `200` plays twice as fast. |
+| `speeds[].muted` | boolean | `true` leaves out all the sound of the passage. `false` by default: voices then keep their pitch. |
+
+A cut inside a passage takes nothing from its speed. The entry and exit of a zoom or a drawing are also times in `source.mp4`: they go by at the speed of their passage.
+
+A project without `speeds` plays as it was recorded. A build older than this field refuses a project that has it.
+
 ## Example
 
 ```json

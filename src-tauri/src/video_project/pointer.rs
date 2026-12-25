@@ -687,7 +687,7 @@ fn tint(
 }
 
 /// When a button goes down in what `range` of the edited film shows, outside every
-/// passage of `silence` and every mask.
+/// passage without sound and every mask.
 pub(crate) fn clicks(
     source: &Path,
     timeline: &crate::timeline::Timeline,
@@ -700,20 +700,19 @@ pub(crate) fn clicks(
     for segment in timeline.segments() {
         let first = segment.output.start.max(range.start);
         let last = segment.output.end.min(range.end);
-        if first >= last {
+        if first >= last || segment.muted {
             continue;
         }
-        let shown = segment.source.start - segment.output.start;
-        let (_, start) = trail.find(first + shown)?;
+        let (_, start) = trail.find(segment.source_of(first))?;
         trail.file.seek(SeekFrom::Start(start)).map_err(text)?;
         while let Some((event, _)) = Trail::row(&mut trail.file)? {
-            if event.0 >= last + shown {
+            if event.0 >= segment.source_of(last) {
                 break;
             }
             let down = matches!(event.1, Some((.., Motion::Down(_))));
             let quiet = silence.iter().any(|span| span.contains(&event.0));
             if down && !quiet && !secret(masks, &event) {
-                found.push(event.0 - shown);
+                found.push(segment.output_of(event.0));
             }
         }
     }
@@ -1234,6 +1233,36 @@ mod tests {
             draw(&blurred, 1500, all.clone(), 1500),
             draw(&sharp, 1500, all, 1500)
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The 23-second film whose click comes at 14 seconds, then with a faster passage around it.
+    #[test]
+    fn a_click_is_dated_at_the_speed_of_its_passage_and_a_muted_one_keeps_none() {
+        use crate::timeline::{Speed, Timeline};
+        let folder = scratch("pointer-speeds");
+        let presses =
+            [2, 6, 21, 25].map(|at| Event(at * SECOND, Some((50, 50, Arrow, Down(Left)))));
+        journal(&folder, &presses);
+        let source = folder.join(SOURCE);
+        let speed = |span: Range<i64>, percent, muted| Speed {
+            span: span.start * SECOND..span.end * SECOND,
+            percent,
+            muted,
+        };
+        let heard = |speeds: &[Speed], range: Range<i64>| {
+            let cut = 5 * SECOND..12 * SECOND;
+            let film = Timeline::new(30 * SECOND, std::slice::from_ref(&cut), speeds).unwrap();
+            let range = range.start * SECOND / 2..range.end * SECOND / 2;
+            clicks(&source, &film, &[], &[], range).unwrap()
+        };
+        assert_eq!(heard(&[], 0..46), [2, 14, 18].map(|at| at * SECOND));
+        let fast = speed(20..24, 200, false);
+        let half = [4, 27, 32].map(|at| at * SECOND / 2);
+        assert_eq!(heard(std::slice::from_ref(&fast), 0..42), half);
+        assert_eq!(heard(&[fast], 27..28), half[1..2]);
+        let quiet = speed(20..24, 200, true);
+        assert_eq!(heard(&[quiet], 0..42), [half[0], half[2]]);
         fs::remove_dir_all(folder).unwrap();
     }
 

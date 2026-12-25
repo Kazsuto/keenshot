@@ -352,6 +352,7 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | "acceptZooms" | { refuseZoom: number | null } | "suggestAgain"
   | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
+  | { speed: Required<Speed> & { index: number | null } } | { removeSpeed: number }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
@@ -373,6 +374,8 @@ export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
   follow?: { sensitivity: number; softness: number };
 };
+/** `span` plays at `percent` of its speed, voices at their own pitch, or without its sound when `muted`. */
+export type Speed = { span: Span; percent: number; muted?: boolean };
 /** What the film keeps of the picture, null for all of it, then left and right exchanged, then its quarter turns, clockwise. */
 export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
@@ -382,11 +385,12 @@ export type Rect = [number, number, number, number];
 /** What an export would give. */
 export type Outcome = { size: [number, number]; bytes: number };
 export type ProjectView = {
-  /** Zooms, masks, silences and drawings come with where they show, null once their whole passage is removed. */
+  /** Zooms, masks, silences, speeds and drawings come with where they show, null once their whole passage is removed. */
   edit: {
-    duration: number; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
+    /** `parts`: each part of the source, then where it shows. A cut or a change of speed starts another. */
+    duration: number; parts: [Span, Span][]; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
     /** `follows`: a zoom can follow the pointer, whose gestures were kept. */
-    zooms: [Span | null, Zoom][]; follows: boolean; masks: [Span | null, Rect][]; silence: (Span | null)[]; marks: (number | null)[];
+    zooms: [Span | null, Zoom][]; follows: boolean; masks: [Span | null, Rect][]; silence: (Span | null)[]; speeds: [Span | null, Speed][]; marks: (number | null)[];
     /** Zooms over the marks and double clicks, with the time of the first one, out of the film until accepted. `settled`: "suggestAgain" would bring some back. */
     suggestions: [Span, Zoom, number][]; settled: boolean;
     /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */

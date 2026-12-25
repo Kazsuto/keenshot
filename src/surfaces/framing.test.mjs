@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, cropOf, drawn, flipped, gap, moved, ramps, room, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
+import { around, cropOf, drawn, flipped, gap, moved, nearest, room, sourceAt, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -50,13 +50,21 @@ test("drawings that show together never share a row, and one that follows takes 
   assert.deepEqual(stacked([]), []);
 });
 
-test("a zoom stretched against its neighbours or shortened stays valid", () => {
+test("a zoom stretched against its neighbours stays between them", () => {
   const spans = [{ start: 0, end: 10 }, { start: 15, end: 20 }, { start: 30, end: 35 }];
   assert.deepEqual(room(spans, 1, 40), { start: 10, end: 30 });
   assert.deepEqual(room(spans, 2, 40), { start: 20, end: 40 });
-  assert.deepEqual(ramps(10, 4, 6), { enter: 4, exit: 6 });
-  const { enter, exit } = ramps(7, 5, 5);
-  assert.ok(enter + exit <= 7 && enter === exit);
+  const shared = [{ start: 0, end: 11 }, { start: 10, end: 20 }];
+  assert.deepEqual([room(shared, 0, 40).end, room(shared, 1, 40).start], [10, 11]);
+});
+
+test("a time of the film finds its place in the source, through cuts and speeds", () => {
+  const span = (start, end) => ({ start, end });
+  const parts = [[span(0, 100), span(0, 100)], [span(200, 300), span(100, 150)], [span(300, 310), span(150, 190)]];
+  assert.deepEqual([0, 99, 100, 125, 150, 169, 170, 190].map((at) => sourceAt(parts, at)), [0, 99, 200, 250, 300, 304, 305, 310]);
+  // Going faster, a tick of the film that falls between two of the source takes the later one, as the engine does.
+  assert.deepEqual([0, 1, 2, 3, 4].map((at) => sourceAt([[span(0, 6), span(0, 4)]], at)), [0, 2, 3, 5, 6]);
+  assert.equal(nearest([span(0, 5), null, span(9, 20), span(20, 30)], 10), 2);
 });
 
 test("a crop has whole pixels and even sides, inside the picture, and is none over all of it", () => {

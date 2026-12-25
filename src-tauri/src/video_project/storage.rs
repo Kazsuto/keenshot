@@ -393,6 +393,7 @@ impl Storage<'_> {
             masks: vec![],
             silence: vec![],
             zooms: vec![],
+            speeds: vec![],
             marks: vec![],
             settled: vec![],
             drawings: vec![],

@@ -6,7 +6,7 @@ import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
-import { around, cropOf } from "./framing";
+import { around, cropOf, nearest, sourceAt } from "./framing";
 import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
@@ -75,7 +75,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [solo, setSolo] = useState<number>();
   const [join, setJoin] = useState<number>();
   const [restore, setRestore] = useState(0);
-  const [play, setPlay] = useState<{ start: number; running: boolean }>();
+  const [play, setPlay] = useState<{ start: number; running: boolean; late?: boolean }>();
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState(false);
   /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
@@ -108,7 +108,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const position = (time: number) => `${100 * (time - left) / size}%`;
   const visible = (time: number) => left <= time && time <= right;
   const wave = useMemo(sequence, [left, right, url]);
-  const points = [0, ...cuts.map(([n]) => n), ...splits, duration].sort((a,b) => a-b);
+  const points = [...view.edit.parts.map(([, shown]) => shown.start), ...splits, duration].sort((a,b) => a-b);
   // Those of a removed passage have no place in the film, and come back with it.
   const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
   const marked = marks.find(({ time }) => time === at);
@@ -129,14 +129,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     const shown = Math.min(time, duration - 1);
     return `${url}/${kind}/${sequence()}/${shown}/${shown + 1}/mix`;
   };
-  const seek = (time: number, running = false) => {
+  const seek = (time: number, running = false, late = false) => {
     stop.current();
     dragged.current = null;
     setFailed(false);
     setScrub(undefined);
     setCopied(now => now?.state === "failed" ? undefined : now);
     setAt(time);
-    setPlay({ start: time, running });
+    setPlay({ start: time, running, late });
   };
   // An edit or an operation ends the move under way, and the head stays where it is.
   const release = useEffectEvent(() => {
@@ -244,7 +244,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     window.addEventListener("scroll", checkArea, { signal, capture: true });
     const load = (start: number, before?: Promise<unknown>) => {
       const repeat = loop && play.running && start === range.start && limit - start <= second;
-      const size = start === play.start && !repeat ? second / 5 : second / 2;
+      // After a wait, that portion is ready at the size it was asked for.
+      const size = start === play.start && !repeat && !play.late ? second / 5 : second / 2;
       // Fold a short loop tail into this clip so that the next request
       // has at least the initial buffering interval to prepare the return.
       const end = repeat || (loop && play.running && limit - start <= size + second / 5)
@@ -315,8 +316,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       context?.addEventListener("statechange", interrupted);
       let covered = Infinity;
       const schedule = (data: AudioBuffer | null, { start, end, repeat, last }: typeof part, when: number) => {
-        if (!context || !data) return;
         covered = repeat || last ? Infinity : when + (end - start) / second;
+        if (!context || !data) return;
         const samples = Math.floor(end * rate / second) - Math.floor(start * rate / second);
         if (!samples) return;
         if (data.length < samples + padding) throw Error();
@@ -381,6 +382,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       if (!active) return;
       const now = () => context?.currentTime ?? performance.now() / 1000;
       let adrift: number | undefined;
+      // A very fast passage can take longer to compose than it lasts: the film waits for it, then goes on from there.
+      const late = () => seek(part.end === limit ? range.start : part.end, true, true);
       const follow = () => {
         if (!active) return;
         const audioTime = now();
@@ -392,8 +395,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         if (!context || Math.abs(seconds * 1000 - (time - local)) <= 40) adrift = undefined;
         else adrift ??= time;
         // The next portion must be scheduled before the sound runs out.
-        const stopped = context && (context.state !== "running" || audioTime >= covered);
-        if (stopped || (adrift !== undefined && time - adrift >= 250)) {
+        if (audioTime >= covered && (!context || context.state === "running")) {
+          // The loop below goes on with it as soon as it comes, unless the native surface would give up first:
+          // 2 s after its last picture, which can have been there for all of a portion.
+          if (audioTime - covered >= 1) return late();
+          frame = requestAnimationFrame(follow);
+          return;
+        }
+        if ((context && context.state !== "running") || (adrift !== undefined && time - adrift >= 250)) {
           fail();
           return;
         }
@@ -422,12 +431,12 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         const boundary = sampleTime(ticks + part.end - part.start);
         await queue(next);
         if (!active) return;
+        if (now() >= boundary) return late();
         if (context) {
           // Changing the graph while the renderer advances its clock can
           // leave a worklet one block behind. Yield between reads so Pause
           // stays responsive and reconnect just after an observed advance.
           const current = context.currentTime;
-          if (current >= boundary) throw Error();
           const deadline = performance.now() + (boundary - current) * 1000;
           const channel = new MessageChannel();
           await new Promise<void>(resolve => {
@@ -440,7 +449,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           channel.port1.close();
           channel.port2.close();
           if (!active) return;
-          if (context.currentTime <= current || context.currentTime >= boundary) throw Error();
+          if (context.currentTime <= current) throw Error();
+          if (context.currentTime >= boundary) return late();
         }
         schedule(buffer, next, boundary);
       }
@@ -467,7 +477,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     // Zooms are kept in order, the others where they were added.
     else if ("zoom" in action) {
       const { zooms } = next.edit;
-      chosen({ lane: "zoom", index: action.zoom.index ?? zooms.findIndex(([span]) => span?.start === target) }, now => {
+      chosen({ lane: "zoom", index: action.zoom.index ?? nearest(zooms.map(([span]) => span), target) }, now => {
         const start = view.edit.zooms[now.index]?.[0]?.start;
         const index = now.lane === "zoom" ? zooms.findIndex(([span]) => span?.start === start) : -1;
         return index < 0 ? now : { lane: "zoom", index };
@@ -476,6 +486,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     else if ("mask" in action) chosen({ lane: "mask", index: action.mask.index ?? next.edit.masks.length - 1 });
     else if ("silence" in action) chosen({ lane: "silence", index: action.silence.index ?? next.edit.silence.length - 1 });
     else if ("drawing" in action) chosen({ lane: "drawing", index: action.drawing.index ?? next.edit.drawings.length - 1 });
+    else if ("speed" in action) chosen({ lane: "speed", index: action.speed.index ?? nearest(next.edit.speeds.map(([span]) => span), target) });
     // The others have another place now.
     else if ("removeDrawing" in action) setPick(undefined);
     const total = next.edit.duration;
@@ -569,7 +580,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const aimedAt = aiming ? clamp(at, aiming.span.start, aiming.span.end - 1) : 0;
   const place = () => { if (aiming) void edit(aimed(view.edit, view.size, aiming), aiming.lane === "crop" ? at : aiming.span.start); };
   const cut = join === undefined ? undefined : cuts[join]?.[1];
-  const source = at + cuts.reduce((sum,[time,c]) => sum + (time <= at ? c.end-c.start : 0), 0);
+  const source = sourceAt(view.edit.parts, at);
   const openJoin = (i: number) => {
     const [time,c] = cuts[i];
     seek(time);
@@ -663,7 +674,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
-          edit={edit} protectedSound={view.edit.silence.length > 0 || cuts.length > 0} mute={() => {
+          edit={edit} protectedSound={view.edit.silence.length > 0 || cuts.length > 0 || view.edit.speeds.some(([, { muted }]) => muted)} mute={() => {
             if (selected.percent) levels.current.set(selected.stream, selected.percent);
             void edit({ level: { stream: selected.stream, percent: selected.percent ? 0 : levels.current.get(selected.stream) ?? 100 } });
           }} />}
@@ -713,7 +724,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={seeSuggested} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {
-        const heard = JSON.stringify([left, right, cuts, view.edit.silence, a.percent, a.shiftMs]);
+        const heard = JSON.stringify([left, right, cuts, view.edit.silence, view.edit.speeds, a.percent, a.shiftMs]);
         const waveUrl = busy || closing ? undefined : `${url}/wave/${wave}/${left}/${right}/${a.stream}`;
         return <button key={a.stream} aria-label={trackName(a,i)+" · "+a.percent+"%"} aria-pressed={track===i} className="flex w-full items-center gap-3 rounded-md py-0.5 pr-2 aria-pressed:bg-gc-fill-h" onClick={() => setTrack(i)}>
           <span className="w-28 truncate">{solo === a.stream ? t("project.solo") + " · " : ""}{trackName(a,i)} · {a.percent}%</span>

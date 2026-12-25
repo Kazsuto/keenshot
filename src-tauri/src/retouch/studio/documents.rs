@@ -913,15 +913,15 @@ fn revise<T>(
     let mut source = session.source.write().map_err(text)?;
     let copy = source.as_mut().ok_or("missing source")?;
     if current.cuts != next.cuts {
+        // A picture goes on through the limits of a speed, never through a cut.
         let old = current.timeline()?;
         // Only timestamps are needed to prove each kept interval
         // has an image. Avoid buffering full-resolution RGB here.
         let mut frames = media::Frames::decode(&copy.source, Some(320), true)?;
-        for segment in next.timeline()?.segments() {
-            if old.segments().iter().any(|s| s.source == segment.source) {
+        for range in next.timeline()?.runs() {
+            if old.runs().contains(range) {
                 continue;
             }
-            let range = &segment.source;
             frames.seek((range.start - 1).max(0))?;
             frames
                 .next_bgra(range.start)?
@@ -929,10 +929,13 @@ fn revise<T>(
                 .ok_or("no frame in a kept interval")?;
         }
     }
-    // A film that moves for a zoom has its own rate.
-    let (png, fps, undrawn) = if current.timeline()?.source_at(0) == next.timeline()?.source_at(0)
+    // A film that moves for a zoom has its own rate, and a faster one.
+    let (old, new) = (current.timeline()?, next.timeline()?);
+    let (png, fps, undrawn) = if old.source_at(0) == new.source_at(0)
+        && old.faster() == new.faster()
         && current.masks == next.masks
         && current.zooms == next.zooms
+        && current.speeds == next.speeds
         && current.drawings == next.drawings
         && current.drawings_hidden == next.drawings_hidden
         && current.pointer == next.pointer

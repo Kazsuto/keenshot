@@ -10,7 +10,7 @@ use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::media;
-use crate::timeline::{Timeline, Zoom};
+use crate::timeline::{Speed, Timeline, Zoom};
 use crate::{retouch, text};
 
 mod admission;
@@ -120,6 +120,12 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_EDITS>"
     )]
     pub zooms: Vec<Zoom>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, MAX_EDITS>"
+    )]
+    pub speeds: Vec<Speed>,
     /// Where the pictures marked during the take start.
     #[serde(
         default,
@@ -235,7 +241,15 @@ impl Project {
             return Err("invalid video dimensions or scale".into());
         }
         if self.audio.len() > MAX_AUDIO
-            || self.cuts.len() + self.masks.len() + self.silence.len() + self.zooms.len()
+            || [
+                self.cuts.len(),
+                self.masks.len(),
+                self.silence.len(),
+                self.zooms.len(),
+                self.speeds.len(),
+            ]
+            .iter()
+            .sum::<usize>()
                 > MAX_EDITS
         {
             return Err("too many tracks or edits".into());
@@ -304,7 +318,17 @@ impl Project {
         {
             return Err("overlapping zooms".into());
         }
-        Timeline::from_cuts(self.duration, &self.cuts).ok_or_else(|| "invalid cuts".into())
+        if self.speeds.iter().any(|speed| !speed.valid(self.duration)) {
+            return Err("invalid speed".into());
+        }
+        if self
+            .speeds
+            .windows(2)
+            .any(|pair| pair[1].span.start < pair[0].span.end)
+        {
+            return Err("overlapping speeds".into());
+        }
+        Timeline::new(self.duration, &self.cuts, &self.speeds).ok_or_else(|| "invalid cuts".into())
     }
 
     fn bytes(mut file: &File) -> Result<Vec<u8>, String> {
@@ -442,6 +466,7 @@ pub(crate) mod tests {
             masks: vec![(5..6, [0.25, 0., 10.5, 180.])],
             silence: std::iter::once(10..20).collect(),
             zooms: Vec::new(),
+            speeds: Vec::new(),
             marks: Vec::new(),
             settled: Vec::new(),
             drawings: Vec::new(),
@@ -948,5 +973,161 @@ pub(crate) mod tests {
         fs::write(&path, bytes).unwrap();
         assert!(Project::read(&File::open(&path).unwrap()).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_passage_changes_speed_and_every_other_edit_still_lands_where_it_was_made() {
+        use editing::{Change, Editor};
+        let mut project = edit();
+        project.audio = vec![Track {
+            stream: 1,
+            role: Role::Mixed,
+            percent: 100,
+            shift_ms: 0,
+        }];
+        let before = serde_json::to_string(&project).unwrap();
+        assert!(!before.contains("speeds"));
+        let mut editor = Editor::new(&project);
+        let speed = |index, span, percent| Change::Speed {
+            index,
+            span,
+            percent,
+            muted: false,
+        };
+        let tenths = |from: i64, to: i64| from * SECOND / 10..to * SECOND / 10;
+        // 8 to 12 s of the source.
+        project = editor
+            .apply(&project, speed(None, tenths(60, 100), 200))
+            .unwrap();
+        assert_eq!(project.speeds[0].span, 8 * SECOND..12 * SECOND);
+        assert_eq!(project.timeline().unwrap().duration(), 23 * SECOND);
+        let view = serde_json::to_value(editor.view(&project).unwrap()).unwrap();
+        assert_eq!(view["speeds"][0][0]["end"], 8 * SECOND);
+        assert_eq!(view["cuts"][1][0], 12 * SECOND);
+        assert_eq!(view["parts"][2][0]["start"], 8 * SECOND);
+        // Another value keeps the passage.
+        project = editor
+            .apply(&project, speed(Some(0), tenths(60, 80), 400))
+            .unwrap();
+        assert_eq!(project.speeds[0].span, 8 * SECOND..12 * SECOND);
+        assert_eq!(project.timeline().unwrap().duration(), 22 * SECOND);
+        let refused = |change| editor.clone().apply(&project, change).unwrap_err();
+        let across = speed(None, tenths(65, 90), 50);
+        assert_eq!(refused(across), "overlapping speeds");
+        for percent in [0, 24, 1601] {
+            assert_eq!(
+                refused(speed(Some(0), tenths(60, 70), percent)),
+                "invalid speed"
+            );
+        }
+        // One cut across its end, 10 to 13 s of the source, that one gesture brings back.
+        project = editor
+            .apply(&project, Change::Remove(tenths(65, 80)))
+            .unwrap();
+        assert_eq!(project.cuts[1], 10 * SECOND..13 * SECOND);
+        assert_eq!(project.cuts.len(), 3);
+        let restore = Change::Restore {
+            index: 1,
+            left: true,
+            ticks: 3 * SECOND,
+        };
+        project = editor.apply(&project, restore).unwrap();
+        assert_eq!(project.timeline().unwrap().duration(), 22 * SECOND);
+        // A slower passage: 20 to 22 s of the source, from 12 to 20 s of the film.
+        project = editor
+            .apply(&project, speed(None, tenths(120, 140), 25))
+            .unwrap();
+        assert_eq!(project.speeds[1].span, 20 * SECOND..22 * SECOND);
+        // Two zooms that touch, on a tick the source doesn't have. Their ramps fit in it.
+        let zoom = |span| Change::Zoom {
+            index: None,
+            span,
+            center: [160., 90.],
+            factor: 2.,
+            enter: SECOND / 2,
+            exit: SECOND / 2,
+            smooth: true,
+            follow: None,
+        };
+        let join = 14 * SECOND + 3;
+        for span in [12 * SECOND..join, join..16 * SECOND] {
+            project = editor.apply(&project, zoom(span)).unwrap();
+        }
+        let [left, right] = &project.zooms[..] else {
+            panic!()
+        };
+        assert_eq!(left.span.end, right.span.start);
+        assert_eq!((left.enter, left.exit), (SECOND / 4, SECOND / 4));
+        let read = |project: &Project| -> Project {
+            serde_json::from_slice(&serde_json::to_vec(project).unwrap()).unwrap()
+        };
+        assert_eq!(read(&project), project);
+        let last = project.clone();
+        for _ in 0..7 {
+            project = editor.apply(&project, Change::Undo).unwrap();
+        }
+        project.revision = 1;
+        assert_eq!(serde_json::to_string(&project).unwrap(), before);
+        for _ in 0..7 {
+            project = editor.apply(&project, Change::Redo).unwrap();
+        }
+        assert_eq!((project.speeds, project.zooms), (last.speeds, last.zooms));
+        // A sound left out follows the picture: moving the track would let it out.
+        let mut project = Project {
+            cuts: Vec::new(),
+            silence: Vec::new(),
+            ..edit()
+        };
+        project.audio = last.audio;
+        for muted in [false, true] {
+            project.speeds = vec![Speed {
+                span: 0..SECOND,
+                percent: 200,
+                muted,
+            }];
+            let shift = Change::Shift { stream: 1, ms: 5 };
+            let moved = Editor::new(&project).apply(&project, shift);
+            assert_eq!(moved.is_err(), muted);
+        }
+    }
+
+    #[test]
+    fn forged_speeds_are_refused() {
+        let speeds = |speeds: serde_json::Value| {
+            let mut project = serde_json::to_value(edit()).unwrap();
+            project["speeds"] = speeds;
+            let project: Project = serde_json::from_value(project).map_err(text)?;
+            project.timeline().map(|timeline| timeline.duration())
+        };
+        let one = |start: i64, end: i64, percent: i64| serde_json::json!({ "span": { "start": start, "end": end }, "percent": percent });
+        assert_eq!(
+            speeds(serde_json::json!([one(8 * SECOND, 12 * SECOND, 200)])),
+            Ok(23 * SECOND)
+        );
+        for (start, end, percent) in [
+            (0, 5, 0),
+            (0, 5, 24),
+            (0, 5, 1601),
+            (0, 5, -100),
+            (0, 5, 65_636),
+            (-1, 5, 200),
+            (5, 5, 200),
+            (6, 5, 200),
+            (0, 30 * SECOND + 1, 200),
+            (0, i64::MAX, 200),
+        ] {
+            let made = speeds(serde_json::json!([one(start, end, percent)]));
+            assert!(made.is_err(), "{start} {end} {percent}");
+        }
+        for pair in [
+            [one(0, 10, 200), one(9, 20, 200)],
+            [one(10, 20, 200), one(0, 10, 200)],
+        ] {
+            assert_eq!(
+                speeds(serde_json::json!(pair)).unwrap_err(),
+                "overlapping speeds"
+            );
+        }
+        let many: Vec<_> = (0..=MAX_EDITS as i64).map(|n| one(n, n + 1, 200)).collect();
+        assert!(speeds(many.into()).is_err());
     }
 }

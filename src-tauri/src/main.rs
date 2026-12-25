@@ -32,6 +32,8 @@ mod sensitive;
 mod settings;
 mod shell;
 mod shortcuts;
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+mod stretch;
 mod style;
 mod surfaces;
 mod thumbs;
