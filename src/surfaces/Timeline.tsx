@@ -12,6 +12,7 @@ import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time, type Searching } from "./ProjectFields";
 import { ProjectBackdrop } from "./ProjectBackdrop";
 import { GuideEntry, ProjectGuide } from "./ProjectGuide";
+import { blank, lands, NoteEntry, NoteFiles, ProjectNote, type Packed } from "./ProjectNote";
 import { ProjectProfile } from "./ProjectProfile";
 import { Still } from "./ProjectPoster";
 import { AddSounds, Cleaning, newClip, SoundsMoved, Voice } from "./ProjectSounds";
@@ -70,10 +71,11 @@ type Props = {
   onRefused: () => void;
   exporting: boolean;
   onExportGuide: (pdf: boolean) => void;
+  onExportNote: (token: string) => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onWorking, onRefused, exporting, onExportGuide, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onWorking, onRefused, exporting, onExportGuide, onExportNote, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -111,11 +113,17 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [dressing, setDressing] = useState(false);
   /** The guide is open: the picture is that of the step at the position of the ruler. */
   const [guiding, setGuiding] = useState(false);
+  /** A note has the panel, over the film that still plays. It stays until the window closes, and the project never has it. */
+  const [noting, setNoting] = useState(false);
+  const [note, setNote] = useState(blank);
+  /** Its files, for the film they were made from: any edit asks for them again. */
+  const [packed, setPacked] = useState<Packed>();
+  const checking = noting && packed?.edit === view.edit;
   /** One of those has the panel to itself, and something else than the film shows. */
-  const covered = drawing || dressing || guiding;
+  const covered = drawing || dressing || guiding || checking;
   /** Where a voice being recorded starts. */
   const [voice, setVoice] = useState<number>();
-  const working = !!aiming || covered || voice !== undefined || typing;
+  const working = !!aiming || covered || noting || voice !== undefined || typing;
   useLayoutEffect(() => {
     onWorking(working);
     return () => onWorking(false);
@@ -680,7 +688,15 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const length = range.end-range.start;
   // Move the ruler inside the passage to check the target at another time.
   const aimedAt = aiming ? clamp(at, aiming.span.start, aiming.span.end - 1) : 0;
-  const place = () => { if (aiming) void edit(aimed(view.edit, view.size, aiming), aiming.lane === "crop" ? at : aiming.span.start); };
+  const land = useMemo(() => lands(view.edit), [view.edit]);
+  const place = () => {
+    if (aiming?.lane === "note") {
+      const area = cropOf(view.edit.film, aiming.rect);
+      setNote({ ...note, pictures: note.pictures.map((one, i) => i === aiming.index ? { ...one, area } : one) });
+      return setAiming(undefined);
+    }
+    if (aiming) void edit(aimed(view.edit, view.size, aiming), aiming.lane === "crop" ? at : aiming.span.start);
+  };
   const cut = join === undefined ? undefined : cuts[join]?.[1];
   const source = sourceAt(view.edit.parts, at);
   const openJoin = (i: number) => {
@@ -733,7 +749,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           ? <Still key={url + JSON.stringify({ ...view.edit.guide!.steps[stepped], text: "" })} address={index => `${url}/step/${sequence()}/${index}/${index + 1}/mix`} at={busy ? undefined : stepped} label={t("project.guidePicture")} className="absolute inset-0 size-full object-contain" />
           : <Still key={"beside" + url} address={still("frame")} at={busy ? undefined : at} label={t("project.frame")} className="absolute inset-0 size-full object-contain" />)}
         <div ref={stage} className="absolute inset-0" />
-        {aiming && !busy && !closing && <Aim key={url} address={still(insideKept(aiming.lane) ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
+        {checking && !closing && <NoteFiles key={packed.token} packed={packed} url={url} />}
+        {aiming && !busy && !closing && <Aim key={url} address={still(aiming.lane === "note" ? "frame" : insideKept(aiming.lane) ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
         {failed && !aiming && !covered && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
       {voice !== undefined ? <Voice preview={view.preview!} start={voice} at={at} film={failed || play?.late ? "late" : play?.running ? "playing" : "still"} since={since}
@@ -750,16 +767,19 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <strong>{t(AIMS[aiming.lane].title)}</strong>
-        {aiming.lane !== "step" && <p>{t("project.aimHint")}</p>}
+        {aiming.lane !== "step" && aiming.lane !== "note" && <p>{t("project.aimHint")}</p>}
         <p>{t(AIMS[aiming.lane].hint)}</p>
         {aiming.lane === "crop" && <p className="tabular-nums">{keptSize(view.size, { crop: cropOf(view.size, aiming.rect) }).join(" × ")}</p>}
-        {(aiming.lane === "mask" && view.edit.reframe.crop || view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
+        {aiming.lane !== "note" && (aiming.lane === "mask" && view.edit.reframe.crop || view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
       guiding && (!closing || saving) ? <ProjectGuide edit={view.edit} at={at} busy={busy} exporting={exporting} onSee={time => { pressed.current = time; seek(time); }}
         onFrame={index => aim(stepAt(view.edit, index))} onChange={change => edit(change)} onExport={onExportGuide} onDone={() => setGuiding(false)}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
+      noting && !closing ? <ProjectNote edit={view.edit} preview={view.preview!} land={land} note={note} at={Math.min(at, duration - 1)} range={range} busy={busy} exporting={exporting} packed={checking ? packed : undefined}
+        onNote={setNote} onPacked={setPacked} onSee={seek} onExport={onExportNote} onDone={() => setNoting(false)}
+        onArea={index => { const { at, area } = note.pictures[index]; aim({ lane: "note", index, span: { start: at, end: at + 1 }, rect: area ?? [0, 0, ...view.edit.film] }); }} /> :
       <fieldset disabled={busy || saving} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <Time label={t("retouch.start")} value={range.start} max={duration} commit={n => move("start", n)} />
         <Time label={t("retouch.end")} value={range.end} max={duration} commit={n => move("end", n)} />
@@ -806,6 +826,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           seek(view.edit.guide?.steps.find(({ shown }) => shown !== null)?.shown ?? at);
           setGuiding(true);
         }} />
+        <NoteEntry onOpen={() => { seek(at); setError(false); setNoting(true); }} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
@@ -822,7 +843,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       <Time label={t("project.position")} value={at} max={duration} commit={n => seek(n)} />
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
       <span role={told === "failed" ? "alert" : "status"} className={told === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{told === "done" ? t("prefs.copied") : told === "failed" ? t("project.copyFailed") : ""}</span>
-      <button className={button} disabled={drawing || guiding || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
+      <button className={button} disabled={drawing || guiding || checking || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
       {cleaned && <button className={button} aria-pressed={raw} title={t("project.cleanRawHint")} onClick={() => { seek(at, play?.running); setOriginal(!raw); }}>{t("project.cleanRaw")}</button>}
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>
       <button className={button} aria-pressed={snap} onClick={() => setSnap(!snap)}>{t("project.snap")}</button>
@@ -857,7 +878,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           aria-label={t("project.restore")+" "+stamp(time)} style={{left:position(time)}} onClick={() => openJoin(i)}>↔</button>)}
       </div>
     </div>
-    <Lanes edit={view.edit} drawing={drawing} pick={pick} view={{ left, size }} busy={busy || hidden || saving}
+    <Lanes edit={view.edit} drawing={drawing} pick={pick} view={{ left, size }} busy={busy || hidden || saving || noting}
       snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={(lane, index) => lane === "zoom" ? seeSuggested(index) : see(lane === "speed" ? view.edit.waits[index][0] : view.edit.pauses[index])} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {

@@ -142,7 +142,7 @@ export function ProjectDocument() {
   const learn = (next: ProjectView) => setView(prior => prior?.preview !== next.preview ? prior
     : { ...prior, mp4: next.mp4, gif: next.gif, kbps: next.kbps, checked: next.checked, advised: next.advised, instead: next.instead });
   const leave = useEffectEvent(() => { if (!held && !closing && !working.current) close(); });
-  const startExport = async (wanted: Wanted | { pdf: boolean }) => {
+  const startExport = async (wanted: Wanted | { pdf: boolean } | { token: string }) => {
     // The button that had the focus goes with the dialog, and the next one with the end of the export.
     const tell = (next: Exported, focus = !!status.current?.contains(document.activeElement)) => {
       flushSync(() => setOutput(next));
@@ -153,7 +153,7 @@ export function ProjectDocument() {
     setClosing(undefined);
     tell({ state: "running" }, true);
     try {
-      const next = await call("project_document", { action: "pdf" in wanted ? { exportGuide: { preview: view!.preview!, ...wanted } } : { export: wanted } });
+      const next = await call("project_document", { action: "pdf" in wanted ? { exportGuide: { preview: view!.preview!, ...wanted } } : "token" in wanted ? { exportNote: wanted } : { export: wanted } });
       if (!next) return;
       learn(next);
       tell({ state: "done", path: next.exported!, outdated: next.outdated, leave: "close" in wanted && !!wanted.close && !next.outdated });
@@ -225,7 +225,7 @@ export function ProjectDocument() {
         {view?.preview && (view.readOnly ? poster(view.preview) :
           <Timeline view={view} busy={busy} closing={!!closing || setting} poster={poster(view.preview)} saving={saving} onSaving={setSaving}
             onWorking={on => { working.current = on; }} onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)}
-            exporting={exporting} onExportGuide={pdf => void startExport({ pdf })}
+            exporting={exporting} onExportGuide={pdf => void startExport({ pdf })} onExportNote={token => void startExport({ token })}
             change={change => run({ edit: { preview: view.preview!, change } })} />)}
         {view && !view.preview && !busy && <p role="alert">{t(view.readOnly ? "project.expired" : "project.blocked")}</p>}
         {busy && !view?.preview && <p role="status">{t("project.working")}</p>}

@@ -3,7 +3,7 @@ use crate::history::Links;
 use crate::retouch::*;
 pub use crate::video_project::shelf::Entry;
 use crate::video_project::{
-    delivery::{Gif, Movie, Rate},
+    delivery::{Gif, Movie, Rate, Size},
     drawings,
     editing::{Change, EditView, Editor},
     guide,
@@ -13,6 +13,7 @@ use crate::video_project::{
     storage::Storage,
     suggestions, waits, Project, WorkingCopy,
 };
+mod note;
 mod playback;
 mod player;
 mod print;
@@ -67,6 +68,16 @@ pub enum Action {
     ExportGuide {
         preview: String,
         pdf: bool,
+    },
+    /// Makes the files of a note and keeps them until the next edit: the page shows them before they leave. It ends like
+    /// `FindWaits`.
+    PackNote {
+        preview: String,
+        note: note::Note,
+    },
+    /// Writes in a new folder the files the page has just shown.
+    ExportNote {
+        token: String,
     },
     /// The export that runs leaves nothing.
     CancelExport,
@@ -157,6 +168,8 @@ pub struct View {
     measured: Option<Clean>,
     /// The record of a sound that has just come in, and how long it is: only in the answer that brings it.
     added: Option<(String, i64)>,
+    /// The files of a note, to be shown: only in the answer that makes them.
+    packed: Option<note::Packing>,
 }
 
 /// What an export makes.
@@ -165,6 +178,7 @@ enum Making {
     Movie,
     Gif,
     Guide,
+    Note,
 }
 
 /// What this PC makes of the MP4 of the film shown under `preview`, for one size, one rate and one care.
@@ -202,6 +216,8 @@ struct Session {
     /// The number of the only check that goes on.
     checking: Arc<AtomicU64>,
     checks: Vec<Check>,
+    /// The files of a note as the page shows them. An edit drops them.
+    note: Option<Arc<note::Packed>>,
     view: View,
 }
 
@@ -213,8 +229,8 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ends the export when `next` hides more than its film does. A guide ends at any change: what the user has just taken
-    /// out of a text or a picture must not leave with it.
+    /// Ends the export when `next` hides more than its film does. A guide and a note end at any change: what the user has
+    /// just taken out of a text or a picture must not leave with it.
     fn protect(&mut self, next: &Project) {
         let Some((film, making)) = &self.exporting else {
             return;
@@ -222,7 +238,7 @@ impl Session {
         let ends = match making {
             Making::Movie => next.hides_more(film) || next.silences_more(film),
             Making::Gif => next.hides_more(film),
-            Making::Guide => !next.same_film(film) || next.guide != film.guide,
+            Making::Guide | Making::Note => !next.same_film(film) || next.guide != film.guide,
         };
         if ends {
             self.export.fetch_add(1, Ordering::SeqCst);
@@ -692,6 +708,7 @@ fn present(
         found: None,
         measured: None,
         added: None,
+        packed: None,
     };
     show(
         app,
@@ -713,6 +730,7 @@ fn present(
             outrun: false,
             checking: Arc::default(),
             checks: Vec::new(),
+            note: None,
             view,
         },
     )
@@ -733,6 +751,7 @@ fn show(app: &AppHandle, mut session: Session) -> Result<(), String> {
         session.export = Arc::default();
         session.rendering = Arc::default();
         session.exporting = None;
+        session.note = None;
     }
     if !session.png.is_empty() {
         session.view.preview = Some(token()?);
@@ -1031,7 +1050,7 @@ fn freeze(
         (s.project.clone(), s.outrun)
     })?;
     match made {
-        Err(_) if frozen.stale() && outrun && making == Making::Guide => {
+        Err(_) if frozen.stale() && outrun && matches!(making, Making::Guide | Making::Note) => {
             Err("guide changed".into())
         }
         Err(_) if frozen.stale() && outrun => Err("protection added".into()),
@@ -1063,28 +1082,40 @@ fn output_folder(
     }
 }
 
-/// The guide the user sees under `preview`, and no other.
-fn export_guide(window: &WebviewWindow, preview: &str, pdf: bool) -> Result<(), String> {
-    let (app, label) = (window.app_handle(), window.label());
-    freeze(label, Making::Guide, |film| {
+/// Runs an export that any change ends, in the folder of the exports.
+fn export_papers(
+    window: &WebviewWindow,
+    making: Making,
+    run: impl FnOnce(&Frozen, &Storage<'_>, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let app = window.app_handle();
+    freeze(window.label(), making, |film| {
         let (data, temp) = settings::roots(app)?;
         let storage = Storage {
             data: &data,
             temp: &temp,
         };
         let parent = output_folder(window, &storage, &settings::get(app))?;
+        run(film, &storage, &parent)
+    })
+    .map(drop)
+}
+
+/// The guide the user sees under `preview`, and no other.
+fn export_guide(window: &WebviewWindow, preview: &str, pdf: bool) -> Result<(), String> {
+    let (app, label) = (window.app_handle(), window.label());
+    export_papers(window, Making::Guide, |film, storage, parent| {
         let print = |page, pictures| print::pdf(app, page, pictures, &|| film.stale());
         let progress = |percent| drop(app.emit_to(label, "project:export", (percent, false)));
         explain(
             film,
             preview,
-            &storage,
-            &parent,
+            storage,
+            parent,
             pdf.then_some(&print),
             progress,
         )
     })
-    .map(drop)
 }
 
 type Print<'a> = &'a dyn Fn(String, Vec<Vec<u8>>) -> Result<Vec<u8>, String>;
@@ -1118,12 +1149,6 @@ fn explain(
             film.stale()
         })
     };
-    let write = |path: &Path, bytes: &[u8]| {
-        use std::io::Write;
-        let mut file = fs::File::create_new(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    };
     let name = format!("{} - guide", stem(&session.view.name));
     let made = storage.export(
         parent,
@@ -1135,20 +1160,28 @@ fn explain(
                 let pictures = (0..steps.len()).map(picture).collect::<Result<_, _>>()?;
                 progress(99);
                 let page = print(guide::page(title, &name, &steps), pictures)?;
-                return write(path, &page).map_err(text);
+                return put(path, &page).map_err(text);
             }
             fs::create_dir(path).map_err(text)?;
             for index in 0..steps.len() {
-                write(&path.join(guide::file(index)), &picture(index)?).map_err(text)?;
+                put(&path.join(guide::file(index)), &picture(index)?).map_err(text)?;
             }
             let words = guide::markdown(title, &steps);
-            write(&path.join("guide.md"), words.as_bytes()).map_err(text)
+            put(&path.join("guide.md"), words.as_bytes()).map_err(text)
         },
         || film.landed(),
     )?;
     with_session(&session.label, |s| {
         s.view.exported = Some(parent.join(made))
     })
+}
+
+/// Writes a new file down to the disk.
+fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::File::create_new(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// About as many bytes as a picture of a guide can take.
@@ -1518,6 +1551,7 @@ fn revise<T>(
         s.screen.fps.store(fps, Ordering::SeqCst);
         s.project = Arc::new(next);
         s.playback = playback;
+        s.note = None;
         s.editor = Arc::new(editor);
     })
 }
@@ -1539,6 +1573,18 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         }
         Action::ExportGuide { preview, pdf } => {
             export_guide(window, &preview, pdf)?;
+            return current(app, label);
+        }
+        Action::PackNote { preview, note } => {
+            let french = settings::get(app).french();
+            let packed = Some(note::pack(label, &preview, &note, french)?);
+            let view = current(app, label)?;
+            return Ok(view.map(|view| View { packed, ..view }));
+        }
+        Action::ExportNote { token } => {
+            export_papers(window, Making::Note, |film, storage, parent| {
+                note::hand(film, &token, storage, parent)
+            })?;
             return current(app, label);
         }
         Action::CancelExport => {
@@ -1765,6 +1811,7 @@ mod tests {
                 found: None,
                 measured: None,
                 added: None,
+                packed: None,
             },
             project: Arc::new(project),
             editor: Arc::new(editor),
@@ -1780,6 +1827,7 @@ mod tests {
             outrun: false,
             checking: Arc::default(),
             checks: Vec::new(),
+            note: None,
         }
     }
 

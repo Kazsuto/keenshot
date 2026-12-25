@@ -155,7 +155,7 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
 }
 
 /** Words that change once the field is left: one step for "undo". */
-function Text({ label, value, most, lines, onChange }: { label: string; value: string; most: number; lines?: boolean; onChange: (text: string) => void }) {
+export function Text({ label, value, most, lines, onChange }: { label: string; value: string; most: number; lines?: boolean; onChange: (text: string) => void }) {
   const [typed, setTyped] = useState<string>();
   const props = {
     "aria-label": label, placeholder: label, value: typed ?? value, maxLength: most,
