@@ -86,6 +86,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
+  /** A field has the focus: what is typed there is not applied yet. */
+  const [typing, setTyping] = useState(false);
   const [aiming, setAiming] = useState<Aiming>();
   useLayoutEffect(() => {
     onAiming(!!aiming);
@@ -534,8 +536,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     const next = await edit({ waits });
     if (next && !next.edit.waits.length) setSearch({ preview: next.preview, state: "none" });
   });
-  // What is being drawn or placed goes first.
-  const ready = !busy && !saving && !hidden && searched?.found;
+  // What is being drawn, placed or typed goes first.
+  const ready = !busy && !saving && !hidden && !typing && searched?.found;
   useEffect(() => { if (ready) void keepFound(ready); }, [ready]);
   const reach = (which: keyof Span | "head", time: number) => {
     if (which === "head") return clamp(time, 0, duration);
@@ -649,7 +651,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   /** The neighbouring part of the ruler, on the same place in it when there is one. */
   const turn = (way: 1 | -1) => seek(way > 0 ? Math.min(duration, at + size) : Math.max(0, Math.min(at - size, left - 1)));
 
-  return <section className="flex min-h-0 flex-1 flex-col gap-2 p-3 text-xs">
+  return <section className="flex min-h-0 flex-1 flex-col gap-2 p-3 text-xs"
+    onFocus={e => setTyping(e.target.matches("input:not([type=checkbox])"))} onBlur={() => setTyping(false)}>
     <div className="flex min-h-42 flex-1 gap-3">
       <div className="relative flex min-w-0 flex-1 justify-center overflow-hidden rounded-xl bg-black">
         {!play && !busy && !failed && !aiming && !drawing && !scrub?.drawn && poster}

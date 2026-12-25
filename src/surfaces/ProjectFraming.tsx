@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type K
 import { icons } from "../components/icon";
 import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
-import { t, type Key } from "../i18n";
+import { locale, t, type Key } from "../i18n";
 import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
@@ -288,19 +288,21 @@ export function Waits({ edit, search, onFind, onStop, onSee, onChange }: {
   onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
 }) {
   const { waits } = edit;
+  // The film redraws the page at each picture while it plays, and there can be hundreds of waits.
+  const rows = useMemo(() => waits.map(([span, speed, saved], i) => {
+    const length = span.end - span.start;
+    const lengths = `${lasts(length)} → ${lasts(length - saved)}`;
+    return {
+      name: `${t("project.wait")} ${i + 1}`, label: `${stamp(span.start)}, ${lengths}`, text: `${stamp(span.start).slice(0, 8)} · ${lengths}`,
+      accept: `${t("project.accept")} (×${speed.percent / 100})`, change: speedChange(null, speed, span), span,
+    };
+  }), [waits, locale]);
   return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
     <strong>{t("project.waits")}</strong>
     <p className="text-gc-ink-2">{t("project.waitsHint")}</p>
     {waits.length > 0 && <Proposals see={t("project.waitSee")} refuse={index => ({ refuseWait: index })} onSee={onSee} onChange={onChange}
       all={[[t("project.waitsAccept"), "acceptWaits"], [t("project.waitsRefuse"), { refuseWait: null }]]}
-      rows={waits.map(([span, speed, saved], i) => {
-        const length = span.end - span.start;
-        const lengths = `${lasts(length)} → ${lasts(length - saved)}`;
-        return {
-          name: `${t("project.wait")} ${i + 1}`, label: `${stamp(span.start)}, ${lengths}`, text: `${stamp(span.start).slice(0, 8)} · ${lengths}`,
-          accept: `${t("project.accept")} (×${speed.percent / 100})`, change: speedChange(null, speed, span), span,
-        };
-      })} />}
+      rows={rows} />}
     <div className="flex flex-wrap items-center gap-1">
       <button className={button} disabled={search === "running"} onClick={onFind}>{t("project.waitsFind")}</button>
       {search === "running" && <button className={button} onClick={onStop}>{t("project.waitsStop")}</button>}
