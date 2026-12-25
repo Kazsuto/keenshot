@@ -240,6 +240,27 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
   </div>;
 }
 
+type Proposal = { name: string; label: string; text: string; accept: string; change: ProjectChange; span: Span };
+
+/** What KeenShot proposes: each one seen, accepted or refused, or all of them at once. */
+function Proposals({ rows, see, refuse, all, onSee, onChange }: {
+  rows: Proposal[]; see: string; refuse: (index: number) => ProjectChange; all: [text: string, change: ProjectChange][];
+  onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
+}) {
+  return <>
+    <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
+      {rows.map(({ name, label, text, accept, change, span }, i) => <li key={span.start} className="flex gap-1">
+        <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${label}`} title={see} onClick={() => onSee(i)}>{text}</button>
+        <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={accept} onClick={() => onChange(change, span)}>✓</button>
+        <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange(refuse(i))}>✕</button>
+      </li>)}
+    </ul>
+    {rows.length > 1 && <div className="flex flex-wrap gap-1">
+      {all.map(([text, change]) => <button key={text} className={button} onClick={() => onChange(change)}>{text}</button>)}
+    </div>}
+  </>;
+}
+
 /** The zooms KeenShot proposes: each one seen on the picture, accepted or refused. */
 export function Suggestions({ edit, onSee, onChange }: {
   edit: Edit; onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
@@ -250,21 +271,12 @@ export function Suggestions({ edit, onSee, onChange }: {
     <strong>{t("project.suggestions")}</strong>
     {suggestions.length > 0 && <>
       <p className="text-gc-ink-2">{t("project.suggestionsHint")}</p>
-      <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
-        {suggestions.map(([span, zoom], i) => {
-          const name = `${t("project.suggestion")} ${i + 1}`;
-          return <li key={span.start} className="flex gap-1">
-            <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${stamp(span.start)} – ${stamp(span.end)}`}
-              title={t("project.suggestionSee")} onClick={() => onSee(i)}>{stamp(span.start)}</button>
-            <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={t("project.accept")} onClick={() => onChange(zoomChange(null, zoom, span), span)}>✓</button>
-            <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange({ refuseZoom: i })}>✕</button>
-          </li>;
-        })}
-      </ul>
-      {suggestions.length > 1 && <div className="flex flex-wrap gap-1">
-        <button className={button} onClick={() => onChange("acceptZooms")}>{t("project.acceptAll")}</button>
-        <button className={button} onClick={() => onChange({ refuseZoom: null })}>{t("project.refuseAll")}</button>
-      </div>}
+      <Proposals see={t("project.suggestionSee")} refuse={index => ({ refuseZoom: index })} onSee={onSee} onChange={onChange}
+        all={[[t("project.acceptAll"), "acceptZooms"], [t("project.refuseAll"), { refuseZoom: null }]]}
+        rows={suggestions.map(([span, zoom], i) => ({
+          name: `${t("project.suggestion")} ${i + 1}`, label: `${stamp(span.start)} – ${stamp(span.end)}`, text: stamp(span.start),
+          accept: t("project.accept"), change: zoomChange(null, zoom, span), span,
+        }))} />
     </>}
     {settled && <button className={button + " self-start"} title={t("project.suggestAgainHint")} onClick={() => onChange("suggestAgain")}>{t("project.suggestAgain")}</button>}
   </div>;
@@ -279,24 +291,16 @@ export function Waits({ edit, search, onFind, onStop, onSee, onChange }: {
   return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
     <strong>{t("project.waits")}</strong>
     <p className="text-gc-ink-2">{t("project.waitsHint")}</p>
-    {waits.length > 0 && <>
-      <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
-        {waits.map(([span, speed, saved], i) => {
-          const name = `${t("project.wait")} ${i + 1}`;
-          const length = span.end - span.start;
-          return <li key={span.start} className="flex gap-1">
-            <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${stamp(span.start)}, ${lasts(length)} → ${lasts(length - saved)}`}
-              title={t("project.waitSee")} onClick={() => onSee(i)}>{stamp(span.start).slice(0, 8)} · {lasts(length)} → {lasts(length - saved)}</button>
-            <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={`${t("project.accept")} (×${speed.percent / 100})`} onClick={() => onChange(speedChange(null, speed, span), span)}>✓</button>
-            <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange({ refuseWait: i })}>✕</button>
-          </li>;
-        })}
-      </ul>
-      {waits.length > 1 && <div className="flex flex-wrap gap-1">
-        <button className={button} onClick={() => onChange("acceptWaits")}>{t("project.waitsAccept")}</button>
-        <button className={button} onClick={() => onChange({ refuseWait: null })}>{t("project.waitsRefuse")}</button>
-      </div>}
-    </>}
+    {waits.length > 0 && <Proposals see={t("project.waitSee")} refuse={index => ({ refuseWait: index })} onSee={onSee} onChange={onChange}
+      all={[[t("project.waitsAccept"), "acceptWaits"], [t("project.waitsRefuse"), { refuseWait: null }]]}
+      rows={waits.map(([span, speed, saved], i) => {
+        const length = span.end - span.start;
+        const lengths = `${lasts(length)} → ${lasts(length - saved)}`;
+        return {
+          name: `${t("project.wait")} ${i + 1}`, label: `${stamp(span.start)}, ${lengths}`, text: `${stamp(span.start).slice(0, 8)} · ${lengths}`,
+          accept: `${t("project.accept")} (×${speed.percent / 100})`, change: speedChange(null, speed, span), span,
+        };
+      })} />}
     <div className="flex flex-wrap items-center gap-1">
       <button className={button} disabled={search === "running"} onClick={onFind}>{t("project.waitsFind")}</button>
       {search === "running" && <button className={button} onClick={onStop}>{t("project.waitsStop")}</button>}

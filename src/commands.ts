@@ -354,7 +354,7 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
   | { speed: Required<Speed> & { index: number | null } } | { removeSpeed: number }
   // One wait, or all of them with null.
-  | "acceptWaits" | { refuseWait: number | null }
+  | { waits: Span[] } | "acceptWaits" | { refuseWait: number | null }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
@@ -426,9 +426,11 @@ export type ProjectView = {
   gif: Outcome;
   /** The last file exported from this window. */
   exported: string | null;
+  /** What `findWaits` found in the take, for a "waits" edit. Null when the project already has it. */
+  found: Span[] | null;
 };
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
-  // Fills `edit.waits`. "cancelExport" or an edit ends it.
+  // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
   | { findWaits: { preview: string } }
   // The picture of the film at this time, on the clipboard.
   | { copy: { preview: string; at: number } }

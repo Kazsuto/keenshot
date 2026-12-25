@@ -88,6 +88,8 @@ pub struct View {
     mp4: Outcome,
     gif: Outcome,
     exported: Option<PathBuf>,
+    /// What a search has just found, in the source, when the project has something else: only in its answer.
+    found: Option<Vec<std::ops::Range<i64>>>,
 }
 
 #[derive(Clone)]
@@ -520,6 +522,7 @@ fn present(
         mp4: Outcome::default(),
         gif: Outcome::default(),
         exported: None,
+        found: None,
     };
     show(
         app,
@@ -1012,22 +1015,18 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             still(label, &preview, at, |image| shell::copy_image(image, None))?;
             return current(app, label);
         }
-        _ => {}
-    }
-    let action = match action {
+        // The page makes the edit itself: a drawing on its way to the project goes first.
         Action::FindWaits { preview } => {
             let found = find_waits(label, &preview)?;
-            // Nothing before, nothing now: not an edit to undo.
-            if found == with_session(label, |s| s.project.waits.clone())? {
-                return current(app, label);
-            }
-            Action::Edit {
-                preview,
-                change: Change::Waits(found),
-            }
+            let new = with_session(label, |s| s.project.waits != found)?;
+            let view = current(app, label)?;
+            return Ok(view.map(|view| View {
+                found: new.then_some(found),
+                ..view
+            }));
         }
-        action => action,
-    };
+        _ => {}
+    }
     if let Action::Edit { preview, change } = action {
         profile(app, |store| {
             revise(
@@ -1164,6 +1163,7 @@ mod tests {
                 mp4: Outcome::default(),
                 gif: Outcome::default(),
                 exported: None,
+                found: None,
             },
             project: Arc::new(project),
             editor: Arc::new(editor),

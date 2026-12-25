@@ -59,12 +59,10 @@ type Props = {
   onAiming: (on: boolean) => void;
   /** A drawing did not reach the project: whoever was leaving must see it. */
   onRefused: () => void;
-  /** What a search left: an edit made on its own. */
-  onView: (view: ProjectView) => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, onView, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -83,7 +81,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
   const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
-  const [search, setSearch] = useState<"running" | "none" | "failed">();
+  /** The last search of waits, said until the next edit. `found` waits for its turn to become one. */
+  const [search, setSearch] = useState<{ preview: string | null; state: "running" | "none" | "failed"; found?: Span[] }>();
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
@@ -169,32 +168,30 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       setCopied({ ...picture, state: "failed" });
     }
   };
-  /** From a second before, at the speed it has now. */
-  const watch = (span: Span) => seek(Math.max(0, span.start - second), true);
-  const seeWait = (index: number) => {
-    const [span] = view.edit.waits[index];
-    setPick(undefined);
+  /** From a second before, at the speed it has now. A loop would never reach what follows its passage. */
+  const watch = (span: Span) => {
     setRange(span);
-    watch(span);
+    seek(Math.max(0, span.start - second), true);
   };
-  const head = useRef(at);
-  useLayoutEffect(() => { head.current = at; }, [at]);
+  const seeWait = (index: number) => {
+    setPick(undefined);
+    watch(view.edit.waits[index][0]);
+  };
   const findWaits = async () => {
-    setSearch("running");
+    const { preview } = view;
+    // An edit made meanwhile ends it: the take may not have the same waits any more.
+    const end = (next?: typeof search) => setSearch(now => now?.preview === preview ? next : now);
+    setSearch({ preview, state: "running" });
     try {
-      const next = await call("project_document", { action: { findWaits: { preview: view.preview! } } });
-      setSearch(next?.edit.waits.length ? undefined : "none");
-      if (next && next.preview !== view.preview) {
-        onView(next);
-        seek(head.current);
-      }
+      const next = await call("project_document", { action: { findWaits: { preview: preview! } } });
+      end(next?.found ? { preview, state: "running", found: next.found } : next?.edit.waits.length ? undefined : { preview, state: "none" });
     } catch (error) {
-      // An edit made meanwhile ends it too: the take may not have the same waits any more.
       const ended = error === "cancelled" || error === "expired project";
       if (!ended) console.error(error);
-      setSearch(ended ? undefined : "failed");
+      end(ended ? undefined : { preview, state: "failed" });
     }
   };
+  const searched = search?.preview === view.preview ? search : undefined;
   const clock = useRef<AudioContext | null>(null);
   useEffect(() => () => { void clock.current?.close(); }, []);
   const limit = loop && play?.running ? range.end : duration;
@@ -532,6 +529,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     seek(Math.min(total, pressed.current ?? time));
     return next;
   };
+  const keepFound = useEffectEvent(async (waits: Span[]) => {
+    setSearch(undefined);
+    const next = await edit({ waits });
+    if (next && !next.edit.waits.length) setSearch({ preview: next.preview, state: "none" });
+  });
+  // What is being drawn or placed goes first.
+  const ready = !busy && !saving && !hidden && searched?.found;
+  useEffect(() => { if (ready) void keepFound(ready); }, [ready]);
   const reach = (which: keyof Span | "head", time: number) => {
     if (which === "head") return clamp(time, 0, duration);
     const value = which === "start" ? clamp(time, 0, range.end - 1) : clamp(time, range.start + 1, duration);
@@ -701,7 +706,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
-        <Waits edit={view.edit} search={search} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
+        <Waits edit={view.edit} search={searched?.state} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
           onSee={seeWait} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}

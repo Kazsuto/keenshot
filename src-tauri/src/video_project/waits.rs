@@ -136,9 +136,10 @@ fn pictures(
     busy: &mut Spans,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
+    // From the picture the decoder starts with: the first one of the span can be new.
     frames.seek((span.start - 1).max(0))?;
     let mut last: Option<(i64, Vec<u8>)> = None;
-    let mut from = span.start;
+    let mut from = 0;
     while let Some((at, picture)) = frames.next_bgra(from)? {
         if cancelled() {
             return Err("cancelled".into());
@@ -154,7 +155,9 @@ fn pictures(
                 .zip(picture.as_chunks::<4>().0);
             let far = |(a, b): &(&[u8; 4], &[u8; 4])| (0..3).any(|n| a[n].abs_diff(b[n]) > 24);
             if pairs.filter(far).count() * 100 > CHANGED * (picture.len() / 4) {
-                busy.push(around(*before..at));
+                // It is new now, or one of those passed over since. A picture that only stayed longer did nothing.
+                busy.push(around(*before..from));
+                busy.push(around(at..at));
             }
         }
         last = Some((at, picture));
@@ -546,6 +549,31 @@ mod tests {
         project.audio.iter_mut().for_each(|track| track.percent = 0);
         near(&project, &[(0, 125), (145, 400)]);
         assert!(find(&path, &project, || true).is_err());
+
+        // A film can hold a still picture for as long as it stays, here from 1 to 8 s, then show another one.
+        let sparse = folder.join("sparse.mp4");
+        let mut writer =
+            crate::media::Writer::open(&sparse, size, size, 10, &[], bpp, true).unwrap();
+        for tenth in (0..=10).chain(80..120) {
+            let picture = vec![if tenth < 80 { 200 } else { 40 }; 320 * 180 * 4];
+            let tenths = if tenth == 10 { 70 } else { 1 };
+            let time = tenth * SECOND / 10;
+            writer
+                .video_for(&picture, time, tenths * SECOND / 10)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let mut frames = media::Frames::decode(&sparse, Some(320), true).unwrap();
+        let mut still = |from: i64, to: i64| {
+            let (span, mut busy) = (from * SECOND..to * SECOND, Vec::new());
+            pictures(&mut frames, &span, &mut busy, &|| false).unwrap();
+            without(&[span], busy)
+        };
+        let rest = still(1, 12);
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        assert!(rest[0].start < 2 * SECOND && rest[0].end == 15 * SECOND / 2);
+        // The first picture of a passage can be the new one.
+        assert_eq!(still(8, 12), [17 * SECOND / 2..12 * SECOND]);
         fs::remove_dir_all(folder).unwrap();
     }
 }

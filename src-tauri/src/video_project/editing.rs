@@ -63,8 +63,7 @@ pub enum Change {
         exit: i64,
     },
     RemoveSpeed(usize),
-    /// What a search has just found, in the source: never from the page.
-    #[serde(skip)]
+    /// What a search has just found, in the source.
     Waits(Vec<Range<i64>>),
     /// Speeds up all of those suggested.
     AcceptWaits,

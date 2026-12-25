@@ -99,13 +99,14 @@ pub struct Speed {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
     /// How much of the source it takes to reach that speed, then to come back from it.
-    #[serde(default, skip_serializing_if = "zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub enter: i64,
-    #[serde(default, skip_serializing_if = "zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub exit: i64,
 }
 
-fn zero(ticks: &i64) -> bool {
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference.
+pub(crate) fn is_zero(ticks: &i64) -> bool {
     *ticks == 0
 }
 

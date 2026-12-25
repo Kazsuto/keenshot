@@ -184,7 +184,7 @@ export function ProjectDocument() {
         {view?.older && <p role="status">{t("project.older")}</p>}
         {view?.preview && (view.readOnly ? poster(view.preview) :
           <Timeline view={view} busy={busy} closing={!!closing} poster={poster(view.preview)} saving={saving} onSaving={setSaving}
-            onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)} onView={setView}
+            onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)}
             change={change => run({ edit: { preview: view.preview!, change } })} />)}
         {view && !view.preview && !busy && <p role="alert">{t(view.readOnly ? "project.expired" : "project.blocked")}</p>}
         {busy && !view?.preview && <p role="status">{t("project.working")}</p>}
