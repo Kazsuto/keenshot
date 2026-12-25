@@ -177,8 +177,10 @@ struct Session {
     export: Arc<AtomicU64>,
     /// Held by an export for as long as it reads the source.
     rendering: Arc<Mutex<()>>,
-    /// The film it makes, as it was asked for. The edits go on without it.
-    exporting: Option<Arc<Project>>,
+    /// Held by each edit on its way. An export gives its file a name while there is none.
+    landing: Arc<RwLock<()>>,
+    /// The film it makes, as it was asked for, and whether it is a GIF. The edits go on without it.
+    exporting: Option<(Arc<Project>, bool)>,
     /// An edit ended it.
     outrun: bool,
     /// The number of the only check that goes on.
@@ -197,8 +199,10 @@ impl Session {
 
     /// Ends the export when `next` hides more than its film does.
     fn protect(&mut self, next: &Project) {
-        let film = self.exporting.as_ref();
-        if film.is_some_and(|film| next.hides_more(film)) {
+        let Some((film, gif)) = &self.exporting else {
+            return;
+        };
+        if next.hides_more(film) || !gif && next.silences_more(film) {
             self.export.fetch_add(1, Ordering::SeqCst);
             self.outrun = true;
         }
@@ -682,6 +686,7 @@ fn present(
             edits: Arc::default(),
             export: Arc::default(),
             rendering: Arc::default(),
+            landing: Arc::default(),
             exporting: None,
             outrun: false,
             checking: Arc::default(),
@@ -953,6 +958,7 @@ impl Frozen {
 /// hides more than this film does ends the export.
 fn freeze(
     label: &str,
+    gif: bool,
     run: impl FnOnce(&mut Frozen) -> Result<(), String>,
 ) -> Result<bool, String> {
     // The number first: the user can cancel while an earlier export lets go of the source.
@@ -965,7 +971,7 @@ fn freeze(
         let locked = owner.source.read().map_err(text)?;
         let source = locked.as_ref().ok_or("missing source")?.source.clone();
         let mut session = with_session(label, |s| {
-            s.exporting = Some(s.project.clone());
+            s.exporting = Some((s.project.clone(), gif));
             s.outrun = false;
             s.clone()
         })?;
@@ -998,7 +1004,7 @@ fn freeze(
 /// a free name. The document stays open and nothing marks it as saved.
 fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<bool, String> {
     let app = window.app_handle();
-    let changed = freeze(window.label(), |film| render(window, film, gif))?;
+    let changed = freeze(window.label(), gif, |film| render(window, film, gif))?;
     settings::remember_video(app, gif, close);
     Ok(changed)
 }
@@ -1132,13 +1138,16 @@ fn produce(
             }
             Ok(())
         },
-        || {
-            // An edit waits for this source: none can hide something between this check and the name of the file.
-            let source = session.source.read().map_err(text)?;
+        || loop {
+            // One that hides something ends this export. The others wait until the file has its name.
+            let landed = film.session.landing.try_write();
             if film.stale() {
                 return Err("cancelled".into());
             }
-            Ok(source)
+            match landed {
+                Ok(landed) => return Ok(landed),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
         },
     )?;
     with_session(label, |s| s.view.exported = Some(parent.join(name)))
@@ -1253,7 +1262,10 @@ pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
 /// film being exported.
 fn needed(store: &Storage<'_>, session: &Session) -> Result<Vec<String>, String> {
     let saved = store.saved_records(session.draft)?;
-    let exported = session.exporting.iter().flat_map(|film| film.records());
+    let exported = session
+        .exporting
+        .iter()
+        .flat_map(|(film, _)| film.records());
     let used = session.editor.records().chain(exported).map(Into::into);
     Ok(used.chain(saved).collect())
 }
@@ -1283,17 +1295,6 @@ fn hold(window: &WebviewWindow, stereo: &[i16]) -> Result<Option<View>, String> 
 
 pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
     with_session(window.label(), |s| s.project.size)
-}
-
-/// An edit can wait for the copy of another project: what it hides must not come out meanwhile.
-fn foresee(label: &str, preview: &str, change: &Change) -> Result<(), String> {
-    let session = with_session(label, |s| s.clone())?;
-    if session.exporting.is_none() || session.view.preview.as_deref() != Some(preview) {
-        return Ok(());
-    }
-    // The edit itself says what is wrong with it.
-    let next = Editor::clone(&session.editor).apply(&session.project, change.clone());
-    next.map_or(Ok(()), |next| with_session(label, |s| s.protect(&next)))
 }
 
 /// Applies one edit of the page: the draft on disk first, then the open
@@ -1377,7 +1378,6 @@ fn revise<T>(
     retire(session.draft)?;
     copy.project.clone_from(&next);
     with_session(label, |s| {
-        // The export looks at its number once more, after this edit, before it gives its file a name.
         s.protect(&next);
         s.view.edit = view;
         s.view.undrawn = undrawn;
@@ -1481,7 +1481,9 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         _ => {}
     }
     if let Action::Edit { preview, change } = action {
-        foresee(label, &preview, &change)?;
+        // It can wait for the copy of another project: an export does not come out before it.
+        let landing = with_session(label, |s| s.landing.clone())?;
+        let _landing = landing.read().map_err(text)?;
         profile(app, |store| {
             revise(
                 label,
@@ -1638,6 +1640,7 @@ mod tests {
             edits: Arc::default(),
             export: Arc::default(),
             rendering: Arc::default(),
+            landing: Arc::default(),
             exporting: None,
             outrun: false,
             checking: Arc::default(),
@@ -1652,7 +1655,9 @@ mod tests {
         gif: Option<GifOptions>,
         progress: impl Fn(i64, bool),
     ) -> Result<bool, String> {
-        freeze(label, |film| produce(film, store, folder, gif, 0, progress))
+        freeze(label, gif.is_some(), |film| {
+            produce(film, store, folder, gif, 0, progress)
+        })
     }
 
     #[test]
@@ -1908,7 +1913,7 @@ mod tests {
                 ..Default::default()
             });
             let mut session = with_session("edits", |s| s.clone()).unwrap();
-            session.exporting = Some(Arc::new(film));
+            session.exporting = Some((Arc::new(film), false));
             needed(&store, &session).unwrap().contains(&picture)
         };
         WINDOWS.lock().unwrap().retain(|s| s.label != "edits");
@@ -2162,18 +2167,19 @@ mod tests {
             revise("going-on", &store, &grant, change, || Ok(()), |_| Ok(()))
         };
         // Each change lands while the film is being made.
-        let during = |changes: Vec<Change>| {
+        let export = |gif, changes: Vec<Change>| {
             let changes = std::cell::RefCell::new(changes);
-            make("going-on", &store, &folder, None, |_, _| {
+            make("going-on", &store, &folder, gif, |_, _| {
                 for change in changes.take() {
                     edit(change).unwrap();
                 }
             })
         };
-        let mask = || Change::Mask {
+        let during = |changes| export(None, changes);
+        let mask = |side| Change::Mask {
             index: None,
             span: 0..SECOND,
-            rect: [0., 0., 90., 90.],
+            rect: [0., 0., side, side],
         };
         let speed = Change::Speed {
             index: None,
@@ -2188,32 +2194,39 @@ mod tests {
         let undone = during(vec![Change::Undo]);
         // What a search found is no edit of the film.
         let found = during(vec![Change::Waits(vec![0..1, 2..SECOND])]);
-        // An edit held up by another project ends the export before it lands.
-        let held = make("going-on", &store, &folder, None, |_, _| {
-            let grant = with_session("going-on", |s| s.view.preview.clone().unwrap()).unwrap();
-            foresee("going-on", &grant, &mask()).unwrap();
-        });
+        // A GIF lets nothing be heard.
+        let gif = GifOptions {
+            fps: 10,
+            width: 64,
+            optimize: true,
+            quality: 50,
+        };
+        let silence = Change::Silence {
+            index: None,
+            span: 0..SECOND,
+        };
+        let silent = export(Some(gif), vec![silence]);
         // Neither its settings nor its source follow the page.
-        let kept = freeze("going-on", |film| {
+        let kept = freeze("going-on", false, |film| {
             let busy = film.session.rendering.try_lock().is_err();
             let before = film.session.asked().1;
             with_session("going-on", |s| s.screen.fps.store(7, Ordering::SeqCst))?;
             assert!(busy && film.session.asked().1 == before);
             Ok(())
         });
-        let regretted = during(vec![mask(), Change::Undo]);
-        let hidden = during(vec![mask()]);
+        let regretted = during(vec![mask(90.), Change::Undo]);
+        let hidden = during(vec![mask(90.)]);
         // The mask was there: without it, then with it again, the film still hides as much.
         let shown = during(vec![Change::Undo, Change::Redo]);
         let cut = during(vec![Change::Remove(0..SECOND / 2)]);
-        // Another one lands between the last picture and the name of the file.
-        let source = with_session("going-on", |s| s.source.clone()).unwrap();
+        // Another one was on its way when the last picture was written, and lands after it.
+        let landing = with_session("going-on", |s| s.landing.clone()).unwrap();
         let late = std::thread::scope(|scope| {
             let (started, wait) = std::sync::mpsc::channel();
-            let (source, folder) = (&source, &folder);
+            let (folder, landing, edit, mask) = (&folder, &landing, &edit, &mask);
             scope.spawn(move || {
                 wait.recv().unwrap();
-                let mut copy = source.write().unwrap();
+                let _landing = landing.read().unwrap();
                 let stage = fs::read_dir(folder)
                     .unwrap()
                     .map(|entry| entry.unwrap().path())
@@ -2224,14 +2237,12 @@ mod tests {
                 while fs::File::options().append(true).open(&file).is_err() {
                     std::thread::yield_now();
                 }
-                with_session("going-on", |s| s.export.fetch_add(1, Ordering::SeqCst)).unwrap();
-                copy.as_mut().unwrap().project.revision += 1;
+                edit(mask(120.)).unwrap();
             });
             make("going-on", &store, folder, None, |_, _| {
                 let _ = started.send(());
             })
         });
-        drop(source);
         let left = with_session("going-on", |s| s.exporting.is_some()).unwrap();
         WINDOWS.lock().unwrap().retain(|s| s.label != "going-on");
         let mut names: Vec<_> = fs::read_dir(&folder)
@@ -2247,12 +2258,12 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         assert_eq!([alone, faster, undone], [Ok(false), Ok(true), Ok(true)]);
         assert_eq!([found, kept], [Ok(false), Ok(false)]);
-        for ended in [held, regretted, hidden] {
+        assert_eq!(silent, Ok(true));
+        for ended in [regretted, hidden, late] {
             assert_eq!(ended, Err("protection added".into()));
         }
         assert_eq!(shown, Ok(false));
         assert_eq!(cut, Err("protection added".into()));
-        assert_eq!(late, Err("cancelled".into()));
         assert!(!left);
         assert_eq!(
             names,
@@ -2261,6 +2272,7 @@ mod tests {
                 "film-3.mp4",
                 "film-4.mp4",
                 "film-5.mp4",
+                "film.gif",
                 "film.mp4"
             ]
         );

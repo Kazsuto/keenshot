@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use suggestions::Moment;
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Change {
     Split(i64),

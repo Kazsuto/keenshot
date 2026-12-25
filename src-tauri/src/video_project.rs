@@ -205,6 +205,13 @@ pub(crate) fn valid_size((w, h): (u32, u32)) -> bool {
     (2..=8192).contains(&w) && (2..=8192).contains(&h) && u64::from(w) * u64::from(h) <= 8192 * 4096
 }
 
+/// Several passages in a row hold as much as a single one.
+fn within(one: &Range<i64>, mut all: Vec<Range<i64>>) -> bool {
+    media::merge_spans(&mut all);
+    all.iter()
+        .any(|two| two.start <= one.start && one.end <= two.end)
+}
+
 impl Project {
     pub fn render_settings(
         &self,
@@ -292,14 +299,8 @@ impl Project {
         backdrop::kept(&self.reframe, &self.backdrop, self.size)
     }
 
-    /// Whether this film hides or silences a part of the take that `other` lets out.
+    /// Whether this film hides a part of the pictures of the take that `other` shows.
     pub(crate) fn hides_more(&self, other: &Self) -> bool {
-        // Several in a row hide as much as a single one.
-        let within = |one: &Range<i64>, mut all: Vec<Range<i64>>| {
-            media::merge_spans(&mut all);
-            all.iter()
-                .any(|two| two.start <= one.start && one.end <= two.end)
-        };
         let shows = |[x, y, w, h]: [f64; 4], [l, t, wide, high]: [f64; 4]| {
             x <= l && y <= t && x + w >= l + wide && y + h >= t + high
         };
@@ -308,24 +309,31 @@ impl Project {
             let hidden = masks.map(|(span, _)| span).chain(&other.cuts);
             within(span, hidden.cloned().collect())
         };
-        // A silence takes the added sounds too, never the rest.
-        let silent = [&other.silence[..], &other.cuts].concat();
+        !(self.cuts.iter().all(|cut| within(cut, other.cuts.clone()))
+            && self.masks.iter().all(masked)
+            && shows(self.kept(), other.kept()))
+    }
+
+    /// Whether this film silences a part of the take that `other` lets hear.
+    pub(crate) fn silences_more(&self, other: &Self) -> bool {
+        // They take the added sounds too, the rest only the tracks.
+        let silent = |film: &Self| [&film.silence[..], &film.cuts].concat();
         let muted = |film: &Self, track: &Track| {
             let whole = (track.percent == 0).then_some(0..film.duration);
             let speeds = film.speeds.iter().filter(|speed| speed.muted);
             let passages = speeds.map(|speed| speed.span.clone()).chain(whole);
-            passages.collect::<Vec<_>>()
+            passages.chain(silent(film)).collect::<Vec<_>>()
         };
         let heard = |(ours, theirs): (&Track, &Track)| {
-            let theirs = [&muted(other, theirs)[..], &silent].concat();
-            let mut ours = muted(self, ours).into_iter();
-            ours.all(|span| within(&span, theirs.clone()))
+            let (now, then) = (muted(self, ours), muted(other, theirs));
+            // Moved, it has another part of the take under the same passage.
+            if ours.shift_ms != theirs.shift_ms && theirs.percent > 0 {
+                return now.is_empty();
+            }
+            now.iter().all(|span| within(span, then.clone()))
         };
-        !(self.cuts.iter().all(|cut| within(cut, other.cuts.clone()))
-            && self.silence.iter().all(|span| within(span, silent.clone()))
-            && self.audio.iter().zip(&other.audio).all(heard)
-            && self.masks.iter().all(masked)
-            && shows(self.kept(), other.kept()))
+        !(self.silence.iter().all(|span| within(span, silent(other)))
+            && self.audio.iter().zip(&other.audio).all(heard))
     }
 
     /// Whether both make the same film, whatever was found, marked or refused in them.
@@ -1106,7 +1114,7 @@ pub(crate) mod tests {
         let after = |change: &dyn Fn(&mut Project)| {
             let mut next = film.clone();
             change(&mut next);
-            next.hides_more(&film)
+            (next.hides_more(&film), next.silences_more(&film))
         };
         let fill = Some(backdrop::Backdrop {
             format: backdrop::Format::Tall,
@@ -1127,20 +1135,24 @@ pub(crate) mod tests {
             &|p| p.reframe.crop = None,
             &|p| p.reframe.mirror = true,
         ];
-        let more: [&dyn Fn(&mut Project); 10] = [
-            &|p| p.speeds[0].muted = true,
-            &|p| p.audio[1].percent = 0,
+        let more: [&dyn Fn(&mut Project); 7] = [
             &|p| p.backdrop = fill.clone(),
             &|p| p.cuts[0] = 90..200,
             &|p| p.cuts.push(700..701),
-            &|p| p.silence[0].end += 1,
             &|p| p.masks[0].0.end += 1,
             &|p| p.masks[0].1[2] += 1.,
             &|p| p.masks[0].1[0] -= 1.,
             &|p| p.reframe.crop = Some([0, 0, 199, 150]),
         ];
-        assert_eq!(less.map(after), [false; 12]);
-        assert_eq!(more.map(after), [true; 10]);
+        let quieter: [&dyn Fn(&mut Project); 4] = [
+            &|p| p.silence[0].end += 1,
+            &|p| p.speeds[0].muted = true,
+            &|p| p.audio[1].percent = 0,
+            &|p| p.audio[1].shift_ms += 100,
+        ];
+        assert_eq!(less.map(after), [(false, false); 12]);
+        assert_eq!(quieter.map(after), [(false, true); 4]);
+        assert_eq!(more.map(after).map(|(hidden, _)| hidden), [true; 7]);
     }
 
     #[test]
