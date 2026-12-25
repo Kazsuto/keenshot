@@ -1458,7 +1458,7 @@ fn revise<T>(
     }
     let all = change == Change::AcceptPauses(None);
     // The film stays as it is, and so do the pictures and the sound given of it.
-    let same = matches!(change, Change::Movie(_) | Change::Gif(_));
+    let same = matches!(change, Change::Movie(_) | Change::Gif(_) | Change::Guide(_));
     let mut next = editor.apply(current, change)?;
     // Cancel pending playback and release its decoder before probing
     // joins. Never keep two full-resolution readers across an edit.
@@ -2468,8 +2468,10 @@ mod tests {
         };
         let empty = export("initial", None, vec![]);
         edit(guide(&["one", "secret", "three"]));
-        let stale = export("initial", None, vec![]);
+        // The film is the same: the page keeps the pictures it shows.
+        assert_eq!(grant(), "initial");
         edit(Change::Remove(SECOND / 4..SECOND * 3 / 4));
+        let stale = export("initial", None, vec![]);
         let sheets = std::cell::RefCell::new(vec![]);
         let print = |page: String, pictures: Vec<Vec<u8>>| {
             sheets.borrow_mut().push((page, pictures));

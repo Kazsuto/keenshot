@@ -363,8 +363,14 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
     - If this PC can't write the MP4 you ask for, such as 4K at 120 frames per second, KeenShot says so before the export and offers a smaller size, a lower rate or a GIF. Pick one, check the new weight, then export. Masks and silences stay.
     - For a GIF, choose the **Width**, the **Quality** and the **Frames per second**. **Make it lighter** leaves out what doesn't move. The estimated weight doesn't count the quality. A film starts with the GIF settings of your preferences.
     - The project keeps these settings. They aren't steps for **Undo**, except when a video profile brings them.
+14. To explain the film in writing, choose **Make a guide…** under **Step by step guide**, then **Make the steps from the clicks**. Each click becomes a numbered step with its picture, a circle where you clicked and a text to complete. The film stays the same.
+    - Click a step to open it and change its text. Untick it to leave it out: the others are numbered again, and it keeps its text if you tick it back.
+    - The picture shows the surroundings of the click. **Frame the picture** lets you draw another part, and **Automatic frame** goes back.
+    - Marks are in the list too, unticked and without text. So are the clicks that a mask or the crop hides: if you tick one, its picture is whole and has no circle. A click in a passage you cut isn't in the list.
+    - **Export as PDF** writes one file. **Export as Markdown** writes a folder with the text and its pictures. The pictures have the masks, crop and drawings of the film, without its zooms or background. If you change the film or the guide before the end, the export stops and leaves nothing: export again.
+    - KeenShot can't hide what you type: read the title and the texts again before you share the guide.
 
-**Masks, crops and silences protect the preview, the copied picture and the exports only.** The project folder and its draft still contain the original picture and sound, and the whole of each added sound. Share the exported file, never the project.
+**Masks, crops and silences protect the preview, the copied picture, the exports and the pictures of a guide only.** The project folder and its draft still contain the original picture and sound, and the whole of each added sound. Share the exported file, never the project.
 
 Close the window to keep the draft or save a new project folder. Split marks and solo listening last only for this editing session.
 

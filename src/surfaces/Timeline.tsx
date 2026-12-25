@@ -7,10 +7,11 @@ import { clamp } from "../editor/annotations";
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
 import { around, cropOf, nearest, sourceAt } from "./framing";
-import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Pauses, Reframing, Suggestions, Waits, type Aiming, type Pick } from "./ProjectFraming";
+import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, insideKept, Items, keptSize, Lanes, Pauses, Reframing, stepAt, Suggestions, Waits, type Aiming, type Pick } from "./ProjectFraming";
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time, type Searching } from "./ProjectFields";
 import { ProjectBackdrop } from "./ProjectBackdrop";
+import { GuideEntry, ProjectGuide } from "./ProjectGuide";
 import { ProjectProfile } from "./ProjectProfile";
 import { Still } from "./ProjectPoster";
 import { AddSounds, Cleaning, newClip, SoundsMoved, Voice } from "./ProjectSounds";
@@ -67,10 +68,12 @@ type Props = {
   onWorking: (on: boolean) => void;
   /** A drawing did not reach the project: whoever was leaving must see it. */
   onRefused: () => void;
+  exporting: boolean;
+  onExportGuide: (pdf: boolean) => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onWorking, onRefused, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onWorking, onRefused, exporting, onExportGuide, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -106,9 +109,13 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [drawing, setDrawing] = useState(false);
   /** The surroundings of the film are being chosen. */
   const [dressing, setDressing] = useState(false);
+  /** The guide is open: the picture is that of the step at the position of the ruler. */
+  const [guiding, setGuiding] = useState(false);
+  /** One of those has the panel to itself, and something else than the film shows. */
+  const covered = drawing || dressing || guiding;
   /** Where a voice being recorded starts. */
   const [voice, setVoice] = useState<number>();
-  const working = !!aiming || drawing || dressing || voice !== undefined || typing;
+  const working = !!aiming || covered || voice !== undefined || typing;
   useLayoutEffect(() => {
     onWorking(working);
     return () => onWorking(false);
@@ -122,10 +129,10 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const dragged = useRef<{ time: number; done: boolean; key?: string }>(null);
   /** The arrow held since its first press, until an edit ends that move. */
   const held = useRef<string>(null);
-  /** Where the ruler was pressed since the last edit began: the head stays there. */
+  /** Where the ruler was pressed, or a step of the guide chosen, since the last edit began: the head stays there. */
   const pressed = useRef<number>(null);
   // Anything drawn over the film needs the native surface hidden.
-  const hidden = closing || !!aiming || drawing || dressing;
+  const hidden = closing || !!aiming || covered;
   const selected = audio[track];
   const stop = useRef(() => {});
   const size = Math.max(1, Math.round(Math.min(duration, second * 30) / zoom));
@@ -152,6 +159,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     seek(time);
     aim(aimAt(view.edit, view.size, "zoom", null, span, zoom));
   };
+  const stepped = view.edit.guide?.steps.findIndex(({ shown }) => shown === at) ?? -1;
   const still = (kind: "still" | "part" | "bare" | "frame") => (time: number) => {
     // The end of the film is a place on the ruler, one tick after its last picture.
     const shown = Math.min(time, duration - 1);
@@ -612,7 +620,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const follow = (time: number, key?: string) => {
     dragged.current = { time, done: false, key };
     setAt(time);
-    if (aiming || drawing || dressing) return;
+    if (aiming || covered) return;
     setFailed(false);
     setScrub(now => ({ at: time, drawn: !!now?.drawn }));
   };
@@ -663,7 +671,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           if (!e.repeat) { held.current = e.key; move(which, to); }
           else if (held.current === e.key) follow(reach(which, to), e.key);
         }
-        if (e.key === " " && !aiming && !drawing && !dressing) { e.preventDefault(); toggle(); }
+        if (e.key === " " && !aiming && !covered) { e.preventDefault(); toggle(); }
       },
       onKeyUp: (e: KeyPress) => { if (dragged.current?.key === e.key) settle(); },
       onBlur: () => { if (dragged.current?.key) settle(); }
@@ -685,7 +693,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   // On the window: an edit disables the button that had the focus, and the page then has none.
   const onKey = useEffectEvent((e: KeyboardEvent) => {
     const from = e.target instanceof Element ? e.target : document.body;
-    if (busy || saving || closing || from.matches("input:not([type=checkbox], [type=range])")) return;
+    if (busy || saving || closing || from.matches("textarea, input:not([type=checkbox], [type=range])")) return;
     const key = e.key.toLowerCase();
     if (aiming) {
       if (key === "escape") setAiming(undefined);
@@ -711,7 +719,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     onFocus={e => setTyping(e.target.matches("input:not([type=checkbox])"))} onBlur={() => setTyping(false)}>
     <div className="flex min-h-42 flex-1 gap-3">
       <div className="relative flex min-w-0 flex-1 justify-center overflow-hidden rounded-xl bg-black">
-        {!play && !busy && !failed && !aiming && !drawing && !dressing && !scrub?.drawn && poster}
+        {!play && !busy && !failed && !aiming && !covered && !scrub?.drawn && poster}
         {scrub && !busy && !hidden && <Still key={url} address={still("frame")} at={scrub.at} label={t("project.frame")}
           className="absolute inset-0 size-full object-contain" onDrawn={() => {
             // The surface covers the page: it leaves once there is something to see instead.
@@ -720,9 +728,13 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
             setScrub(now => now && { ...now, drawn: true });
           }} />}
         {dressing && !busy && !closing && <Still key={"dressed" + url} address={still("frame")} at={at} label={t("project.frame")} className="absolute inset-0 size-full object-contain" />}
+        {guiding && !aiming && !closing && (stepped >= 0
+          // Its words change nothing in it. No picture is given while an edit runs: the one asked then would stay refused.
+          ? <Still key={url + JSON.stringify({ ...view.edit.guide!.steps[stepped], text: "" })} address={index => `${url}/step/${sequence()}/${index}/${index + 1}/mix`} at={busy ? undefined : stepped} label={t("project.guidePicture")} className="absolute inset-0 size-full object-contain" />
+          : <Still key={"beside" + url} address={still("frame")} at={busy ? undefined : at} label={t("project.frame")} className="absolute inset-0 size-full object-contain" />)}
         <div ref={stage} className="absolute inset-0" />
-        {aiming && !busy && !closing && <Aim key={url} address={still(aiming.lane === "zoom" ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
-        {failed && !aiming && !drawing && !dressing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
+        {aiming && !busy && !closing && <Aim key={url} address={still(insideKept(aiming.lane) ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
+        {failed && !aiming && !covered && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
       {voice !== undefined ? <Voice preview={view.preview!} start={voice} at={at} film={failed || play?.late ? "late" : play?.running ? "playing" : "still"} since={since}
         onFilm={running => seek(running ? voice : at, running)} onSaving={onSaving}
@@ -738,13 +750,16 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <strong>{t(AIMS[aiming.lane].title)}</strong>
-        <p>{t("project.aimHint")}</p>
+        {aiming.lane !== "step" && <p>{t("project.aimHint")}</p>}
         <p>{t(AIMS[aiming.lane].hint)}</p>
         {aiming.lane === "crop" && <p className="tabular-nums">{keptSize(view.size, { crop: cropOf(view.size, aiming.rect) }).join(" × ")}</p>}
         {(aiming.lane === "mask" && view.edit.reframe.crop || view.edit.reframe.mirror || view.edit.reframe.turns > 0) && <p>{t("project.asRecorded")}</p>}
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
+      guiding && (!closing || saving) ? <ProjectGuide edit={view.edit} at={at} busy={busy} exporting={exporting} onSee={time => { pressed.current = time; seek(time); }}
+        onFrame={index => aim(stepAt(view.edit, index))} onChange={change => edit(change)} onExport={onExportGuide} onDone={() => setGuiding(false)}
+        onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       <fieldset disabled={busy || saving} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <Time label={t("retouch.start")} value={range.start} max={duration} commit={n => move("start", n)} />
         <Time label={t("retouch.end")} value={range.end} max={duration} commit={n => move("end", n)} />
@@ -786,6 +801,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onSee={index => see(view.edit.pauses[index])} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onDress={() => { seek(at); setError(false); setDressing(true); }} onChange={change => void edit(change)} />
         <ProjectProfile view={view} onStart={() => { seek(at); setError(false); }} onSaving={onSaving} onRefused={onRefused} onChange={change => edit(change)} />
+        <GuideEntry edit={view.edit} onOpen={() => {
+          setError(false);
+          seek(view.edit.guide?.steps.find(({ shown }) => shown !== null)?.shown ?? at);
+          setGuiding(true);
+        }} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}
@@ -798,11 +818,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     </div>
     {error && <p role="alert" className="text-gc-record">{t("project.editFailed")}</p>}
     <fieldset disabled={busy || saving || !!aiming} className="flex flex-wrap items-center gap-2">
-      <button className={button} disabled={drawing || dressing} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
+      <button className={button} disabled={covered} onClick={toggle}>{t(play?.running ? "retouch.pause" : "retouch.play")}</button>
       <Time label={t("project.position")} value={at} max={duration} commit={n => seek(n)} />
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
       <span role={told === "failed" ? "alert" : "status"} className={told === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{told === "done" ? t("prefs.copied") : told === "failed" ? t("project.copyFailed") : ""}</span>
-      <button className={button} disabled={drawing || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
+      <button className={button} disabled={drawing || guiding || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
       {cleaned && <button className={button} aria-pressed={raw} title={t("project.cleanRawHint")} onClick={() => { seek(at, play?.running); setOriginal(!raw); }}>{t("project.cleanRaw")}</button>}
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>
       <button className={button} aria-pressed={snap} onClick={() => setSnap(!snap)}>{t("project.snap")}</button>

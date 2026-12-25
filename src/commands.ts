@@ -373,6 +373,8 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   // The look of a profile, in one edit. `pointer` is null when the film has none to draw.
   // Without `movie` or `gif`, the film keeps its own.
   | { profile: { id: string; backdrop: Backdrop | null; pointer: PointerLook | null; movie?: Movie; gif?: Gif } }
+  // The whole guide, null for none. The film and `preview` stay as they are.
+  | { guide: Guide | null }
   // How the film is exported: no step for "undo", and `preview` stays good.
   | { movie: Movie } | { gif: Gif };
 /**
@@ -428,6 +430,12 @@ export type Drawn = { span: Span; picture: string; enter?: number; exit?: number
 export type Clip = { at: number; sound: string; total: number; start: number; length: number; percent: number; enter?: number; exit?: number; under?: number | null; clean?: Clean };
 /** A passage where only `percent` of the music is left. */
 export type Dip = { span: Span; percent: number };
+/**
+ * A step by step guide made from the film: each step has its moment in the source, its words, up to 1,000 characters,
+ * and the part of the picture it shows. Without `frame`, that is around the click. Up to 200, in order.
+ */
+export type Guide = { title: string; steps: GuideStep[] };
+export type GuideStep = { at: number; text: string; frame?: Rect | null };
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
 /** What an export would give, and the settings it follows. */
@@ -455,6 +463,10 @@ export type ProjectView = {
     profile: string | null;
     /** Null when the film has the pointer it was recorded with, or none. */
     pointer: PointerLook | null;
+    /** What can be a step: `at` in the source, `shown` in the film. `hidden`: the film shows neither the click nor its place. */
+    clicks: { at: number; shown: number; kind: "mark" | "left" | "double" | "right" | "middle"; hidden: boolean }[];
+    /** With where each step shows, null once its moment is removed, and what its picture shows of the source. */
+    guide: { title: string; steps: (GuideStep & { shown: number | null; area: Rect })[] } | null;
     undo: boolean; redo: boolean;
   };
   name: string;
@@ -512,7 +524,10 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   | { copy: { preview: string; at: number } }
   // Answers once the file is there, with the film as it was asked for: the edits go on meanwhile. Fails with
   // "cancelled", or with "protection added" when one of them hides something that file would have shown.
-  | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
+  | { export: { gif: boolean; close: boolean | null } }
+  // The guide, as one PDF or as a folder with its words in Markdown and its pictures. It ends like "export", and fails
+  // with "guide changed" at any edit of the film or of the guide.
+  | { exportGuide: { preview: string; pdf: boolean } } | { edit: { preview: string; change: ProjectChange } };
 /** What is heard for a while, one track alone or the voices as recorded: the film stays the same. */
 export type Listen = { solo?: number; raw: boolean };
 export type PlayerOrder = "clock" | "stop" | { start: number }
