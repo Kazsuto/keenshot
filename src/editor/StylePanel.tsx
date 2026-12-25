@@ -69,12 +69,17 @@ type Props = {
   mine: string[];
   recent: string[];
   onAddMine: (color: string) => void;
+  /** For a film, which has fewer settings: whether its background is the film itself, `blurred`, and whether it covers its room. */
+  film?: { blurred: boolean; cover: boolean; onFilm: (change: { blurred?: boolean; cover?: boolean }) => void };
 };
 
+/** The formats of a film. */
+const FILM_FORMATS: Format[] = ["auto", "16:9", "1:1", "9:16"];
+
 /** The background panel: presets, the background, then margin, inset, corners, shadow, effect, position and format. */
-export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, onAddMine }: Props) {
+export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, onAddMine, film }: Props) {
   const [saved, setSaved] = useState(loadSaved);
-  const [tab, setTab] = useState<Tab>(() => tabOf((look ?? DEFAULT_STYLE).fill));
+  const [tab, setTab] = useState<Tab>(() => film?.blurred ? "images" : tabOf((look ?? DEFAULT_STYLE).fill));
   const [name, setName] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
@@ -88,7 +93,12 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
   const lastStyle = sanitizeStyle(active.style);
   const current = look ?? lastStyle;
   const changed = !!look && JSON.stringify(look) !== JSON.stringify(lastStyle);
-  const set = (change: Partial<Style>) => onLook(sanitizeStyle({ ...current, ...change }));
+  const set = (change: Partial<Style>) => {
+    if (change.fill) film?.onFilm({ blurred: false });
+    return onLook(sanitizeStyle({ ...current, ...change }));
+  };
+  /** The fill seen in the background. */
+  const worn = film?.blurred ? null : look?.fill;
   const keep = async (change: (now: typeof saved) => void) => {
     try {
       setSaved(await updateSaved(change));
@@ -180,7 +190,8 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
   const removePicture = async (id: string) => {
     await pictures.remove(id).catch(console.error);
     setOwn((now) => now.filter((entry) => entry.id !== id));
-    if (current.fill.kind === "picture" && current.fill.id === id) set({ fill: DEFAULT_STYLE.fill });
+    // A film has its own copy.
+    if (!film && current.fill.kind === "picture" && current.fill.id === id) set({ fill: DEFAULT_STYLE.fill });
   };
 
   /** Opens the gradient editor on `fill`; every change shows at once on the capture. */
@@ -223,10 +234,10 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
       <button
         aria-label={label}
         title={label}
-        aria-pressed={!!look && same(look.fill, fill)}
+        aria-pressed={!!worn && same(worn, fill)}
         onClick={() => set({ fill })}
         onDoubleClick={onOpen}
-        className={`block aspect-square w-full rounded-[7px] bg-cover bg-center shadow-[inset_0_0_0_1px_var(--gc-line)] ${look && same(look.fill, fill) ? "outline-2 outline-offset-2 outline-(--gc-primary-h)" : "hover:brightness-110"}`}
+        className={`block aspect-square w-full rounded-[7px] bg-cover bg-center shadow-[inset_0_0_0_1px_var(--gc-line)] ${worn && same(worn, fill) ? "outline-2 outline-offset-2 outline-(--gc-primary-h)" : "hover:brightness-110"}`}
         style={{ background }}
       />
       {extra}
@@ -266,15 +277,34 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
   );
   /** A frame has its own edges and corners: the inset width, the corners and the balance wait. */
   const framed = current.device !== "none";
+  const format = (
+    <div className="flex items-center gap-2">
+      <span className="flex-1">{t("style.format")}</span>
+      <select
+        aria-label={t("style.format")}
+        value={current.format}
+        onChange={(event) => set({ format: event.target.value as Format })}
+        className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
+      >
+        {(film ? FILM_FORMATS : FORMATS).map((format) => (
+          <option key={format} value={format} className="bg-gc-bg-2 text-gc-ink">
+            {FORMAT_LABELS[format] ? t(FORMAT_LABELS[format]) : format}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+  /** Beside a film, "Position" is a time. */
+  const place = film ? "style.place" : "style.position";
   const nearest = CORNERS.reduce((best, radius) => (Math.abs(radius - current.radius) < Math.abs(best - current.radius) ? radius : best));
 
   return (
     <aside
       aria-label={t("editor.background")}
       onPointerDown={(event) => event.stopPropagation()}
-      className="flex w-[276px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-gc-line p-3 text-[13px] font-medium text-gc-ink"
+      className={`flex shrink-0 flex-col gap-3 text-[13px] font-medium text-gc-ink ${film ? "" : "w-[276px] overflow-y-auto border-r border-gc-line p-3"}`}
     >
-      <div className="flex items-center gap-1.5">
+      {!film && <div className="flex items-center gap-1.5">
         <button
           popoverTarget="style-presets"
           title={t("style.presets")}
@@ -356,7 +386,7 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
             </button>
           </form>
         </div>
-      </div>
+      </div>}
 
       <button
         aria-pressed={!look}
@@ -365,6 +395,16 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
       >
         {t("style.none")}
       </button>
+      {film && format}
+      {film && current.format !== "auto" && (
+        <div className="grid gap-1.5">
+          <div className="flex items-center gap-2">
+            <span className="flex-1">{t("style.room")}</span>
+            {seg("style.room", [["fit", t("style.fit")], ["cover", t("style.cover")]], film.cover ? "cover" : "fit", (room) => film.onFilm({ cover: room === "cover" }))}
+          </div>
+          <p className="text-[12px] font-normal text-gc-muted">{t(film.cover ? "style.coverHint" : "style.fitHint")}</p>
+        </div>
+      )}
 
       {seg("style.background", TABS.map((name) => [name, t(`style.${name}`)]), tab, setTab)}
       <div className="grid grid-cols-5 gap-1.5">
@@ -397,6 +437,17 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
         </div>
         {tab === "images" && (
           <>
+            {film && (
+              <button
+                aria-label={t("style.film")}
+                title={t("style.film")}
+                aria-pressed={film.blurred}
+                onClick={() => film.onFilm({ blurred: true })}
+                className={`grid aspect-square place-items-center rounded-[7px] bg-gc-fill text-gc-ink-2 shadow-[inset_0_0_0_1px_var(--gc-line)] ${film.blurred ? "outline-2 outline-offset-2 outline-(--gc-primary-h)" : "hover:bg-gc-fill-h"}`}
+              >
+                {icons.video}
+              </button>
+            )}
             {tile({ kind: "wallpaper" }, t("style.wallpaper"), "linear-gradient(160deg, #1d2434, #46618a)", (
               <span className="pointer-events-none absolute inset-0 grid place-items-center text-white">{icons.fullscreen}</span>
             ))}
@@ -427,7 +478,7 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
         )}
         {tab === "colors" && (
           <>
-            {tile({ kind: "transparent" }, t("style.transparent"), CHECKER)}
+            {!film && tile({ kind: "transparent" }, t("style.transparent"), CHECKER)}
             {COLORS.map((color) => tile({ kind: "color", color }, color.toUpperCase(), color))}
             <button
               popoverTarget="style-color"
@@ -449,7 +500,7 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
         )}
       </div>
 
-      <div className="grid gap-1.5">
+      {!film && <div className="grid gap-1.5">
         <div className="flex items-center gap-2">
           <span className="flex-1">{t("style.device")}</span>
           <select
@@ -480,9 +531,9 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
             <p className="text-[12px] font-normal text-gc-muted">{t("style.deviceHint")}</p>
           </>
         )}
-      </div>
+      </div>}
 
-      <div className="flex items-center gap-2">
+      {!film && <div className="flex items-center gap-2">
         <span className="flex-1">{t("style.tilt")}</span>
         <select
           aria-label={t("style.tilt")}
@@ -497,7 +548,7 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
             </option>
           ))}
         </select>
-      </div>
+      </div>}
 
       {slider("style.padding", "padding", 0, 200)}
       {slider(
@@ -506,14 +557,14 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
         0,
         200,
         <>
-          <button
+          {!film && <button
             aria-pressed={current.insetColor === null}
             title={t("style.insetAuto")}
             onClick={() => set({ insetColor: null })}
             className={`h-[22px] rounded-md px-2 text-[11.5px] font-semibold ${current.insetColor === null ? "bg-gc-seg text-gc-seg-ink shadow-gc-seg" : "bg-gc-fill text-gc-ink-2 hover:bg-gc-fill-h"}`}
           >
             {t("style.auto")}
-          </button>
+          </button>}
           <button
             popoverTarget="style-inset"
             aria-label={t("style.insetColor")}
@@ -542,15 +593,15 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
         {slider("style.opacity", "opacity", 20, 100, undefined, current.shadow === "none")}
       </div>
       <div className="grid gap-1.5">
-        <div className="flex items-center gap-2">
+        {!film?.blurred && <div className="flex items-center gap-2">
           <span className="flex-1">{t("style.effect")}</span>
           {seg("style.effect", [["none", t("style.effectNone")], ["blur", t("style.effectBlur")], ["grain", t("style.effectGrain")]], current.effect, (effect) => set({ effect }))}
-        </div>
-        {current.effect !== "none" && slider("style.strength", "strength", 1, 10)}
+        </div>}
+        {(film?.blurred || current.effect !== "none") && slider(film?.blurred ? "style.effectBlur" : "style.strength", "strength", 1, 10)}
       </div>
       <div className="flex items-center gap-3">
-        <span className="flex-1">{t("style.position")}</span>
-        <div role="radiogroup" aria-label={t("style.position")} className="grid grid-cols-3 gap-[3px]">
+        <span className="flex-1">{t(place)}</span>
+        <div role="radiogroup" aria-label={t(place)} className="grid grid-cols-3 gap-[3px]">
           {Array.from({ length: 9 }, (_, align) => (
             <button
               key={align}
@@ -563,26 +614,12 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
             />
           ))}
         </div>
-        <label className={`flex items-center gap-1.5 ${framed ? "opacity-40" : ""}`} title={t(framed ? "style.deviceHint" : "style.balanceHint")}>
+        {!film && <label className={`flex items-center gap-1.5 ${framed ? "opacity-40" : ""}`} title={t(framed ? "style.deviceHint" : "style.balanceHint")}>
           <input type="checkbox" checked={current.balance} disabled={framed} onChange={(event) => set({ balance: event.target.checked })} className="accent-(--gc-primary-h)" />
           {t("style.balance")}
-        </label>
+        </label>}
       </div>
-      <div className="flex items-center gap-2">
-        <span className="flex-1">{t("style.format")}</span>
-        <select
-          aria-label={t("style.format")}
-          value={current.format}
-          onChange={(event) => set({ format: event.target.value as Format })}
-          className="h-7 rounded-lg bg-gc-fill px-2 text-[12.5px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
-        >
-          {FORMATS.map((format) => (
-            <option key={format} value={format} className="bg-gc-bg-2 text-gc-ink">
-              {FORMAT_LABELS[format] ? t(FORMAT_LABELS[format]) : format}
-            </option>
-          ))}
-        </select>
-      </div>
+      {!film && format}
     </aside>
   );
 }

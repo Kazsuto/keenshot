@@ -1067,6 +1067,7 @@ fn revise<T>(
         && current.drawings_hidden == next.drawings_hidden
         && current.pointer == next.pointer
         && current.reframe == next.reframe
+        && current.backdrop == next.backdrop
     {
         let fps = session.screen.fps.load(Ordering::SeqCst);
         (session.png, fps, session.view.undrawn)
@@ -1500,6 +1501,7 @@ mod tests {
             exit: 0,
             smooth: false,
             follow: None,
+            whole: false,
         };
         let retired = std::cell::Cell::new(0);
         let edit = |grant: &str, change| {

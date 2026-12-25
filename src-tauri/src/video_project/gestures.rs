@@ -263,6 +263,7 @@ mod tests {
                 sensitivity: 50,
                 softness: 50,
             }),
+            whole: false,
         });
         Slot::Saved.save(&folder, &project).unwrap();
         Slot::Recovery.save(&folder, &project).unwrap();

@@ -302,6 +302,13 @@ impl<'a> Records<'a> {
         Ok(lengths)
     }
 
+    /// A picture that was pasted, or painted for the background, is there.
+    fn paints(&self, name: &str, unknown: bool) -> Result<bool, String> {
+        let body = self.get(name)?;
+        let opens = |body: &[u8]| pasted(body) && png(body).is_ok();
+        Ok(body.is_some_and(|body| opens(&body) && (!unknown || decode(&body).is_ok())))
+    }
+
     /// Writes to `output` those of these names that are there, with the pictures they were pasted from.
     fn copy<'n>(
         &self,
@@ -348,6 +355,11 @@ pub(super) fn checked(folder: &Path, project: &Project) -> Result<Option<File>, 
     if !project.drawings.iter().all(|d| good.contains(&d.picture)) {
         return Err("missing drawing".into());
     }
+    if let Some(name) = project.background() {
+        if !records.paints(name, false)? {
+            return Err("missing background".into());
+        }
+    }
     let heard = records.heard(&project.sounds)?;
     if !project
         .sounds
@@ -366,11 +378,13 @@ pub(super) fn salvage(folder: &Path, project: &mut Project, unknown: bool) -> Re
     if before == 0 {
         return Ok(false);
     }
-    let (good, heard) = if occupied(&folder.join(NAME))? {
+    let (good, heard, painted) = if occupied(&folder.join(NAME))? {
         let file = member(folder, NAME)?;
         let records = Records::of(&file)?;
         let good = records.whole(&project.drawings, project.size, unknown)?;
-        (good, records.heard(&project.sounds)?)
+        let name = project.background();
+        let painted = name.map(|name| records.paints(name, unknown)).transpose()?;
+        (good, records.heard(&project.sounds)?, painted)
     } else {
         Default::default()
     };
@@ -378,6 +392,12 @@ pub(super) fn salvage(folder: &Path, project: &mut Project, unknown: bool) -> Re
     project
         .sounds
         .retain(|clip| heard.get(&clip.sound) == Some(&clip.total));
+    // The film takes its place: what the format leaves out must not come back.
+    if painted != Some(true) {
+        if let Some(backdrop) = &mut project.backdrop {
+            backdrop.picture = None;
+        }
+    }
     Ok(project.records().count() < before)
 }
 
@@ -569,6 +589,13 @@ pub(crate) fn read(folder: &Path, picture: &str) -> Result<Vec<u8>, String> {
         None => Vec::new(),
     };
     Ok([&(body.len() as u32).to_le_bytes()[..], &body, &image].concat())
+}
+
+/// The picture behind the film.
+pub(super) fn background(folder: &Path, name: &str) -> Result<image::RgbaImage, String> {
+    let file = patiently(|| member(folder, NAME))?;
+    let body = Records::of(&file)?.get(name)?.filter(|body| pasted(body));
+    decode(&body.ok_or("missing background")?)
 }
 
 /// A drawing as a rendering needs it: its place in the film, its pixels, and what it does to the picture under it.

@@ -26,10 +26,15 @@ impl Reframe {
     }
 
     pub fn valid(&self, (w, h): (u32, u32)) -> bool {
-        let side = |from: u32, to: u32, whole: u32| {
-            from < to && to <= whole && (to - from >= LEAST || to - from == whole)
-        };
-        let kept = |[x, y, right, bottom]: [u32; 4]| side(x, right, w) && side(y, bottom, h);
+        let long = |from: u32, to: u32, whole: u32| to - from >= LEAST || to - from == whole;
+        let kept = |[x, y, right, bottom]: [u32; 4]| long(x, right, w) && long(y, bottom, h);
+        self.inside((w, h)) && self.crop.is_none_or(kept)
+    }
+
+    /// What it keeps is in the picture, however small.
+    pub fn inside(&self, (w, h): (u32, u32)) -> bool {
+        let kept =
+            |[x, y, right, bottom]: [u32; 4]| x < right && right <= w && y < bottom && bottom <= h;
         self.turns < 4 && self.crop.is_none_or(kept)
     }
 
@@ -46,6 +51,28 @@ impl Reframe {
         } else {
             (w, h)
         }
+    }
+
+    /// Where a point of the part kept goes in the film. Both are shares of their sides.
+    pub fn shown(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let x = if self.mirror { 1. - x } else { x };
+        match self.turns {
+            1 => [1. - y, x],
+            2 => [1. - x, 1. - y],
+            3 => [y, 1. - x],
+            _ => [x, y],
+        }
+    }
+
+    /// The other way, for a part [x, y, width, height] of the film.
+    pub fn back(&self, [u, v, w, h]: [f64; 4]) -> [f64; 4] {
+        let [x, y, w, h] = match self.turns {
+            1 => [v, 1. - u - w, h, w],
+            2 => [1. - u - w, 1. - v - h, w, h],
+            3 => [1. - v - h, u, h, w],
+            _ => [u, v, w, h],
+        };
+        [if self.mirror { 1. - x - w } else { x }, y, w, h]
     }
 
     /// The size of the film made from a picture of this size.

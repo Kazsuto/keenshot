@@ -369,7 +369,7 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   // `clip` starts at `at`. Its sound is the one `addSound` or `keepVoice` gave, or that of another clip.
   | { sound: { index: number | null; at: number; clip: Clip } } | { removeSound: number }
   | { dip: Dip & { index: number | null } } | { removeDip: number }
-  | { pointer: PointerLook } | { reframe: Reframe };
+  | { pointer: PointerLook } | { reframe: Reframe } | { backdrop: Backdrop | null };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
  * rests; `color` is the red, green and blue of the halo and the wave; `duration` of a wave in milliseconds, slowing
@@ -381,11 +381,12 @@ export type PointerLook = {
 };
 /**
  * Magnifies the part of the film around `center`, in source pixels. `enter` and `exit` are the ramps, in ticks. With
- * `follow`, in percent, it starts there, moved towards the pointer as `sensitivity` asks, and goes with it.
+ * `follow`, in percent, it starts there, moved towards the pointer as `sensitivity` asks, and goes with it. With `whole`,
+ * what surrounds the film grows too.
  */
 export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
-  follow?: { sensitivity: number; softness: number };
+  follow?: { sensitivity: number; softness: number }; whole?: boolean;
 };
 /**
  * `span` plays at `percent` of its speed, voices at their own pitch, or without its sound when `muted`. `enter` and
@@ -394,6 +395,17 @@ export type Zoom = {
 export type Speed = { span: Span; percent: number; muted?: boolean; enter?: number; exit?: number };
 /** What the film keeps of the picture, null for all of it, then left and right exchanged, then its quarter turns, clockwise. */
 export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
+/**
+ * What surrounds the film, all along. Lengths are in pixels of a film whose shorter side is 1080. With `cover` the film
+ * fills its room and loses what goes past it, else it shows whole; `align`, 0 to 8, is its place or the part it keeps.
+ * `picture`: the background, by the name `projectDrawing` gave, painted as `paint` says; without one it is the film
+ * itself, blurred by `blur`, 1 to 10.
+ */
+export type Backdrop = {
+  format: "auto" | "16:9" | "1:1" | "9:16"; cover: boolean; align: number; padding: number; inset: number; insetColor: [number, number, number];
+  radius: number; shadow: "none" | "spread" | "hug"; opacity: number; picture?: string; blur: number;
+  paint?: { fill: unknown; effect: unknown; strength: unknown; size: [number, number] };
+};
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
 export type Drawn = { span: Span; picture: string; enter?: number; exit?: number };
 /**
@@ -425,8 +437,8 @@ export type ProjectView = {
     drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
     /** With how much later in the source each one starts, when the moment it started with is removed. */
     sounds: [Span | null, Clip, number][]; dips: [Span | null, Dip][];
-    /** `film`: the size it gives. */
-    reframe: Reframe; film: [number, number];
+    /** `kept`: the part of the picture that shows, once its surroundings hide some. `film`: the size it gives with them. */
+    reframe: Reframe; backdrop: Backdrop | null; kept: Rect; film: [number, number];
     /** Null when the film has the pointer it was recorded with, or none. */
     pointer: PointerLook | null;
     undo: boolean; redo: boolean;

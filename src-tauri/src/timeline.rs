@@ -174,6 +174,9 @@ pub struct Zoom {
     /// Left out, the frame stays around `center`. Else it starts there, moved towards the pointer as `sensitivity` asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<Follow>,
+    /// What surrounds the film grows with it. Else only the film does, in its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 /// How a zoom follows the pointer, in percent.
@@ -464,6 +467,7 @@ mod tests {
                     exit: SECOND / 2,
                     smooth,
                     follow: None,
+                    whole: false,
                 };
                 assert_eq!(zoom.crop(20 * SECOND - 1, size), None);
                 assert_eq!(zoom.crop(23 * SECOND, size), None);

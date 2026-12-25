@@ -501,6 +501,7 @@ mod tests {
                 exit: 2 * SECOND,
                 smooth: true,
                 follow: None,
+                whole: false,
             }],
             ..one()
         };
