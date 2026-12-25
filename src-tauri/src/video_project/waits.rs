@@ -208,12 +208,16 @@ pub(super) struct Suggestion {
     pub saved: i64,
 }
 
-/// Those of the film as it is now. A drawing is there to be read and a mark to be seen; a zoom keeps its movements.
+/// Those of the film as it is now. A drawing is there to be read and a mark to be seen; a zoom keeps its movements. An
+/// added voice speaks of what it is heard over, when music only fills.
 pub(super) fn propose(project: &Project, timeline: &Timeline) -> Vec<Suggestion> {
     let mut holes: Spans = project.speeds.iter().map(|s| s.span.clone()).collect();
     if !project.drawings_hidden {
         holes.extend(project.drawings.iter().map(|d| d.span.clone()));
     }
+    let voices = project.sounds.iter();
+    let voices = voices.filter(|clip| clip.under.is_some() && clip.percent > 0);
+    holes.extend(voices.filter_map(|clip| timeline.covered(&clip.shown(timeline)?)));
     holes.extend(project.marks.iter().map(|&at| around(at..at)));
     holes.extend(project.zooms.iter().flat_map(|zoom| {
         let Range { start, end } = zoom.span;
@@ -430,6 +434,27 @@ mod tests {
         assert_eq!(made(&drawn), 0);
         drawn.drawings_hidden = true;
         assert_eq!(made(&drawn), 1);
+        // An added voice speaks from 12 to 17 seconds. Music, or a voice that is not heard, leaves the wait whole.
+        let spoken = |under, percent| Project {
+            sounds: vec![sounds::Clip {
+                at: 12 * SECOND,
+                sound: "0".repeat(64),
+                total: 5 * SECOND,
+                start: 0,
+                length: 5 * SECOND,
+                percent,
+                enter: 0,
+                exit: 0,
+                under,
+            }],
+            ..one()
+        };
+        assert_eq!(
+            shown(&spoken(Some(30), 100)),
+            [(80, 120, 200), (170, 280, 550)]
+        );
+        assert_eq!(shown(&spoken(None, 100)).len(), 1);
+        assert_eq!(shown(&spoken(Some(30), 0)).len(), 1);
     }
 
     #[test]

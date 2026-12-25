@@ -746,7 +746,7 @@ pub fn pick_folder(
         owner.hwnd().map_err(text)?.0 as isize,
         Some(start),
         false,
-        false,
+        &[],
     )
 }
 
@@ -772,12 +772,18 @@ pub(crate) fn trial_selection(
 
 /// Asks for an image file to open, or a video and a KeenShot project too when `videos`. `None` when the user cancels.
 pub fn pick_image(videos: bool) -> Result<Option<PathBuf>, String> {
-    pick(0, None, videos, false)
+    pick(0, None, videos, &[])
 }
 
 #[cfg(all(not(test), debug_assertions, feature = "studio"))]
 pub fn pick_video_project(owner: isize) -> Result<Option<PathBuf>, String> {
-    pick(owner, None, false, true)
+    pick(owner, None, false, &["mp4", "json"])
+}
+
+/// The files of sound a film takes.
+#[cfg(all(not(test), debug_assertions, feature = "studio"))]
+pub fn pick_sound(owner: isize) -> Result<Option<PathBuf>, String> {
+    pick(owner, None, false, &["mp3", "m4a", "aac", "wav", "flac"])
 }
 
 /// The image files KeenShot opens, by extension: those the editor's web view decodes.
@@ -798,13 +804,13 @@ pub fn has_extension(path: &Path, extensions: &[&str]) -> bool {
         })
 }
 
-/// The open dialog, for a folder when `start` names one, for an image otherwise. Runs on a thread of
+/// The open dialog, for a folder when `start` names one, for a file of `only` or else for an image. Runs on a thread of
 /// its own: the dialog needs a single-threaded COM apartment.
 fn pick(
     owner: isize,
     start: Option<PathBuf>,
     videos: bool,
-    studio: bool,
+    only: &'static [&'static str],
 ) -> Result<Option<PathBuf>, String> {
     // SAFETY: COM is joined on this thread, single-threaded as the dialog needs; the display name is a CoTaskMem string, freed once after being read.
     std::thread::spawn(move || unsafe {
@@ -829,15 +835,15 @@ fn pick(
         } else {
             &[crate::editor::PROJECT]
         };
-        let extensions: Vec<&str> = if studio {
-            vec!["mp4", "json"]
-        } else {
+        let extensions: Vec<&str> = if only.is_empty() {
             IMAGES
                 .iter()
                 .chain(videos)
                 .chain(projects)
                 .copied()
                 .collect()
+        } else {
+            only.to_vec()
         };
         let name = HSTRING::from(
             extensions

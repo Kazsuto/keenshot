@@ -3,13 +3,13 @@ use crate::audio::{Packet, CHANNELS};
 use crate::media::{RATE, SECOND};
 use std::collections::VecDeque;
 
-pub(super) fn nearest(ticks: i64, rate: u32) -> i64 {
+pub(crate) fn nearest(ticks: i64, rate: u32) -> i64 {
     ((i128::from(ticks) * i128::from(rate) + i128::from(SECOND / 2)).div_euclid(i128::from(SECOND)))
         as i64
 }
 
 #[derive(Default)]
-pub(super) struct ActiveTime {
+pub(crate) struct ActiveTime {
     // Only unfinished audio may still receive packets from a previous run.
     spans: VecDeque<Span>,
     pub elapsed: i64,
@@ -74,7 +74,7 @@ impl ActiveTime {
 const AHEAD: i64 = RATE as i64 * 3 / 2;
 
 #[derive(Default)]
-pub(super) struct Sound {
+pub(crate) struct Sound {
     // Frame zero is the first sample the writer has not committed yet.
     pub samples: VecDeque<[i16; CHANNELS]>,
     // Original dates on the active clock, before jitter compensation.

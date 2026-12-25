@@ -317,6 +317,10 @@ fn capture(
     stop: &AtomicBool,
     ready: &mpsc::Sender<Result<String, String>>,
 ) -> Result<(), String> {
+    #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+    if matches!(input, Input::Mic(_)) && std::env::var_os("KEENSHOT_DEV_MIC_TONE").is_some() {
+        return tone(into, peak, stop, ready);
+    }
     let _com = init_thread()?;
     // SAFETY: `init_thread` initialized COM on this thread. `GetBuffer` returns `frames` frames of
     // `CHANNELS` i16 samples (the format set below), valid until the matching `ReleaseBuffer`.
@@ -410,6 +414,38 @@ fn capture(
             }
         }
         let _ = client.Stop();
+    }
+    Ok(())
+}
+
+/// Debug builds only: with KEENSHOT_DEV_MIC_TONE set, a trial hears this instead of a microphone, and records nobody. A
+/// tone of 50 ms starts at each second of the clock its packets are dated with.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn tone(
+    into: &Mutex<Buffer>,
+    peak: &AtomicU16,
+    stop: &AtomicBool,
+    ready: &mpsc::Sender<Result<String, String>>,
+) -> Result<(), String> {
+    use crate::media::SECOND;
+    let now = || crate::record::date().ok_or("no clock");
+    let _ = ready.send(Ok("tone".into()));
+    let (mut at, mut position) = (now()?, 0);
+    while !stop.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+        while at + SECOND / 100 <= now()? {
+            let part = (0..480).flat_map(|n| {
+                let since = (at + n * SECOND / i64::from(RATE)) % SECOND;
+                let turns = since as f64 / SECOND as f64 * 1000. * std::f64::consts::TAU;
+                let loud = if since < SECOND / 20 { 8000. } else { 1. };
+                [(turns.sin() * loud) as i16; CHANNELS]
+            });
+            let part: Vec<_> = part.collect();
+            let loudest = part.iter().map(|sample| sample.unsigned_abs()).max();
+            peak.fetch_max(loudest.unwrap_or(0), Ordering::SeqCst);
+            into.lock().unwrap().push(&part, at as u64, position, 0);
+            (at, position) = (at + SECOND / 100, position + 480);
+        }
     }
     Ok(())
 }

@@ -3,22 +3,23 @@ import { icons } from "../components/icon";
 import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
 import { locale, t, type Key } from "../i18n";
-import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
+import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, retimed, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
+import { DipFields, SoundFields } from "./ProjectSounds";
 import { lasts, second, stamp } from "./projectTime";
 
-export type Lane = "zoom" | "mask" | "silence" | "speed" | "drawing";
+export type Lane = "zoom" | "mask" | "silence" | "speed" | "drawing" | "sound" | "dip";
 export type Pick = { lane: Lane; index: number };
 /** The zoom, the mask or the crop being placed on the picture; without an index, a new one over `span`. A zoom counts from the corner of what the film keeps. */
 export type Aiming = { lane: "zoom" | "mask" | "crop"; index: number | null; span: Span; rect: Rect };
 type Edit = ProjectView["edit"];
 
-const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["speed", "project.speeds"], ["drawing", "project.drawings"]];
-const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence", speed: "project.speed", drawing: "project.drawn" };
+const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["speed", "project.speeds"], ["drawing", "project.drawings"], ["sound", "project.sounds"], ["dip", "project.dips"]];
+const NAMES: Record<Lane, Key> = { zoom: "project.zoom", mask: "project.mask", silence: "project.silence", speed: "project.speed", drawing: "project.drawn", sound: "project.sound", dip: "project.dipped" };
 
 const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
-  lane === "silence" ? edit.silence : { zoom: edit.zooms, mask: edit.masks, speed: edit.speeds, drawing: edit.drawings }[lane].map(([span]) => span);
+  lane === "silence" ? edit.silence : { zoom: edit.zooms, mask: edit.masks, speed: edit.speeds, drawing: edit.drawings, sound: edit.sounds, dip: edit.dips }[lane].map(([span]) => span);
 
 const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
   ({ zoom: { ...zoom, index, span } });
@@ -29,13 +30,28 @@ const speedChange = (index: number | null, { percent, muted = false, enter = 0, 
 /** Two of them never overlap: the other items can. */
 const alone = (lane: Lane) => lane === "zoom" || lane === "speed";
 
-/** The same item over another passage. */
-function placed(edit: Edit, { lane, index }: Pick, span: Span): ProjectChange {
+/** The same item over another passage, whole or by one of its edges. */
+function placed(edit: Edit, { lane, index }: Pick, span: Span, side: keyof Span | "all"): ProjectChange {
   if (lane === "zoom") return zoomChange(index, edit.zooms[index][1], span);
   if (lane === "mask") return { mask: { index, span, rect: edit.masks[index][1] } };
   if (lane === "drawing") return { drawing: { ...edit.drawings[index][1], index, span } };
   if (lane === "speed") return speedChange(index, edit.speeds[index][1], span);
+  if (lane === "sound") {
+    const [shown, clip] = edit.sounds[index];
+    return { sound: { index, at: span.start, clip: retimed(clip, shown!, span, side) } };
+  }
+  if (lane === "dip") return { dip: { ...edit.dips[index][1], index, span } };
   return { silence: { index, span } };
+}
+
+function removed({ lane, index }: Pick): ProjectChange {
+  if (lane === "zoom") return { removeZoom: index };
+  if (lane === "mask") return { removeMask: index };
+  if (lane === "drawing") return { removeDrawing: index };
+  if (lane === "speed") return { removeSpeed: index };
+  if (lane === "sound") return { removeSound: index };
+  if (lane === "dip") return { removeDip: index };
+  return { removeSilence: index };
 }
 
 export const AIMS: Record<Aiming["lane"], { title: Key; hint: Key }> = {
@@ -135,7 +151,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
   </>;
 }
 
-/** The zooms, masks, silences, speeds and drawings under the ruler: dragged, stretched by their edges, or moved with the arrows. */
+/** The zooms, masks, silences, speeds, drawings and sounds under the ruler: dragged, stretched by their edges, or moved with the arrows. */
 export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested, onHide }: {
   onSuggested: (lane: Lane, index: number) => void; onHide: (hidden: boolean) => void;
   /** They are being drawn: a row that comes would move the picture under the hand. */
@@ -143,7 +159,7 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
   edit: Edit; pick?: Pick; view: { left: number; size: number }; busy: boolean;
   snap: (time: number, width: number) => number; onPick: (pick: Pick) => void; onChange: (change: ProjectChange, span: Span) => void;
 }) {
-  const [draft, setDraft] = useState<Pick & { span: Span }>();
+  const [draft, setDraft] = useState<Pick & { span: Span; side: keyof Span | "all" }>();
   const grabbed = useRef<{ side: keyof Span | "all"; at: number; span: Span }>(null);
   // An edit can renumber the items: it ends the move under way, by the pointer or a held key.
   useLayoutEffect(() => { grabbed.current = null; setDraft(undefined); }, [edit, busy]);
@@ -152,9 +168,16 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
     const saved = all[item.index]!;
     const spans = alone(item.lane) ? all : [saved];
     const shown = spans.filter(s => s !== null);
-    const free = room(shown, shown.indexOf(saved), edit.duration);
     const near = (time: number) => width ? snap(time, width) : time;
     const { start, end } = from;
+    const clip = item.lane === "sound" ? edit.sounds[item.index][1] : undefined;
+    if (clip && side === "all") {
+      const to = clamp(near(start + by), 0, edit.duration - 1);
+      return { start: to, end: Math.min(edit.duration, to + clip.length) };
+    }
+    // An edge cannot show more than the sound has.
+    const free = clip ? { start: Math.max(0, saved.start - clip.start), end: Math.min(edit.duration, saved.start + clip.total - clip.start) }
+      : room(shown, shown.indexOf(saved), edit.duration);
     if (side === "start") return { start: clamp(near(start + by), free.start, end - 1), end };
     if (side === "end") return { start, end: clamp(near(end + by), start + 1, free.end) };
     const to = clamp(near(start + by), free.start, free.end - (end - start));
@@ -164,11 +187,11 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
     if (!draft) return;
     setDraft(undefined);
     const before = spansOf(edit, draft.lane)[draft.index];
-    if (before && (before.start !== draft.span.start || before.end !== draft.span.end)) onChange(placed(edit, draft, draft.span), draft.span);
+    if (before && (before.start !== draft.span.start || before.end !== draft.span.end)) onChange(placed(edit, draft, draft.span, draft.side), draft.span);
   };
-  // Drawings often last together: each one keeps a row where it can be seen and taken.
+  // Drawings and sounds often last together: each one keeps a row where it can be seen and taken.
   // ponytail: every block in view is a node, up to 1,000 drawings. Draw only the rows on screen if that ever lags.
-  const rows = useMemo(() => stacked(spansOf(edit, "drawing")), [edit]);
+  const rows = useMemo(() => ({ drawing: stacked(spansOf(edit, "drawing")), sound: stacked(spansOf(edit, "sound")) }), [edit]);
   const place = (time: number) => clamp(100 * (time - left) / size, 0, 100);
   const block = (lane: Lane, index: number, saved: Span) => {
     const chosen = pick?.lane === lane && pick.index === index;
@@ -191,7 +214,7 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
         if (still && side === "all" || from?.side !== side || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
         const width = e.currentTarget.closest("[data-lane]")!.getBoundingClientRect().width;
         const by = Math.round((e.clientX - from.at) * size / width);
-        if (by || draft) setDraft({ lane, index, span: reach({ lane, index }, side, from.span, by, width) });
+        if (by || draft) setDraft({ lane, index, side, span: reach({ lane, index }, side, from.span, by, width) });
       },
       // Taking an edge also takes the focus, whose loss elsewhere must not end the drag.
       onLostPointerCapture: () => { grabbed.current = null; commit(); },
@@ -201,7 +224,7 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat && !draft) return;
-        setDraft({ lane, index, span: reach({ lane, index }, side, span, way * (e.shiftKey ? second : second / 10)) });
+        setDraft({ lane, index, side, span: reach({ lane, index }, side, span, way * (e.shiftKey ? second : second / 10)) });
       },
       onKeyUp: commit,
       onBlur: commit,
@@ -210,7 +233,9 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
       style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}>
       <button aria-pressed={chosen} aria-label={`${t(NAMES[lane])} ${index + 1}, ${stamp(span.start)} – ${stamp(span.end)}`}
         className={"min-w-0 flex-1 touch-none truncate px-3 text-left" + (still ? "" : " cursor-grab")} onClick={() => onPick({ lane, index })} {...handle("all")}>
-        {lane === "zoom" ? "×" + Number(edit.zooms[index][1].factor.toFixed(2)) : still ? "×" + edit.speeds[index][1].percent / 100 : index + 1}
+        {lane === "zoom" ? "×" + Number(edit.zooms[index][1].factor.toFixed(2)) : still ? "×" + edit.speeds[index][1].percent / 100
+          : lane === "sound" ? t(edit.sounds[index][1].under == null ? "project.music" : "project.voice")
+          : lane === "dip" ? edit.dips[index][1].percent + " %" : index + 1}
       </button>
       {(["start", "end"] as const).map(side => <span key={side} role="slider" tabIndex={0} aria-label={`${t(NAMES[lane])} ${index + 1}, ${t(side === "start" ? "retouch.start" : "retouch.end")}`}
         aria-valuemin={0} aria-valuemax={edit.duration} aria-valuenow={span[side]} aria-valuetext={stamp(span[side])}
@@ -223,13 +248,14 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
       const suggested: Span[] = (lane === "zoom" ? edit.suggestions : lane === "speed" ? edit.waits : []).map(([span]) => span);
       const [suggestion, see]: [Key, Key] = lane === "speed" ? ["project.wait", "project.waitSee"] : ["project.suggestion", "project.suggestionSee"];
       const drawings = lane === "drawing";
+      const row = lane === "drawing" || lane === "sound" ? rows[lane] : undefined;
       const hide = t(edit.drawingsHidden ? "project.drawingsShow" : "project.drawingsHide");
       return spans.length + suggested.length > 0 && <div key={lane} className="flex items-start gap-3 pr-2">
         <span className="flex h-6 w-28 items-center gap-1"><span className="min-w-0 flex-1 truncate">{t(label)}</span>
           {drawings && <button className={button + " px-1 py-0.5"} aria-label={hide} title={hide} aria-pressed={edit.drawingsHidden} disabled={busy} onClick={() => onHide(!edit.drawingsHidden)}>{icons.hide}</button>}
         </span>
-        <div className="min-w-0 flex-1 space-y-1">{Array.from({ length: drawings ? 1 + Math.max(...rows) : 1 }, (_, row) =>
-        <div key={row} data-lane className="relative h-6 rounded bg-gc-fill">{spans.map((span, i) => span && (!drawings || rows[i] === row) && block(lane, i, span))}
+        <div className="min-w-0 flex-1 space-y-1">{Array.from({ length: row ? 1 + Math.max(...row) : 1 }, (_, n) =>
+        <div key={n} data-lane className="relative h-6 rounded bg-gc-fill">{spans.map((span, i) => span && (!row || row[i] === n) && block(lane, i, span))}
           {suggested.map((span, i) => span.end > left && span.start < left + size && <button key={"s" + i} disabled={busy} onClick={() => onSuggested(lane, i)}
             className="absolute inset-y-0 min-w-2 truncate rounded border border-dashed border-gc-primary text-center hover:bg-gc-fill-h"
             style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}
@@ -349,7 +375,11 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onCha
   const length = span ? span.end - span.start : 0;
   const start = zoom && span ? gap(zooms, span.end, length, edit.duration) : undefined;
   const all = LANES.flatMap(([lane]) => spansOf(edit, lane).map((span, index) => ({ lane, index, span })));
-  const respan = (next: Span) => pick && next.start < next.end && onChange(placed(edit, pick, next), next);
+  const respan = (next: Span, side: keyof Span) => {
+    // A sound that starts elsewhere plays the same.
+    const whole = pick?.lane === "sound" && side === "start";
+    if (pick && next.start < (whole ? edit.duration : next.end)) onChange(placed(edit, pick, next, whole ? "all" : side), next);
+  };
   const rezoom = (change: Partial<Zoom>) => zoom && span && pick && onChange({ zoom: { ...zoom, ...change, index: pick.index, span } }, span);
   const respeed = (change: Partial<Speed>) => speed && span && pick && onChange(speedChange(pick.index, { ...speed, ...change }, span), span);
   // A ramp fits in the source passage, whose length a cut or a speed inside changes.
@@ -377,8 +407,8 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onCha
     {pick && span === null && <p>{t("project.itemRemovedHint")}</p>}
     {/* What is still being typed belongs to one item: it goes with it. */}
     {pick && span && <Fragment key={pick.lane + pick.index}>
-      <Time label={t("retouch.start")} value={span.start} max={edit.duration} commit={start => start !== span.start && respan({ ...span, start })} />
-      <Time label={t("retouch.end")} value={span.end} max={edit.duration} commit={end => end !== span.end && respan({ ...span, end })} />
+      <Time label={t("retouch.start")} value={span.start} max={edit.duration} commit={start => start !== span.start && respan({ ...span, start }, "start")} />
+      <Time label={t("retouch.end")} value={span.end} max={edit.duration} commit={end => end !== span.end && respan({ ...span, end }, "end")} />
       {zoom && <>
         <Numeric label={t("project.factor")} value={Number(zoom.factor.toFixed(2))} min={FACTOR.min} max={FACTOR.max} step={0.01} commit={factor => rezoom({ factor })} />
         {ramp("enter", zoom.exit)}
@@ -406,6 +436,8 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onCha
         {ramp("exit", drawing.enter)}
         {edit.drawingsHidden && <p role="status">{t("project.drawingsOut")}</p>}
       </>}
+      {pick.lane === "sound" && <SoundFields edit={edit} index={pick.index} onChange={onChange} />}
+      {pick.lane === "dip" && <DipFields edit={edit} index={pick.index} onChange={onChange} />}
       <div className="flex flex-wrap gap-1">
         {drawing && <button className={button} onClick={() => onDraw(span)}>{t("project.redrawn")}</button>}
         {(pick.lane === "zoom" || pick.lane === "mask") && <button className={button} onClick={() => onAim(pick.lane as "zoom" | "mask", pick.index, span)}>{t("project.redraw")}</button>}
@@ -419,9 +451,8 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onCha
       </div>
     </Fragment>}
     {pick && <button className={button + " self-start text-gc-record"} onClick={() => {
-      const { lane, index } = pick;
       onPick();
-      onChange(lane === "zoom" ? { removeZoom: index } : lane === "mask" ? { removeMask: index } : lane === "drawing" ? { removeDrawing: index } : lane === "speed" ? { removeSpeed: index } : { removeSilence: index }, span ?? undefined);
+      onChange(removed(pick), span ?? undefined);
     }}>{t("project.delete")}</button>}
   </>;
 }

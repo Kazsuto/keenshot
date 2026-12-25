@@ -295,14 +295,14 @@ impl Storage<'_> {
         self.save_as(id, parent, name, |_| {})
     }
 
-    /// The drawings of the last version the user saved in this draft.
-    pub fn saved_drawings(&self, id: u128) -> Result<Vec<String>, String> {
+    /// The records of the last version the user saved in this draft: its drawings and its sounds.
+    pub fn saved_records(&self, id: u128) -> Result<Vec<String>, String> {
         let folder = self.draft(id);
         if !occupied(&folder.join(Slot::Saved.name()))? {
             return Ok(Vec::new());
         }
         let saved = Project::read(&member(&folder, Slot::Saved.name())?)?;
-        Ok(saved.drawings.into_iter().map(|d| d.picture).collect())
+        Ok(saved.records().map(Into::into).collect())
     }
 
     /// The draft to open for `id`: an interrupted take gives the copy already recovered from it, while
@@ -387,6 +387,9 @@ mod tests {
             picture: kept.clone(),
             ..Default::default()
         });
+        // The same for the sounds.
+        let [heard, silent] = [3, 4].map(|n| sounds::tests::lay(&folder, 7, &[n; 960]));
+        next.sounds.push(heard.clone());
         Slot::Recovery.save(&folder, &next).unwrap();
         assert!(store.save_current(id, &project, &root, "stale").is_err());
         assert!(!root.join("stale").exists());
@@ -483,6 +486,8 @@ mod tests {
         let (copy, received) = store.receive(&moved).unwrap();
         assert_eq!(received.project, project);
         assert!(drawings::read(&store.draft(copy), &kept).is_ok());
+        assert!(drawings::holds(&moved, &heard).unwrap());
+        assert!(!drawings::holds(&moved, &silent).unwrap());
         drop(received);
         assert_eq!(Slot::Saved.open(&moved).unwrap(), project);
 
@@ -501,16 +506,21 @@ mod tests {
         store.remember(&moved, &project, None, None).unwrap();
         assert_eq!(store.entries().unwrap().len(), 2);
 
-        // As a last resort, a drawing that is gone or damaged never costs the film: it opens without it, and says so.
+        // As a last resort, a drawing or a sound that is gone or damaged never costs the film: it opens without it, and says so.
         for (name, damage) in [("draft", store.draft(copy)), ("moved", moved.clone())] {
             let mut bytes = fs::read(damage.join(drawings::NAME)).unwrap();
-            *bytes.last_mut().unwrap() ^= 1;
+            // In the drawing, the first record, and in the sound, the last one.
+            let last = bytes.len() - 1;
+            for at in [50, last] {
+                bytes[at] ^= 1;
+            }
             fs::write(damage.join(drawings::NAME), bytes).unwrap();
             let opened = match name {
                 "draft" => store.resume(copy).unwrap().copy,
                 _ => store.receive(&damage).unwrap().1,
             };
-            assert!(opened.project.drawings.is_empty() && opened.lost, "{name}");
+            assert_eq!(opened.project.records().count(), 0, "{name}");
+            assert!(opened.lost, "{name}");
         }
         // Said again until the film is saved, and the drawing is in neither document any more.
         let opened = store.resume(copy).unwrap().copy;

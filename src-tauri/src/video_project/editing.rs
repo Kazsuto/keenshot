@@ -83,6 +83,20 @@ pub enum Change {
     RemoveDrawing(usize),
     /// Takes the whole row out of the film, or puts it back.
     HideDrawings(bool),
+    /// `clip` starts with `at`, on the clock of the film. Its sound is a record just added, or one of another clip.
+    Sound {
+        index: Option<usize>,
+        at: i64,
+        clip: sounds::Clip,
+    },
+    RemoveSound(usize),
+    /// Lowers the music.
+    Dip {
+        index: Option<usize>,
+        span: Range<i64>,
+        percent: u16,
+    },
+    RemoveDip(usize),
     /// The whole of it, for the whole film.
     Reframe(reframe::Reframe),
     /// Only in a film that has one to draw.
@@ -116,6 +130,9 @@ pub struct EditView {
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
     drawings_hidden: bool,
+    /// Where each one plays, and how much of the source its start was moved by, when that moment is cut.
+    sounds: Vec<(Option<Range<i64>>, sounds::Clip, i64)>,
+    dips: Vec<(Option<Range<i64>>, sounds::Dip)>,
     reframe: reframe::Reframe,
     /// The size it gives the film.
     film: (u32, u32),
@@ -139,6 +156,8 @@ struct State {
     waits: Vec<Range<i64>>,
     drawings: Vec<drawings::Drawing>,
     drawings_hidden: bool,
+    sounds: Vec<sounds::Clip>,
+    dips: Vec<sounds::Dip>,
     reframe: reframe::Reframe,
     pointer: Option<pointer::Pointer>,
 }
@@ -201,6 +220,8 @@ impl Editor {
                 waits: project.waits.clone(),
                 drawings: project.drawings.clone(),
                 drawings_hidden: project.drawings_hidden,
+                sounds: project.sounds.clone(),
+                dips: project.dips.clone(),
                 reframe: project.reframe.clone(),
                 pointer: project.pointer.clone(),
                 ..Default::default()
@@ -217,10 +238,13 @@ impl Editor {
         self
     }
 
-    /// The drawings an undo or a redo can bring back, and those of now.
-    pub fn pictures(&self) -> impl Iterator<Item = &str> {
+    /// The records an undo or a redo can bring back, and those of now.
+    pub fn records(&self) -> impl Iterator<Item = &str> {
         let past = self.undo.iter().chain(&self.redo).chain([&self.state]);
-        past.flat_map(|state| state.drawings.iter().map(|d| d.picture.as_str()))
+        past.flat_map(|state| {
+            let pictures = state.drawings.iter().map(|d| d.picture.as_str());
+            pictures.chain(state.sounds.iter().map(|clip| clip.sound.as_str()))
+        })
     }
 
     pub fn view(&self, project: &Project) -> Result<EditView, String> {
@@ -287,6 +311,21 @@ impl Editor {
                 .map(|d| (timeline.shown(&d.span), d.clone()))
                 .collect(),
             drawings_hidden: project.drawings_hidden,
+            sounds: project
+                .sounds
+                .iter()
+                .map(|clip| {
+                    let join = timeline.source_at(timeline.reached(clip.at));
+                    let moved = join.filter(|_| timeline.output_at(clip.at).is_none());
+                    let moved = moved.map_or(0, |join| join - clip.at);
+                    (clip.shown(&timeline), clip.clone(), moved)
+                })
+                .collect(),
+            dips: project
+                .dips
+                .iter()
+                .map(|dip| (timeline.shown(&dip.span), dip.clone()))
+                .collect(),
             reframe: project.reframe.clone(),
             film: project.film(),
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
@@ -521,6 +560,32 @@ impl Editor {
                     }
                     Change::RemoveDrawing(index) => take(&mut next.drawings, index)?,
                     Change::HideDrawings(hidden) => next.drawings_hidden = hidden,
+                    Change::Sound {
+                        index,
+                        at,
+                        mut clip,
+                    } => {
+                        let old = index.and_then(|i| next.sounds.get(i)).map(|old| old.at);
+                        // One that was not moved keeps its own moment, even inside a removed passage.
+                        clip.at = match old.filter(|old| timeline.reached(*old) == at) {
+                            Some(old) => old,
+                            None => timeline.source_at(at).ok_or("outside movie")?,
+                        };
+                        let whole = 0..clip.length.max(0);
+                        (clip.enter, clip.exit) = fitted(&whole, clip.enter, clip.exit);
+                        put(&mut next.sounds, index, clip)?;
+                    }
+                    Change::RemoveSound(index) => take(&mut next.sounds, index)?,
+                    Change::Dip {
+                        index,
+                        span,
+                        percent,
+                    } => {
+                        let old = index.and_then(|i| next.dips.get(i)).map(|dip| &dip.span);
+                        let span = placed(&timeline, &span, old)?;
+                        put(&mut next.dips, index, sounds::Dip { span, percent })?;
+                    }
+                    Change::RemoveDip(index) => take(&mut next.dips, index)?,
                     Change::Reframe(reframe) => next.reframe = reframe,
                     Change::Pointer(look) => {
                         next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
@@ -547,6 +612,8 @@ impl Editor {
         p.waits.clone_from(&self.state.waits);
         p.drawings.clone_from(&self.state.drawings);
         p.drawings_hidden = self.state.drawings_hidden;
+        p.sounds.clone_from(&self.state.sounds);
+        p.dips.clone_from(&self.state.dips);
         p.reframe.clone_from(&self.state.reframe);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current

@@ -6,11 +6,13 @@ use crate::video_project::{
     editing::{Change, EditView, Editor},
     reframe::Reframe,
     shelf::Draft,
+    sounds,
     storage::Storage,
     suggestions, waits, Project, WorkingCopy,
 };
 mod playback;
 mod player;
+mod voice;
 pub use playback::portion;
 pub use player::{control, Order};
 use std::sync::{Arc, RwLock};
@@ -54,6 +56,20 @@ pub enum Action {
     FindWaits {
         preview: String,
     },
+    /// Asks for a file of sound and keeps what it plays in the draft. The page then says where, like for a drawing.
+    AddSound,
+    /// Listens to the microphone while the page plays the film from `at`.
+    RecordVoice {
+        preview: String,
+        at: i64,
+    },
+    /// Ends it and keeps what was said since the film started, at `from` on the clock of the packets. It answers like
+    /// `AddSound`. When there was something to keep, a refusal leaves it there for another try.
+    KeepVoice {
+        from: i64,
+    },
+    /// Ends it and keeps nothing.
+    DropVoice,
     /// The picture of the film at this time, on the clipboard.
     Copy {
         preview: String,
@@ -90,6 +106,8 @@ pub struct View {
     exported: Option<PathBuf>,
     /// What a search has just found, in the source, when the project has something else: only in its answer.
     found: Option<Vec<std::ops::Range<i64>>>,
+    /// The record of a sound that has just come in, and how long it is: only in the answer that brings it.
+    added: Option<(String, i64)>,
 }
 
 #[derive(Clone)]
@@ -135,6 +153,13 @@ fn choose(window: &WebviewWindow, save: bool) -> Result<Option<PathBuf>, String>
     }
     #[cfg(not(test))]
     return shell::pick_video_project(window.hwnd().map_err(text)?.0 as isize);
+    #[cfg(test)]
+    shell::trial_selection(window, "pick.txt")
+}
+
+fn choose_sound(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+    #[cfg(not(test))]
+    return shell::pick_sound(window.hwnd().map_err(text)?.0 as isize);
     #[cfg(test)]
     shell::trial_selection(window, "pick.txt")
 }
@@ -523,6 +548,7 @@ fn present(
         gif: Outcome::default(),
         exported: None,
         found: None,
+        added: None,
     };
     show(
         app,
@@ -613,6 +639,7 @@ fn closed(_: &AppHandle, label: &str) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|s| s.label != label);
+    voice::forget(label);
 }
 
 pub fn poster(label: &str, token: &str) -> Result<Vec<u8>, String> {
@@ -889,19 +916,40 @@ pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
         if session.view.read_only {
             return Err("read only".into());
         }
-        // The saved document can still show what an older edit took away.
-        let saved = store.saved_drawings(session.draft)?;
-        let used = || {
-            Ok(session
-                .editor
-                .pictures()
-                .map(Into::into)
-                .chain(saved)
-                .collect())
-        };
         let folder = store.draft(session.draft);
-        drawings::keep(&folder, record, session.project.size, used)
+        let used = needed(&store, &session)?;
+        drawings::keep(&folder, record, session.project.size, || Ok(used))
     })
+}
+
+/// The records the draft cannot lose. The saved document can still show what an older edit took away.
+fn needed(store: &Storage<'_>, session: &Session) -> Result<Vec<String>, String> {
+    let saved = store.saved_records(session.draft)?;
+    let used = session.editor.records().map(Into::into);
+    Ok(used.chain(saved).collect())
+}
+
+/// Refuses a voice that would have no room if it went on from `at` to the end of the film: said once, it can't be
+/// chosen again like a file.
+fn spare(window: &WebviewWindow, at: i64) -> Result<(), String> {
+    profile(window.app_handle(), |store| {
+        let session = with_session(window.label(), |s| s.clone())?;
+        let left = session.project.timeline()?.duration().saturating_sub(at);
+        let bytes = 4 * media::sample_at(left.clamp(0, sounds::LONGEST)) as u64;
+        let used = needed(&store, &session)?;
+        let free = session.project.sounds.len() < sounds::MAX
+            && drawings::fits(&store.draft(session.draft), bytes, &used)?;
+        free.then_some(()).ok_or(drawings::FULL.into())
+    })
+}
+
+/// Keeps a sound, and gives what names it to the page.
+fn hold(window: &WebviewWindow, stereo: &[i16]) -> Result<Option<View>, String> {
+    let body = sounds::body(stereo);
+    let length = sounds::length(&body).ok_or("no sound")?;
+    let added = Some((keep(window, &body)?, length));
+    let view = current(window.app_handle(), window.label())?;
+    Ok(view.map(|view| View { added, ..view }))
 }
 
 pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
@@ -926,6 +974,14 @@ fn revise<T>(
     let current = &session.project;
     if let Change::Drawing { picture, .. } = &change {
         drawings::read(&store.draft(session.draft), picture)?;
+    }
+    if let Change::Sound { clip, .. } = &change {
+        // Moved or made louder, one the film has is not read again.
+        let same = |old: &sounds::Clip| (&old.sound, old.total) == (&clip.sound, clip.total);
+        if !current.sounds.iter().any(same) && !drawings::holds(&store.draft(session.draft), clip)?
+        {
+            return Err("missing sound".into());
+        }
     }
     let next = editor.apply(current, change)?;
     let view = editor.view(&next)?;
@@ -1013,6 +1069,25 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         }
         Action::Copy { preview, at } => {
             still(label, &preview, at, |image| shell::copy_image(image, None))?;
+            return current(app, label);
+        }
+        Action::AddSound => {
+            let Some(path) = choose_sound(window)? else {
+                return current(app, label);
+            };
+            let stereo = media::whole_sound(&path, sounds::LONGEST)?;
+            return hold(window, &stereo);
+        }
+        Action::RecordVoice { preview, at } => {
+            spare(window, at)?;
+            voice::record(window, &preview)?;
+            return current(app, label);
+        }
+        Action::KeepVoice { from } => {
+            return voice::keep(label, from, |stereo| hold(window, stereo));
+        }
+        Action::DropVoice => {
+            voice::forget(label);
             return current(app, label);
         }
         // The page makes the edit itself: a drawing on its way to the project goes first.
@@ -1139,7 +1214,7 @@ mod tests {
     use crate::video_project::tests::{fixture, scratch};
     use crate::video_project::Slot;
 
-    fn owner(root: &Path, label: &str, draft: u128) -> Session {
+    pub(super) fn owner(root: &Path, label: &str, draft: u128) -> Session {
         let mut project = fixture(root);
         project.cuts.clear();
         let editor = Editor::new(&project);
@@ -1164,6 +1239,7 @@ mod tests {
                 gif: Outcome::default(),
                 exported: None,
                 found: None,
+                added: None,
             },
             project: Arc::new(project),
             editor: Arc::new(editor),
@@ -1383,6 +1459,14 @@ mod tests {
                 exit: 0,
             },
         );
+        let mut sound = sounds::tests::lay(&draft, 0, &[5; 960]);
+        sound.sound = "0".repeat(64);
+        let unheard = Change::Sound {
+            index: None,
+            at: 0,
+            clip: sound,
+        };
+        let unheard = edit("initial", unheard);
         with_session("edits", |s| s.view.read_only = true).unwrap();
         let locked = edit("initial", zoom());
         with_session("edits", |s| s.view.read_only = false).unwrap();
@@ -1410,6 +1494,7 @@ mod tests {
         assert_eq!(old, Err("expired project".into()));
         assert_eq!(locked, Err("expired project".into()));
         assert!(absent.is_err());
+        assert_eq!(unheard, Err("missing sound".into()));
         assert!(untouched);
         assert_eq!(made, Ok(()));
         assert_eq!((zoomed.zooms.len(), fps), (1, 30));

@@ -1,7 +1,7 @@
 //! What was drawn over the film. `drawings.bin` holds one record for each version of a drawing, the shape the editor
-//! opens again and its transparent picture, and one for each picture that was pasted, however many drawings show it. The
-//! descriptor says when each drawing shows. A record never changes, so an undo finds it again. Those nothing needs any
-//! more leave when the project is saved or received, or when the file is full.
+//! opens again and its transparent picture, one for each picture that was pasted, however many drawings show it, and one
+//! for each sound that was added. The descriptor says when each drawing shows. A record never changes, so an undo finds
+//! it again. Those nothing needs any more leave when the project is saved or received, or when the file is full.
 use super::*;
 use admission::member;
 use effects::Effect;
@@ -183,7 +183,8 @@ struct Records<'a> {
     count: usize,
     /// Where the next one goes.
     end: u64,
-    last_pasted: Option<String>,
+    /// The last one that waits for the edit that needs it: a pasted picture or a sound.
+    last_loose: Option<String>,
 }
 
 impl<'a> Records<'a> {
@@ -195,7 +196,7 @@ impl<'a> Records<'a> {
             found: HashMap::new(),
             count: 0,
             end: 0,
-            last_pasted: None,
+            last_loose: None,
         };
         for _ in 0..MAX_RECORDS {
             if records.end + HEAD as u64 > length {
@@ -219,8 +220,8 @@ impl<'a> Records<'a> {
                 break;
             }
             let digest = name(digest);
-            if pasted(start) {
-                records.last_pasted = Some(digest.clone());
+            if pasted(start) || sounds::is(start) {
+                records.last_loose = Some(digest.clone());
             }
             // Written again, the first one was damaged.
             records.found.insert(digest, at..next);
@@ -236,7 +237,8 @@ impl<'a> Records<'a> {
             return Ok(None);
         };
         let length = (at.end - at.start) as usize;
-        if length > 4 + MAX_SHAPE + weight((8192, 4096)) {
+        let sound = 4 + 4 * media::sample_at(sounds::LONGEST);
+        if length > sound.max(4 + MAX_SHAPE + weight((8192, 4096))) {
             return Ok(None);
         }
         let mut bytes = vec![0; length];
@@ -287,6 +289,19 @@ impl<'a> Records<'a> {
         Ok(good)
     }
 
+    /// How long the sounds of these clips are, those that are there, whole.
+    fn heard(&self, clips: &[sounds::Clip]) -> Result<HashMap<String, i64>, String> {
+        let mut lengths = HashMap::new();
+        let mut tried = HashSet::new();
+        for clip in clips.iter().filter(|clip| tried.insert(&clip.sound)) {
+            let body = self.get(&clip.sound)?;
+            if let Some(length) = body.and_then(|body| sounds::length(&body)) {
+                lengths.insert(clip.sound.clone(), length);
+            }
+        }
+        Ok(lengths)
+    }
+
     /// Writes to `output` those of these names that are there, with the pictures they were pasted from.
     fn copy<'n>(
         &self,
@@ -322,52 +337,94 @@ fn source(body: &[u8]) -> Option<String> {
     serde_json::from_slice::<Pasted>(shape).ok()?.pasted
 }
 
-/// Every drawing of `project` is there, unchanged and inside the film.
+/// Every drawing of `project` is there, unchanged and inside the film, and every sound.
 pub(super) fn checked(folder: &Path, project: &Project) -> Result<Option<File>, String> {
-    if project.drawings.is_empty() {
+    if project.records().next().is_none() {
         return Ok(None);
     }
     let file = member(folder, NAME)?;
-    let good = Records::of(&file)?.whole(&project.drawings, project.size, false)?;
+    let records = Records::of(&file)?;
+    let good = records.whole(&project.drawings, project.size, false)?;
     if !project.drawings.iter().all(|d| good.contains(&d.picture)) {
         return Err("missing drawing".into());
+    }
+    let heard = records.heard(&project.sounds)?;
+    if !project
+        .sounds
+        .iter()
+        .all(|clip| heard.get(&clip.sound) == Some(&clip.total))
+    {
+        return Err("missing sound".into());
     }
     Ok(Some(file))
 }
 
-/// Takes out of `project` the drawings that are not in `folder` any more, whole, and says whether there were any. A
-/// damaged drawing never costs the film.
+/// Takes out of `project` the drawings and the sounds that are not in `folder` any more, whole, and says whether there
+/// were any. A damaged one never costs the film.
 pub(super) fn salvage(folder: &Path, project: &mut Project, unknown: bool) -> Result<bool, String> {
-    if project.drawings.is_empty() {
+    let before = project.records().count();
+    if before == 0 {
         return Ok(false);
     }
-    let good = if occupied(&folder.join(NAME))? {
+    let (good, heard) = if occupied(&folder.join(NAME))? {
         let file = member(folder, NAME)?;
-        Records::of(&file)?.whole(&project.drawings, project.size, unknown)?
+        let records = Records::of(&file)?;
+        let good = records.whole(&project.drawings, project.size, unknown)?;
+        (good, records.heard(&project.sounds)?)
     } else {
-        HashSet::new()
+        Default::default()
     };
-    let before = project.drawings.len();
     project.drawings.retain(|d| good.contains(&d.picture));
-    Ok(project.drawings.len() < before)
+    project
+        .sounds
+        .retain(|clip| heard.get(&clip.sound) == Some(&clip.total));
+    Ok(project.records().count() < before)
 }
 
-/// Writes to a new file of `work` what these drawings of `folder` need, and no more.
-pub(super) fn copy(folder: &Path, work: &Path, drawings: &[Drawing]) -> Result<(), String> {
-    if drawings.is_empty() || !occupied(&folder.join(NAME))? {
+/// Writes to a new file of `work` what these names of `folder` need, and no more.
+pub(super) fn copy<'n>(
+    folder: &Path,
+    work: &Path,
+    names: impl Iterator<Item = &'n str>,
+) -> Result<(), String> {
+    let mut names = names.peekable();
+    if names.peek().is_none() || !occupied(&folder.join(NAME))? {
         return Ok(());
     }
     let mut output = File::create_new(work.join(NAME)).map_err(text)?;
-    copy_to(&member(folder, NAME)?, &mut output, &[drawings])
+    copy_to(&member(folder, NAME)?, &mut output, names)
 }
 
-pub(super) fn copy_to(
+pub(super) fn copy_to<'n>(
     file: &File,
     output: &mut File,
-    projects: &[&[Drawing]],
+    names: impl Iterator<Item = &'n str>,
 ) -> Result<(), String> {
-    let names = projects.iter().copied().flatten();
-    Records::of(file)?.copy(output, names.map(|d| d.picture.as_str()))
+    Records::of(file)?.copy(output, names)
+}
+
+/// The sound of `clip` is there, whole and as long as it says.
+pub(crate) fn holds(folder: &Path, clip: &sounds::Clip) -> Result<bool, String> {
+    let file = patiently(|| member(folder, NAME))?;
+    let heard = Records::of(&file)?.heard(std::slice::from_ref(clip))?;
+    Ok(heard.get(&clip.sound) == Some(&clip.total))
+}
+
+/// Where the body of each of these records is.
+pub(super) fn places<'n>(
+    file: &File,
+    names: impl Iterator<Item = &'n str>,
+) -> Result<Vec<Range<u64>>, String> {
+    let records = Records::of(file)?;
+    names
+        .map(|name| {
+            records
+                .found
+                .get(name)
+                .cloned()
+                .ok_or("missing sound".into())
+        })
+        .collect()
 }
 
 fn write(output: &mut File, body: &[u8]) -> Result<(), String> {
@@ -382,11 +439,13 @@ fn write(output: &mut File, body: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Adds a record to a draft of ours, a drawing or a picture that was pasted, and returns its name. Once it has, no stop
-/// can take the record away: a document may name it.
+/// Adds a record to a draft of ours, a drawing, a picture that was pasted or a sound, and returns its name. Once it has,
+/// no stop can take the record away: a document may name it.
 pub(crate) fn add(folder: &Path, body: &[u8], film: (u32, u32)) -> Result<String, String> {
     let from = if pasted(body) {
         png(body).map(|_| None)?
+    } else if sounds::is(body) {
+        sounds::length(body).map(|_| None).ok_or("invalid sound")?
     } else {
         shape(body, film)?.pasted
     };
@@ -454,7 +513,7 @@ pub(crate) fn keep(
         let records = Records::of(&file)?;
         used.extend(source(body));
         // Pasted a moment ago, its drawing may be on its way.
-        used.extend(records.last_pasted.clone());
+        used.extend(records.last_loose.clone());
         records.copy(
             &mut File::create_new(&part).map_err(text)?,
             used.iter().map(String::as_str),
@@ -468,6 +527,29 @@ pub(crate) fn keep(
         return Err(FULL.into());
     }
     add(folder, body, film)
+}
+
+/// Whether `keep` would find room for `more` bytes. The pictures that were pasted for those `used` names are not counted.
+pub(crate) fn fits(folder: &Path, more: u64, used: &[String]) -> Result<bool, String> {
+    let (mut size, mut write) = (more + HEAD as u64, more);
+    if occupied(&folder.join(NAME))? {
+        let file = patiently(|| member(folder, NAME))?;
+        let records = Records::of(&file)?;
+        let used: HashSet<_> = used
+            .iter()
+            .chain(&records.last_loose)
+            .filter_map(|name| records.found.get(name))
+            .collect();
+        size += used
+            .iter()
+            .map(|at| at.end - at.start + HEAD as u64)
+            .sum::<u64>();
+        // The file is written again beside itself.
+        if records.end + more + HEAD as u64 > MAX_FILE || records.count >= MAX_RECORDS {
+            write = size;
+        }
+    }
+    Ok(size <= MAX_FILE && storage::check_space(folder, write).is_ok())
 }
 
 fn part(folder: &Path) -> std::path::PathBuf {
@@ -599,14 +681,16 @@ impl Trim {
         if !occupied(&folder.join(NAME))? {
             return Ok(Self::None);
         }
-        if projects.iter().all(|project| project.drawings.is_empty()) {
+        let mut names = projects
+            .iter()
+            .flat_map(|project| project.records())
+            .peekable();
+        if names.peek().is_none() {
             return Ok(Self::Remove);
         }
         let file = member(folder, NAME)?;
-        let drawings = projects.iter().map(|project| project.drawings.as_slice());
         let mut output = File::create_new(part(folder)).map_err(text)?;
-        copy_to(&file, &mut output, &drawings.collect::<Vec<_>>())
-            .inspect_err(|_| Self::Replace.cancel(folder))?;
+        copy_to(&file, &mut output, names).inspect_err(|_| Self::Replace.cancel(folder))?;
         Ok(Self::Replace)
     }
 
@@ -842,6 +926,11 @@ pub(crate) mod tests {
         let next = sample("rect", [2, 2, 8, 8], colour);
         assert_eq!(add(&dir, &next, film).unwrap_err(), FULL);
         let everything = || Ok(vec![used.clone(), "01".repeat(32)]);
+        assert!(!fits(&dir, 4096, &everything().unwrap()).unwrap());
+        assert!(fits(&dir, 4096, std::slice::from_ref(&used)).unwrap());
+        assert!(!fits(&dir, MAX_FILE, &[]).unwrap());
+        // The picture that was pasted last stays as well, its drawing may be on its way.
+        assert!(!fits(&dir, MAX_FILE - HEAD as u64, &[]).unwrap());
         assert_eq!(
             Records::of(&File::open(dir.join(NAME)).unwrap())
                 .unwrap()

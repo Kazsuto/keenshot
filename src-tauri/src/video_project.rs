@@ -25,6 +25,7 @@ pub(crate) mod pointer;
 pub(crate) mod recovery;
 pub(crate) mod reframe;
 pub(crate) mod shelf;
+pub(crate) mod sounds;
 pub(crate) mod storage;
 pub(crate) mod suggestions;
 #[cfg(test)]
@@ -160,6 +161,19 @@ pub struct Project {
     pub drawings_hidden: bool,
     #[serde(default, skip_serializing_if = "reframe::Reframe::none")]
     pub reframe: reframe::Reframe,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, { sounds::MAX }>"
+    )]
+    pub sounds: Vec<sounds::Clip>,
+    /// Where the music goes down.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, MAX_EDITS>"
+    )]
+    pub dips: Vec<sounds::Dip>,
     /// Only 1 until an export applies it.
     pub output_scale: f64,
 }
@@ -173,7 +187,7 @@ impl Project {
         &self,
         solo: Option<u32>,
     ) -> (media::ProjectTrial, Vec<media::TrackLevel>) {
-        // Listening to one track leaves the others out, and the clicks with them.
+        // Listening to one track leaves the others out, the clicks and the added sounds with them.
         let mut pointer = self.pointer.clone();
         if let Some(pointer) = pointer.as_mut().filter(|_| solo.is_some()) {
             pointer.look.click = false;
@@ -186,6 +200,12 @@ impl Project {
             reframe: self.reframe.clone(),
             pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
+            sounds: if solo.is_some() {
+                Vec::new()
+            } else {
+                self.sounds.clone()
+            },
+            dips: self.dips.clone(),
             ..Default::default()
         };
         let levels = self
@@ -201,6 +221,12 @@ impl Project {
             })
             .collect();
         (options, levels)
+    }
+
+    /// What it needs in `drawings.bin`.
+    pub(crate) fn records(&self) -> impl Iterator<Item = &str> {
+        let pictures = self.drawings.iter().map(|d| d.picture.as_str());
+        pictures.chain(self.sounds.iter().map(|clip| clip.sound.as_str()))
     }
 
     fn shown_drawings(&self) -> &[drawings::Drawing] {
@@ -255,6 +281,7 @@ impl Project {
                 self.silence.len(),
                 self.zooms.len(),
                 self.speeds.len(),
+                self.dips.len(),
             ]
             .iter()
             .sum::<usize>()
@@ -320,6 +347,12 @@ impl Project {
             || self.drawings.iter().any(|d| !d.valid(self.duration))
         {
             return Err("invalid drawing".into());
+        }
+        if self.sounds.len() > sounds::MAX
+            || self.sounds.iter().any(|clip| !clip.valid(self.duration))
+            || self.dips.iter().any(|dip| !dip.valid(self.duration))
+        {
+            return Err("invalid sound".into());
         }
         // Sorted, so a neighbour is the only one that can overlap.
         if self
@@ -484,6 +517,8 @@ pub(crate) mod tests {
             drawings: Vec::new(),
             drawings_hidden: false,
             reframe: Default::default(),
+            sounds: Vec::new(),
+            dips: Vec::new(),
             output_scale: 1.,
         }
     }

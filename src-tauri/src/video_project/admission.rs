@@ -62,14 +62,16 @@ pub(super) fn directory(path: &Path) -> Result<File, String> {
     {
         return Err("not a local volume".into());
     }
-    let mut root = open(None, &format!("{device}\\"), true)?;
+    let mut root = open(None, &format!("{device}\\"), None)?;
     for part in tail.split(['/', '\\']) {
-        root = open(Some(&root), part, true)?;
+        root = open(Some(&root), part, None)?;
     }
     Ok(root)
 }
 
-fn open(parent: Option<&File>, name: &str, directory: bool) -> Result<File, String> {
+/// `share` is what others can do to the file meanwhile. Without it, a directory.
+fn open(parent: Option<&File>, name: &str, share: Option<FILE_SHARE_MODE>) -> Result<File, String> {
+    let directory = share.is_none();
     let mut wide: Vec<_> = name.encode_utf16().collect();
     let len = u16::try_from(wide.len() * 2).map_err(text)?;
     let name = UNICODE_STRING {
@@ -88,18 +90,18 @@ fn open(parent: Option<&File>, name: &str, directory: bool) -> Result<File, Stri
     };
     let mut handle = HANDLE::default();
     let mut status = IO_STATUS_BLOCK::default();
-    let (access, share, kind) = if directory {
+    let (access, share, kind) = if let Some(share) = share {
+        (
+            FILE_GENERIC_READ,
+            share,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL,
+        )
+    } else {
         // FILE_DIRECTORY_FILE excludes NO_RECALL. Check the returned type instead.
         (
             FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             FILE_OPEN_NO_RECALL,
-        )
-    } else {
-        (
-            FILE_GENERIC_READ,
-            FILE_SHARE_READ,
-            FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL,
         )
     };
     // SAFETY: synchronous open only. The parent, counted UTF-16 name, attributes
@@ -147,10 +149,20 @@ pub(super) fn source(folder: &Path) -> Result<File, String> {
 }
 
 pub(super) fn member(folder: &Path, name: &str) -> Result<File, String> {
+    shared(folder, name, FILE_SHARE_READ)
+}
+
+/// The same file, while it grows or is written again under its name.
+pub(super) fn growing(folder: &Path, name: &str) -> Result<File, String> {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    shared(folder, name, share)
+}
+
+fn shared(folder: &Path, name: &str, share: FILE_SHARE_MODE) -> Result<File, String> {
     if !plain(name) {
         return Err("invalid filename".into());
     }
-    open(Some(&directory(folder)?), name, false)
+    open(Some(&directory(folder)?), name, Some(share))
 }
 
 pub(crate) fn digest(mut file: &File) -> Result<[u8; 32], String> {
@@ -212,10 +224,10 @@ impl WorkingCopy {
 
     pub fn receive(folder: &Path, work: &Path) -> Result<Self, String> {
         let root = directory(folder)?;
-        let descriptor = open(Some(&root), Slot::Saved.name(), false)?;
+        let descriptor = open(Some(&root), Slot::Saved.name(), Some(FILE_SHARE_READ))?;
         let mut project = Project::read(&descriptor)?;
         project.timeline()?;
-        let original = open(Some(&root), SOURCE, false)?;
+        let original = open(Some(&root), SOURCE, Some(FILE_SHARE_READ))?;
         mp4::check(&original, &project)?;
         if digest(&original)? != project.sha256 {
             return Err("video content has changed".into());
@@ -233,7 +245,7 @@ impl WorkingCopy {
         storage::copy_media(&original, &source, |_| {})?;
         let lock = project.check_source(work)?;
         gestures::copy(&track, work, &project)?;
-        drawings::copy(folder, work, &project.drawings)?;
+        drawings::copy(folder, work, project.records())?;
         if lost {
             recovery::write_note(work, recovery::LOST, "")?;
         }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, cropOf, drawn, flipped, gap, moved, nearest, recorded, room, sourceAt, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
+import { around, cropOf, drawn, flipped, gap, moved, nearest, recorded, retimed, room, sourceAt, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -102,4 +102,18 @@ test("a passage played in several steps lasts what each of them took from the ta
   const parts = [[span(0, 100), span(0, 100)], [span(200, 300), span(100, 150)], [span(300, 500), span(150, 200)], [span(500, 600), span(200, 300)]];
   assert.equal(recorded(parts, span(100, 200)), 300);
   assert.equal(recorded(parts, span(0, 300)), 500);
+});
+
+test("an edge of a sound changes the part that plays, and the whole block only its place", () => {
+  // Twenty of a hundred are left before it, and the film ends before it does.
+  const clip = { total: 100, start: 20, length: 60, percent: 50 };
+  const span = (start, end) => ({ start, end });
+  const shown = span(10, 50);
+  const played = (next, side) => { const { start, length } = retimed(clip, shown, next, side); return [start, length]; };
+  assert.deepEqual(played(span(40, 50), "all"), [20, 60]);
+  // Its end stays where it was, even past the end of the film.
+  assert.deepEqual(played(span(15, 50), "start"), [25, 55]);
+  assert.deepEqual(played(span(0, 50), "start"), [10, 70]);
+  assert.deepEqual(played(span(10, 30), "end"), [20, 20]);
+  assert.deepEqual(played(span(10, 500), "end"), [20, 80]);
 });

@@ -4,7 +4,7 @@
 mod chart;
 pub(crate) mod live;
 pub(crate) mod pointer;
-mod sync;
+pub(crate) mod sync;
 use self::sync::{nearest, ActiveTime, Sound};
 use super::*;
 use crate::media::boundary;

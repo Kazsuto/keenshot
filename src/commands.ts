@@ -358,6 +358,9 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
+  // `clip` starts at `at`. Its sound is the one `addSound` or `keepVoice` gave, or that of another clip.
+  | { sound: { index: number | null; at: number; clip: Clip } } | { removeSound: number }
+  | { dip: Dip & { index: number | null } } | { removeDip: number }
   | { pointer: PointerLook } | { reframe: Reframe };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
@@ -385,12 +388,20 @@ export type Speed = { span: Span; percent: number; muted?: boolean; enter?: numb
 export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
 export type Drawn = { span: Span; picture: string; enter?: number; exit?: number };
+/**
+ * Music or a voice added to the film, by the name of its record. `total`: how long the whole sound is; `start` and `length`:
+ * the part that plays, from the moment `at` of the source. `enter` and `exit` are its fades. All in ticks. `under`: what is
+ * left of the music while this voice speaks, in percent; music has none.
+ */
+export type Clip = { at: number; sound: string; total: number; start: number; length: number; percent: number; enter?: number; exit?: number; under?: number | null };
+/** A passage where only `percent` of the music is left. */
+export type Dip = { span: Span; percent: number };
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
 /** What an export would give. */
 export type Outcome = { size: [number, number]; bytes: number };
 export type ProjectView = {
-  /** Zooms, masks, silences, speeds and drawings come with where they show, null once their whole passage is removed. */
+  /** Zooms, masks, silences, speeds, drawings, sounds and dips come with where they show, null once their whole passage is removed. */
   edit: {
     /** `parts`: each part of the source, then where it shows. A cut or a change of speed starts another, many in a ramp. */
     duration: number; parts: [Span, Span][]; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
@@ -402,6 +413,8 @@ export type ProjectView = {
     waits: [Span, Speed, number][];
     /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */
     drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
+    /** With how much later in the source each one starts, when the moment it started with is removed. */
+    sounds: [Span | null, Clip, number][]; dips: [Span | null, Dip][];
     /** `film`: the size it gives. */
     reframe: Reframe; film: [number, number];
     /** Null when the film has the pointer it was recorded with, or none. */
@@ -412,7 +425,7 @@ export type ProjectView = {
   size: [number, number];
   tracks: number;
   recovered: boolean;
-  /** It opened without some of its drawings: they were gone. */
+  /** It opened without some of its drawings or added sounds: they were gone. */
   lost: boolean;
   /** Its last edits could not be read: an older version opened. */
   older: boolean;
@@ -428,8 +441,17 @@ export type ProjectView = {
   exported: string | null;
   /** What `findWaits` found in the take, for a "waits" edit. Null when the project already has it. */
   found: Span[] | null;
+  /** The record of a sound that has just come in, and how long it is, for a "sound" edit. */
+  added: [string, number] | null;
 };
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+  // Asks for a file of sound and answers with `added`, or without when the user cancels.
+  | "addSound"
+  // Listens to the microphone while the page plays the film, and tells how loud it is: `project:voice`, from 0 to 1, or
+  // -1 when it stopped by itself. `keepVoice` answers like `addSound`, with what was said since the film started, at
+  // `from` on the clock of `project_player` in units of 100 ns. Refused for another reason than "no voice", it can be
+  // asked again.
+  | { recordVoice: { preview: string; at: number } } | { keepVoice: { from: number } } | "dropVoice"
   // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
   | { findWaits: { preview: string } }
   // The picture of the film at this time, on the clipboard.
@@ -674,7 +696,7 @@ export const projectPaste = async () => {
   return { name: new TextDecoder().decode(new Uint8Array(bytes, 0, 64)), png: new Uint8Array(bytes, 64) };
 };
 
-/** What the core answers when a project has no room for another drawing. */
+/** What the core answers when a project has no room for another drawing or sound. */
 export const DRAW_FULL = "no room for this drawing";
 
 /** A note as the feedback for an agent lists it, in pixels of the image: an area, or a point when `width` and `height` are 0. */

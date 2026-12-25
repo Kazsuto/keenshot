@@ -33,7 +33,7 @@ pub(crate) struct Stretch {
     held: VecDeque<Sample>,
     base: usize,
     /// Made and not given yet, interleaved. The first `skip` samples are only there to start the chain.
-    ready: VecDeque<i16>,
+    ready: VecDeque<f32>,
     skip: usize,
 }
 
@@ -87,8 +87,8 @@ impl Stretch {
     pub fn take(
         &mut self,
         count: usize,
-        mut read: impl FnMut(usize) -> Result<Vec<i16>, String>,
-    ) -> Result<Vec<i16>, String> {
+        mut read: impl FnMut(usize) -> Result<Vec<f32>, String>,
+    ) -> Result<Vec<f32>, String> {
         while self.ready.len() < 2 * count {
             self.next(&mut read)?;
             let skipped = self.skip.min(self.ready.len() / 2);
@@ -101,11 +101,11 @@ impl Stretch {
     /// Makes one piece.
     fn next(
         &mut self,
-        read: &mut impl FnMut(usize) -> Result<Vec<i16>, String>,
+        read: &mut impl FnMut(usize) -> Result<Vec<f32>, String>,
     ) -> Result<(), String> {
         let left = self.output.saturating_sub(self.piece * PIECE);
         if left == 0 {
-            self.ready.extend([0; 2 * PIECE]);
+            self.ready.extend([0.; 2 * PIECE]);
             return Ok(());
         }
         let place = self.due(self.piece);
@@ -123,8 +123,7 @@ impl Stretch {
         let until = high + PIECE + FADE;
         if self.base + self.held.len() < until {
             let pcm = read(until)?;
-            let pairs = pcm.as_chunks::<2>().0.iter();
-            self.held.extend(pairs.map(|pair| pair.map(f32::from)));
+            self.held.extend(pcm.as_chunks::<2>().0);
             // Silent past its end.
             self.held.resize(until - self.base, [0.; 2]);
         }
@@ -149,8 +148,8 @@ impl Stretch {
             let share = ((n as f32 + 0.5) / fade).min(1.);
             let old = tail.next().filter(|_| share < 1.).unwrap_or(new);
             for side in 0..2 {
-                let value = old[side] + (new[side] - old[side]) * share;
-                self.ready.push_back(value.round() as i16);
+                self.ready
+                    .push_back(old[side] + (new[side] - old[side]) * share);
             }
         }
         self.tail = held[start + count..start + count + FADE].to_vec();
@@ -221,13 +220,14 @@ mod tests {
                 let until = until.min(sound.len()).max(read);
                 let pcm = sound[read..until]
                     .iter()
-                    .flat_map(|n| [n.round() as i16; 2]);
+                    .flat_map(|n| [n.round() as f32; 2]);
                 read = until;
                 Ok(pcm.collect())
             };
             made.extend(stretch.take(*count, more).unwrap());
         }
-        made.as_chunks::<2>().0.iter().map(|pair| pair[0]).collect()
+        let left = made.as_chunks::<2>().0.iter().map(|pair| pair[0]);
+        left.map(|value: f32| value.round() as i16).collect()
     }
 
     /// How many times a second it rises through zero, once only its lowest wave is left.
