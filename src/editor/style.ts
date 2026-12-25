@@ -606,18 +606,19 @@ function readSaved(): Saved | null {
 export function loadSaved(): Saved {
   return readSaved() ?? { presets: [], last: DEFAULT_ID, turn: 0, gradients: [] };
 }
-/** Editors and the capture surface share one record. Read it inside the lock, including for preset changes. */
-export async function updateSaved(change: (saved: Saved) => void) {
+/** Changes what the windows share under `key`. Read it inside the lock, including for preset changes. */
+export async function updateStored<T>(key: string, read: () => T | null, change: (saved: T) => void) {
   const write = () => {
-    const saved = readSaved();
+    const saved = read();
     // Never replace an unreadable record with the display defaults.
-    if (!saved) throw new Error("Cannot read saved backgrounds");
+    if (!saved) throw new Error(`Cannot read ${key}`);
     change(saved);
-    localStorage.setItem(SAVED, JSON.stringify(saved));
+    localStorage.setItem(key, JSON.stringify(saved));
     return saved;
   };
-  return navigator.locks ? navigator.locks.request(SAVED, write) : write();
+  return navigator.locks ? navigator.locks.request(key, write) : write();
 }
+export const updateSaved = (change: (saved: Saved) => void) => updateStored(SAVED, readSaved, change);
 /** The look of a preset, filled with today's fields; `null` when it is gone. */
 export function presetStyle(id: string): Style | null {
   if (id === DEFAULT_ID) return DEFAULT_STYLE;

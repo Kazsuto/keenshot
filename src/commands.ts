@@ -369,7 +369,9 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   // `clip` starts at `at`. Its sound is the one `addSound` or `keepVoice` gave, or that of another clip.
   | { sound: { index: number | null; at: number; clip: Clip } } | { removeSound: number }
   | { dip: Dip & { index: number | null } } | { removeDip: number }
-  | { pointer: PointerLook } | { reframe: Reframe } | { backdrop: Backdrop | null };
+  | { pointer: PointerLook } | { reframe: Reframe } | { backdrop: Backdrop | null }
+  // The look of a profile, in one edit. `pointer` is null when the film has none to draw.
+  | { profile: { id: string; backdrop: Backdrop | null; pointer: PointerLook | null } };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
  * rests; `color` is the red, green and blue of the halo and the wave; `duration` of a wave in milliseconds, slowing
@@ -439,6 +441,8 @@ export type ProjectView = {
     sounds: [Span | null, Clip, number][]; dips: [Span | null, Dip][];
     /** `kept`: the part of the picture that shows, once its surroundings hide some. `film`: the size it gives with them. */
     reframe: Reframe; backdrop: Backdrop | null; kept: Rect; film: [number, number];
+    /** The profile its look came from, which may be gone or have changed since. */
+    profile: string | null;
     /** Null when the film has the pointer it was recorded with, or none. */
     pointer: PointerLook | null;
     undo: boolean; redo: boolean;
