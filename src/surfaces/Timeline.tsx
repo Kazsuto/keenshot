@@ -1,6 +1,6 @@
 import { Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyPress, type PointerEvent, type ReactNode } from "react";
-import { call, type AudioTrack, type Clean, type GuideStep, type PlayerEvent, type PlayerOrder, type ProjectAction, type ProjectChange, type ProjectView, type Span } from "../commands";
+import { call, type AudioTrack, type Clean, type PlayerEvent, type PlayerOrder, type ProjectAction, type ProjectChange, type ProjectView, type Span } from "../commands";
 import { t, type Key } from "../i18n";
 import { clamp } from "../editor/annotations";
 
@@ -111,7 +111,6 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [dressing, setDressing] = useState(false);
   /** The guide is open: the picture is that of the step at the position of the ruler. */
   const [guiding, setGuiding] = useState(false);
-  const unticked = useRef(new Map<number, GuideStep>());
   /** One of those has the panel to itself, and something else than the film shows. */
   const covered = drawing || dressing || guiding;
   /** Where a voice being recorded starts. */
@@ -758,7 +757,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
-      guiding && (!closing || saving) ? <ProjectGuide edit={view.edit} at={at} busy={busy} exporting={exporting} removed={unticked.current} onSee={time => { pressed.current = time; seek(time); }}
+      guiding && (!closing || saving) ? <ProjectGuide edit={view.edit} at={at} busy={busy} exporting={exporting} onSee={time => { pressed.current = time; seek(time); }}
         onFrame={index => aim(stepAt(view.edit, index))} onChange={change => edit(change)} onExport={onExportGuide} onDone={() => setGuiding(false)}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       <fieldset disabled={busy || saving} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">

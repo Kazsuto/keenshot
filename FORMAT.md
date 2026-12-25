@@ -299,7 +299,7 @@ The `project.json` of a video project can hold a step by step guide made from th
 | `guide.steps[].text` | string | Up to 1,000 characters. Can be empty. |
 | `guide.steps[].frame` | array | Left, top, right and bottom of its picture, in whole pixels of `source.mp4`, under the same limits as `reframe.crop`. Left out, the picture is around the click. |
 
-KeenShot keeps no picture: it makes each one from the film when it shows or exports the guide, with its masks, its pointer, its drawings and its `reframe`, without its zooms and its background. A picture never goes past the part the film keeps. It shows the whole of that part, whatever its `frame`, when a mask hides the click or the film leaves it out: nothing then tells where the click was. A step whose moment is cut stays in the project, and the guide goes without it.
+KeenShot keeps no picture: it makes each one from the film when it shows or exports the guide, with its masks, its pointer, its drawings and its `reframe`, without its zooms and its background. A picture never goes past the part the film keeps. It shows the whole of that part, whatever its `frame`, when a mask hides the click, the film leaves it out, or the step was made from a mark removed since: nothing then tells where the click was. A step whose moment is cut stays in the project, and the guide goes without it.
 
 A project without `guide` opens with none. A build older than this field refuses a project that has it.
 
