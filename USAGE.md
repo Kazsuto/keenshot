@@ -340,7 +340,7 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
 9. To put a background behind the film or change its format, choose **Background and format** under **Framing**. The picture shows the result where the playhead is. Choose **Done** when you are finished, or **No background** to go back to the film alone.
    - Pick a gradient, a picture, your wallpaper or a colour, as for an image. Under **Images**, **The film, blurred** makes a background of the film itself. The project keeps its own copy of the background.
    - **Format** makes the film `16:9`, `1:1` or `9:16`. **Fit** shows it whole. **Fill** makes it larger and cuts what goes past its room: **Placement** chooses the part kept.
-   - **Padding**, **Inset**, **Corners** and **Shadow** work as for an image.
+   - **Padding**, **Inset**, **Corners** and **Shadow** work as for an image. Inside an inset, the corners of the film follow its curve.
    - Select a zoom to choose what it **Enlarges**: **The film** alone, in its place, or **Everything**, its background included.
 10. To paste one picture of the film elsewhere, go to its moment and choose **Copy the picture shown**. It has the full size of the film, with its masks, drawings, framing and background.
 11. To add a sound, go to the moment it should start, then choose **Music…** or **Voice…** under **Music and voices**. KeenShot reads MP3, M4A, AAC, WAV and FLAC files, up to 30 minutes each, and the project keeps its own copy.

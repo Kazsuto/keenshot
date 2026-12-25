@@ -996,6 +996,7 @@
   "project.backdrop": "Background and format",
   "project.backdropHint": "For the whole film. The picture shows the result at the position of the ruler.",
   "project.backdropFull": "No room for another background",
+  "project.backdropLost": "The picture of this background is no longer on this PC. Pick another background to change its effect.",
   "project.cropHint": "Keeps only this part, for the whole film. The project’s original video still shows the rest.",
   "project.asRecorded": "You set the picture here as it was recorded. The film keeps its framing.",
   "project.copyPicture": "Copy the picture shown",

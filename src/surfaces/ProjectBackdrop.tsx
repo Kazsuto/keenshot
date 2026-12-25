@@ -18,6 +18,8 @@ type Look = { style: Style; cover: boolean; blurred: boolean };
 const FIRST: Look = { style: { ...DEFAULT_STYLE, insetColor: "#ffffff" }, cover: false, blurred: false };
 /** The longest side of a painted background, as for a picture the user adds. */
 const LONGEST = 2560;
+/** The picture of the background is not on this computer: it cannot be painted another way. */
+const LOST = "lost picture";
 /** How long the settings stay still before the film gets them, in ms. */
 const QUIET = 350;
 
@@ -64,11 +66,12 @@ async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Siz
   const paint = { fill, effect, strength, size: sheet(edit, size, format), wallpaper: fill.kind === "wallpaper" ? await wallpaperPrint() : undefined };
   if (saved?.picture) {
     const before = lookOf(saved).style;
-    const same = JSON.stringify([before.fill, before.effect, before.strength, saved.paint?.size]) === JSON.stringify([fill, effect, strength, paint.size]);
-    // Its picture is not on this computer, or the wallpaper is another one now: the project keeps the one it has.
-    const gone = async () => JSON.stringify(fill) === JSON.stringify(before.fill)
-      && (fill.kind === "picture" ? !(await pictureOf(fill)) : paint.wallpaper !== saved.paint?.wallpaper);
-    if (same || (await gone())) return { ...base, picture: saved.picture, paint: saved.paint };
+    const source = JSON.stringify(fill) === JSON.stringify(before.fill);
+    const alike = source && effect === before.effect && strength === before.strength;
+    const lost = source && fill.kind === "picture" && !(await pictureOf(fill));
+    if (lost && !alike) throw LOST;
+    // A picture that is not on this computer, or a wallpaper that is another one now: a new format does not change the background.
+    if (alike && (lost || paint.wallpaper !== saved.paint?.wallpaper || String(paint.size) === String(saved.paint?.size))) return { ...base, picture: saved.picture, paint: saved.paint };
   }
   return { ...base, picture: await painted(style, paint.size, await pictureOf(fill, true)), paint };
 }
@@ -102,7 +105,7 @@ export function ProjectBackdrop({ edit, size, busy, onChange, onDone, onSaving, 
       console.error(error);
       setLeaving(false);
       onRefused();
-      setFailed(error === DRAW_FULL ? "project.backdropFull" : "project.editFailed");
+      setFailed(error === DRAW_FULL ? "project.backdropFull" : error === LOST ? "project.backdropLost" : "project.editFailed");
     }
     // Another change came meanwhile: it starts from this one.
     setDraft((now) => (now === draft ? undefined : now));
