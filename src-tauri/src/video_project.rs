@@ -23,6 +23,7 @@ pub(crate) mod drawings;
 pub(crate) mod effects;
 pub(crate) mod follow;
 pub(crate) mod gestures;
+pub(crate) mod guide;
 mod mp4;
 pub(crate) mod pointer;
 pub(crate) mod recovery;
@@ -197,6 +198,9 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_EDITS>"
     )]
     pub dips: Vec<sounds::Dip>,
+    /// The step by step guide made from the film, which stays as it is. It goes with the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<guide::Guide>,
     /// Always 1: the size of an export is in `movie`.
     pub output_scale: f64,
 }
@@ -336,7 +340,7 @@ impl Project {
             && self.audio.iter().zip(&other.audio).all(heard))
     }
 
-    /// Whether both make the same film, whatever was found, marked or refused in them.
+    /// Whether both make the same film, whatever was found, marked, refused or explained in them.
     pub(crate) fn same_film(&self, other: &Self) -> bool {
         let [ours, theirs] = [self, other].map(|film| Self {
             revision: 0,
@@ -345,6 +349,7 @@ impl Project {
             settled: Vec::new(),
             waits: Vec::new(),
             pauses: Vec::new(),
+            guide: None,
             ..film.clone()
         });
         ours == theirs
@@ -481,6 +486,9 @@ impl Project {
             || self.dips.iter().any(|dip| !dip.valid(self.duration))
         {
             return Err("invalid sound".into());
+        }
+        if (self.guide.as_ref()).is_some_and(|guide| !guide.valid(self.size, self.duration)) {
+            return Err("invalid guide".into());
         }
         // Sorted, so a neighbour is the only one that can overlap.
         if self
@@ -652,6 +660,7 @@ pub(crate) mod tests {
             gif: None,
             sounds: Vec::new(),
             dips: Vec::new(),
+            guide: None,
             output_scale: 1.,
         }
     }

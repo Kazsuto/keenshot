@@ -276,6 +276,10 @@ fn main() {
                 if label.starts_with("project-") {
                     return responder.respond(library::project_preview(&label, &request));
                 }
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                if label.starts_with("guide-") {
+                    return responder.respond(library::printed_page(&label, &request));
+                }
                 let response = library::preview(&request, |path| {
                     preview_allowed(&label, path, || settings::folder(&app))
                 });

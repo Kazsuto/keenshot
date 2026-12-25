@@ -10,12 +10,13 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::*;
 
-/// A free name in the export folder.
+/// A free name in the export folder. A folder has no extension.
 fn free_name(parent: &Path, stem: &str, extension: &str) -> Result<String, String> {
+    let dot = if extension.is_empty() { "" } else { "." };
     for n in 1..=9999 {
         let name = match n {
-            1 => format!("{stem}.{extension}"),
-            n => format!("{stem}-{n}.{extension}"),
+            1 => format!("{stem}{dot}{extension}"),
+            n => format!("{stem}-{n}{dot}{extension}"),
         };
         if !occupied(&parent.join(&name))? {
             return Ok(name);
@@ -30,6 +31,25 @@ const RENDERED: &str = "output.mp4";
 
 fn export_stage(parent: &Path, stamp: u128) -> PathBuf {
     parent.join(format!(".export-{stamp}.part"))
+}
+
+/// Takes away what an export left in its stage: a file, or the folder of a guide.
+fn clear(stage: &Path) -> Result<(), String> {
+    let path = stage.join(RENDERED);
+    if !occupied(&path)? {
+        return Ok(());
+    }
+    if !fs::symlink_metadata(&path).map_err(text)?.is_dir() {
+        drop(member(stage, RENDERED)?);
+        return fs::remove_file(path).map_err(text);
+    }
+    // Refuses a link put there meanwhile. What it holds goes one by one: a guide has only files.
+    let lock = directory(&path)?;
+    for item in fs::read_dir(&path).map_err(text)? {
+        fs::remove_file(item.map_err(text)?.path()).map_err(text)?;
+    }
+    drop(lock);
+    fs::remove_dir(path).map_err(text)
 }
 
 fn stamp() -> Result<u128, String> {
@@ -423,6 +443,7 @@ impl Storage<'_> {
             gif: None,
             sounds: vec![],
             dips: vec![],
+            guide: None,
             output_scale: 1.,
         })
     }
@@ -458,7 +479,8 @@ impl Storage<'_> {
         Ok(lock)
     }
 
-    /// Gives the name of the new file: the first free one once it is ready, so what came meanwhile is never replaced.
+    /// Gives the name of the new file, or folder without an `extension`: the first free one once it is ready, so what came
+    /// meanwhile is never replaced.
     /// `publish` has the last word on it, and what it answers is kept until the file has its name.
     // A failed renderer can leave bytes behind. The public destination
     // appears only after the writer has closed and the file is synced.
@@ -493,11 +515,14 @@ impl Storage<'_> {
         let result = (|| {
             let _lock = directory(&stage)?;
             render(&path)?;
-            File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|f| f.sync_all())
-                .map_err(text)?;
+            // `render` syncs the files of a folder itself.
+            if !extension.is_empty() {
+                File::options()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|f| f.sync_all())
+                    .map_err(text)?;
+            }
             let _allowed = publish()?;
             loop {
                 let name = free_name(parent, stem, extension)?;
@@ -510,7 +535,7 @@ impl Storage<'_> {
             }
         })();
         if result.is_err() {
-            let _ = fs::remove_file(path);
+            let _ = clear(&stage);
         }
         if fs::remove_dir(stage).is_ok() {
             let _ = fs::remove_file(note);
@@ -549,10 +574,7 @@ impl Storage<'_> {
         let stage = export_stage(parent, stamp);
         if occupied(&stage)? {
             let lock = directory(&stage)?;
-            if occupied(&stage.join(RENDERED))? {
-                drop(member(&stage, RENDERED)?);
-                fs::remove_file(stage.join(RENDERED)).map_err(text)?;
-            }
+            clear(&stage)?;
             drop(lock);
             fs::remove_dir(stage).map_err(text)?;
         }
@@ -1055,6 +1077,12 @@ mod tests {
             fs::create_dir(stage(n)).unwrap();
             fs::write(stage(n).join(RENDERED), b"half a film").unwrap();
         }
+        // Half a guide is a folder.
+        let half = stage(7).join(RENDERED);
+        fs::create_dir_all(&half).unwrap();
+        fs::write(half.join("1.jpg"), b"a picture").unwrap();
+        let notes = data.join(EXPORTS);
+        fs::copy(notes.join("5"), notes.join("7")).unwrap();
         let lock = File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
@@ -1065,7 +1093,8 @@ mod tests {
         assert!(stage(5).join(RENDERED).is_file());
         drop(lock);
         assert!(store.sweep());
-        assert!(!stage(5).exists() && stage(6).join(RENDERED).is_file());
+        assert!(!stage(5).exists() && !stage(7).exists());
+        assert!(stage(6).join(RENDERED).is_file());
         assert_eq!(fs::read_dir(data.join(EXPORTS)).unwrap().count(), 0);
         assert_eq!(Slot::Saved.open(&received).unwrap(), project);
         fs::remove_dir_all(root).unwrap();

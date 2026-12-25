@@ -6,6 +6,7 @@ use crate::video_project::{
     delivery::{Gif, Movie, Rate},
     drawings,
     editing::{Change, EditView, Editor},
+    guide,
     reframe::Reframe,
     shelf::Draft,
     sounds,
@@ -14,9 +15,11 @@ use crate::video_project::{
 };
 mod playback;
 mod player;
+mod print;
 mod voice;
 pub use playback::portion;
 pub use player::{control, Order};
+pub use print::sheet;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
@@ -59,6 +62,11 @@ pub enum Action {
     Export {
         gif: bool,
         close: Option<bool>,
+    },
+    /// The guide as the page shows it: one PDF, or a folder with its words in Markdown and its pictures.
+    ExportGuide {
+        preview: String,
+        pdf: bool,
     },
     /// The export that runs leaves nothing.
     CancelExport,
@@ -151,6 +159,14 @@ pub struct View {
     added: Option<(String, i64)>,
 }
 
+/// What an export makes.
+#[derive(Clone, Copy, PartialEq)]
+enum Making {
+    Movie,
+    Gif,
+    Guide,
+}
+
 /// What this PC makes of the MP4 of the film shown under `preview`, for one size, one rate and one care.
 #[derive(Clone)]
 struct Check {
@@ -179,8 +195,8 @@ struct Session {
     rendering: Arc<Mutex<()>>,
     /// Held by each edit on its way. An export gives its file a name while there is none.
     landing: Arc<RwLock<()>>,
-    /// The film it makes, as it was asked for, and whether it is a GIF. The edits go on without it.
-    exporting: Option<(Arc<Project>, bool)>,
+    /// The film it reads, as it was asked for, and what it makes of it. The edits go on without it.
+    exporting: Option<(Arc<Project>, Making)>,
     /// An edit ended it.
     outrun: bool,
     /// The number of the only check that goes on.
@@ -197,12 +213,18 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ends the export when `next` hides more than its film does.
+    /// Ends the export when `next` hides more than its film does. A guide ends at any change: what the user has just taken
+    /// out of a text or a picture must not leave with it.
     fn protect(&mut self, next: &Project) {
-        let Some((film, gif)) = &self.exporting else {
+        let Some((film, making)) = &self.exporting else {
             return;
         };
-        if next.hides_more(film) || !gif && next.silences_more(film) {
+        let ends = match making {
+            Making::Movie => next.hides_more(film) || next.silences_more(film),
+            Making::Gif => next.hides_more(film),
+            Making::Guide => !next.same_film(film) || next.guide != film.guide,
+        };
+        if ends {
             self.export.fetch_add(1, Ordering::SeqCst);
             self.outrun = true;
         }
@@ -952,13 +974,28 @@ impl Frozen {
         self.session.export.load(Ordering::SeqCst) != self.ticket
             || with_session(&self.session.label, |_| ()).is_err()
     }
+
+    /// Whether the file can have its name now. An edit on its way that hides something ends the export, the others wait
+    /// until then.
+    fn landed(&self) -> Result<std::sync::RwLockWriteGuard<'_, ()>, String> {
+        loop {
+            let landed = self.session.landing.try_write();
+            if self.stale() {
+                return Err("cancelled".into());
+            }
+            match landed {
+                Ok(landed) => return Ok(landed),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
 }
 
 /// Runs an export of the film as it is now, and says whether the project changed meanwhile. The edits go on: one that
 /// hides more than this film does ends the export.
 fn freeze(
     label: &str,
-    gif: bool,
+    making: Making,
     run: impl FnOnce(&mut Frozen) -> Result<(), String>,
 ) -> Result<bool, String> {
     // The number first: the user can cancel while an earlier export lets go of the source.
@@ -971,7 +1008,7 @@ fn freeze(
         let locked = owner.source.read().map_err(text)?;
         let source = locked.as_ref().ok_or("missing source")?.source.clone();
         let mut session = with_session(label, |s| {
-            s.exporting = Some((s.project.clone(), gif));
+            s.exporting = Some((s.project.clone(), making));
             s.outrun = false;
             s.clone()
         })?;
@@ -994,6 +1031,9 @@ fn freeze(
         (s.project.clone(), s.outrun)
     })?;
     match made {
+        Err(_) if frozen.stale() && outrun && making == Making::Guide => {
+            Err("guide changed".into())
+        }
         Err(_) if frozen.stale() && outrun => Err("protection added".into()),
         Err(_) if frozen.stale() => Err("cancelled".into()),
         made => made.map(|()| !project.same_film(&frozen.session.project)),
@@ -1004,10 +1044,115 @@ fn freeze(
 /// a free name. The document stays open and nothing marks it as saved.
 fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<bool, String> {
     let app = window.app_handle();
-    let changed = freeze(window.label(), gif, |film| render(window, film, gif))?;
+    let making = if gif { Making::Gif } else { Making::Movie };
+    let changed = freeze(window.label(), making, |film| render(window, film, gif))?;
     settings::remember_video(app, gif, close);
     Ok(changed)
 }
+
+/// The folder an export goes to. One that disappeared or is refused is chosen again.
+fn output_folder(
+    window: &WebviewWindow,
+    storage: &Storage<'_>,
+    settings: &settings::Settings,
+) -> Result<PathBuf, String> {
+    let configured = settings.export_folder.clone();
+    match configured.filter(|folder| storage.output_folder(folder).is_ok()) {
+        Some(folder) => Ok(folder),
+        None => choose(window, true)?.ok_or_else(|| "cancelled".into()),
+    }
+}
+
+/// The guide the user sees under `preview`, and no other.
+fn export_guide(window: &WebviewWindow, preview: &str, pdf: bool) -> Result<(), String> {
+    let (app, label) = (window.app_handle(), window.label());
+    freeze(label, Making::Guide, |film| {
+        let (data, temp) = settings::roots(app)?;
+        let storage = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let parent = output_folder(window, &storage, &settings::get(app))?;
+        let print = |page, pictures| print::pdf(app, page, pictures, &|| film.stale());
+        let progress = |percent| drop(app.emit_to(label, "project:export", (percent, false)));
+        explain(
+            film,
+            preview,
+            &storage,
+            &parent,
+            pdf.then_some(&print),
+            progress,
+        )
+    })
+    .map(drop)
+}
+
+type Print<'a> = &'a dyn Fn(String, Vec<Vec<u8>>) -> Result<Vec<u8>, String>;
+
+/// Writes the guide the user sees under `preview`: a folder, or what `print` makes of its page. One picture that cannot be made as the film
+/// protects it, and nothing comes out. `progress` takes how much is done, in percent.
+fn explain(
+    film: &Frozen,
+    preview: &str,
+    storage: &Storage<'_>,
+    parent: &Path,
+    print: Option<Print>,
+    progress: impl Fn(usize),
+) -> Result<(), String> {
+    let session = &film.session;
+    let project = &session.project;
+    if session.view.preview.as_deref() != Some(preview) {
+        return Err("expired project".into());
+    }
+    let steps = guide::steps(project)?;
+    let title = project.guide.as_ref().map_or("", |guide| &guide.title);
+    if steps.is_empty() {
+        return Err("empty guide".into());
+    }
+    let picture = |index: usize| {
+        progress(index * 100 / steps.len());
+        // Like the other stills: one full-size decode at a time.
+        let _guard = session.playback.encoding.lock().map_err(text)?;
+        let moments = session.editor.moments();
+        guide::picture(&film.source, project, moments, steps[index], || {
+            film.stale()
+        })
+    };
+    let write = |path: &Path, bytes: &[u8]| {
+        use std::io::Write;
+        let mut file = fs::File::create_new(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let name = format!("{} - guide", stem(&session.view.name));
+    let made = storage.export(
+        parent,
+        &name,
+        if print.is_some() { "pdf" } else { "" },
+        steps.len() as u64 * HEAVIEST,
+        |path| {
+            if let Some(print) = print {
+                let pictures = (0..steps.len()).map(picture).collect::<Result<_, _>>()?;
+                progress(99);
+                let page = print(guide::page(title, &name, &steps), pictures)?;
+                return write(path, &page).map_err(text);
+            }
+            fs::create_dir(path).map_err(text)?;
+            for index in 0..steps.len() {
+                write(&path.join(guide::file(index)), &picture(index)?).map_err(text)?;
+            }
+            let words = guide::markdown(title, &steps);
+            write(&path.join("guide.md"), words.as_bytes()).map_err(text)
+        },
+        || film.landed(),
+    )?;
+    with_session(&session.label, |s| {
+        s.view.exported = Some(parent.join(made))
+    })
+}
+
+/// About as many bytes as a picture of a guide can take.
+const HEAVIEST: u64 = 2 << 20;
 
 fn render(window: &WebviewWindow, film: &mut Frozen, gif: bool) -> Result<(), String> {
     let (app, label) = (window.app_handle(), window.label());
@@ -1021,18 +1166,8 @@ fn render(window: &WebviewWindow, film: &mut Frozen, gif: bool) -> Result<(), St
         data: &data,
         temp: &temp,
     };
-    // Asked for at once: the user goes on with the edit. A folder that disappeared or is refused is chosen again.
-    let configured = settings
-        .export_folder
-        .clone()
-        .filter(|folder| storage.output_folder(folder).is_ok());
-    let parent = match configured {
-        Some(folder) => folder,
-        None => match choose(window, true)? {
-            Some(folder) => folder,
-            None => return Err("cancelled".into()),
-        },
-    };
+    // Asked for at once: the user goes on with the edit.
+    let parent = output_folder(window, &storage, &settings)?;
     if !gif && film.session.answer().is_none() {
         let check = ask(&film.session, &film.source, || film.stale())?;
         learn(label, check.clone())?;
@@ -1138,17 +1273,7 @@ fn produce(
             }
             Ok(())
         },
-        || loop {
-            // One that hides something ends this export. The others wait until the file has its name.
-            let landed = film.session.landing.try_write();
-            if film.stale() {
-                return Err("cancelled".into());
-            }
-            match landed {
-                Ok(landed) => return Ok(landed),
-                Err(_) => std::thread::sleep(Duration::from_millis(10)),
-            }
-        },
+        || film.landed(),
     )?;
     with_session(label, |s| s.view.exported = Some(parent.join(name)))
 }
@@ -1333,7 +1458,7 @@ fn revise<T>(
     }
     let all = change == Change::AcceptPauses(None);
     // The film stays as it is, and so do the pictures and the sound given of it.
-    let same = matches!(change, Change::Movie(_) | Change::Gif(_));
+    let same = matches!(change, Change::Movie(_) | Change::Gif(_) | Change::Guide(_));
     let mut next = editor.apply(current, change)?;
     // Cancel pending playback and release its decoder before probing
     // joins. Never keep two full-resolution readers across an edit.
@@ -1411,6 +1536,10 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             let outdated = export(window, gif, close)?;
             let view = current(app, label)?;
             return Ok(view.map(|view| View { outdated, ..view }));
+        }
+        Action::ExportGuide { preview, pdf } => {
+            export_guide(window, &preview, pdf)?;
+            return current(app, label);
         }
         Action::CancelExport => {
             with_session(label, |s| s.export.fetch_add(1, Ordering::SeqCst))?;
@@ -1661,7 +1790,12 @@ mod tests {
         gif: Option<GifOptions>,
         progress: impl Fn(i64, bool),
     ) -> Result<bool, String> {
-        freeze(label, gif.is_some(), |film| {
+        let making = if gif.is_some() {
+            Making::Gif
+        } else {
+            Making::Movie
+        };
+        freeze(label, making, |film| {
             produce(film, store, folder, gif, 0, progress)
         })
     }
@@ -1919,7 +2053,7 @@ mod tests {
                 ..Default::default()
             });
             let mut session = with_session("edits", |s| s.clone()).unwrap();
-            session.exporting = Some((Arc::new(film), false));
+            session.exporting = Some((Arc::new(film), Making::Movie));
             needed(&store, &session).unwrap().contains(&picture)
         };
         WINDOWS.lock().unwrap().retain(|s| s.label != "edits");
@@ -2213,7 +2347,7 @@ mod tests {
         };
         let silent = export(Some(gif), vec![silence]);
         // Neither its settings nor its source follow the page.
-        let kept = freeze("going-on", false, |film| {
+        let kept = freeze("going-on", Making::Movie, |film| {
             let busy = film.session.rendering.try_lock().is_err();
             let before = film.session.asked().1;
             with_session("going-on", |s| s.screen.fps.store(7, Ordering::SeqCst))?;
@@ -2288,6 +2422,119 @@ mod tests {
         for (length, wanted) in lengths.into_iter().zip([whole, whole, whole / 2]) {
             assert!((length - wanted).abs() < SECOND / 10, "{length} {wanted}");
         }
+    }
+
+    #[test]
+    fn a_guide_leaves_whole_as_it_is_shown_or_not_at_all() {
+        let root = scratch("guide-export");
+        let (data, temp, folder) = (root.join("data"), root.join("temp"), root.join("exports"));
+        for dir in [&data, &temp, &folder] {
+            fs::create_dir(dir).unwrap();
+        }
+        let store = Storage {
+            data: &data,
+            temp: &temp,
+        };
+        let (id, draft) = store.begin(0).unwrap();
+        let mut session = owner(&draft, "explained", id);
+        session.view.name = "film.mp4".into();
+        let project = session.project.clone();
+        Slot::Recovery.save(&draft, &project).unwrap();
+        *session.source.write().unwrap() =
+            Some(WorkingCopy::resume(&draft, (*project).clone()).unwrap());
+        WINDOWS.lock().unwrap().push(session);
+        let grant = || with_session("explained", |s| s.view.preview.clone().unwrap()).unwrap();
+        let edit =
+            |change| revise("explained", &store, &grant(), change, || Ok(()), |_| Ok(())).unwrap();
+        let guide = |texts: &[&str]| {
+            let step = |(n, text): (usize, &&str)| guide::Step {
+                at: n as i64 * SECOND / 2,
+                text: text.to_string(),
+                frame: None,
+            };
+            Change::Guide(Some(guide::Guide {
+                title: "Words".into(),
+                steps: texts.iter().enumerate().map(step).collect(),
+            }))
+        };
+        // Each change lands while the pictures are being made.
+        let export = |shown: &str, print: Option<Print>, changes: Vec<Change>| {
+            let changes = std::cell::RefCell::new(changes);
+            freeze("explained", Making::Guide, |film| {
+                explain(film, shown, &store, &folder, print, |_| {
+                    changes.take().into_iter().for_each(edit)
+                })
+            })
+        };
+        let empty = export("initial", None, vec![]);
+        edit(guide(&["one", "secret", "three"]));
+        // The film is the same: the page keeps the pictures it shows.
+        assert_eq!(grant(), "initial");
+        edit(Change::Remove(SECOND / 4..SECOND * 3 / 4));
+        let stale = export("initial", None, vec![]);
+        let sheets = std::cell::RefCell::new(vec![]);
+        let print = |page: String, pictures: Vec<Vec<u8>>| {
+            sheets.borrow_mut().push((page, pictures));
+            Ok(b"%PDF-".to_vec())
+        };
+        let made = [None, Some(&print as Print), None].map(|print| export(&grant(), print, vec![]));
+        let broken = export(&grant(), Some(&|_, _| Err("print failed".into())), vec![]);
+        let reworded = export(&grant(), None, vec![guide(&["one", "", "3"])]);
+        let excluded = export(&grant(), Some(&print), vec![guide(&["one"])]);
+        let hidden = Change::Mask {
+            index: None,
+            span: 0..SECOND,
+            rect: [0., 0., 90., 90.],
+        };
+        let hidden = export(&grant(), None, vec![hidden]);
+        // What says nothing of the film or of the guide leaves it alone.
+        let marked = export(
+            &grant(),
+            Some(&print),
+            vec![Change::Waits(vec![0..1, 2..3])],
+        );
+        WINDOWS.lock().unwrap().retain(|s| s.label != "explained");
+        let list = |path: &Path| {
+            let entries = fs::read_dir(path).unwrap();
+            let name = |entry: fs::DirEntry| entry.file_name().into_string().unwrap();
+            let mut names: Vec<_> = entries.map(|entry| name(entry.unwrap())).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(empty, Err("empty guide".into()));
+        assert_eq!(stale, Err("expired project".into()));
+        assert_eq!(
+            [made, [marked.clone(), marked.clone(), marked]].concat(),
+            [const { Ok(false) }; 6]
+        );
+        assert_eq!(broken, Err("print failed".into()));
+        assert_eq!(
+            [reworded, excluded, hidden],
+            [const { Err::<bool, _>("guide changed") }; 3].map(|e| e.map_err(String::from))
+        );
+        let outputs = [
+            "film - guide",
+            "film - guide-2",
+            "film - guide-2.pdf",
+            "film - guide.pdf",
+        ];
+        assert_eq!(list(&folder), outputs);
+        // The step of the passage that is removed leaves neither its words, its picture nor its number.
+        let words = fs::read_to_string(folder.join("film - guide/guide.md")).unwrap();
+        assert_eq!(
+            words,
+            "# Words\n\n1. one\n\n   ![1](1.jpg)\n\n2. three\n\n   ![2](2.jpg)\n"
+        );
+        assert_eq!(
+            list(&folder.join("film - guide")),
+            ["1.jpg", "2.jpg", "guide.md"]
+        );
+        let (page, pictures) = &sheets.borrow()[0];
+        assert!(pictures.len() == 2 && page.contains("three") && !page.contains("secret"));
+        let first = fs::read(folder.join("film - guide/1.jpg")).unwrap();
+        assert!(first == pictures[0] && first.starts_with(&[0xff, 0xd8]));
+        assert_eq!(fs::read_dir(data.join("video-exports")).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// It stands still in every passage that is tried, and is all noise between them.

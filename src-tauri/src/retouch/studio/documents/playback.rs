@@ -121,8 +121,9 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         "wave" => (true, false),
         "play" => (false, false),
         // One protected picture: whole, without its zoom, to aim at, with only the drawings that change it, to draw on, or as
-        // in the film while the ruler moves. "part": without its zoom either, but cropped, to aim one at.
-        "still" | "part" | "bare" | "frame" => (false, true),
+        // in the film while the ruler moves. "part": without its zoom either, but cropped, to aim one at. "step": the
+        // very picture of a step of the guide, by its number instead of a time.
+        "still" | "part" | "bare" | "frame" | "step" => (false, true),
         "drawing" => {
             session(label, Some(grant), id.parse().map_err(text)?)?;
             return drawing(label, track).map(|bytes| (bytes, "application/octet-stream"));
@@ -177,6 +178,16 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         let _guard = playback.encoding.lock().map_err(text)?;
         if stale() {
             return Err("expired seek".into());
+        }
+        if *kind == "step" {
+            let mut steps = session.project.guide.iter().flat_map(|guide| &guide.steps);
+            let step = steps.nth(range.start as usize).ok_or("invalid preview")?;
+            let moments = session.editor.moments();
+            let bytes = guide::picture(&copy.source, &session.project, moments, step, stale)?;
+            if stale() {
+                return Err("expired seek".into());
+            }
+            return Ok((bytes, "image/jpeg"));
         }
         let aim = *kind != "frame";
         let mut options = session.project.render_settings(None).0;

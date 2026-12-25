@@ -35,13 +35,15 @@ export function Poster({ url, label, className }: { url: string; label: string; 
 
 /**
  * The film at `at`, for a target that moves: each picture stays until the next one is there. One request at a time,
- * and always the last target in the end. `at` undefined keeps what is drawn. Key it by grant: only unmounting clears it.
+ * and always the last target in the end. `at` undefined keeps what is drawn, and asks again only for what was refused.
+ * Key it by grant: only unmounting clears it.
  */
 export function Still({ address, at, label, className, onDrawn }: {
   address: (at: number) => string; at?: number; label: string; className: string; onDrawn?: () => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const target = useRef<number>(undefined);
+  const drawn = useRef<number>(undefined);
   const busy = useRef(false);
   const request = useRef<AbortController>(null);
   const [failed, setFailed] = useState(false);
@@ -58,17 +60,18 @@ export function Still({ address, at, label, className, onDrawn }: {
     const { signal } = request.current!;
     const run = async () => {
       busy.current = true;
-      let drawn: number | undefined;
-      while (!signal.aborted && target.current !== undefined && target.current !== drawn) {
-        drawn = target.current;
-        const ok = await fetched(address(drawn), signal, ref.current!).then(() => true, () => false);
+      let asked: number | undefined;
+      while (!signal.aborted && target.current !== undefined && target.current !== asked) {
+        asked = target.current;
+        const ok = await fetched(address(asked), signal, ref.current!).then(() => true, () => false);
         if (signal.aborted) break;
+        drawn.current = ok ? asked : undefined;
         setFailed(!ok);
         if (ok) onDrawn?.();
       }
       busy.current = false;
     };
-    if (!busy.current && at !== undefined) void run();
+    if (!busy.current && at !== undefined && at !== drawn.current) void run();
   }, [at]);
   return <>
     <canvas ref={ref} width={0} role="img" aria-label={label} className={className} />

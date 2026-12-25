@@ -7,13 +7,17 @@ import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, retimed, ro
 import { applyTyped, button, Numeric, Search, Time, type Searching } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { Seg } from "./Preferences";
+import { keptGuide } from "./ProjectGuide";
 import { DipFields, SoundFields } from "./ProjectSounds";
 import { lasts, second, stamp } from "./projectTime";
 
 export type Lane = "zoom" | "mask" | "silence" | "speed" | "drawing" | "sound" | "dip";
 export type Pick = { lane: Lane; index: number };
-/** The zoom, the mask or the crop being placed on the picture; without an index, a new one over `span`. A zoom counts from the corner of what the film keeps. */
-export type Aiming = { lane: "zoom" | "mask" | "crop"; index: number | null; span: Span; rect: Rect };
+/**
+ * The zoom, the mask, the crop or the frame of a step being placed on the picture; without an index, a new one over `span`.
+ * A zoom and a frame count from the corner of what the film keeps.
+ */
+export type Aiming = { lane: "zoom" | "mask" | "crop" | "step"; index: number | null; span: Span; rect: Rect };
 type Edit = ProjectView["edit"];
 
 const LANES: [Lane, Key][] = [["zoom", "project.zooms"], ["mask", "project.masks"], ["silence", "project.silences"], ["speed", "project.speeds"], ["drawing", "project.drawings"], ["sound", "project.sounds"], ["dip", "project.dips"]];
@@ -59,6 +63,7 @@ export const AIMS: Record<Aiming["lane"], { title: Key; hint: Key }> = {
   zoom: { title: "project.aimZoom", hint: "project.zoomContent" },
   mask: { title: "project.aimMask", hint: "project.maskHint" },
   crop: { title: "editor.crop", hint: "project.cropHint" },
+  step: { title: "project.guideFrame", hint: "project.guideFrameHint" },
 };
 
 /** What the crop keeps of the picture. */
@@ -69,11 +74,19 @@ export function keptSize(size: Size, reframe: { crop?: Reframe["crop"] }): Size 
   return [right - left, bottom - top];
 }
 
-/** The size of the picture to aim on: a zoom only moves over what the film keeps. */
-export const aimSize = (edit: Edit, size: Size, lane: Aiming["lane"]) => lane === "zoom" ? keptSize(size, { crop: edit.kept }) : size;
+/** The size of the picture to aim on: a zoom or a step only shows what the film keeps. */
+export const aimSize = (edit: Edit, size: Size, lane: Aiming["lane"]) => insideKept(lane) ? keptSize(size, { crop: edit.kept }) : size;
+export const insideKept = (lane: Aiming["lane"]) => lane === "zoom" || lane === "step";
 
 /** The crop, over the whole film. */
 export const cropAt = (edit: Edit, size: Size): Aiming => ({ lane: "crop", index: null, span: { start: 0, end: edit.duration }, rect: kept(size, edit.reframe) });
+
+/** The frame of a step of the guide, where its picture is now. */
+export function stepAt(edit: Edit, index: number): Aiming {
+  const { shown, area: [l, t, r, b] } = edit.guide!.steps[index];
+  const [left, top] = edit.kept;
+  return { lane: "step", index, span: { start: shown!, end: shown! + 1 }, rect: [l - left, t - top, r - left, b - top] };
+}
 
 /** `suggested`: a new zoom starts from this one. */
 export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span, suggested?: Zoom): Aiming {
@@ -90,6 +103,13 @@ export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aimin
   if (lane === "mask") return { mask: { index, span, rect } };
   if (lane === "crop") return { reframe: { ...edit.reframe, crop: cropOf(size, rect) } };
   const [left, top] = edit.kept;
+  if (lane === "step") {
+    const inside = aimSize(edit, size, lane);
+    const [l, t, r, b] = cropOf(inside, rect) ?? [0, 0, ...inside];
+    const frame: Rect = [l + left, t + top, r + left, b + top];
+    const guide = keptGuide(edit.guide!);
+    return { guide: { ...guide, steps: guide.steps.map((step, i) => i === index ? { ...step, frame } : step) } };
+  }
   const { center: [x, y], factor } = zoomOf(aimSize(edit, size, lane), rect);
   const zoom = index === null ? { enter: second / 2, exit: second / 2, smooth: true } : edit.zooms[index][1];
   return zoomChange(index, { ...zoom, span, center: [x + left, y + top], factor }, span);
@@ -103,7 +123,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
   const { rect, lane } = aiming;
   const [left, top, right, bottom] = rect;
   const zoom = lane === "zoom";
-  const crop = lane === "crop";
+  const crop = lane === "crop" || lane === "step";
   const least = crop ? CROP : undefined;
   const third = (from: number, to: number) => [1, 2].map((n) => from + ((to - from) * n) / 3);
   const point = (e: PointerEvent): [number, number] => {
