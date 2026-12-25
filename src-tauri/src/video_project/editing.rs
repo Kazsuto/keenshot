@@ -114,6 +114,12 @@ pub enum Change {
     Backdrop(Option<backdrop::Backdrop>),
     /// Only in a film that has one to draw.
     Pointer(pointer::Look),
+    /// The look of a profile, in one edit: `backdrop` as above, and `pointer` when the film has one to draw.
+    Profile {
+        id: String,
+        backdrop: Option<backdrop::Backdrop>,
+        pointer: Option<pointer::Look>,
+    },
     Undo,
     Redo,
 }
@@ -154,6 +160,7 @@ pub struct EditView {
     kept: [f64; 4],
     /// The size they give the film.
     film: (u32, u32),
+    profile: Option<String>,
     pointer: Option<pointer::Look>,
     undo: bool,
     redo: bool,
@@ -179,6 +186,7 @@ struct State {
     dips: Vec<sounds::Dip>,
     reframe: reframe::Reframe,
     backdrop: Option<backdrop::Backdrop>,
+    profile: Option<String>,
     pointer: Option<pointer::Pointer>,
 }
 
@@ -245,6 +253,7 @@ impl Editor {
                 dips: project.dips.clone(),
                 reframe: project.reframe.clone(),
                 backdrop: project.backdrop.clone(),
+                profile: project.profile.clone(),
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
@@ -360,6 +369,7 @@ impl Editor {
             backdrop: project.backdrop.clone(),
             kept: [x, y, x + w, y + h],
             film: project.film(),
+            profile: project.profile.clone(),
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
@@ -647,6 +657,17 @@ impl Editor {
                     Change::Pointer(look) => {
                         next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
                     }
+                    Change::Profile {
+                        id,
+                        backdrop,
+                        pointer,
+                    } => {
+                        if let Some(look) = pointer {
+                            next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
+                        }
+                        next.backdrop = backdrop;
+                        next.profile = Some(id);
+                    }
                     Change::Undo | Change::Redo => return Err("invalid change".into()),
                 }
                 self.redo.clear();
@@ -674,6 +695,7 @@ impl Editor {
         p.dips.clone_from(&self.state.dips);
         p.reframe.clone_from(&self.state.reframe);
         p.backdrop.clone_from(&self.state.backdrop);
+        p.profile.clone_from(&self.state.profile);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision

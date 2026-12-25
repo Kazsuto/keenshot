@@ -9,21 +9,20 @@ import { loadPrefs, PREFS } from "./Editor";
 import { button } from "./ProjectFields";
 import { hex, rgb } from "./PointerLook";
 import { keptSize } from "./ProjectFraming";
+import type { Look } from "./profiles";
 
 type Edit = ProjectView["edit"];
-/** What the panel shows: the look of the image editor, and what only a film has. */
-type Look = { style: Style; cover: boolean; blurred: boolean };
 
 /** A band has a colour of its own: a film has no edges to find one on. */
 const FIRST: Look = { style: { ...DEFAULT_STYLE, insetColor: "#ffffff" }, cover: false, blurred: false };
 /** The longest side of a painted background, as for a picture the user adds. */
 const LONGEST = 2560;
 /** The picture of the background is not on this computer: it cannot be painted another way. */
-const LOST = "lost picture";
+export const LOST = "lost picture";
 /** How long the settings stay still before the film gets them, in ms. */
 const QUIET = 350;
 
-const lookOf = ({ paint, format, align, padding, inset, insetColor, radius, shadow, opacity, picture, blur, cover }: Backdrop): Look => ({
+export const lookOf = ({ paint, format, align, padding, inset, insetColor, radius, shadow, opacity, picture, blur, cover }: Backdrop): Look => ({
   style: sanitizeStyle({ ...paint, ...(picture ? {} : { strength: blur }), format, align, padding, inset, insetColor: hex(insetColor), radius, shadow, opacity }),
   cover, blurred: !picture,
 });
@@ -54,8 +53,8 @@ async function wallpaperPrint() {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", stamp)), (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
-/** What the project keeps of a look. The background is painted again only when it changes. */
-async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Size): Promise<Backdrop> {
+/** What the project keeps of a look. The background is painted again only when it changes; with `today`, a wallpaper is the one this PC has now. */
+export async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Size, today = false): Promise<Backdrop> {
   const { fill, effect, strength, format, align, padding, inset, insetColor, radius, shadow, opacity } = style;
   const saved = edit.backdrop;
   const base = {
@@ -69,11 +68,14 @@ async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Siz
     const source = JSON.stringify(fill) === JSON.stringify(before.fill);
     const alike = source && effect === before.effect && strength === before.strength;
     const lost = source && fill.kind === "picture" && !(await pictureOf(fill));
-    if (lost && !alike) throw LOST;
+    const another = paint.wallpaper !== saved.paint?.wallpaper;
     // A picture that is not on this computer, or a wallpaper that is another one now: a new format does not change the background.
-    if (alike && (lost || paint.wallpaper !== saved.paint?.wallpaper || String(paint.size) === String(saved.paint?.size))) return { ...base, picture: saved.picture, paint: saved.paint };
+    if (alike && (lost || (another ? !today : String(paint.size) === String(saved.paint?.size)))) return { ...base, picture: saved.picture, paint: saved.paint };
   }
-  return { ...base, picture: await painted(style, paint.size, await pictureOf(fill, true)), paint };
+  const picture = await pictureOf(fill, true);
+  // Never another background in its place.
+  if (!picture && (fill.kind === "picture" || fill.kind === "wallpaper")) throw LOST;
+  return { ...base, picture: await painted(style, paint.size, picture), paint };
 }
 
 /** The surroundings of the film. They show at once in the panel, and in the film once a gesture ends: one edit for each. */

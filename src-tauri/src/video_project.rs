@@ -175,6 +175,9 @@ pub struct Project {
     pub reframe: reframe::Reframe,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<backdrop::Backdrop>,
+    /// The profile of the page its look came from. The film never depends on it: the project has its own settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -357,6 +360,15 @@ impl Project {
         }
         if self.backdrop.as_ref().is_some_and(|b| !b.valid()) {
             return Err("invalid backdrop".into());
+        }
+        // Letters, digits and dashes: an id, never the name the user gave it.
+        let plain = |id: &str| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if self
+            .profile
+            .as_deref()
+            .is_some_and(|id| !(1..=64).contains(&id.len()) || !plain(id))
+        {
+            return Err("invalid profile".into());
         }
         if self.zooms.iter().any(|zoom| {
             !zoom.valid(self.size, self.duration)
@@ -567,6 +579,7 @@ pub(crate) mod tests {
             drawings_hidden: false,
             reframe: Default::default(),
             backdrop: None,
+            profile: None,
             sounds: Vec::new(),
             dips: Vec::new(),
             output_scale: 1.,
@@ -945,6 +958,70 @@ pub(crate) mod tests {
         assert!(read == hidden && read.preview_size() == project.preview_size());
         let shown = editor.apply(&hidden, Change::Undo).unwrap();
         assert_eq!(shown.render_settings(None).0.drawings, back.drawings);
+    }
+
+    #[test]
+    fn a_profile_changes_the_look_of_a_film_and_nothing_else() {
+        use editing::{Change, Editor};
+        let wear = |id: &str, pointer: serde_json::Value| -> Change {
+            let backdrop = serde_json::json!({
+                "format": "9:16", "cover": true, "align": 4, "padding": 64, "inset": 0, "insetColor": [255, 255, 255],
+                "radius": 16, "shadow": "spread", "opacity": 25, "picture": "a".repeat(64), "blur": 5,
+            });
+            let look = serde_json::json!({ "id": id, "backdrop": backdrop, "pointer": pointer });
+            serde_json::from_value(serde_json::json!({ "profile": look })).unwrap()
+        };
+        let halo = || serde_json::json!({ "halo": true });
+        let mut project = edit();
+        project.speeds = vec![Speed {
+            span: 8 * SECOND..9 * SECOND,
+            percent: 200,
+            muted: true,
+            enter: 0,
+            exit: 0,
+        }];
+        project.drawings = vec![drawings::Drawing {
+            span: 0..SECOND,
+            picture: "b".repeat(64),
+            ..Default::default()
+        }];
+        project.reframe.turns = 1;
+        // Nothing to draw it from: the page leaves that part out.
+        assert!(Editor::new(&project)
+            .apply(&project, wear("demo", halo()))
+            .is_err());
+        let plain = Editor::new(&project)
+            .apply(&project, wear("demo", serde_json::Value::Null))
+            .unwrap();
+        assert!(plain.pointer.is_none() && plain.backdrop.is_some());
+
+        (project.gestures, project.pointer) = (Some([0; 32]), Some(pointer::Pointer::new(1.25)));
+        let mut editor = Editor::new(&project);
+        let worn = editor.apply(&project, wear("demo", halo())).unwrap();
+        assert_eq!(worn.profile.as_deref(), Some("demo"));
+        assert_eq!(worn.pointer.as_ref().unwrap().scale, 1.25);
+        assert_ne!(worn.pointer, project.pointer);
+        let read: Project = serde_json::from_slice(&serde_json::to_vec(&worn).unwrap()).unwrap();
+        assert_eq!(read, worn);
+        let view = serde_json::to_value(editor.view(&worn).unwrap()).unwrap();
+        assert_eq!(view["profile"], "demo");
+        // The rest of the film is as it was, and one undo gives its look back too.
+        let mut rest = worn.clone();
+        rest.backdrop.clone_from(&project.backdrop);
+        rest.profile.clone_from(&project.profile);
+        rest.pointer.clone_from(&project.pointer);
+        rest.revision = project.revision;
+        assert_eq!(rest, project);
+        let mut back = editor.apply(&worn, Change::Undo).unwrap();
+        back.revision = project.revision;
+        assert_eq!(back, project);
+
+        for bad in ["", "Client Dupont", "../demo", "é", &"a".repeat(65)] {
+            let mut hostile = project.clone();
+            hostile.profile = Some(bad.into());
+            let refused = hostile.timeline().err();
+            assert_eq!(refused.as_deref(), Some("invalid profile"), "{bad}");
+        }
     }
 
     #[test]

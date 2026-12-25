@@ -11,6 +11,7 @@ import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Pause
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time, type Searching } from "./ProjectFields";
 import { ProjectBackdrop } from "./ProjectBackdrop";
+import { ProjectProfile } from "./ProjectProfile";
 import { Still } from "./ProjectPoster";
 import { AddSounds, Cleaning, newClip, SoundsMoved, Voice } from "./ProjectSounds";
 import { second, stamp } from "./projectTime";
@@ -777,6 +778,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         <Pauses edit={view.edit} {...searching("pauses", { findPauses: { preview: view.preview! } }, ({ found, edit }) => found ? { pauses: found } : edit.pauses.length ? null : undefined)}
           onSee={index => see(view.edit.pauses[index])} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onDress={() => { seek(at); setError(false); setDressing(true); }} onChange={change => void edit(change)} />
+        <ProjectProfile edit={view.edit} size={view.size} onStart={() => { seek(at); setError(false); }} onSaving={onSaving} onRefused={onRefused} onChange={change => edit(change)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}

@@ -7,6 +7,7 @@ import { Seg } from "../surfaces/Preferences";
 import { ColorPicker } from "./ColorPicker";
 import type { Device } from "./devices";
 import { GradientEditor } from "./GradientEditor";
+import { PresetMenu } from "./PresetMenu";
 import {
   COLORS,
   CORNERS,
@@ -18,7 +19,6 @@ import {
   type Format,
   GRADIENTS,
   KEPT_GRADIENTS,
-  NAME_LENGTH,
   SAVED,
   geometryOf,
   type Preset,
@@ -80,8 +80,6 @@ const FILM_FORMATS: Format[] = ["auto", "16:9", "1:1", "9:16"];
 export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, onAddMine, film }: Props) {
   const [saved, setSaved] = useState(loadSaved);
   const [tab, setTab] = useState<Tab>(() => film?.blurred ? "images" : tabOf((look ?? DEFAULT_STYLE).fill));
-  const [name, setName] = useState("");
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [own, setOwn] = useState<{ id: string; url: string }[]>([]);
   /** The original colours and shape identify the entry even when another editor removes a tile. */
   const [draft, setDraft] = useState<{ fill: CustomFill; original: CustomFill | null } | null>(null);
@@ -134,26 +132,18 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
     const style = presetStyle(id);
     if (style && onLook(style, id)) keep((now) => { now.last = id; });
   };
-  const create = () => {
-    const named = name.trim().slice(0, NAME_LENGTH);
-    if (!named) return;
+  const create = (named: string) => {
     const preset = { id: `s${Date.now()}`, name: named, style: sanitizeStyle(current) };
     const applied = onLook(current, preset.id);
     keep((now) => {
       now.presets.push(preset);
       if (applied) now.last = preset.id;
     });
-    setName("");
   };
-  const rename = () => {
-    if (!renaming) return;
-    const named = renaming.name.trim().slice(0, NAME_LENGTH);
-    if (named) keep((now) => {
-      const preset = now.presets.find((other) => other.id === renaming.id);
-      if (preset) preset.name = named;
-    });
-    setRenaming(null);
-  };
+  const rename = ({ id }: Preset, named: string) => void keep((now) => {
+    const preset = now.presets.find((other) => other.id === id);
+    if (preset) preset.name = named;
+  });
   const update = (preset: Preset) => {
     if (!confirm(t("style.updateConfirm").replace("{name}", preset.name))) return;
     const applied = onLook(look, preset.id);
@@ -304,89 +294,8 @@ export function StylePanel({ look, presetId, onLook, onSaveError, mine, recent, 
       onPointerDown={(event) => event.stopPropagation()}
       className={`flex shrink-0 flex-col gap-3 text-[13px] font-medium text-gc-ink ${film ? "" : "w-[276px] overflow-y-auto border-r border-gc-line p-3"}`}
     >
-      {!film && <div className="flex items-center gap-1.5">
-        <button
-          popoverTarget="style-presets"
-          title={t("style.presets")}
-          style={{ anchorName: "--style-presets" } as CSSProperties}
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-gc-fill px-2.5 text-left shadow-[inset_0_0_0_1px_var(--gc-line)] hover:bg-gc-fill-h"
-        >
-          <span className="truncate">{presetName(active)}</span>
-          {changed && <span className="shrink-0 text-[11.5px] text-gc-muted">· {t("style.modified")}</span>}
-          <span className="ml-auto shrink-0 text-gc-muted">{icons.chevron}</span>
-        </button>
-        <div id="style-presets" popover="auto" role="menu" style={anchoredBelow("--style-presets")} className={`w-[252px] p-[5px] ${GLASS}`}>
-          {all.map((preset) => (
-            <div key={preset.id} className="flex items-center gap-0.5">
-              {renaming?.id === preset.id ? (
-                <input
-                  autoFocus
-                  aria-label={t("style.rename")}
-                  maxLength={NAME_LENGTH}
-                  value={renaming.name}
-                  onChange={(event) => setRenaming({ ...renaming, name: event.target.value })}
-                  onKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (event.key === "Enter") rename();
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setRenaming(null);
-                    }
-                  }}
-                  onBlur={rename}
-                  className="h-7 min-w-0 flex-1 rounded-[7px] bg-gc-fill px-2 text-[13px]"
-                />
-              ) : (
-                <button
-                  role="menuitemradio"
-                  aria-checked={preset.id === active.id}
-                  popoverTarget="style-presets"
-                  popoverTargetAction="hide"
-                  onClick={() => apply(preset.id)}
-                  className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
-                >
-                  <span className="truncate">{presetName(preset)}</span>
-                  {preset.id === active.id && <span className="ml-auto">✓</span>}
-                </button>
-              )}
-              {preset.id !== DEFAULT_ID && (
-                <>
-                  <button aria-label={`${t("style.rename")} · ${preset.name}`} title={t("style.rename")} onClick={() => setRenaming({ id: preset.id, name: preset.name })} className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
-                    {icons.pencil}
-                  </button>
-                  <button aria-label={`${t("style.update")} · ${preset.name}`} title={t("style.update")} onClick={() => update(preset)} className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-ink">
-                    {icons.save}
-                  </button>
-                  <button aria-label={`${t("style.delete")} · ${preset.name}`} title={t("style.delete")} onClick={() => remove(preset)} className="grid size-7 shrink-0 place-items-center rounded-full text-gc-ink-2 hover:bg-gc-fill-h hover:text-gc-record">
-                    {icons.trash}
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
-          <hr className="mx-[9px] my-[5px] h-px border-0 bg-gc-line" />
-          <form
-            className="flex items-center gap-1.5 p-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              create();
-            }}
-          >
-            <input
-              aria-label={t("style.name")}
-              placeholder={t("style.name")}
-              maxLength={NAME_LENGTH}
-              value={name}
-              onChange={(event) => setName(event.target.value.slice(0, NAME_LENGTH))}
-              onKeyDown={(event) => event.stopPropagation()}
-              className="h-7 min-w-0 flex-1 rounded-lg bg-gc-fill px-2 text-[13px] shadow-[inset_0_0_0_1px_var(--gc-line)]"
-            />
-            <button type="submit" disabled={!name.trim()} className="h-7 rounded-lg bg-gc-primary px-2.5 text-[12.5px] font-[550] text-white disabled:opacity-40">
-              {t("style.save")}
-            </button>
-          </form>
-        </div>
-      </div>}
+      {!film && <PresetMenu id="style-presets" className="w-[252px]" label={t("style.presets")} field={t("style.name")} all={all} name={presetName(active)} active={active.id}
+        changed={changed} fixed={DEFAULT_ID} nameOf={presetName} onApply={(preset) => apply(preset.id)} onRename={rename} onUpdate={update} onRemove={remove} onCreate={create} />}
 
       <button
         aria-pressed={!look}

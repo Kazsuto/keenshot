@@ -284,6 +284,8 @@ KeenShot draws the background last, from the film as it shows: masked, cropped a
 
 A project whose background is missing or damaged opens with the film blurred in its place, and KeenShot says so. A project without `backdrop` opens with the film alone. A build older than these fields refuses a project that has them.
 
+`profile`, beside `backdrop`, is the id of the video profile the look came from: 1 to 64 ASCII letters, digits or dashes. Left out when the film has none. KeenShot only uses it to say that the film has changed since. The project never holds the name or the settings of the profile, and the film never depends on it: a profile that is gone, or an id from another PC, changes nothing. A build older than this field refuses a project that has it.
+
 ## Video project speeds (Studio development builds only)
 
 The `project.json` of a video project can play passages faster or slower. `source.mp4` doesn't change, and every other time in the project stays on its clock.

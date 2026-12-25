@@ -404,6 +404,7 @@ impl Storage<'_> {
             drawings_hidden: false,
             reframe: Default::default(),
             backdrop: None,
+            profile: None,
             sounds: vec![],
             dips: vec![],
             output_scale: 1.,
