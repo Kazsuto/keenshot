@@ -475,6 +475,8 @@ pub fn reply(app: &AppHandle, args: Value) -> Result<Value, Failure> {
     }
     let folder = folder_of(app, asked.feedback).map_err(failed)?;
     let files = FILES.lock().unwrap();
+    // A sending holds the files while it reads its notes: long enough for the user to turn agents off.
+    agent::still_allowed(app)?;
     let days = settings::get(app).history_days;
     let mut feedback =
         load(&folder, days).ok_or((Code::NotFound, format!("no feedback {}", asked.feedback)))?;

@@ -93,6 +93,14 @@ fn problem(problem: Problem) -> Failure {
     }
 }
 
+/// Asked again just before a request writes something: agents may have been turned off since it began.
+pub(crate) fn still_allowed(app: &AppHandle) -> Result<(), Failure> {
+    match settings::get(app).agents {
+        true => Ok(()),
+        false => Err((Code::Disabled, crate::feedback::REVOKED.into())),
+    }
+}
+
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(crate::data_dir(app)?.join(FOLDER))
 }
@@ -178,7 +186,9 @@ pub fn capture(
                 number_of(app, monitor),
                 preview,
             );
-            surfaces::toast(app, "agentCapture");
+            if kept.is_ok() {
+                surfaces::toast(app, "agentCapture");
+            }
             kept
         }
     }
@@ -271,7 +281,9 @@ fn shoot(
         }
     };
     let kept = keep(app, image, boxes, notice, source, Some(number), preview);
-    surfaces::toast(app, "agentCapture");
+    if kept.is_ok() {
+        surfaces::toast(app, "agentCapture");
+    }
     kept
 }
 
@@ -319,6 +331,7 @@ fn keep(
     let id = history::now_id();
     let path = folder(app).map_err(failed)?.join(format!("{id}.png"));
     let png = output::encode(&image, output::Format::Png, 100).map_err(failed)?;
+    still_allowed(app)?;
     crate::write_whole(&path, &png).map_err(failed)?;
     let name = output::name_for(&settings::get(app), (program.clone(), title.clone()));
     history::record_agent(app, id, path.clone(), name, program.clone());

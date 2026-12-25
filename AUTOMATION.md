@@ -10,6 +10,8 @@
 
 [Allow AI agents](USAGE.md#connect-an-agent) before making requests from a terminal or agent. Any program under your Windows account can then use these tools. [Review the privacy limits](USAGE.md#privacy) before sharing your screen. Automatic masking excludes recordings, feedback, app names and window titles.
 
+**Feedback and captures are shared by every agent and conversation you allow.** Each one can list all your feedback, answer any note and open any capture by its ID. Turning agents off also refuses requests in progress with `disabled`. It can't take back what an agent already received.
+
 ### Exactly what gets masked
 
 - Agent captures use black masks before KeenShot writes the PNG. For area captures it checks the whole screen for values crossing the edge.

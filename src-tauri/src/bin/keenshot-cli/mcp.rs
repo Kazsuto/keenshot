@@ -3,10 +3,11 @@
 //! here. Traces go to the standard error; the standard output carries MCP messages only.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -94,8 +95,16 @@ fn wait_token(key: &str) -> String {
 }
 
 /// Names this server's session for KeenShot: only it controls the recording it starts.
-fn session() -> String {
-    std::process::id().to_string()
+fn session() -> &'static str {
+    static SESSION: LazyLock<String> = LazyLock::new(new_session);
+    &SESSION
+}
+
+/// A name no other server has had. Windows gives a process id again once its process ends: alone, it would hand the
+/// recording of an agent that left to a later one.
+fn new_session() -> String {
+    let random = RandomState::new().build_hasher().finish();
+    format!("{}-{random:016x}", std::process::id())
 }
 
 fn send(out: &Out, message: &Value) {
@@ -483,4 +492,15 @@ fn tools() -> Value {
         tool("get_recording", "Recording status", "Says where the recording you started is: starting, recording, paused or converting, with elapsed_ms and max_seconds; or how it ended: stopped (by you or by the user) or max_reached, with the video's path and duration_ms; abandoned (thrown away, maybe by the user); failed, with the error; none before any.",
             json!({}), &[], Reads),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_servers_given_the_same_process_id_are_two_sessions() {
+        assert_ne!(new_session(), new_session());
+        assert_eq!(session(), session());
+    }
 }
