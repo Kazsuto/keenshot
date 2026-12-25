@@ -996,7 +996,7 @@
   "project.backdrop": "Fond et format",
   "project.backdropHint": "Pour tout le film. L’image montre le résultat à la position de la règle.",
   "project.backdropFull": "Plus de place pour un nouveau fond",
-  "project.backdropLost": "L'image de ce fond n'est plus sur ce PC. Choisissez un autre fond pour changer son effet.",
+  "project.backdropLost": "L'image de ce fond n'est plus sur ce PC. Choisis un autre fond pour changer son effet.",
   "project.cropHint": "Garde seulement cette partie, pendant tout le film. La vidéo originale du projet montre encore le reste.",
   "project.asRecorded": "L’image se règle ici telle qu’enregistrée. Le film garde son cadrage.",
   "project.copyPicture": "Copier l’image affichée",
