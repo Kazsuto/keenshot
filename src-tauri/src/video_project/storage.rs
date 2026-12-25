@@ -400,6 +400,8 @@ impl Storage<'_> {
             drawings: vec![],
             drawings_hidden: false,
             reframe: Default::default(),
+            sounds: vec![],
+            dips: vec![],
             output_scale: 1.,
         })
     }
@@ -700,11 +702,8 @@ impl Snapshot {
             }
             if let Some(drawn) = &self.drawings {
                 let mut file = new_file(drawings::NAME)?;
-                drawings::copy_to(
-                    drawn,
-                    &mut file,
-                    &[&self.saved.drawings, &self.recovery.drawings],
-                )?;
+                let names = self.saved.records().chain(self.recovery.records());
+                drawings::copy_to(drawn, &mut file, names)?;
                 delete_on_close(&file, false)?;
             }
             for (slot, project) in [(Slot::Recovery, &self.recovery), (Slot::Saved, &self.saved)] {
@@ -935,6 +934,9 @@ mod tests {
             picture: kept.clone(),
             ..Default::default()
         });
+        // The same for the sounds.
+        let [heard, silent] = [3, 4].map(|n| sounds::tests::lay(&folder, 7, &[n; 960]));
+        project.sounds.push(heard.clone());
         Slot::Saved.save(&folder, &project).unwrap();
         let torn = folder.join(Slot::Recovery.name());
         fs::write(&torn, b"{").unwrap();
@@ -963,6 +965,8 @@ mod tests {
             assert_eq!(fs::read_dir(&clean).unwrap().count(), 4);
             assert!(drawings::read(&clean, &kept).is_ok());
             assert!(drawings::read(&clean, &gone).is_err());
+            assert!(drawings::holds(&clean, &heard).unwrap());
+            assert!(!drawings::holds(&clean, &silent).unwrap());
             for slot in [Slot::Saved, Slot::Recovery] {
                 assert_eq!(slot.open(&clean).unwrap(), project);
             }

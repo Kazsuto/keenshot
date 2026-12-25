@@ -1,5 +1,5 @@
 // The geometry of the zooms, the masks and the crop of a video project. It imports only types, so `node --test` reads it.
-import type { Rect, Reframe, Span } from "../commands";
+import type { Clip, Rect, Reframe, Span } from "../commands";
 
 export type Size = [number, number];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -108,6 +108,18 @@ export function sourceAt(parts: [Span, Span][], at: number): number {
 /** How long the part of the source that shows in `span` is, without what is cut. */
 export const recorded = (parts: [Span, Span][], span: Span): number =>
   parts.reduce((sum, [source, shown]) => shown.start < span.end && span.start < shown.end ? sum + source.end - source.start : sum, 0);
+
+/**
+ * The clip of a sound shown over `shown`, once its block is taken to `span`: moved whole, it plays the same part; an edge
+ * changes that part, whose first moment stays where it was in the film. The end of the film can hide its own.
+ */
+export function retimed(clip: Clip, shown: Span, span: Span, side: keyof Span | "all"): Clip {
+  const { total, start, length } = clip;
+  if (side === "all") return clip;
+  if (side === "end") return { ...clip, length: Math.min(total - start, span.end - shown.start) };
+  const by = Math.max(-start, span.start - shown.start);
+  return { ...clip, start: start + by, length: length - by };
+}
 
 /** The row of each span, so that none covers another: the first one that is free, in the order they start. */
 export function stacked(spans: (Span | null)[]): number[] {

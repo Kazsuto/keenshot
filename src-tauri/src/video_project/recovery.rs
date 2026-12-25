@@ -349,7 +349,8 @@ impl Storage<'_> {
             mp4::inspect(&admission::source(&work)?)?;
             // Before the descriptor: stopped during this long reading, the copy goes at the next launch.
             let frames = decode(&path)?;
-            drawings::copy(&folder, &work, &drawn)?;
+            let names = drawn.iter().map(|d| d.picture.as_str());
+            drawings::copy(&folder, &work, names)?;
             self.recorded(copy, &roles, None, None, marks, drawn)?;
             write_note(&folder, RECOVERED, &copy.to_string())?;
             Ok(Recovery::TailLost {

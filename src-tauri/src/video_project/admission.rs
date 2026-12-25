@@ -233,7 +233,7 @@ impl WorkingCopy {
         storage::copy_media(&original, &source, |_| {})?;
         let lock = project.check_source(work)?;
         gestures::copy(&track, work, &project)?;
-        drawings::copy(folder, work, &project.drawings)?;
+        drawings::copy(folder, work, project.records())?;
         if lost {
             recovery::write_note(work, recovery::LOST, "")?;
         }

@@ -11,6 +11,7 @@ import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Refra
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
+import { AddSounds, SoundsMoved } from "./ProjectSounds";
 import { second, stamp } from "./projectTime";
 
 let serial = 0;
@@ -212,7 +213,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     const id = sequence();
     const rate = 48000;
     const padding = 1024;
-    const lead = audio.length || view.edit.pointer?.click ? padding / rate : 0;
+    const lead = audio.length || view.edit.pointer?.click || view.edit.sounds.length ? padding / rate : 0;
     const context = play.running && lead
       ? clock.current ??= new AudioContext({ sampleRate: rate, latencyHint: "interactive" })
       : null;
@@ -516,6 +517,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     else if ("mask" in action) chosen({ lane: "mask", index: action.mask.index ?? next.edit.masks.length - 1 });
     else if ("silence" in action) chosen({ lane: "silence", index: action.silence.index ?? next.edit.silence.length - 1 });
     else if ("drawing" in action) chosen({ lane: "drawing", index: action.drawing.index ?? next.edit.drawings.length - 1 });
+    else if ("sound" in action) chosen({ lane: "sound", index: action.sound.index ?? next.edit.sounds.length - 1 });
+    else if ("dip" in action) chosen({ lane: "dip", index: action.dip.index ?? next.edit.dips.length - 1 });
     else if ("speed" in action) chosen({ lane: "speed", index: action.speed.index ?? nearest(next.edit.speeds.map(([span]) => span), target) });
     // The others have another place now.
     else if ("removeDrawing" in action) setPick(undefined);
@@ -679,7 +682,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={place}>{t("editor.apply")}</button>
         <button className={button} onClick={() => setAiming(undefined)}>{t("project.cancel")}</button>
       </fieldset> :
-      <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
+      <fieldset disabled={busy || saving} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
         <Time label={t("retouch.start")} value={range.start} max={duration} commit={n => move("start", n)} />
         <Time label={t("retouch.end")} value={range.end} max={duration} commit={n => move("end", n)} />
         <div className="flex justify-between tabular-nums text-gc-ink-2"><span>−{stamp(length)}</span><span>{t("retouch.kept")} {stamp(duration-length)}</span></div>
@@ -687,6 +690,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           <button className={button + " flex-1"} disabled={points.includes(at)} onClick={() => edit({ split: at })}>{t("project.split")}</button>
           <button className={button + " flex-1"} disabled={length >= duration} onClick={() => edit({ remove: range },range.start)}>{t("project.cut")}</button>
         </div>
+        <SoundsMoved edit={view.edit} range={range} />
         {cuts.length > 0 && <select className={field} aria-label={t("project.joins")} value={join ?? ""} onChange={e => openJoin(Number(e.target.value))}>
           <option value="" disabled>{t("project.joins")}</option>
           {cuts.map(([n,c],i) => <option key={i} value={i}>{stamp(n)} · {stamp(c.end-c.start)}</option>)}
@@ -709,6 +713,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
+        <AddSounds edit={view.edit} at={at} range={range} onSaving={onSaving} onChange={edit} />
         <Waits edit={view.edit} search={searched?.state} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
           onSee={seeWait} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />

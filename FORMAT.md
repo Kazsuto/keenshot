@@ -167,10 +167,11 @@ The drawings made over a recording are not in the picture of `source.mp4`. The `
 | `drawings[].enter`, `drawings[].exit` | number | How long it takes to appear and to go away, inside `span`, in units of 100 ns. Together, no longer than `span`. Left out when 0. |
 | `drawingsHidden` | boolean | `true` keeps every drawing out of the preview and the exports. Left out when `false`. |
 
-`drawings.bin` is a sequence of up to 100,000 records, 1 GiB in all. Each one starts with the 32 bytes of the SHA-256 of its body and the length of that body, an unsigned 32-bit little-endian integer. The body follows. It is one of two things:
+`drawings.bin` is a sequence of up to 100,000 records, 1 GiB in all. Each one starts with the 32 bytes of the SHA-256 of its body and the length of that body, an unsigned 32-bit little-endian integer. The body follows. It is one of three things:
 
 - **A picture that was pasted:** a PNG and nothing else. The project keeps it once, however many times its drawing is moved or resized. KeenShot reduces it to fit the film before it keeps it.
 - **A drawing:** the length of its shape, an unsigned 32-bit little-endian integer, the shape, then the picture the film shows, a transparent PNG.
+- **An added sound:** see "Video project sounds" below.
 
 The shape is UTF-8 JSON, 2 MiB at most:
 
@@ -195,9 +196,35 @@ KeenShot applies them in this order, whatever their place in `drawings`, to the 
 
 A PNG has sides of 8,192 pixels at most and 33,554,432 pixels in all. It takes at most 4 bytes for each of its pixels, plus 1 MiB.
 
-A record never changes: a drawing that is moved or recoloured gets a new one. When two records have the same SHA-256, the last one counts: it replaces one that was damaged. Saving a project keeps only the records it needs. When the file is full, the draft drops the records that neither the film nor an undo needs.
+A record never changes: a drawing that is moved or recoloured gets a new one. When two records have the same SHA-256, the last one counts: it replaces one that was damaged. Saving a project keeps only the records it needs. When the file is full, the draft drops the records that neither the film nor an undo needs. The sounds share this file and its limits with the drawings.
 
 A project opens without a drawing whose record is missing, damaged or outside these limits, and KeenShot says so. A project without `drawings` opens with none. A build older than one of these fields refuses a project that has it.
+
+## Video project sounds (Studio development builds only)
+
+The `project.json` of a video project can add music and voices to the film. What they play is in `drawings.bin`, described above. `source.mp4` doesn't change.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `sounds` | array | Up to 100 objects. They can overlap. Left out when there are none. |
+| `sounds[].at` | number | The moment of `source.mp4` it starts with, in units of 100 ns, from `0` to less than `duration`. If a cut removes that moment, the sound starts at the join. |
+| `sounds[].sound` | string | The SHA-256 of its record in `drawings.bin`, in 64 lowercase hexadecimal digits. |
+| `sounds[].total` | number | How long the whole sound is, in units of 100 ns, up to 30 minutes. |
+| `sounds[].start`, `sounds[].length` | number | The part of it that plays, inside `total`, in units of 100 ns. |
+| `sounds[].percent` | number | Its level, a whole percent from 0 to 200. |
+| `sounds[].enter`, `sounds[].exit` | number | How long it takes to fade in and to fade out, in units of 100 ns. Together, no longer than `length`. Left out when `0`, the default. |
+| `sounds[].under` | number | For a voice: what is left of the music while it plays, a whole percent from 0 to 100. Left out for music. |
+| `dips` | array | Passages where the music goes down. They can overlap. They count towards the 4,096 edits of a project. Left out when there are none. |
+| `dips[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns. Cuts don't change them. |
+| `dips[].percent` | number | What is left of the music, a whole percent from 0 to 100. |
+
+A sound starts with its moment of the source, then plays at its own speed until its `length`, or the end of the film: cuts and speeds after its start change nothing in it. The music, which is every sound without `under`, takes 0.3 seconds to go down before a passage and as long to come back after it. Where several passages or voices meet, the lowest level counts.
+
+KeenShot adds these sounds to the tracks of the source. A silence of the film cuts them too. The muted passage of a speed cuts only the sound of the source. The sum is limited once, at the end.
+
+A sound's record is decoded: the 3 bytes `PCM`, one byte for the number of channels, `1` or `2`, then the samples at 48 kHz, signed 16-bit little-endian integers, the two channels interleaved.
+
+A project opens without a sound whose record is missing or damaged, and KeenShot says so. A project without `sounds` and `dips` plays its own sound. A build older than these fields refuses a project that has them.
 
 ## Video project framing (Studio development builds only)
 
@@ -220,7 +247,7 @@ The `project.json` of a video project can play passages faster or slower. `sourc
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `speeds` | array | Passages in the order they start, without overlap. They count, with the cuts, zooms, masks and silences, towards the 4,096 edits of a project. Left out when there are none. |
+| `speeds` | array | Passages in the order they start, without overlap. They count, with the cuts, zooms, masks, silences and `dips`, towards the 4,096 edits of a project. Left out when there are none. |
 | `speeds[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns, from `0` to `duration`. |
 | `speeds[].percent` | number | Whole percent of the recorded speed, 25 to 1,600: `200` plays twice as fast. |
 | `speeds[].muted` | boolean | `true` leaves out all the sound of the passage. `false` by default: voices then keep their pitch. |
