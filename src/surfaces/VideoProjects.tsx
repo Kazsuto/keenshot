@@ -232,7 +232,7 @@ export function ProjectDocument() {
       </main>
       {/* As high with the longest message: the film would stop playing when its room changes. */}
       {view && <footer className="flex h-15 shrink-0 items-center justify-between border-t border-gc-line px-5">
-        {output ? <ExportStatus ref={status} export={output} onChoose={chooseExport} onDismiss={() => setOutput(undefined)} /> : <>
+        {output && view.preview ? <ExportStatus ref={status} export={output} onChoose={chooseExport} onDismiss={() => setOutput(undefined)} /> : <>
           <p className="text-gc-ink-2 tabular-nums">{view.edit.film.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
           {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
         </>}

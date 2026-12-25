@@ -179,6 +179,8 @@ struct Session {
     rendering: Arc<Mutex<()>>,
     /// The film it makes, as it was asked for. The edits go on without it.
     exporting: Option<Arc<Project>>,
+    /// An edit ended it.
+    outrun: bool,
     /// The number of the only check that goes on.
     checking: Arc<AtomicU64>,
     checks: Vec<Check>,
@@ -191,6 +193,15 @@ impl Session {
         self.rendering
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ends the export when `next` hides more than its film does.
+    fn protect(&mut self, next: &Project) {
+        let film = self.exporting.as_ref();
+        if film.is_some_and(|film| next.hides_more(film)) {
+            self.export.fetch_add(1, Ordering::SeqCst);
+            self.outrun = true;
+        }
     }
 
     /// The movie the settings ask for, and what its answer is about.
@@ -672,6 +683,7 @@ fn present(
             export: Arc::default(),
             rendering: Arc::default(),
             exporting: None,
+            outrun: false,
             checking: Arc::default(),
             checks: Vec::new(),
             view,
@@ -952,10 +964,14 @@ fn freeze(
         // An edit on its way lands first, and the next one finds what is exported.
         let locked = owner.source.read().map_err(text)?;
         let source = locked.as_ref().ok_or("missing source")?.source.clone();
-        let session = with_session(label, |s| {
+        let mut session = with_session(label, |s| {
             s.exporting = Some(s.project.clone());
+            s.outrun = false;
             s.clone()
         })?;
+        // The rate of the film follows the edits.
+        let fps = session.screen.fps.load(Ordering::SeqCst);
+        session.screen = Arc::new(player::Screen::new(fps));
         Frozen {
             session,
             source,
@@ -967,15 +983,14 @@ fn freeze(
     } else {
         run(&mut frozen)
     };
-    let (changed, hidden) = with_session(label, |s| {
+    let (project, outrun) = with_session(label, |s| {
         s.exporting = None;
-        let film = &frozen.session.project;
-        (!Arc::ptr_eq(&s.project, film), s.project.hides_more(film))
+        (s.project.clone(), s.outrun)
     })?;
     match made {
-        Err(_) if frozen.stale() && hidden => Err("protection added".into()),
+        Err(_) if frozen.stale() && outrun => Err("protection added".into()),
         Err(_) if frozen.stale() => Err("cancelled".into()),
-        made => made.map(|()| changed),
+        made => made.map(|()| !project.same_film(&frozen.session.project)),
     }
 }
 
@@ -990,15 +1005,9 @@ fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<bool
 
 fn render(window: &WebviewWindow, film: &mut Frozen, gif: bool) -> Result<(), String> {
     let (app, label) = (window.app_handle(), window.label());
-    if !gif {
-        if film.session.answer().is_none() {
-            let check = ask(&film.session, &film.source, || film.stale())?;
-            learn(label, check.clone())?;
-            film.session.checks.push(check);
-        }
-        if matches!(film.session.answer(), Some(Err(_))) {
-            return Err("unsupported movie".into());
-        }
+    let refused = |film: &Frozen| !gif && matches!(film.session.answer(), Some(Err(_)));
+    if refused(film) {
+        return Err("unsupported movie".into());
     }
     let settings = settings::get(app);
     let (data, temp) = settings::roots(app)?;
@@ -1006,7 +1015,7 @@ fn render(window: &WebviewWindow, film: &mut Frozen, gif: bool) -> Result<(), St
         data: &data,
         temp: &temp,
     };
-    // A folder that disappeared or is refused is chosen again.
+    // Asked for at once: the user goes on with the edit. A folder that disappeared or is refused is chosen again.
     let configured = settings
         .export_folder
         .clone()
@@ -1018,6 +1027,14 @@ fn render(window: &WebviewWindow, film: &mut Frozen, gif: bool) -> Result<(), St
             None => return Err("cancelled".into()),
         },
     };
+    if !gif && film.session.answer().is_none() {
+        let check = ask(&film.session, &film.source, || film.stale())?;
+        learn(label, check.clone())?;
+        film.session.checks.push(check);
+        if refused(film) {
+            return Err("unsupported movie".into());
+        }
+    }
     let view = film.session.shown(&settings).ok_or("closed project")?;
     let (movie, animation) = view.mp4.zip(view.gif).ok_or("closed project")?;
     let bytes = if gif { animation.bytes } else { movie.bytes };
@@ -1268,6 +1285,17 @@ pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
     with_session(window.label(), |s| s.project.size)
 }
 
+/// An edit can wait for the copy of another project: what it hides must not come out meanwhile.
+fn foresee(label: &str, preview: &str, change: &Change) -> Result<(), String> {
+    let session = with_session(label, |s| s.clone())?;
+    if session.exporting.is_none() || session.view.preview.as_deref() != Some(preview) {
+        return Ok(());
+    }
+    // The edit itself says what is wrong with it.
+    let next = Editor::clone(&session.editor).apply(&session.project, change.clone());
+    next.map_or(Ok(()), |next| with_session(label, |s| s.protect(&next)))
+}
+
 /// Applies one edit of the page: the draft on disk first, then the open
 /// document, under a new grant that ends every older picture and sound.
 fn revise<T>(
@@ -1350,12 +1378,7 @@ fn revise<T>(
     copy.project.clone_from(&next);
     with_session(label, |s| {
         // The export looks at its number once more, after this edit, before it gives its file a name.
-        if s.exporting
-            .as_ref()
-            .is_some_and(|film| next.hides_more(film))
-        {
-            s.export.fetch_add(1, Ordering::SeqCst);
-        }
+        s.protect(&next);
         s.view.edit = view;
         s.view.undrawn = undrawn;
         s.view.preview = Some(grant);
@@ -1458,6 +1481,7 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         _ => {}
     }
     if let Action::Edit { preview, change } = action {
+        foresee(label, &preview, &change)?;
         profile(app, |store| {
             revise(
                 label,
@@ -1615,6 +1639,7 @@ mod tests {
             export: Arc::default(),
             rendering: Arc::default(),
             exporting: None,
+            outrun: false,
             checking: Arc::default(),
             checks: Vec::new(),
         }
@@ -2161,6 +2186,22 @@ mod tests {
         let alone = during(vec![]);
         let faster = during(vec![speed]);
         let undone = during(vec![Change::Undo]);
+        // What a search found is no edit of the film.
+        let found = during(vec![Change::Waits(vec![0..1, 2..SECOND])]);
+        // An edit held up by another project ends the export before it lands.
+        let held = make("going-on", &store, &folder, None, |_, _| {
+            let grant = with_session("going-on", |s| s.view.preview.clone().unwrap()).unwrap();
+            foresee("going-on", &grant, &mask()).unwrap();
+        });
+        // Neither its settings nor its source follow the page.
+        let kept = freeze("going-on", |film| {
+            let busy = film.session.rendering.try_lock().is_err();
+            let before = film.session.asked().1;
+            with_session("going-on", |s| s.screen.fps.store(7, Ordering::SeqCst))?;
+            assert!(busy && film.session.asked().1 == before);
+            Ok(())
+        });
+        let regretted = during(vec![mask(), Change::Undo]);
         let hidden = during(vec![mask()]);
         // The mask was there: without it, then with it again, the film still hides as much.
         let shown = during(vec![Change::Undo, Change::Redo]);
@@ -2205,14 +2246,23 @@ mod tests {
         });
         fs::remove_dir_all(root).unwrap();
         assert_eq!([alone, faster, undone], [Ok(false), Ok(true), Ok(true)]);
-        assert_eq!(hidden, Err("protection added".into()));
-        assert_eq!(shown, Ok(true));
+        assert_eq!([found, kept], [Ok(false), Ok(false)]);
+        for ended in [held, regretted, hidden] {
+            assert_eq!(ended, Err("protection added".into()));
+        }
+        assert_eq!(shown, Ok(false));
         assert_eq!(cut, Err("protection added".into()));
         assert_eq!(late, Err("cancelled".into()));
         assert!(!left);
         assert_eq!(
             names,
-            ["film-2.mp4", "film-3.mp4", "film-4.mp4", "film.mp4"]
+            [
+                "film-2.mp4",
+                "film-3.mp4",
+                "film-4.mp4",
+                "film-5.mp4",
+                "film.mp4"
+            ]
         );
         // The film is the one asked for, whatever its speed became.
         let whole = first.duration;

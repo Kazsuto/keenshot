@@ -499,9 +499,15 @@ impl Storage<'_> {
                 .and_then(|f| f.sync_all())
                 .map_err(text)?;
             let _allowed = publish()?;
-            let name = free_name(parent, stem, extension)?;
-            move_new(&path, &parent.join(&name))?;
-            Ok(name)
+            loop {
+                let name = free_name(parent, stem, extension)?;
+                let to = parent.join(&name);
+                match move_new(&path, &to) {
+                    // Another export has just taken it.
+                    Err(_) if occupied(&to)? => {}
+                    moved => return moved.map(|()| name),
+                }
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_file(path);
@@ -1152,6 +1158,22 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"other");
         assert_eq!(fs::read(root.join("video-2.mp4")).unwrap(), b"rendered");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+        // Two that end together both get a name.
+        let gate = std::sync::Barrier::new(2);
+        let twin = || {
+            let render = |output: &Path| fs::write(output, b"rendered").map_err(text);
+            let publish = || {
+                gate.wait();
+                Ok(())
+            };
+            store.export(&root, "twin", "mp4", 0, render, publish)
+        };
+        let mut twins = std::thread::scope(|scope| {
+            let both = [scope.spawn(twin), scope.spawn(twin)];
+            both.map(|one| one.join().unwrap().unwrap())
+        });
+        twins.sort();
+        assert_eq!(twins, ["twin-2.mp4", "twin.mp4"]);
         assert_eq!(fs::read_dir(data.join(EXPORTS)).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
