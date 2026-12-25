@@ -4,7 +4,7 @@ import { weight } from "../files";
 import { useOn } from "../hooks";
 import { t } from "../i18n";
 import { appSettings } from "../settings";
-import { Choice, GIF_FPS, Seg } from "./Preferences";
+import { Choice, GIF_FPS, gifCare, Seg } from "./Preferences";
 import { action as button, Numeric, primary } from "./ProjectFields";
 import { stamp } from "./projectTime";
 
@@ -23,16 +23,15 @@ function Settings({ view, gif, movie, animation, onMovie, onGif }: {
   if (gif) {
     const set = (change: Partial<Gif>) => onGif({ ...animation, ...change });
     const widths = [...new Set([0, animation.width, ...upTo([1200, 800, 640, 480], width - 1, animation.width)])].sort((a, b) => (b || Infinity) - (a || Infinity));
-    const { quality } = animation;
     return <>
       <div className={row}>{t("prefs.gifWidth")}
         <Choice label={t("prefs.gifWidth")} options={widths.map(one => [one, one ? `${one} px` : t("project.asFilm")])} value={animation.width} onChange={width => set({ width })} />
       </div>
       <div className={row}>{t("retouch.quality")}
-        <Seg label={t("retouch.quality")} options={qualities} value={quality >= 80 ? "high" : quality >= 50 ? "medium" : "low"} onChange={one => set({ quality: CARE[one] })} />
+        <Seg label={t("retouch.quality")} options={qualities} value={gifCare(animation.quality)} onChange={one => set({ quality: CARE[one] })} />
       </div>
       <div className={row}>{t("prefs.gifFps")}
-        <Choice label={t("prefs.gifFps")} options={[...new Set([...GIF_FPS, animation.fps])].map(one => [one, String(one)])} value={animation.fps} onChange={fps => set({ fps })} />
+        <Choice label={t("prefs.gifFps")} options={[...new Set([...upTo(GIF_FPS, view.fps, animation.fps), animation.fps])].map(one => [one, String(one)])} value={animation.fps} onChange={fps => set({ fps })} />
       </div>
       <label className={row} title={t("prefs.gifOptimizeHint")}>{t("prefs.gifOptimize")}
         <input type="checkbox" checked={animation.optimize} onChange={event => set({ optimize: event.target.checked })} />

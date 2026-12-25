@@ -2773,7 +2773,7 @@ fn render_to(
         .map(|(pointer, film)| {
             let seen = match &to {
                 Output::Gif(_, options) => options.fps.clamp(1, fps),
-                _ => fps,
+                _ => trial.movie.fps(fps),
             };
             let masks = &trial.masks;
             crate::video_project::pointer::Shown::open(from, pointer, masks, *film, source, seen)
@@ -3006,8 +3006,15 @@ fn render_to(
                         break;
                     }
                 }
+                // One that falls between two of a slower export is not painted.
+                let given = match &mut sink {
+                    Sink::Movie(_, Some(grid)) | Sink::Gif(FilmGif { grid, .. }) => {
+                        grid.take(end - offset)
+                    }
+                    _ => Some(at - offset..end - offset),
+                };
                 let mut painted = None;
-                if layered {
+                if layered && given.is_some() {
                     let mut copy = match end == until {
                         true => std::mem::take(&mut pixels),
                         false => pixels.clone(),
@@ -3035,12 +3042,8 @@ fn render_to(
                     Ok(std::borrow::Cow::Owned(shown))
                 };
                 match &mut sink {
-                    Sink::Movie(writer, grid) => {
-                        let shown = match grid {
-                            Some(grid) => grid.take(end - offset),
-                            None => Some(at - offset..end - offset),
-                        };
-                        if let Some(shown) = shown {
+                    Sink::Movie(writer, _) => {
+                        if let Some(shown) = given {
                             let pixels = compose()?;
                             #[cfg(test)]
                             if let Some(trace) = &mut video_trace {
@@ -3055,7 +3058,7 @@ fn render_to(
                         }
                     }
                     Sink::Gif(film) => {
-                        if let Some(shown) = film.grid.take(end - offset) {
+                        if let Some(shown) = given {
                             // Shrink without copying the whole picture. Each
                             // channel stays apart, whatever its order.
                             let pixels = compose()?;
@@ -4584,8 +4587,6 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// In each format, with each zoom, over the film itself blurred: neither what a mask hides nor what was cropped or
-    /// cut shows, in the film or behind it.
     #[test]
     #[ignore = "run with pnpm check:media"]
     fn media_e2e_a_smaller_and_slower_movie_keeps_its_clock_its_lines_and_its_mask() {
@@ -4719,6 +4720,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// In each format, with each zoom, over the film itself blurred: neither what a mask hides nor what was cropped or
+    /// cut shows, in the film or behind it.
     #[test]
     #[ignore = "run with pnpm check:media"]
     fn media_e2e_a_blurred_background_and_a_format_bring_no_secret_back() {

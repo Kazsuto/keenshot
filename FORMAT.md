@@ -292,11 +292,11 @@ The `project.json` of a video project can keep how its exports are made. The fil
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `movie` | object | For an MP4. Left out until the user changes one of its settings. |
+| `movie` | object | For an MP4. Left out until the user changes one of its settings, or saves or chooses a video profile. |
 | `movie.size` | string or object | `"source"` for the size of the film. `{ "lines": 720 }`, `1080` or `2160` for its shorter side in pixels. `{ "percent": 25 }`, `50` or `75` for a share of it. |
-| `movie.rate` | object | `{ "quality": "high" }`, `"medium"` or `"low"` for a bit rate that follows the size and the frames per second. `{ "kbps": 2500 }` for a fixed one, 100 to 100,000. The sound comes on top. |
+| `movie.rate` | object | `{ "quality": "high" }`, `"medium"` or `"low"` for a bit rate that follows the size and the frames per second, never under a floor: 2 Mbit/s for high. `{ "kbps": 2500 }` for a fixed one, 100 to 100,000. The sound comes on top. |
 | `movie.fps` | number or null | Frames per second, 1 to 120. `null` for those of the film. |
-| `gif` | object | For a GIF. Left out until the user changes one of its settings: the export then follows the preferences. |
+| `gif` | object | For a GIF. Left out in the same way: the export then follows the preferences. |
 | `gif.fps` | number | Frames per second, 5 to 30. |
 | `gif.width` | number | Width in pixels, 0 for that of the film. |
 | `gif.optimize` | boolean | Pixels that stay the same are left out of the next frame. |

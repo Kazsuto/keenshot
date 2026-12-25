@@ -357,7 +357,7 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
 13. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight, which follow the settings below. The export is a new file with the cuts, speeds, masks, drawings, framing, background and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
     - For an MP4, **Size** goes from that of the film down to 25%. 4K, 1080p and 720p count the shorter side, so a vertical film has them too. **Frames per second** can be lower than in the film. An export is never larger or faster than its film.
     - **Quality** sets the bit rate from the size and the frames per second. Type a **Bit rate (Mbit/s)** to set it yourself, from 0.1 to 100, and choose a quality to go back.
-    - For a GIF, choose the **Width**, the **Quality** and the **Frames per second**. **Make it lighter** leaves out what doesn't move. A film starts with the GIF settings of your preferences.
+    - For a GIF, choose the **Width**, the **Quality** and the **Frames per second**. **Make it lighter** leaves out what doesn't move. The estimated weight doesn't count the quality. A film starts with the GIF settings of your preferences.
     - The project keeps these settings. They aren't steps for **Undo**, except when a video profile brings them.
 
 **Masks, crops and silences protect the preview, the copied picture and the exports only.** The project folder and its draft still contain the original picture and sound, and the whole of each added sound. Share the exported file, never the project.

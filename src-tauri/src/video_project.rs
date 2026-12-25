@@ -179,7 +179,7 @@ pub struct Project {
     /// The profile of the page its look came from. The film never depends on it: the project has its own settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// How its exports are made, once the user chose. They leave the film as it is.
+    /// How its exports are made, once the user or a profile chose. They leave the film as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub movie: Option<delivery::Movie>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

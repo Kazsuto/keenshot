@@ -827,7 +827,8 @@ fn produce(
     let copy = locked.as_ref().ok_or("missing source")?;
     let (project, timeline) = (&session.project, session.project.timeline()?);
     let (mut options, levels) = project.render_settings(None);
-    options.movie = project.movie.unwrap_or_default();
+    // A GIF has settings of its own.
+    options.movie = project.movie.filter(|_| gif.is_none()).unwrap_or_default();
     let stale = || {
         session.export.load(Ordering::SeqCst) != ticket
             || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
@@ -1715,6 +1716,8 @@ mod tests {
         })
         .unwrap();
         let clicked = run(None, &|_| ());
+        // A GIF has its own width, whatever the size of the movie.
+        let wide = run(Some(GifOptions { width: 240, ..gif }), &|_| ());
         // An edit takes the next number before it waits for the source.
         let edited = run(None, &|_| {
             export.fetch_add(1, Ordering::SeqCst);
@@ -1727,10 +1730,22 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(made, [Ok(()), Ok(())]);
-        assert_eq!(clicked, Ok(()));
+        assert_eq!((clicked, wide), (Ok(()), Ok(())));
         assert_eq!(edited, Err("cancelled".into()));
         assert!(closed.is_err());
-        assert_eq!(names, ["film-2.mp4", "film-3.mp4", "film.gif", "film.mp4"]);
+        assert_eq!(
+            names,
+            [
+                "film-2.gif",
+                "film-2.mp4",
+                "film-3.mp4",
+                "film.gif",
+                "film.mp4"
+            ]
+        );
+        // Its header gives its width and its height.
+        let wide = fs::read(folder.join("film-2.gif")).unwrap();
+        assert_eq!(wide[6..10], [240, 0, 135, 0]);
         let size = |name| {
             let film = media::Frames::open(&folder.join(name), None).unwrap();
             (film.width, film.height)
