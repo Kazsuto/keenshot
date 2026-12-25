@@ -364,9 +364,9 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
     - For a GIF, choose the **Width**, the **Quality** and the **Frames per second**. **Make it lighter** leaves out what doesn't move. The estimated weight doesn't count the quality. A film starts with the GIF settings of your preferences.
     - The project keeps these settings. They aren't steps for **Undo**, except when a video profile brings them.
 14. To explain the film in writing, choose **Make a guide…** under **Step by step guide**, then **Make the steps from the clicks**. Each click becomes a numbered step with its picture, a circle where you clicked and a text to complete. The film stays the same.
-    - Click a step to open it and change its text. Untick it to leave it out: the others are numbered again, and it keeps its text if you tick it back.
+    - Click a step to open it and change its text. Untick it to leave it out: the others are numbered again, and it keeps its text if you tick it back before you close the window. A guide has up to 200 steps.
     - The picture shows the surroundings of the click. **Frame the picture** lets you draw another part, and **Automatic frame** goes back.
-    - Marks are in the list too, unticked and without text. So are the clicks that a mask or the crop hides: if you tick one, its picture is whole and has no circle. A click in a passage you cut isn't in the list.
+    - Marks are in the list too, unticked and without text. So are the clicks that a mask or the crop hides: if you tick one, its picture is whole, without a circle, and you can't frame it. A click in a passage you cut isn't in the list.
     - **Export as PDF** writes one file. **Export as Markdown** writes a folder with the text and its pictures. The pictures have the masks, crop and drawings of the film, without its zooms or background. If you change the film or the guide before the end, the export stops and leaves nothing: export again.
     - KeenShot can't hide what you type: read the title and the texts again before you share the guide.
 

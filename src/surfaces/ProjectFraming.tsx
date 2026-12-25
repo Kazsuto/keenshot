@@ -7,6 +7,7 @@ import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, retimed, ro
 import { applyTyped, button, Numeric, Search, Time, type Searching } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { Seg } from "./Preferences";
+import { keptGuide } from "./ProjectGuide";
 import { DipFields, SoundFields } from "./ProjectSounds";
 import { lasts, second, stamp } from "./projectTime";
 
@@ -105,9 +106,9 @@ export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aimin
   if (lane === "step") {
     const inside = aimSize(edit, size, lane);
     const [l, t, r, b] = cropOf(inside, rect) ?? [0, 0, ...inside];
-    const { title, steps } = edit.guide!;
     const frame: Rect = [l + left, t + top, r + left, b + top];
-    return { guide: { title, steps: steps.map(({ at, text, frame: old }, i) => ({ at, text, frame: i === index ? frame : old })) } };
+    const guide = keptGuide(edit.guide!);
+    return { guide: { ...guide, steps: guide.steps.map((step, i) => i === index ? { ...step, frame } : step) } };
   }
   const { center: [x, y], factor } = zoomOf(aimSize(edit, size, lane), rect);
   const zoom = index === null ? { enter: second / 2, exit: second / 2, smooth: true } : edit.zooms[index][1];

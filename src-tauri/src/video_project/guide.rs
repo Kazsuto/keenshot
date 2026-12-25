@@ -94,15 +94,21 @@ fn place(project: &Project, moment: &Moment) -> Option<[f64; 2]> {
     seen.then_some(moment.place)
 }
 
-fn found<'a>(moments: &'a [Moment], step: &Step) -> Option<&'a Moment> {
-    moments.iter().find(|moment| moment.at == step.at)
+/// A mark removed since says nothing: opened again, the project would not know it.
+fn found<'a>(project: &Project, moments: &'a [Moment], step: &Step) -> Option<&'a Moment> {
+    let kept = |m: &Moment| m.kind != Kind::Mark || project.marks.binary_search(&m.at).is_ok();
+    moments.iter().find(|m| m.at == step.at && kept(m))
 }
 
 pub(super) fn clicks(project: &Project, moments: &[Moment], timeline: &Timeline) -> Vec<Click> {
+    let hidden = |moment: &Moment| place(project, moment).is_none();
     // A mark can have no place, or be removed since.
-    let marks = project.marks.iter().map(|&at| (at, Kind::Mark, false));
+    let marks = project.marks.iter().map(|&at| {
+        let mut here = moments.iter().filter(|m| m.at == at);
+        (at, Kind::Mark, here.any(hidden))
+    });
     let presses = moments.iter().filter(|moment| moment.kind != Kind::Mark);
-    let presses = presses.map(|m| (m.at, m.kind, place(project, m).is_none()));
+    let presses = presses.map(|m| (m.at, m.kind, hidden(m)));
     let mut all: Vec<_> = presses.chain(marks).collect();
     all.sort_by_key(|(at, ..)| *at);
     all.dedup_by_key(|(at, ..)| *at);
@@ -134,7 +140,8 @@ pub(super) fn view(
     })
 }
 
-/// What the picture of a step shows of the source: never more than the film keeps.
+/// What the picture of a step shows of the source: never more than the film keeps. All of it for a click the film hides,
+/// even one the user framed: that frame was drawn from the one around the click.
 fn framed(project: &Project, moments: &[Moment], step: &Step) -> [u32; 4] {
     let [x, y, w, h] = project.kept();
     let [left, top, right, bottom] = [x, y, x + w, y + h].map(|n| n.round() as u32);
@@ -150,10 +157,10 @@ fn framed(project: &Project, moments: &[Moment], step: &Step) -> [u32; 4] {
         let (top, bottom) = side(y, top, h, AROUND[1]);
         [left, top, right, bottom]
     };
-    let asked = step.frame.or_else(|| {
-        let click = found(moments, step).and_then(|moment| place(project, moment));
-        click.map(around)
-    });
+    let asked = match found(project, moments, step).map(|moment| place(project, moment)) {
+        Some(None) => None,
+        click => step.frame.or(click.flatten().map(around)),
+    };
     let part = asked.map(|[l, t, r, b]| [l.max(left), t.max(top), r.min(right), b.min(bottom)]);
     // Cropped since, the film can keep too little of it.
     let enough =
@@ -178,7 +185,7 @@ pub(crate) fn picture(
     options.backdrop = None;
     options.reframe.crop = Some(area);
     let (mut image, _) = media::project_still(source, &timeline, options, at, cancelled)?;
-    let click = found(moments, step).filter(|moment| moment.kind != Kind::Mark);
+    let click = found(project, moments, step).filter(|moment| moment.kind != Kind::Mark);
     if let Some(click) = click.and_then(|moment| place(project, moment)) {
         let [l, t, r, b] = area.map(f64::from);
         let share = [(click[0] - l) / (r - l), (click[1] - t) / (b - t)];
@@ -255,15 +262,17 @@ pub(crate) fn markdown(title: &str, steps: &[&Step]) -> String {
     out + "\n"
 }
 
-/// A line that reads as it was typed: nothing in it is a title, a link or code.
+/// A line that reads as it was typed: nothing in it is a title, a picture or code. Some readers open an address that is
+/// written in full, which leads only where it says.
 fn literal(line: &str) -> String {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let list = digits > 0 && line[digits..].starts_with(['.', ')']);
-    let mark = line.starts_with(['#', '>', '+', '-', '=']);
+    let mark = line.starts_with(['>', '+', '-', '=']);
     let mut out = String::new();
     for (at, c) in line.char_indices() {
         let first = mark && at == 0 || list && at == digits;
-        if first || "\\`*_[]<&~|$".contains(c) {
+        // A title can also end with a `#`, which would go.
+        if first || "\\`*_[]<&~|$#".contains(c) {
             out.push('\\');
         }
         out.push(c);
@@ -342,18 +351,29 @@ mod tests {
         project.masks = vec![(SECOND..2 * SECOND, [3000., 1700., 3200., 1900.])];
         project.cuts = std::iter::once(5 * SECOND..6 * SECOND).collect();
         // Clicked before the mask, under it, off the film once it is cropped, then in what is removed.
+        let mark = |at| Moment {
+            kind: Kind::Mark,
+            ..click(at, [3100., 1800.])
+        };
         let moments = [
             click(0, [3100., 1800.]),
             click(SECOND, [3100., 1800.]),
             click(3 * SECOND, [10., 10.]),
             click(5 * SECOND, [2000., 1000.]),
+            mark(SECOND + SECOND / 2),
+            mark(8 * SECOND),
         ];
-        let mut steps: Vec<_> = moments.iter().map(|m| step(m.at, "")).collect();
+        // The last mark is removed since.
+        project.marks = vec![SECOND + SECOND / 2];
+        let mut steps: Vec<_> = moments[..4].iter().map(|m| step(m.at, "")).collect();
+        // Framed around the click before the mask came.
+        steps[1].frame = Some([2460, 1440, 3740, 2060]);
         // Drawn by the user, wider than what the film keeps.
         steps.push(Step {
             frame: Some([0, 0, 3840, 500]),
             ..step(7 * SECOND, "")
         });
+        steps.push(step(8 * SECOND, ""));
         project.guide = Some(Guide {
             title: String::new(),
             steps,
@@ -370,16 +390,16 @@ mod tests {
         // Half of the film around the click, and no further than its edge.
         assert_eq!(areas[0], [1920, 1080, 3740, 2060]);
         assert_eq!(areas[1..3], [whole, whole]);
-        assert_eq!(areas[4], [100, 100, 3740, 500]);
+        assert_eq!(areas[4..], [[100, 100, 3740, 500], whole]);
         assert_eq!(told["guide"]["steps"][3]["shown"], json!(null));
         assert_eq!(told["guide"]["steps"][4]["shown"], json!(6 * SECOND));
         let hidden = |at| told["clicks"][at]["hidden"].clone();
-        assert_eq!([hidden(0), hidden(1), hidden(2)], [false, true, true]);
-        assert_eq!(told["clicks"].as_array().unwrap().len(), 3);
+        assert_eq!([0, 1, 2, 3].map(hidden), [false, true, true, true]);
+        assert_eq!(told["clicks"].as_array().unwrap().len(), 4);
         // No place goes to the page, whatever hides it.
         assert!(told["clicks"][0].get("place").is_none());
         let kept: Vec<_> = steps_at(&project);
-        assert_eq!(kept, [0, SECOND, 3 * SECOND, 7 * SECOND]);
+        assert_eq!(kept, [0, SECOND, 3 * SECOND, 7 * SECOND, 8 * SECOND]);
     }
 
     fn steps_at(project: &Project) -> Vec<i64> {
@@ -440,7 +460,7 @@ mod tests {
         let steps: Vec<_> = steps.iter().collect();
         assert_eq!(
             markdown("A <guide>\n#1", &steps),
-            "# A \\<guide> #1\n\n\
+            "# A \\<guide> \\#1\n\n\
              1. Open the \\*menu\\* \\[here\\](http://a.b) \\<b>\\\n   \\# then \\`wait\\` \\& go\n\n   ![1](1.jpg)\n\n\
              2. ![2](2.jpg)\n\n\
              3. 12\\. of 13\\\n   \\- a\\_b\\\n   \\</ol>\\<script>1\\</script>\n\n   ![3](3.jpg)\n"

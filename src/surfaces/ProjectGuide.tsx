@@ -19,7 +19,7 @@ const WORDS: Record<Click["kind"], Key> = {
 const first = ({ at, kind }: Click): GuideStep => ({ at, text: kind === "mark" ? "" : t(WORDS[kind]) });
 
 /** The guide as the project keeps it, without what the core says of each step. */
-const kept = ({ title, steps }: NonNullable<Edit["guide"]>): Guide => ({ title, steps: steps.map(({ at, text, frame }) => ({ at, text, frame })) });
+export const keptGuide = ({ title, steps }: NonNullable<Edit["guide"]>): Guide => ({ title, steps: steps.map(({ at, text, frame }) => ({ at, text, frame })) });
 
 /** What the panel of the film says of its guide. */
 export function GuideEntry({ edit, onOpen }: { edit: Edit; onOpen: () => void }) {
@@ -35,14 +35,16 @@ export function GuideEntry({ edit, onOpen }: { edit: Edit; onOpen: () => void })
  * The clicks of the film, and the words and the picture of those that are steps. What changes goes to the project one edit
  * after the other, and nothing here waits for it: a click on a button also ends the text being typed.
  */
-export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChange, onExport, onDone, onSaving }: {
+export function ProjectGuide({ edit, at, busy, exporting, removed, onSee, onFrame, onChange, onExport, onDone, onSaving }: {
   edit: Edit; at: number; busy: boolean; exporting: boolean;
+  /** The steps taken out here, with their words and their frame, for when they come back. */
+  removed: Map<number, GuideStep>;
   onSee: (time: number) => void;
   /** Draws the frame of a step of the project. */
   onFrame: (index: number) => void;
   onChange: (change: ProjectChange) => Promise<unknown>; onExport: (pdf: boolean) => void; onDone: () => void; onSaving: (on: boolean) => void;
 }) {
-  const saved = edit.guide && kept(edit.guide);
+  const saved = edit.guide && keptGuide(edit.guide);
   /** What the project does not have yet; null for no guide. */
   const [draft, setDraft] = useState<Guide | null>();
   /** The one it refused stays here until another change. */
@@ -52,8 +54,6 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
   const [next, setNext] = useState<"done" | "pdf" | "markdown" | { frame: number }>();
   const guide = draft === undefined ? saved : draft;
   const pending = draft !== undefined && draft !== refused;
-  // Of the steps taken out here: they come back with their words.
-  const removed = useRef(new Map<number, GuideStep>());
   const save = useEffectEvent(async (draft: Guide | null) => {
     setRunning(true);
     const kept = JSON.stringify(draft) === JSON.stringify(saved) || await onChange({ guide: draft });
@@ -75,12 +75,15 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
   });
   useEffect(() => { if (next && !pending && !busy) go(next); }, [next, pending, busy]);
 
+  /** What the project refused goes to it once more first: only what is on screen leaves. */
+  const ask = (what: NonNullable<typeof next>) => { setRefused(undefined); setNext(what); };
+
   const steps = guide?.steps ?? [];
   const change = (steps: GuideStep[], title = guide?.title ?? "") => setDraft({ title, steps });
   const rewrite = (at: number, patch: Partial<GuideStep>) => change(steps.map(step => step.at === at ? { ...step, ...patch } : step));
   const toggle = (click: Click, step?: GuideStep) => {
-    if (step) removed.current.set(step.at, step);
-    change(step ? steps.filter(one => one !== step) : [...steps, removed.current.get(click.at) ?? first(click)].sort((a, b) => a.at - b.at));
+    if (step) removed.set(step.at, step);
+    change(step ? steps.filter(one => one !== step) : [...steps, removed.get(click.at) ?? first(click)].sort((a, b) => a.at - b.at));
     onSee(click.shown);
   };
   // A step can outlive its mark.
@@ -89,8 +92,8 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
   const rows = [...edit.clicks, ...orphans].sort((a, b) => a.at - b.at);
   const included = steps.filter(step => rows.some(row => row.at === step.at));
   const aside = steps.length - included.length;
+  const chosen = edit.clicks.filter(({ kind, hidden }) => kind !== "mark" && !hidden).slice(0, MOST);
   const create = () => {
-    const chosen = edit.clicks.filter(({ kind, hidden }) => kind !== "mark" && !hidden).slice(0, MOST);
     setDraft({ title: t("project.guide"), steps: chosen.map(first) });
     if (chosen.length) onSee(chosen[0].shown);
   };
@@ -101,13 +104,13 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
   return <div className="flex w-[340px] flex-col gap-2 overflow-y-auto px-1">
     <div className="flex items-center gap-2">
       <strong className="mr-auto">{t("project.guide")}</strong>
-      {guide && <button className={button} onClick={() => setDraft(null)}>{t("project.guideRemove")}</button>}
+      {guide && <button className={button} onClick={() => { setRefused(undefined); setDraft(null); }}>{t("project.guideRemove")}</button>}
       <button className={button} onClick={() => setNext("done")}>{t("editor.done")}</button>
     </div>
     {!guide ? <>
       <p>{t("project.guideHint")}</p>
       <p className="text-gc-ink-2">{t("project.guideOut")}</p>
-      <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={create}>{t("project.guideStart").replace("{n}", String(edit.clicks.length))}</button>
+      <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} onClick={create}>{chosen.length ? t("project.guideStart").replace("{n}", String(chosen.length)) : t("project.guideMake")}</button>
     </> : <>
       <Text label={t("project.guideTitle")} value={guide.title} most={TITLE} onChange={title => change(steps, title)} />
       <ol ref={list} aria-label={t("project.guideSteps")} className="flex min-h-32 flex-1 flex-col gap-1 overflow-y-auto">
@@ -127,11 +130,10 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
             </div>
             {current && step && <div className="flex flex-col gap-1.5 px-2 pb-2">
               <Text label={t("project.guideText")} value={step.text} most={LONGEST} lines onChange={text => rewrite(row.at, { text })} />
-              <div className="flex flex-wrap gap-1">
-                <button className={button} onClick={() => setNext({ frame: row.at })}>{t("project.guideFrame")}</button>
+              {row.hidden ? <p className="text-gc-ink-2">{t("project.guideHidden")}</p> : <div className="flex flex-wrap gap-1">
+                <button className={button} onClick={() => ask({ frame: row.at })}>{t("project.guideFrame")}</button>
                 {step.frame && <button className={button} onClick={() => rewrite(row.at, { frame: null })}>{t("project.guideAuto")}</button>}
-              </div>
-              {row.hidden && <p className="text-gc-ink-2">{t("project.guideHidden")}</p>}
+              </div>}
             </div>}
           </li>;
         })}
@@ -139,8 +141,8 @@ export function ProjectGuide({ edit, at, busy, exporting, onSee, onFrame, onChan
       {aside > 0 && <p className="text-gc-ink-2">{t("project.guideAside").replace("{n}", String(aside))}</p>}
       {!included.length && <p className="text-gc-ink-2">{t("project.guideNothing")}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} disabled={exporting || !included.length} onClick={() => setNext("pdf")}>{t("project.guidePdf")}</button>
-        <button className={button} disabled={exporting || !included.length} onClick={() => setNext("markdown")}>{t("project.guideMarkdown")}</button>
+        <button className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} disabled={exporting || !included.length} onClick={() => ask("pdf")}>{t("project.guidePdf")}</button>
+        <button className={button} disabled={exporting || !included.length} onClick={() => ask("markdown")}>{t("project.guideMarkdown")}</button>
       </div>
     </>}
   </div>;

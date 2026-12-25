@@ -146,3 +146,45 @@ fn whole(stream: &IStream) -> windows::core::Result<Vec<u8>> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_printed_page_is_given_to_its_own_window_only() {
+        let labels = ["guide-one", "guide-two"];
+        SHEETS.lock().unwrap().extend(labels.map(|label| Sheet {
+            label: label.into(),
+            page: Arc::new(format!("{label} page").into_bytes()),
+            pictures: vec![Arc::new(label.into())],
+        }));
+        let ask = |label: &str, method: &str, path: &str| {
+            let request = tauri::http::Request::builder().method(method).uri(path);
+            let request = request.body(Vec::new()).unwrap();
+            let answer = crate::library::printed_page(label, &request);
+            let policy = &answer.headers()["Content-Security-Policy"];
+            assert!(policy.to_str().unwrap().starts_with("default-src 'none'"));
+            assert_eq!(answer.headers()["Cache-Control"], "no-store");
+            (answer.status().as_u16(), answer.into_body())
+        };
+        let own = |path| ask("guide-one", "GET", path);
+        let answers = [own("/guide-one/"), own("/guide-one/1.jpg")];
+        let refused = [
+            own("/guide-two/"),
+            own("/guide-two/1.jpg"),
+            own("/guide-one/2.jpg"),
+            own("/guide-one/../guide-two/1.jpg"),
+            own("/"),
+            ask("guide-one", "POST", "/guide-one/"),
+            ask("retouch-1", "GET", "/guide-one/1.jpg"),
+        ];
+        let ours = |sheet: &Sheet| !labels.contains(&sheet.label.as_str());
+        SHEETS.lock().unwrap().retain(ours);
+        let gone = own("/guide-one/");
+        assert_eq!(answers[0], (200, b"guide-one page".to_vec()));
+        assert_eq!(answers[1], (200, b"guide-one".to_vec()));
+        assert_eq!(refused, [const { (403, Vec::new()) }; 7]);
+        assert_eq!(gone.0, 403);
+    }
+}
