@@ -1297,6 +1297,13 @@ pub fn film(window: &WebviewWindow) -> Result<(u32, u32), String> {
     with_session(window.label(), |s| s.project.size)
 }
 
+/// Runs an edit, which can wait for the copy of another project: no export gives its file a name before it ends.
+fn land(label: &str, edit: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let landing = with_session(label, |s| s.landing.clone())?;
+    let _landing = landing.read().map_err(text)?;
+    edit()
+}
+
 /// Applies one edit of the page: the draft on disk first, then the open
 /// document, under a new grant that ends every older picture and sound.
 fn revise<T>(
@@ -1481,18 +1488,17 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
         _ => {}
     }
     if let Action::Edit { preview, change } = action {
-        // It can wait for the copy of another project: an export does not come out before it.
-        let landing = with_session(label, |s| s.landing.clone())?;
-        let _landing = landing.read().map_err(text)?;
-        profile(app, |store| {
-            revise(
-                label,
-                &store,
-                &preview,
-                change,
-                || player::suspend(window),
-                |draft| clear_posters(app, draft),
-            )
+        land(label, || {
+            profile(app, |store| {
+                revise(
+                    label,
+                    &store,
+                    &preview,
+                    change,
+                    || player::suspend(window),
+                    |draft| clear_posters(app, draft),
+                )
+            })
         })?;
         return current(app, label);
     }
@@ -2220,24 +2226,25 @@ mod tests {
         let shown = during(vec![Change::Undo, Change::Redo]);
         let cut = during(vec![Change::Remove(0..SECOND / 2)]);
         // Another one was on its way when the last picture was written, and lands after it.
-        let landing = with_session("going-on", |s| s.landing.clone()).unwrap();
         let late = std::thread::scope(|scope| {
             let (started, wait) = std::sync::mpsc::channel();
-            let (folder, landing, edit, mask) = (&folder, &landing, &edit, &mask);
+            let (folder, edit, mask) = (&folder, &edit, &mask);
             scope.spawn(move || {
                 wait.recv().unwrap();
-                let _landing = landing.read().unwrap();
-                let stage = fs::read_dir(folder)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .find(|path| path.is_dir())
-                    .unwrap();
-                let file = fs::read_dir(stage).unwrap().next().unwrap().unwrap().path();
-                // Nobody writes it any more.
-                while fs::File::options().append(true).open(&file).is_err() {
-                    std::thread::yield_now();
-                }
-                edit(mask(120.)).unwrap();
+                land("going-on", || {
+                    let stage = fs::read_dir(folder)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| path.is_dir())
+                        .unwrap();
+                    let file = fs::read_dir(stage).unwrap().next().unwrap().unwrap().path();
+                    // Nobody writes it any more.
+                    while fs::File::options().append(true).open(&file).is_err() {
+                        std::thread::yield_now();
+                    }
+                    edit(mask(120.))
+                })
+                .unwrap();
             });
             make("going-on", &store, folder, None, |_, _| {
                 let _ = started.send(());
