@@ -168,6 +168,9 @@ pub struct Writer {
 struct Encoding {
     /// Bits per second of the picture.
     rate: u32,
+    /// Keeps every picture this close to its original, from 1 to 100, whatever it takes. An encoder that can't
+    /// follows the rate.
+    steady: Option<u32>,
     preserve_timing: bool,
     hardware: bool,
     low_latency: bool,
@@ -189,6 +192,20 @@ fn card_or_processor<T>(mut open: impl FnMut(bool) -> Result<T, String>) -> Resu
         eprintln!("graphics card encoder: {card}");
         open(false)
     })
+}
+
+/// Debug builds only: `KEENSHOT_DEV_ENCODER=1920x1080@30` refuses a movie of more pixels or pictures per second, as the
+/// encoder of another PC does.
+#[cfg(debug_assertions)]
+fn beyond_trial((width, height): (u32, u32), fps: u32) -> bool {
+    let Ok(most) = std::env::var("KEENSHOT_DEV_ENCODER") else {
+        return false;
+    };
+    let most: Vec<u32> = most
+        .split(['x', '@'])
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    matches!(most[..], [w, h, rate] if width * height > w * h || fps > rate)
 }
 
 enum Destination<'a> {
@@ -228,6 +245,7 @@ impl Writer {
                 tracks,
                 Encoding {
                     rate: bitrate(size, fps, SCREEN_BPP),
+                    steady: None,
                     preserve_timing: false,
                     hardware,
                     low_latency: false,
@@ -285,6 +303,7 @@ impl Writer {
             tracks,
             Encoding {
                 rate: bitrate(size, fps, bpp),
+                steady: None,
                 preserve_timing,
                 hardware: !preserve_timing || source == size,
                 low_latency: false,
@@ -300,11 +319,16 @@ impl Writer {
         tracks: &[u32],
         Encoding {
             rate,
+            steady,
             preserve_timing,
             hardware,
             low_latency,
         }: Encoding,
     ) -> Result<Writer, String> {
+        #[cfg(debug_assertions)]
+        if beyond_trial(size, fps) {
+            return Err("beyond KEENSHOT_DEV_ENCODER".into());
+        }
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread; `attributes` is written by MFCreateAttributes before use.
         unsafe {
@@ -358,7 +382,23 @@ impl Writer {
             input
                 .SetUINT32(&MF_MT_DEFAULT_STRIDE, source.0 * 4)
                 .map_err(text)?;
-            sink.SetInputMediaType(video, &input, None).map_err(text)?;
+            let mut set = Err(windows::core::Error::empty());
+            if let Some(care) = steady {
+                let mut asked = None;
+                MFCreateAttributes(&mut asked, 3).map_err(text)?;
+                let asked = asked.ok_or("no attributes")?;
+                let mode = eAVEncCommonRateControlMode_Quality.0 as u32;
+                asked
+                    .SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode)
+                    .and_then(|()| asked.SetUINT32(&CODECAPI_AVEncCommonQuality, care))
+                    // A whole picture every second. Left alone, a card waits up to three, depending on the size, and
+                    // the weight of `spent` is wrong.
+                    .and_then(|()| asked.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps))
+                    .map_err(text)?;
+                set = sink.SetInputMediaType(video, &input, &asked);
+            }
+            set.or_else(|_| sink.SetInputMediaType(video, &input, None))
+                .map_err(text)?;
 
             let mut audio = Vec::new();
             for &channels in tracks {
@@ -1481,6 +1521,8 @@ pub(crate) struct ProjectTrial {
     pub backdrop: Option<crate::video_project::backdrop::Backdrop>,
     // Only for a movie that is exported: the size and the rate it is written at.
     pub movie: crate::video_project::delivery::Movie,
+    // The care given to its pictures, in place of its rate.
+    pub steady: Option<u32>,
     // The pointer to draw again, and the size of the film its journal counts in.
     pub pointer: Option<(crate::video_project::pointer::Pointer, (u32, u32))>,
     // Ticks of the edited film already composed, for the caller's display.
@@ -2583,6 +2625,78 @@ pub(crate) fn preview_bytes(
     }
 }
 
+/// Where the passages of `spent` are, in fifths of the film: the first ones tell the most when there is no time for all.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+const PASSAGES: [i64; 5] = [2, 0, 4, 1, 3];
+
+/// After this long, no other passage is made.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+const SPENT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Bits per second that the pictures of the exported movie, written at `fps`, take with the care of `trial`: from at most
+/// five passages of a second, made like the export and kept in memory.
+// ponytail: a movie has a whole picture every `fps` ones, so every second at the regular pace of a take. A film of pictures
+// that last longer weighs less than said; count the first picture of a passage apart if such films come.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn spent(
+    from: &Path,
+    timeline: &crate::timeline::Timeline,
+    mut trial: ProjectTrial,
+    fps: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<u32, String> {
+    let begun = std::time::Instant::now();
+    // Of the picture alone.
+    trial.sounds.clear();
+    if let Some((pointer, _)) = &mut trial.pointer {
+        pointer.look.click = false;
+    }
+    let film = timeline.duration();
+    // One picture less than a second: one that starts in the middle of a picture would show one more, a whole one again.
+    let shown = SECOND - boundary(1, fps);
+    let count = ((film + SECOND - 1) / SECOND).clamp(1, PASSAGES.len() as i64);
+    let (mut bytes, mut length) = (0, 0);
+    for part in PASSAGES.into_iter().filter(|part| *part < count) {
+        if length > 0 && begun.elapsed() > SPENT {
+            break;
+        }
+        let (start, end) = (part * film / count, (part + 1) * film / count);
+        let aside = (end - start - SECOND).max(0) / 2;
+        trial.portion = Some(start + aside..end.min(start + aside + shown.max(1)));
+        length += (end - start).min(SECOND);
+        let most = u32::MAX as usize;
+        bytes += preview_bytes(from, timeline, &[], 0, &trial, most, &cancelled)?.len() as i128;
+    }
+    Ok((bytes * 8 * i128::from(SECOND) / i128::from(length.max(1))).min(u32::MAX.into()) as u32)
+}
+
+/// Whether this PC writes a movie of `size` at `fps`. An encoder can open, then refuse its first picture.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn writes(size: (u32, u32), fps: u32) -> bool {
+    let tried = || -> Result<(), String> {
+        let _com = init_thread()?;
+        // SAFETY: COM and Media Foundation are started on this thread. The stream outlives the writer.
+        let stream = unsafe {
+            let memory = windows::Win32::UI::Shell::SHCreateMemStream(None).ok_or("no stream")?;
+            MFCreateMFByteStreamOnStream(&memory).map_err(text)?
+        };
+        let encoding = Encoding {
+            rate: bitrate(size, fps, SCREEN_BPP),
+            steady: None,
+            preserve_timing: true,
+            hardware: true,
+            low_latency: false,
+        };
+        let to = Destination::Memory(&stream);
+        let mut writer = Writer::encode(to, size, size, fps, &[], encoding)?;
+        writer.video(&vec![0; size.0 as usize * size.1 as usize * 4], 0)?;
+        writer.finish()
+    };
+    tried()
+        .inspect_err(|error| eprintln!("{size:?} at {fps}: {error}"))
+        .is_ok()
+}
+
 /// What one pass over the edited film produces.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 enum Output<'a> {
@@ -2784,6 +2898,7 @@ fn render_to(
             let written = trial.movie.fps(fps);
             let encoding = Encoding {
                 rate: trial.movie.rate(size, written),
+                steady: trial.steady,
                 preserve_timing: true,
                 hardware: !trial.preview && input == size,
                 low_latency: trial.preview && trial.preview_width.is_some(),
@@ -4631,8 +4746,9 @@ pub(crate) mod tests {
         }];
         let cut = boundary(66, 30)..boundary(75, 30);
         let edit = Timeline::from_cuts(3 * SECOND, std::slice::from_ref(&cut)).unwrap();
-        let film = |movie: Movie, masked: bool| {
+        let film = |movie: Movie, steady: Option<u32>, masked: bool| {
             let trial = ProjectTrial {
+                steady,
                 masks: Vec::from_iter(
                     masked.then_some((SECOND..2 * SECOND, [399.5, 200.5, 640., 360.])),
                 ),
@@ -4667,14 +4783,14 @@ pub(crate) mod tests {
             bgr.iter().filter(over).count()
         };
         let joined = boundary(66, 30);
-        for (movie, wanted, fps) in [
-            (Movie::default(), (640, 360), 30),
-            (set(Size::Percent(75), Some(12)), (480, 270), 12),
-            (set(Size::Percent(25), Some(24)), (160, 90), 24),
-            (set(Size::Source, Some(60)), (640, 360), 30),
+        for (movie, steady, wanted, fps) in [
+            (Movie::default(), None, (640, 360), 30),
+            (set(Size::Percent(75), Some(12)), Some(40), (480, 270), 12),
+            (set(Size::Percent(25), Some(24)), None, (160, 90), 24),
+            (set(Size::Source, Some(60)), Some(80), (640, 360), 30),
         ] {
             for masked in [false, true] {
-                let (made, all, length, sound, _) = film(movie, masked);
+                let (made, all, length, sound, _) = film(movie, steady, masked);
                 assert_eq!(made, wanted, "{movie:?}");
                 assert!((length - edit.duration()).abs() < SECOND / 100, "{length}");
                 let count = edit.duration() * fps / SECOND + 1;
@@ -4714,9 +4830,74 @@ pub(crate) mod tests {
                 rate,
                 ..Default::default()
             };
-            film(movie, true).4
+            film(movie, None, true).4
         };
         assert!(at(100) < at(20_000));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Seven seconds that stand still, that scroll, or that do one then the other.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_the_weight_told_before_an_export_is_the_one_it_makes() {
+        use crate::retouch::Quality;
+        use crate::video_project::delivery::{Movie, Rate, Size};
+        let dir = crate::video_project::tests::scratch("weight");
+        let (path, out) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (320, 180);
+        // Lines of signs, of one shade each, on a page longer than the picture.
+        let sign = |x: usize, y: usize| {
+            let (column, line) = (x / 7, y / 14);
+            let shade = ((column * 7919 + line * 104_729) * 2_654_435_761) >> 7;
+            let ink = (shade >> (x % 7 + y % 14 / 2)) & 1 == 1 && y % 14 < 10;
+            if ink {
+                110 + (shade % 120) as u8
+            } else {
+                30
+            }
+        };
+        let page: Vec<u8> = (0..320 * (180 + 70 * 9))
+            .flat_map(|i| [sign(i % 320, i / 320); 4])
+            .collect();
+        let half = Movie {
+            size: Size::Percent(50),
+            rate: Rate::Quality(Quality::Low),
+            fps: Some(5),
+        };
+        let mut told = Vec::new();
+        // The pictures between which it scrolls.
+        for (from, until) in [(70, 70), (35, 70), (0, 70)] {
+            let mut writer = Writer::open(&path, size, size, 10, &[], 1., true).unwrap();
+            for n in 0..70 {
+                let top = (n.clamp(from, until) - from) as usize * 9 * 320 * 4;
+                let (at, until) = (boundary(n, 10), boundary(n + 1, 10));
+                let shown = &page[top..top + 320 * 180 * 4];
+                writer.video_for(shown, at, until - at).unwrap();
+            }
+            writer.finish().unwrap();
+            let edit = Timeline::from_cuts(7 * SECOND, &[]).unwrap();
+            for movie in [Movie::default(), half] {
+                let trial = || ProjectTrial {
+                    movie,
+                    steady: Some(movie.care()),
+                    ..Default::default()
+                };
+                let said = spent(&path, &edit, trial(), movie.fps(10), || false).unwrap();
+                export_project(&path, &out, &edit, &[], &trial(), None, || false).unwrap();
+                let made = std::fs::metadata(&out).unwrap().len() * 8 / 7;
+                std::fs::remove_file(&out).unwrap();
+                println!("{from} {movie:?}: {said} b/s told, {made} made");
+                let share = f64::from(said) / made as f64;
+                assert!((0.75..1.3).contains(&share), "{share} {from} {movie:?}");
+                told.push(said);
+                let stopped = spent(&path, &edit, trial(), 10, || true);
+                assert_eq!(stopped, Err(SUPERSEDED.into()));
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+        // What moves costs more, and a smaller, slower and rougher copy less.
+        assert!(told[0] < told[2] && told[2] < told[4], "{told:?}");
+        assert!(told.chunks(2).all(|pair| pair[1] < pair[0]), "{told:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -5805,6 +5986,7 @@ pub(crate) mod tests {
                     &[2],
                     Encoding {
                         rate: bitrate((w / 2, h / 2), fps, SCREEN_BPP),
+                        steady: None,
                         preserve_timing: true,
                         hardware: false,
                         low_latency: editor,
@@ -5845,6 +6027,7 @@ pub(crate) mod tests {
                 &[],
                 Encoding {
                     rate: bitrate((320, 180), 30, SCREEN_BPP),
+                    steady: None,
                     preserve_timing: false,
                     hardware,
                     low_latency: false,
