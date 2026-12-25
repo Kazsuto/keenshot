@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { call, type Gif, type Movie, type ProjectView, type VideoQuality } from "../commands";
 import { weight } from "../files";
 import { useOn } from "../hooks";
@@ -59,7 +60,7 @@ function Settings({ view, known, gif, movie, animation, onMovie, onGif }: {
     {/* What is typed would go when the advice comes. */}
     <Numeric label={t("project.exportRate")} min={0.1} max={100} step={0.1} disabled={!typed && !known} value={Math.max(1, Math.round(view.kbps / 100)) / 10} commit={rate => set({ rate: { kbps: Math.round(rate * 1000) } })} />
     {/* It keeps its room: what is typed applies as the user presses a button below, which must not move away. */}
-    <p role="status" className={"text-gc-ink-2" + (view.instead && !typed ? " invisible" : "")}>{t(typed ? "project.exportRateHint" : known ? "project.exportRateAuto" : "project.exportRateRunning")}</p>
+    <p role="status" className={"text-gc-ink-2" + (view.instead && !typed ? " invisible" : "")}>{t(typed ? "project.exportRateHint" : !known ? "project.exportRateRunning" : view.advised ? "project.exportRateAuto" : "project.exportRateMost")}</p>
   </>;
 }
 
@@ -128,7 +129,7 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
   const settings = useRef<HTMLFieldSetElement>(null);
   /** Never on the button that exports: a key held on the choice would press it. */
   const choice = (choose: () => void) => {
-    choose();
+    flushSync(choose);
     settings.current?.querySelector<HTMLElement>("[aria-checked=true]")?.focus();
   };
   const go = async () => {
@@ -154,7 +155,7 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
       // It says so when this PC refuses the MP4 in the end.
       const next = await call("project_document", { action: "info" }).catch(() => null);
       if (next) onView(next);
-      setStage(next?.instead ? "choose" : "failed");
+      setStage(!gif && next?.instead ? "choose" : "failed");
     }
   };
   const { size, bytes } = gif ? view.gif : view.mp4;

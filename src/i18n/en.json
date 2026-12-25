@@ -630,6 +630,7 @@
   "project.exportRate": "Bit rate (Mbit/s)",
   "project.exportRateHint": "Choosing a quality brings the automatic rate back.",
   "project.exportRateAuto": "Advised from a few passages of the film.",
+  "project.exportRateMost": "The film could not be tried: this is the most.",
   "project.exportRateRunning": "Working out the rate and the weight…",
   "project.exportRefused": "This PC can't write an MP4 of {size} at {fps} frames per second. Nothing was exported. Choose another output, then export:",
   "project.exportFps": "{n} frames per second",

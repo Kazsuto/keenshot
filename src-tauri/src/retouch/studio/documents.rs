@@ -131,8 +131,10 @@ pub struct View {
     fps: u32,
     /// Of the picture of the MP4, in thousands of bits per second.
     kbps: u32,
-    /// `CheckExport` has answered for the MP4 as it is set: its rate and its weight come from the film.
+    /// `CheckExport` has answered for the MP4 as it is set.
     checked: bool,
+    /// Its rate and its weight come from passages of the film, not from the most its settings allow.
+    advised: bool,
     /// This PC doesn't write that MP4, but these.
     instead: Option<Vec<Movie>>,
     exported: Option<PathBuf>,
@@ -627,6 +629,7 @@ fn present(
         fps,
         kbps: 0,
         checked: false,
+        advised: false,
         instead: None,
         exported: None,
         found: None,
@@ -819,6 +822,7 @@ fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
         };
         (s.view.fps, s.view.kbps) = (fps, rate);
         s.view.checked = s.answer().is_some();
+        s.view.advised = matches!(s.answer(), Some(Ok(Some(_))));
         s.view.instead = s.answer().and_then(|answer| answer.clone().err());
         s.view.mp4 = Some(Outcome {
             set: movie,
@@ -841,7 +845,11 @@ fn check(label: &str, preview: &str) -> Result<(), String> {
     if with_session(label, |s| s.answer().is_some())? {
         return Ok(());
     }
-    let session = with_session(label, |s| s.clone())?;
+    let session = with_session(label, |s| {
+        // The page can be asking already: one at a time.
+        s.export.fetch_add(1, Ordering::SeqCst);
+        s.clone()
+    })?;
     let (movie, of) = session.asked();
     let (film, fps) = (
         session.project.film(),
@@ -877,11 +885,7 @@ fn check(label: &str, preview: &str) -> Result<(), String> {
 fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<(), String> {
     let (app, label) = (window.app_handle(), window.label());
     if !gif {
-        let preview = with_session(label, |s| {
-            // The page can be asking the same: one is enough.
-            s.export.fetch_add(1, Ordering::SeqCst);
-            s.view.preview.clone()
-        })?;
+        let preview = with_session(label, |s| s.view.preview.clone())?;
         check(label, &preview.ok_or("review protections")?)?;
         if with_session(label, |s| matches!(s.answer(), Some(Err(_))))? {
             return Err("unsupported movie".into());
@@ -949,8 +953,17 @@ fn produce(
         session.export.load(Ordering::SeqCst) != ticket
             || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
     };
+    // The passages tried can miss what moves the most: the film goes back to its rate once it weighs more than that.
+    let (movie, (size, fps, _)) = session.asked();
+    let most = i128::from(movie.rate(size, fps) / 8 + media::aac_bytes(2))
+        * i128::from(timeline.duration())
+        / i128::from(SECOND);
+    let heavy = |options: &media::ProjectTrial, path: &Path| {
+        options.steady.is_some()
+            && fs::metadata(path).is_ok_and(|file| i128::from(file.len()) > most)
+    };
     let last = std::cell::Cell::new((Instant::now(), -1));
-    let tick = || {
+    let tick = |options: &media::ProjectTrial| {
         let percent = options.progress.load(Ordering::Relaxed) * 100 / timeline.duration();
         let (at, before) = last.get();
         if before < 0 || (percent != before && at.elapsed().as_millis() >= 100) {
@@ -966,7 +979,16 @@ fn produce(
     )?;
     storage
         .export(parent, &name, bytes, |path| {
-            media::export_project(&copy.source, path, &timeline, &levels, &options, gif, tick)?;
+            let film = |options: &media::ProjectTrial| {
+                let ends = || heavy(options, path) || tick(options);
+                media::export_project(&copy.source, path, &timeline, &levels, options, gif, ends)
+            };
+            let mut made = film(&options);
+            if heavy(&options, path) {
+                options.steady = None;
+                made = film(&options);
+            }
+            made?;
             if gif.is_none() {
                 // Read the file back before it gets its public name.
                 let length = media::Frames::open(path, None)?.length(path)?;
@@ -1440,6 +1462,7 @@ mod tests {
                 fps: 0,
                 kbps: 0,
                 checked: false,
+                advised: false,
                 instead: None,
                 exported: None,
                 found: None,
@@ -1920,6 +1943,59 @@ mod tests {
             fs::read(work.join(crate::video_project::SOURCE)).unwrap(),
             original
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// It stands still in every passage that is tried, and is all noise between them.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_film_livelier_than_its_passages_keeps_to_its_rate() {
+        let root = scratch("lively");
+        let (work, folder) = (root.join("work"), root.join("exports"));
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        for dir in [store.data, store.temp, &work, &folder] {
+            fs::create_dir(dir).unwrap();
+        }
+        let mut session = owner(&work, "lively", 714);
+        let source = work.join(crate::video_project::SOURCE);
+        let mut writer =
+            media::Writer::create(&source, (640, 360), (640, 360), 10, &[], 6.).unwrap();
+        let mut noise = 1_u32;
+        for n in 0..100 {
+            let mut pixels = vec![40; 640 * 360 * 4];
+            if !(4..16).contains(&(n % 20)) {
+                pixels.fill_with(|| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (noise >> 24) as u8
+                });
+            }
+            writer.video(&pixels, n * SECOND / 10).unwrap();
+        }
+        writer.finish().unwrap();
+        let project = Arc::make_mut(&mut session.project);
+        project.audio.clear();
+        project.size = (640, 360);
+        project.duration = 10 * SECOND;
+        project.sha256 = crate::video_project::digest(&fs::File::open(&source).unwrap()).unwrap();
+        session.editor = Arc::new(Editor::new(&session.project));
+        session.view.name = "film.mp4".into();
+        session.screen.fps.store(10, Ordering::SeqCst);
+        *session.source.write().unwrap() =
+            Some(WorkingCopy::resume(&work, (*session.project).clone()).unwrap());
+        WINDOWS.lock().unwrap().push(session);
+        check("lively", "initial").unwrap();
+        let (told, steady) = with_session("lively", |s| s.rate()).unwrap();
+        assert_eq!(steady, Some(80));
+        assert!(told < 500_000, "{told}");
+        produce("lively", &store, &folder, None, 0, |_| ()).unwrap();
+        WINDOWS.lock().unwrap().retain(|s| s.draft != 714);
+        let made = fs::metadata(folder.join("film.mp4")).unwrap().len() * 8 / 10;
+        println!("{told} b/s told, {made} made");
+        // The 2 Mbit/s of the settings, with what an encoder that aims at a rate can exceed it by.
+        assert!((1_000_000..2_600_000).contains(&made), "{made}");
         fs::remove_dir_all(root).unwrap();
     }
 

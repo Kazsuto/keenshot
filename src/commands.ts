@@ -479,6 +479,8 @@ export type ProjectView = {
   kbps: number;
   /** `checkExport` has answered for the MP4 as it is set. Before, its rate and its weight are the most they can be. */
   checked: boolean;
+  /** Its rate and its weight come from passages of the film, not from the most its settings allow. */
+  advised: boolean;
   /** This PC doesn't write that MP4, but these, if any. */
   instead: Movie[] | null;
   /** The last file exported from this window. */
