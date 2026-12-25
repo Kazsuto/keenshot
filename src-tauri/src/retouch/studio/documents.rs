@@ -1084,11 +1084,7 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             return current(app, label);
         }
         Action::KeepVoice { from } => {
-            let stereo = voice::keep(label, from)?;
-            return hold(window, &stereo).or_else(|error| {
-                voice::put_back(label, from, stereo)?;
-                Err(error)
-            });
+            return voice::keep(label, from, |stereo| hold(window, stereo));
         }
         Action::DropVoice => {
             voice::forget(label);

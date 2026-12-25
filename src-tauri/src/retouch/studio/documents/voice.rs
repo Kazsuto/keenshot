@@ -2,46 +2,53 @@
 //! did, on the clock Windows dates the packets with: the voice is cut there, whatever the time everything took.
 use super::*;
 use crate::audio::{Input, Packet, Source};
-use crate::media::{boundary, sample_at, RATE};
+use crate::media::{sample_at, RATE};
+use crate::record::project::sync::{nearest, ActiveTime, Sound};
 use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 
 /// The microphone is open for a moment before the film starts.
 const MOST: i64 = sounds::LONGEST + 60 * SECOND;
-/// Windows dates its packets to a few milliseconds: the voice can be that late before a hole is filled.
-const HOLE: i64 = SECOND / 20;
 
 struct Voice {
     label: String,
     stop: Arc<AtomicBool>,
-    thread: JoinHandle<Heard>,
+    /// Gone while what it heard joins the project: the place stays taken, for another try.
+    thread: Option<JoinHandle<Heard>>,
 }
 
 /// The one microphone, for all the windows.
 static VOICE: Mutex<Option<Voice>> = Mutex::new(None);
 
-/// What the microphone gave, without holes.
+/// What the microphone gave, placed on the clock of the PC like the sounds of a recorded project.
 #[derive(Default)]
 struct Heard {
     from: i64,
     stereo: Vec<i16>,
+    clock: ActiveTime,
+    sound: Sound,
 }
 
 impl Heard {
-    fn add(&mut self, packet: &Packet) {
-        if self.stereo.is_empty() {
+    fn add(&mut self, packet: Packet) {
+        if !self.clock.running() {
+            if self.clock.start(packet.at).is_err() {
+                return;
+            }
             self.from = packet.at;
         }
-        let room = 2 * sample_at(MOST);
-        // From the start, not from the packet before: short holes add up.
-        let late = packet.at - self.from - boundary(self.stereo.len() as i64 / 2, RATE);
-        if late > HOLE {
-            let hole = 2 * sample_at(late.min(MOST));
-            self.stereo.resize((self.stereo.len() + hole).min(room), 0);
+        let at = nearest((packet.at - self.from).min(MOST), RATE);
+        let mut written = self.stereo.len() as i64 / 2;
+        // A long hole is filled first: a packet that far ahead would be refused.
+        if at - written > i64::from(RATE) {
+            self.stereo.resize(2 * at as usize, 0);
+            written = at;
         }
-        let left = room - self.stereo.len();
-        self.stereo
-            .extend(&packet.stereo[..packet.stereo.len().min(left)]);
+        self.sound.put(&self.clock, written, packet);
+        let ready = self.sound.take(self.sound.samples.len());
+        if self.stereo.len() < 2 * sample_at(MOST) {
+            self.stereo.extend(ready);
+        }
     }
 
     /// What was said since `start`, on the same clock.
@@ -69,7 +76,7 @@ fn listen(source: &Source, stop: &AtomicBool, tell: impl Fn(f32)) -> Heard {
         // Asked before the last packets are read, so none of them is left behind.
         let (lost, stopped) = (source.lost(), stop.load(Ordering::SeqCst));
         for packet in source.packets() {
-            heard.add(&packet);
+            heard.add(packet);
         }
         if lost {
             tell(-1.);
@@ -86,49 +93,32 @@ fn listen(source: &Source, stop: &AtomicBool, tell: impl Fn(f32)) -> Heard {
 }
 
 fn begin(label: &str, source: Source, tell: impl Fn(f32) + Send + 'static) -> Result<(), String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let halt = stop.clone();
-    place(label, stop, move || listen(&source, &halt, tell))
-}
-
-/// Puts back what could not be kept, for another try.
-pub(super) fn put_back(label: &str, start: i64, stereo: Vec<i16>) -> Result<(), String> {
-    let from = start;
-    place(label, Arc::default(), move || Heard { from, stereo })
-}
-
-fn place(
-    label: &str,
-    stop: Arc<AtomicBool>,
-    run: impl FnOnce() -> Heard + Send + 'static,
-) -> Result<(), String> {
     let mut voice = VOICE.lock().map_err(text)?;
     if voice.is_some() {
         return Err("recording".into());
     }
+    let stop = Arc::new(AtomicBool::new(false));
     *voice = Some(Voice {
         label: label.into(),
-        stop,
-        thread: thread::spawn(run),
+        stop: stop.clone(),
+        thread: Some(thread::spawn(move || listen(&source, &stop, tell))),
     });
     drop(voice);
     // The window can close while the microphone opens, and nothing would ever end the recording.
     with_session(label, |_| ()).inspect_err(|_| forget(label))
 }
 
-/// Takes the recording of this window back, without waiting for the microphone.
-fn end(label: &str) -> Option<Voice> {
-    let mut voice = VOICE
+fn slot() -> std::sync::MutexGuard<'static, Option<Voice>> {
+    VOICE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let voice = voice.take_if(|voice| voice.label == label)?;
-    voice.stop.store(true, Ordering::SeqCst);
-    Some(voice)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Ends the recording of this window, if there is one, and keeps nothing of it.
+/// Ends the recording of this window, if there is one, and keeps nothing of it. It does not wait for the microphone.
 pub(super) fn forget(label: &str) {
-    drop(end(label));
+    if let Some(voice) = slot().take_if(|voice| voice.label == label) {
+        voice.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(super) fn record(window: &WebviewWindow, preview: &str) -> Result<(), String> {
@@ -148,14 +138,46 @@ pub(super) fn record(window: &WebviewWindow, preview: &str) -> Result<(), String
     })
 }
 
-/// Ends the recording of this window, and gives what was said since the film started.
-pub(super) fn keep(label: &str, start: i64) -> Result<Vec<i16>, String> {
-    let voice = end(label).ok_or("no voice")?;
-    voice
-        .thread
+/// Ends the recording of this window, and gives `hold` what was said since the film started. What `hold` refuses stays
+/// here, for another try.
+pub(super) fn keep<T>(
+    label: &str,
+    start: i64,
+    hold: impl FnOnce(&[i16]) -> Result<T, String>,
+) -> Result<T, String> {
+    let thread = {
+        let mut slot = slot();
+        let voice = slot.as_mut().filter(|voice| voice.label == label);
+        let voice = voice.ok_or("no voice")?;
+        voice.stop.store(true, Ordering::SeqCst);
+        voice.thread.take().ok_or("recording")?
+    };
+    let said = thread
         .join()
-        .map_err(|_| "the microphone failed")?
-        .since(start)
+        .map_err(|_| "the microphone failed".into())
+        .and_then(|heard| heard.since(start));
+    let (held, left) = match said {
+        Ok(stereo) => match hold(&stereo) {
+            Ok(held) => (Ok(held), None),
+            Err(error) => (Err(error), Some(stereo)),
+        },
+        Err(error) => (Err(error), None),
+    };
+    // Nothing to end when the window closed meanwhile.
+    let mut slot = slot();
+    let voice = slot.take_if(|voice| voice.label == label && voice.thread.is_none());
+    if let (Some(voice), Some(stereo)) = (voice, left) {
+        let heard = Heard {
+            from: start,
+            stereo,
+            ..Default::default()
+        };
+        *slot = Some(Voice {
+            thread: Some(thread::spawn(move || heard)),
+            ..voice
+        });
+    }
+    held
 }
 
 #[cfg(test)]
@@ -177,7 +199,7 @@ mod tests {
         let day = 7 * 86_400 * SECOND;
         for (n, value) in [(0, 1), (1, 2), (2, 3), (3, 4), (23, 5), (24, 6)] {
             // Windows is never exact to the tick.
-            feed.push(day + n * PART + n % 3 * 700, 0, &part(value));
+            feed.push(day + n * PART + n % 3 * 700, 480 * n as u64, &part(value));
         }
         feed.unplug();
         let told = Mutex::new(Vec::new());
@@ -187,8 +209,9 @@ mod tests {
         assert_eq!(*told.lock().unwrap(), [-1.]);
         let since = |start| {
             let heard = Heard {
+                from: heard.from,
                 stereo: heard.stereo.clone(),
-                ..heard
+                ..Default::default()
             };
             heard.since(start).map(|said| {
                 let said = said.as_chunks::<960>().0.iter().map(|part| part[480]);
@@ -205,17 +228,28 @@ mod tests {
         for never in [day + SECOND, i64::MAX] {
             assert_eq!(since(never).unwrap_err(), "no voice", "{never}");
         }
-        // Holes too short to be filled one by one end up filled all the same.
-        let mut late = Heard::default();
-        for n in 0..100 {
-            late.add(&Packet {
-                at: n * 3 * PART,
-                position: 0,
-                discontinuity: false,
-                stereo: part(7),
-            });
+        let voice = |count: u64, ticks: i64, step: u64| {
+            let mut heard = Heard::default();
+            for n in 0..count {
+                heard.add(Packet {
+                    at: day + n as i64 * ticks,
+                    position: n * step,
+                    discontinuity: false,
+                    stereo: part(7),
+                });
+            }
+            let ends = (count as i64 - 1) * ticks + PART;
+            let off = heard.stereo.len() as i64 / 2 - nearest(ends, RATE);
+            assert!(off.abs() <= 48, "{off} samples from the film");
+            heard.stereo
+        };
+        // Holes that are short keep their place too, and add nothing up.
+        assert_eq!(voice(100, 3 * PART, 3 * 480)[960..2880], [0; 1920]);
+        // A microphone a little slower or faster than the PC follows the film, and no word is torn.
+        for drift in [-20, 20] {
+            let said = voice(6000, PART + drift, 480);
+            assert!(said.iter().all(|value| *value == 7), "{drift}");
         }
-        assert!(late.stereo.len() as i64 / 960 > 298 - HOLE / PART);
         // A muted microphone gives zeros.
         let muted = Heard {
             stereo: part(0),
@@ -244,13 +278,33 @@ mod tests {
         };
         start("speaking").unwrap();
         assert_eq!(start("speaking").unwrap_err(), "recording");
-        assert_eq!(keep("other", 0).unwrap_err(), "no voice");
+        let keep =
+            |label, hold: fn(&[i16]) -> Result<Vec<i16>, String>| super::keep(label, 5, hold);
+        assert_eq!(keep("other", |_| unreachable!()).unwrap_err(), "no voice");
         forget("other");
         assert!(VOICE.lock().unwrap().is_some());
-        assert_eq!(keep("speaking", 0).unwrap_err(), "no voice");
-        assert!(silent(), "kept");
-        put_back("speaking", 5, vec![1, 2]).unwrap();
-        assert_eq!(keep("speaking", 5).unwrap(), [1, 2], "another try");
+        assert_eq!(
+            keep("speaking", |_| unreachable!()).unwrap_err(),
+            "no voice"
+        );
+        assert!(silent() && VOICE.lock().unwrap().is_none(), "kept");
+        let feed = Feed::default();
+        let source = feed.timed();
+        feed.push(5, 0, &[1, 2]);
+        begin("speaking", source, |_| ()).unwrap();
+        // The place is taken until the project holds the voice, and after a refusal.
+        let refused = keep("speaking", |_| {
+            let source = Feed::default().timed();
+            assert_eq!(begin("other", source, |_| ()).unwrap_err(), "recording");
+            assert_eq!(
+                super::keep("speaking", 5, |_| Ok(())).unwrap_err(),
+                "recording"
+            );
+            Err("full".into())
+        });
+        assert_eq!(refused.unwrap_err(), "full");
+        assert_eq!(start("other").unwrap_err(), "recording");
+        assert_eq!(keep("speaking", |said| Ok(said.to_vec())).unwrap(), [1, 2]);
         start("speaking").unwrap();
         WINDOWS.lock().unwrap().retain(|s| s.draft != 731);
         forget("speaking");

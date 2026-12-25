@@ -141,10 +141,11 @@ export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd
 
 /** What a cut of `range` does to the sounds that start inside. */
 export function SoundsMoved({ edit, range }: { edit: Edit; range: Span }) {
-  const starts = edit.sounds.flatMap(([span]) => span && range.start < span.start && span.start < range.end ? [span.start - range.start] : []);
+  // Nothing follows a removed end, for a sound that starts with it either.
+  const end = range.end === edit.duration;
+  const starts = edit.sounds.flatMap(([span]) => span && (range.start < span.start || end && range.start === span.start) && span.start < range.end ? [span.start - range.start] : []);
   if (!starts.length || range.end - range.start >= edit.duration) return null;
-  // Nothing follows a removed end.
-  if (range.end === edit.duration) return <p role="status">{t("project.soundsGone").replace("{n}", String(starts.length))}</p>;
+  if (end) return <p role="status">{t("project.soundsGone").replace("{n}", String(starts.length))}</p>;
   return <p role="status">{t("project.soundsMoved").replace("{n}", String(starts.length)).replace("{time}", lasts(Math.max(...starts)))}</p>;
 }
 

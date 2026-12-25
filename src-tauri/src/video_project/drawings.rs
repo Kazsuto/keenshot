@@ -531,20 +531,25 @@ pub(crate) fn keep(
 
 /// Whether `keep` would find room for `more` bytes. The pictures that were pasted for those `used` names are not counted.
 pub(crate) fn fits(folder: &Path, more: u64, used: &[String]) -> Result<bool, String> {
-    let mut size = more + HEAD as u64;
+    let (mut size, mut write) = (more + HEAD as u64, more);
     if occupied(&folder.join(NAME))? {
         let file = patiently(|| member(folder, NAME))?;
         let records = Records::of(&file)?;
         let used: HashSet<_> = used
             .iter()
+            .chain(&records.last_loose)
             .filter_map(|name| records.found.get(name))
             .collect();
         size += used
             .iter()
             .map(|at| at.end - at.start + HEAD as u64)
             .sum::<u64>();
+        // The file is written again beside itself.
+        if records.end + more + HEAD as u64 > MAX_FILE || records.count >= MAX_RECORDS {
+            write = size;
+        }
     }
-    Ok(size <= MAX_FILE && storage::check_space(folder, more).is_ok())
+    Ok(size <= MAX_FILE && storage::check_space(folder, write).is_ok())
 }
 
 fn part(folder: &Path) -> std::path::PathBuf {
@@ -924,6 +929,8 @@ pub(crate) mod tests {
         assert!(!fits(&dir, 4096, &everything().unwrap()).unwrap());
         assert!(fits(&dir, 4096, std::slice::from_ref(&used)).unwrap());
         assert!(!fits(&dir, MAX_FILE, &[]).unwrap());
+        // The picture that was pasted last stays as well, its drawing may be on its way.
+        assert!(!fits(&dir, MAX_FILE - HEAD as u64, &[]).unwrap());
         assert_eq!(
             Records::of(&File::open(dir.join(NAME)).unwrap())
                 .unwrap()
