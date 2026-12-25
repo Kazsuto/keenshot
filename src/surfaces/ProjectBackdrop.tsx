@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
-import { type Backdrop, DRAW_FULL, type ProjectChange, type ProjectView, projectDrawing } from "../commands";
+import { type Backdrop, call, DRAW_FULL, type ProjectChange, type ProjectView, projectDrawing } from "../commands";
 import { encoded, type Size } from "../editor/board";
 import { MINE } from "../editor/ColorPicker";
 import { DEFAULT_ID, DEFAULT_STYLE, type Format, type Style, paintUnder, pictureOf, sanitizeStyle } from "../editor/style";
@@ -46,6 +46,12 @@ async function painted(style: Style, [w, h]: Size, picture: ImageBitmap | null) 
   return projectDrawing(await encoded(ctx.getImageData(0, 0, w, h)));
 }
 
+/** Which wallpaper this PC has now. The project gets no path: only a print of it. */
+async function wallpaperPrint() {
+  const stamp = new TextEncoder().encode(await call("wallpaper_stamp"));
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", stamp)), (n) => n.toString(16).padStart(2, "0")).join("");
+}
+
 /** What the project keeps of a look. The background is painted again only when it changes. */
 async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Size): Promise<Backdrop> {
   const { fill, effect, strength, format, align, padding, inset, insetColor, radius, shadow, opacity } = style;
@@ -55,14 +61,14 @@ async function backdropOf({ style, cover, blurred }: Look, edit: Edit, size: Siz
     radius, shadow, opacity, blur: strength,
   };
   if (blurred) return base;
-  const paint = { fill, effect, strength, size: sheet(edit, size, format) };
+  const paint = { fill, effect, strength, size: sheet(edit, size, format), wallpaper: fill.kind === "wallpaper" ? await wallpaperPrint() : undefined };
   if (saved?.picture) {
     const before = lookOf(saved).style;
     const same = JSON.stringify([before.fill, before.effect, before.strength, saved.paint?.size]) === JSON.stringify([fill, effect, strength, paint.size]);
-    if (same) return { ...base, picture: saved.picture, paint };
-    // Its picture is not on this computer any more: the project keeps the one it has.
-    const gone = fill.kind === "picture" && JSON.stringify(fill) === JSON.stringify(before.fill) && !(await pictureOf(fill));
-    if (gone) return { ...base, picture: saved.picture, paint: saved.paint };
+    // Its picture is not on this computer, or the wallpaper is another one now: the project keeps the one it has.
+    const gone = async () => JSON.stringify(fill) === JSON.stringify(before.fill)
+      && (fill.kind === "picture" ? !(await pictureOf(fill)) : paint.wallpaper !== saved.paint?.wallpaper);
+    if (same || (await gone())) return { ...base, picture: saved.picture, paint: saved.paint };
   }
   return { ...base, picture: await painted(style, paint.size, await pictureOf(fill, true)), paint };
 }
@@ -86,10 +92,12 @@ export function ProjectBackdrop({ edit, size, busy, onChange, onDone, onSaving, 
     setFailed(undefined);
     setDraft((now) => ({ ...((now === undefined ? saved : now) ?? FIRST), ...patch }));
   };
+  /** The film is where it is now, not where it was when the setting changed. */
+  const send = useEffectEvent(onChange);
   const save = async (draft: Look | null) => {
     setRunning(true);
     try {
-      if (JSON.stringify(draft) !== JSON.stringify(saved)) await onChange({ backdrop: draft && (await backdropOf(draft, edit, size)) });
+      if (JSON.stringify(draft) !== JSON.stringify(saved)) await send({ backdrop: draft && (await backdropOf(draft, edit, size)) });
     } catch (error) {
       console.error(error);
       setLeaving(false);

@@ -1512,7 +1512,37 @@ pub(crate) fn fitted_width((w, h): (u32, u32), width: u32) -> (u32, u32) {
 
 /// Two of the four channels of a pixel, to count them at once in one integer.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub(crate) const PAIR: u32 = 0x00ff_00ff;
+const PAIR: u32 = 0x00ff_00ff;
+
+/// `share` of 256 of the pixel `b`, and the rest of `a`.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn mixed(a: u32, b: u32, share: u32) -> u32 {
+    let low = ((a & PAIR) * (256 - share) + (b & PAIR) * share) >> 8;
+    let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
+    (low & PAIR) | (high & !PAIR)
+}
+
+/// Calls `paint` with each row of a picture, on several threads.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn each_row(
+    pixels: &mut [u8],
+    width: u32,
+    paint: impl Fn(usize, &mut [[u8; 4]]) + Sync,
+) {
+    let row = width as usize * 4;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let band = (pixels.len() / row).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (n, rows) in pixels.chunks_mut(band * row).enumerate() {
+            let paint = &paint;
+            scope.spawn(move || {
+                for (i, line) in rows.chunks_exact_mut(row).enumerate() {
+                    paint(n * band + i, line.as_chunks_mut::<4>().0);
+                }
+            });
+        }
+    });
+}
 
 /// Enlarge a fractional part of an already protected picture. A blend of
 /// two equal colours is that exact colour, so a black mask stays black.
@@ -1594,34 +1624,15 @@ pub(crate) fn resample(
     } else {
         (rows, columns)
     };
-    let blend = |a: u32, b: u32, share: u32| {
-        let low = ((a & PAIR) * (256 - share) + (b & PAIR) * share) >> 8;
-        let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
-        (low & PAIR) | (high & !PAIR)
-    };
     let mut out = vec![0; ow as usize * oh as usize * 4];
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let band = lines.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        for (out, lines) in out
-            .chunks_mut(band * ow as usize * 4)
-            .zip(lines.chunks(band))
-        {
-            let dots = &dots;
-            scope.spawn(move || {
-                for (line, &(near, far, between)) in
-                    out.chunks_exact_mut(ow as usize * 4).zip(lines)
-                {
-                    let line = line.as_chunks_mut::<4>().0;
-                    for (pixel, &(first, second, share)) in line.iter_mut().zip(dots) {
-                        let read = |line: usize| {
-                            let (a, b) = (source[line + first], source[line + second]);
-                            blend(u32::from_le_bytes(a), u32::from_le_bytes(b), share)
-                        };
-                        *pixel = blend(read(near), read(far), between).to_le_bytes();
-                    }
-                }
-            });
+    each_row(&mut out, ow, |line, pixels| {
+        let (near, far, between) = lines[line];
+        for (pixel, &(first, second, share)) in pixels.iter_mut().zip(&dots) {
+            let read = |line: usize| {
+                let (a, b) = (source[line + first], source[line + second]);
+                mixed(u32::from_le_bytes(a), u32::from_le_bytes(b), share)
+            };
+            *pixel = mixed(read(near), read(far), between).to_le_bytes();
         }
     });
     Ok(out)
@@ -1669,30 +1680,21 @@ fn averaged(
     dots: &[Vec<(usize, u32)>],
     width: u32,
 ) -> Vec<u8> {
-    let row = width as usize * 4;
-    let mut out = vec![0; lines.len() * row];
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let band = lines.len().div_ceil(workers).max(1);
-    std::thread::scope(|scope| {
-        for (out, lines) in out.chunks_mut(band * row).zip(lines.chunks(band)) {
-            scope.spawn(move || {
-                for (line, down) in out.chunks_exact_mut(row).zip(lines) {
-                    for (pixel, across) in line.as_chunks_mut::<4>().0.iter_mut().zip(dots) {
-                        let (mut low, mut high) = (0, 0);
-                        for &(line, tall) in down {
-                            let (mut even, mut odd) = (0, 0);
-                            for &(dot, wide) in across {
-                                let pixel = u32::from_le_bytes(source[line + dot]);
-                                even += (pixel & PAIR) * wide;
-                                odd += ((pixel >> 8) & PAIR) * wide;
-                            }
-                            low += ((even >> 8) & PAIR) * tall;
-                            high += ((odd >> 8) & PAIR) * tall;
-                        }
-                        *pixel = (((low >> 8) & PAIR) | (high & !PAIR)).to_le_bytes();
-                    }
+    let mut out = vec![0; lines.len() * width as usize * 4];
+    each_row(&mut out, width, |line, pixels| {
+        for (pixel, across) in pixels.iter_mut().zip(dots) {
+            let (mut low, mut high) = (0, 0);
+            for &(line, tall) in &lines[line] {
+                let (mut even, mut odd) = (0, 0);
+                for &(dot, wide) in across {
+                    let pixel = u32::from_le_bytes(source[line + dot]);
+                    even += (pixel & PAIR) * wide;
+                    odd += ((pixel >> 8) & PAIR) * wide;
                 }
-            });
+                low += ((even >> 8) & PAIR) * tall;
+                high += ((odd >> 8) & PAIR) * tall;
+            }
+            *pixel = (((low >> 8) & PAIR) | (high & !PAIR)).to_le_bytes();
         }
     });
     out

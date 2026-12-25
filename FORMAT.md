@@ -270,7 +270,7 @@ The `project.json` of a video project can give the film a format, a background a
 | `backdrop.align` | number | Where the film is in its room, or with `cover` the part it keeps: 0 to 8, row by row from the top left. |
 | `backdrop.padding`, `backdrop.inset` | number | The width of the margin, then of a plain band around the film, 0 to 200. |
 | `backdrop.insetColor` | array | Red, green and blue of the band, 0 to 255. |
-| `backdrop.radius` | number | Radius of the outer corners, 0 to 50. Inside a band, the film keeps square corners. |
+| `backdrop.radius` | number | Radius of the outer corners, 0 to 50. Inside a band, the corners of the film follow the same curve: their radius is this one less the width of the band. |
 | `backdrop.shadow` | string | `none`, `spread` or `hug`. |
 | `backdrop.opacity` | number | Opacity of the shadow in percent, 20 to 100. |
 | `backdrop.picture` | string | The SHA-256 of the background in `drawings.bin`, in 64 lowercase hexadecimal digits: a PNG and nothing else. It covers the whole film from its centre, whatever its shape. Left out, the background is the film itself, blurred. |

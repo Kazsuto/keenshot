@@ -905,6 +905,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_background_that_is_lost_leaves_the_film_and_its_format() {
+        let dir = scratch("background");
+        let mut project = fixture(&dir);
+        let body = flat((40, 30), [0, 0, 255, 255]);
+        let picture = add(&dir, &body, project.size).unwrap();
+        project.backdrop = Some(backdrop::Backdrop {
+            format: backdrop::Format::Tall,
+            cover: true,
+            opacity: 100,
+            blur: 5,
+            picture: Some(picture.clone()),
+            ..Default::default()
+        });
+        assert!(checked(&dir, &project).unwrap().is_some());
+        // Saved, and tidied, the project keeps it.
+        let saved = dir.join("saved");
+        fs::create_dir(&saved).unwrap();
+        copy(&dir, &saved, project.records()).unwrap();
+        assert_eq!(read(&saved, &picture).unwrap()[4..], body);
+        lay(&dir, "rect", [0, 0, 8, 8], [255, 0, 0, 255]);
+        Trim::prepare(&dir, &[&project])
+            .unwrap()
+            .apply(&dir)
+            .unwrap();
+        let whole = fs::read(dir.join(NAME)).unwrap();
+        assert_eq!(whole.len(), HEAD + body.len());
+        assert!(!salvage(&dir, &mut project.clone(), false).unwrap());
+        for bytes in [[&whole[..whole.len() - 1], b"x"].concat(), Vec::new()] {
+            fs::write(dir.join(NAME), bytes).unwrap();
+            assert_eq!(checked(&dir, &project).unwrap_err(), "missing background");
+            let mut film = project.clone();
+            assert!(salvage(&dir, &mut film, false).unwrap());
+            assert!(film.timeline().is_ok());
+            let mut left = project.backdrop.clone().unwrap();
+            left.picture = None;
+            assert_eq!(film.backdrop, Some(left));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn two_drawings_made_at_once_are_both_kept() {
         let dir = scratch("at-once");
         let film = (320, 180);

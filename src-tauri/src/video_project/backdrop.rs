@@ -183,28 +183,8 @@ fn covered([x, y, w, h]: Area, radius: f64, [px, py]: [f64; 2]) -> f64 {
 
 /// `share` of 256 of `over`, and the rest of what is there.
 fn mix(under: &mut [u8; 4], over: [u8; 4], share: u32) {
-    const PAIR: u32 = media::PAIR;
     let (a, b) = (u32::from_le_bytes(*under), u32::from_le_bytes(over));
-    let low = (a & PAIR) * (256 - share) + (b & PAIR) * share;
-    let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
-    *under = (((low >> 8) & PAIR) | (high & !PAIR)).to_le_bytes();
-}
-
-/// Calls `paint` with each row of a picture, on several threads.
-fn rows(pixels: &mut [u8], width: u32, paint: impl Fn(usize, &mut [[u8; 4]]) + Sync) {
-    let row = width as usize * 4;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let band = (pixels.len() / row).div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for (n, rows) in pixels.chunks_mut(band * row).enumerate() {
-            let paint = &paint;
-            scope.spawn(move || {
-                for (i, line) in rows.chunks_exact_mut(row).enumerate() {
-                    paint(n * band + i, line.as_chunks_mut::<4>().0);
-                }
-            });
-        }
-    });
+    *under = media::mixed(a, b, share).to_le_bytes();
 }
 
 /// What lies under the film and never moves, in the colours of a video.
@@ -216,8 +196,8 @@ struct Under {
 }
 
 type Key = (PathBuf, Backdrop, (u32, u32), (u32, u32));
-/// The last one made: each portion and each still of the preview asks for the same.
-static LAST: Mutex<Option<(Key, Arc<Under>)>> = Mutex::new(None);
+/// The last two made: a still and a portion of the preview ask for the same, each at its own size.
+static LAST: Mutex<Vec<(Key, Arc<Under>)>> = Mutex::new(Vec::new());
 
 /// The film in its surroundings, for the pictures of one rendering.
 pub(crate) struct Scene<'a> {
@@ -246,11 +226,12 @@ impl<'a> Scene<'a> {
         let mut last = LAST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let under = match &*last {
-            Some((known, under)) if *known == key => under.clone(),
-            _ => {
+        let under = match last.iter().find(|(known, _)| *known == key) {
+            Some((_, under)) => under.clone(),
+            None => {
                 let under = Arc::new(Under::new(folder, backdrop, &place, size)?);
-                *last = Some((key, under.clone()));
+                last.insert(0, (key, under.clone()));
+                last.truncate(2);
                 under
             }
         };
@@ -281,28 +262,29 @@ impl<'a> Scene<'a> {
         [at[0], at[1], side[0], side[1]]
     }
 
-    /// The part `shown` of the film, soft, over the whole picture.
+    /// The film, soft, over the whole picture. A zoom on the film alone leaves it as it is.
     fn blurred(
         &self,
         pixels: &[u8],
-        shown: Area,
         enlarged: impl Fn(&[u8], (u32, u32)) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<u8>, String> {
         let (w, h) = self.place.whole;
         let scale = SMALL / f64::from(w.min(h));
         let small = [w, h].map(|side| (f64::from(side) * scale).round() as u32);
         let small = (small[0], small[1]);
-        let film = self.reframe.turned((shown[2] as u32, shown[3] as u32));
-        let part = within(shown, self.reframe.back(cover(film, small)));
+        let (source, kept) = (self.source, self.kept);
+        let film = self.reframe.turned((kept[2] as u32, kept[3] as u32));
+        let part = within(kept, self.reframe.back(cover(film, small)));
         // Some of its pixels are enough: the blur hides the others.
         let some = (small.0 * 4, small.1 * 4);
-        let (source, kept) = (self.source, self.kept);
         let film = media::resample(pixels, source, kept, part, some, self.reframe, false)?;
         let all = [0., 0., f64::from(some.0), f64::from(some.1)];
         let film = media::resample(&film, some, all, all, small, &Reframe::default(), true)?;
         let film = RgbaImage::from_raw(small.0, small.1, film).ok_or("truncated picture")?;
         let blur = 0.8 + 0.4 * f32::from(self.backdrop.blur);
-        enlarged(image::imageops::fast_blur(&film, blur).as_raw(), small)
+        // Not `fast_blur`: it rounds small strengths to the same few.
+        let film = image::DynamicImage::from(film).blur(blur).into_rgba8();
+        enlarged(film.as_raw(), small)
     }
 
     /// One picture. `pixels` are those of the source, already protected. `crop` is what a zoom shows of it, and with
@@ -342,7 +324,7 @@ impl<'a> Scene<'a> {
             Some(ground) if seen == still => ground.clone(),
             Some(ground) => enlarged(ground, size)?,
             None => {
-                let mut out = self.blurred(pixels, shown, enlarged)?;
+                let mut out = self.blurred(pixels, enlarged)?;
                 let shade = &self.under.shade;
                 if seen == still {
                     darken(&mut out, size.0, shade);
@@ -352,15 +334,16 @@ impl<'a> Scene<'a> {
                 out
             }
         };
-        let radius = f64::from(self.backdrop.radius) * self.place.unit * scale[0];
-        let banded = self.backdrop.inset > 0;
-        if banded {
+        let film = moved(self.place.film);
+        let mut radius = f64::from(self.backdrop.radius) * self.place.unit * scale[0];
+        if self.backdrop.inset > 0 {
             let [r, g, b] = self.backdrop.inset_color;
             let frame = moved(self.place.frame);
             let row = vec![[b, g, r, 255]; size.0 as usize];
             lay(&mut out, size, frame, radius, |_| &row);
+            // The film follows the curve of the band: its corners never go past it.
+            radius = (radius.min(frame[2] / 2.).min(frame[3] / 2.) - (film[0] - frame[0])).max(0.);
         }
-        let film = moved(self.place.film);
         let start = [film[0], film[1]].map(|n| n.floor().max(0.));
         let end = [
             (film[0] + film[2]).ceil().min(f64::from(size.0)),
@@ -380,7 +363,6 @@ impl<'a> Scene<'a> {
         let picture = media::resample(pixels, self.source, self.kept, part, area, reframe, true)?;
         let picture = picture.as_chunks::<4>().0;
         let (top, width) = (start[1] as usize, area.0 as usize);
-        let radius = if banded { 0. } else { radius };
         lay(&mut out, size, film, radius, |line| {
             &picture[(line - top) * width..]
         });
@@ -412,7 +394,7 @@ fn lay<'p>(
     let edge = radius + 1.;
     let from = ((x + edge).ceil().max(0.) as usize).clamp(left, right);
     let to = ((x + width - edge).floor().max(0.) as usize).clamp(from, right);
-    rows(out, w, |line, pixels| {
+    media::each_row(out, w, |line, pixels| {
         if !lines.contains(&line) || left >= right {
             return;
         }
@@ -440,7 +422,7 @@ fn darken(out: &mut [u8], width: u32, shade: &[u8]) {
         return;
     }
     let shade = shade.as_chunks::<4>().0;
-    rows(out, width, |line, pixels| {
+    media::each_row(out, width, |line, pixels| {
         let start = line * width as usize;
         for (pixel, dark) in pixels.iter_mut().zip(&shade[start..]) {
             if dark[0] > 0 {
@@ -481,7 +463,8 @@ impl Under {
                 let share = covered(frame, radius, [x, y].map(|n| f64::from(n) + 0.5));
                 image::Luma([(share * dark).round() as u8])
             });
-            let cast = image::imageops::fast_blur(&cast, (blur * unit) as f32).into_raw();
+            let cast = image::DynamicImage::from(cast).blur((blur * unit) as f32);
+            let cast = cast.into_luma8().into_raw();
             let cast: Vec<u8> = cast.into_iter().flat_map(|n| [n; 4]).collect();
             let all = [0., 0., f64::from(small.0), f64::from(small.1)];
             let part = [0., 0., f64::from(size.0) / less, f64::from(size.1) / less];
@@ -727,8 +710,17 @@ mod tests {
         (backdrop.padding, backdrop.inset, backdrop.radius) = (60, 30, 50);
         let out = compose(&backdrop, None, false);
         let film = backdrop.place(source).film;
-        assert_eq!(at(&out, film[0] as usize, film[1] as usize), [90, 90, 90]);
+        // Its corners follow those of the band.
+        assert_eq!(at(&out, film[0] as usize, film[1] as usize), [0, 255, 0]);
+        assert_eq!(
+            at(&out, film[0] as usize + 3, film[1] as usize + 3),
+            [90; 3]
+        );
         assert_eq!(at(&out, film[0] as usize - 2, 90), [0, 255, 0]);
+        backdrop.inset = 5;
+        let out = compose(&backdrop, None, false);
+        let film = backdrop.place(source).film;
+        assert_eq!(at(&out, film[0] as usize, film[1] as usize), blue);
         backdrop.inset = 0;
         let out = compose(&backdrop, None, false);
         let film = backdrop.place(source).film;
@@ -746,6 +738,21 @@ mod tests {
         assert!(corners
             .iter()
             .all(|c| *c != blue && c.iter().any(|&n| n > 60)));
+        // Enlarged alone, the film leaves it as it was.
+        assert_eq!(seen(&compose(&backdrop, corner, false), size)[1..], corners);
+        // Each strength is another one.
+        let blurs = (1..=10).map(|blur| {
+            compose(
+                &Backdrop {
+                    blur,
+                    ..backdrop.clone()
+                },
+                None,
+                false,
+            )
+        });
+        let blurs: Vec<_> = blurs.collect();
+        assert!(blurs.windows(2).all(|two| two[0] != two[1]));
         fs::remove_dir_all(folder).unwrap();
     }
 

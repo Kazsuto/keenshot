@@ -404,7 +404,7 @@ export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
 export type Backdrop = {
   format: "auto" | "16:9" | "1:1" | "9:16"; cover: boolean; align: number; padding: number; inset: number; insetColor: [number, number, number];
   radius: number; shadow: "none" | "spread" | "hug"; opacity: number; picture?: string; blur: number;
-  paint?: { fill: unknown; effect: unknown; strength: unknown; size: [number, number] };
+  paint?: { fill: unknown; effect: unknown; strength: unknown; size: [number, number]; wallpaper?: string };
 };
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
 export type Drawn = { span: Span; picture: string; enter?: number; exit?: number };
