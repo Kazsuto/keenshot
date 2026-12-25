@@ -271,7 +271,7 @@ fn literal(line: &str) -> String {
     let mark = line.starts_with(['#', '>', '+', '-', '=']);
     let (mut out, mut address) = (String::new(), 0);
     for (at, c) in line.char_indices() {
-        if at == 0 || line[..at].ends_with([' ', '(']) {
+        if at >= address {
             address = at + self::address(&line[at..]);
             if address > at {
                 out += &format!("<{}>", &line[at..address]);
@@ -292,13 +292,19 @@ fn literal(line: &str) -> String {
 
 /// How long the address is that starts `line`, without what ends the sentence.
 fn address(line: &str) -> usize {
-    let word = line.split([' ', '<', '>']).next().unwrap_or_default();
-    let web = word.starts_with("http://") || word.starts_with("https://");
-    let ends = |c: char| c.is_whitespace() || ".,;:!?)»\"'".contains(c);
-    if web {
-        word.trim_end_matches(ends).len()
-    } else {
-        0
+    if !line.starts_with("http://") && !line.starts_with("https://") {
+        return 0;
+    }
+    let ends = |c: char| c.is_whitespace() || "<>\"»".contains(c);
+    let mut word = line.split(ends).next().unwrap_or_default();
+    loop {
+        // One that closes a parenthesis of the address is part of it.
+        let extra = word.matches(')').count() > word.matches('(').count();
+        let end = |c: char| ".,;:!?'".contains(c) || c == ')' && extra;
+        match word.strip_suffix(end) {
+            Some(shorter) => word = shorter,
+            None => return word.len(),
+        }
     }
 }
 
@@ -484,7 +490,7 @@ mod tests {
             ),
             step(
                 1,
-                "See (https://a.b/x_y#/z?q=1&r), then https://a.b/<i>. C #",
+                "See (https://a.b/x_y#/z?q=1&r), then «\u{a0}https://a.b/c_(d)\u{a0}»<i>. C #",
             ),
             step(2, "12. of 13\n- a_b\n</ol><script>1</script>"),
         ];
@@ -493,7 +499,7 @@ mod tests {
             markdown("A <guide>\n#1", &steps),
             "# A \\<guide> #1\n\n\
              1. Open the \\*menu\\* \\[here\\](<http://a.b>) \\<b>\\\n   \\# then \\`wait\\` \\& go\n\n   ![1](1.jpg)\n\n\
-             2. See (<https://a.b/x_y#/z?q=1&r>), then <https://a.b/>\\<i>. C \\#\n\n   ![2](2.jpg)\n\n\
+             2. See (<https://a.b/x_y#/z?q=1&r>), then «\u{a0}<https://a.b/c_(d)>\u{a0}»\\<i>. C \\#\n\n   ![2](2.jpg)\n\n\
              3. 12\\. of 13\\\n   \\- a\\_b\\\n   \\</ol>\\<script>1\\</script>\n\n   ![3](3.jpg)\n"
         );
         let page = page(" ", "film & co", &steps);
