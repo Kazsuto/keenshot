@@ -323,6 +323,8 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - For a mark without a suggestion, go to the mark, choose **Zoom** beside **Marks** and draw the target.
 5. To hide something, select the whole passage where it shows and choose **Mask**. Leave a margin around it: the mask doesn't follow movement. A mask also hides the drawings under it. Move along the timeline to check the passage before you apply it. **Mute passage** silences every track over the selection.
 6. To speed up a wait or slow down a gesture, select the passage and choose **Speed**. It plays twice as fast until you set **Speed (×)** beside the picture, from 0.25 to 16. Pull the edges of its block under the timeline to change its length. Speeds can't overlap.
+   - Set **Gradual start** and **Gradual end** to change speed little by little. They count in the original take. **Watch the passage** plays it from one second before.
+   - **Find waits** looks through the whole take for moments of 3 seconds or more without sound, gestures or large changes on screen. They appear dashed under the timeline, with their length before and after, and stay out of the film until you choose **Accept**. Click one to play it as it is. **Refuse** removes it until your next search. A sound that never stops, such as music, hides the waits: mute its track first.
    - Voices keep their pitch. Beyond ×2 they get hard to follow: turn on **Mute this passage** to leave out all its sound, clicks included.
    - Zooms, masks and drawings stay on the same pictures, so they go by faster or slower too.
    - If the preview can't keep up with a very fast passage, it pauses, then goes on. The export isn't affected.

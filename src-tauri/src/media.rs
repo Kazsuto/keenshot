@@ -264,7 +264,7 @@ impl Writer {
         None
     }
 
-    fn open(
+    pub(crate) fn open(
         path: &Path,
         source: (u32, u32),
         size: (u32, u32),
@@ -1815,12 +1815,20 @@ impl ProjectTrial {
             if segment.steady() {
                 mix.length = shown;
             }
+            // A peak needs no stretched sound, only its place.
+            let mut step = (0, 0);
             while mix.taken < mix.length {
-                let offset = mix.taken;
                 let pcm = mix.take_until(mix.taken + RATE as usize / 10, &cancelled)?;
+                let from = step;
+                step = if mix.taken < mix.length {
+                    let at = segment.output_of(start + boundary(mix.taken as i64, RATE));
+                    (mix.taken, sample_at(at.clamp(a, b)) - sample_at(a))
+                } else {
+                    (mix.length, shown)
+                };
                 for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
-                    // A peak needs no stretched sound, only its place.
-                    let at = sample_at(a) + (offset + i) * shown / mix.length;
+                    let share = i * (step.1 - from.1) / (step.0 - from.0).max(1);
+                    let at = sample_at(a) + from.1 + share;
                     if muted
                         .get(muted.partition_point(|s| s.end <= at))
                         .is_some_and(|s| s.contains(&at))
@@ -1997,11 +2005,11 @@ impl Voice {
             }));
         }
         let begin = sample_at(segment.output.start);
-        let stretch = Stretch::new(
-            sample_at(segment.source.end - segment.source.start),
-            sample_at(segment.output.end) - begin,
-            sample_at(first) - begin,
-        );
+        let ends = segment.steps().map(|(source, output)| {
+            let read = sample_at(source.end - segment.source.start);
+            [read, sample_at(output.end) - begin]
+        });
+        let stretch = Stretch::new(ends.collect(), sample_at(first) - begin);
         // Never past the segment: what follows can be cut.
         let from = stretch.first();
         let start = kept + boundary(from as i64, RATE);
@@ -2024,7 +2032,7 @@ impl Voice {
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-fn merge_spans<T: Ord + Copy>(spans: &mut Vec<std::ops::Range<T>>) {
+pub(crate) fn merge_spans<T: Ord + Copy>(spans: &mut Vec<std::ops::Range<T>>) {
     spans.sort_unstable_by_key(|s| s.start);
     spans.dedup_by(|next, current| {
         if next.start > current.end {
@@ -3144,6 +3152,17 @@ pub(crate) mod tests {
             span,
             percent,
             muted: false,
+            enter: 0,
+            exit: 0,
+        }
+    }
+
+    /// Reached and left little by little.
+    fn eased(span: std::ops::Range<i64>, percent: u16, ramp: i64) -> crate::timeline::Speed {
+        crate::timeline::Speed {
+            enter: ramp,
+            exit: ramp,
+            ..speed(span, percent)
         }
     }
 
@@ -3162,6 +3181,12 @@ pub(crate) mod tests {
             speed(20 * SECOND..20 * SECOND + 40_000, 50),
             speed(21 * SECOND + 3..27 * SECOND, 1600),
         ];
+        // One reached from the first picture, one a cut goes through, and a slower one.
+        let ramps = vec![
+            eased(0..4 * SECOND, 1600, 2 * SECOND),
+            eased(odd + 5 * SECOND..14 * SECOND, 400, 3 * SECOND),
+            eased(20 * SECOND..21 * SECOND, 25, SECOND / 3),
+        ];
         for (fps, variable) in [(30, true), (60, false)] {
             let input = dir.join(format!("input-{fps}.mp4"));
             numbered_clip(&input, fps, variable);
@@ -3178,7 +3203,7 @@ pub(crate) mod tests {
                 let first = dates.partition_point(|date| *date < run.start);
                 (dates.partition_point(|date| *date <= source) - 1).max(first) as i64
             };
-            for speeds in [&twice, &many] {
+            for speeds in [&twice, &many, &ramps] {
                 let edit = Timeline::new(30 * SECOND, &cuts, speeds).unwrap();
                 let output = dir.join(format!("output-{fps}.mp4"));
                 render_project(&input, &output, &edit, &[]).unwrap();
@@ -3347,8 +3372,9 @@ pub(crate) mod tests {
             }
         }
         assert!(hidden > 0);
-        for percent in [40, 200, 400] {
-            let speeds = [speed(SECOND / 2..SECOND * 5 / 2, percent)];
+        // The secret is also in the ramps.
+        for (percent, ramp) in [(40, 0), (200, 0), (400, 0), (40, SECOND), (1600, SECOND)] {
+            let speeds = [eased(SECOND / 2..SECOND * 5 / 2, percent, ramp)];
             let edit = Timeline::new(3 * SECOND, &[], &speeds).unwrap();
             let shown = edit.shown(&secret.0).unwrap();
             for masked in [false, true] {
@@ -3451,16 +3477,19 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let levels = crate::retouch::project_levels(&path).unwrap();
-        for (percent, muted) in [
-            (50, false),
-            (150, false),
-            (200, false),
-            (1600, false),
-            (200, true),
+        for (percent, muted, ramp) in [
+            (50, false, 0),
+            (150, false, 0),
+            (200, false, 0),
+            (1600, false, 0),
+            (200, true, 0),
+            // The secret and the cut are in the ramps.
+            (50, false, 18 * tenth),
+            (200, false, 18 * tenth),
         ] {
             let speeds = [crate::timeline::Speed {
                 muted,
-                ..speed(10 * tenth..50 * tenth, percent)
+                ..eased(10 * tenth..50 * tenth, percent, ramp)
             }];
             let cut = 36 * tenth..44 * tenth;
             let edit = Timeline::new(6 * SECOND, std::slice::from_ref(&cut), &speeds).unwrap();
@@ -3471,7 +3500,7 @@ pub(crate) mod tests {
                 let at = |time| 2 * sample_at(edit.reached(time));
                 &pcm[at(from)..at(to)]
             };
-            let said = format!("{percent} {muted}");
+            let said = format!("{percent} {muted} {ramp}");
             assert!(tone_strength(part(0, 9 * tenth), 440.) > 1e7, "{said}");
             assert!(
                 tone_strength(part(51 * tenth, 59 * tenth), 440.) > 1e7,

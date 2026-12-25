@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, cropOf, drawn, flipped, gap, moved, nearest, room, sourceAt, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
+import { around, cropOf, drawn, flipped, gap, moved, nearest, recorded, room, sourceAt, stacked, turnedLeft, zoomOf, zoomRect } from "./framing.ts";
 
 const film = [1920, 1080];
 const inside = ([left, top, right, bottom]) => left >= 0 && top >= 0 && right <= 1920 && bottom <= 1080 && right > left && bottom > top;
@@ -94,4 +94,12 @@ test("each turn and flip acts on the film as it is shown", () => {
       assert.deepEqual(shown(flipped(now)), mirror(shown(now)), JSON.stringify(now));
       assert.deepEqual(turn(shown(turnedLeft(now))), shown(now), JSON.stringify(now));
     }
+});
+
+test("a passage played in several steps lasts what each of them took from the take", () => {
+  const span = (start, end) => ({ start, end });
+  // A cut from 100 to 200, then two steps, twice and four times faster.
+  const parts = [[span(0, 100), span(0, 100)], [span(200, 300), span(100, 150)], [span(300, 500), span(150, 200)], [span(500, 600), span(200, 300)]];
+  assert.equal(recorded(parts, span(100, 200)), 300);
+  assert.equal(recorded(parts, span(0, 300)), 500);
 });

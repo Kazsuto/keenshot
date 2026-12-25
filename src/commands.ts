@@ -353,6 +353,8 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { mask: { index: number | null; span: Span; rect: Rect } } | { removeMask: number }
   | { silence: { index: number | null; span: Span } } | { removeSilence: number }
   | { speed: Required<Speed> & { index: number | null } } | { removeSpeed: number }
+  // One wait, or all of them with null.
+  | "acceptWaits" | { refuseWait: number | null }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
@@ -374,8 +376,11 @@ export type Zoom = {
   span: Span; center: [number, number]; factor: number; enter: number; exit: number; smooth: boolean;
   follow?: { sensitivity: number; softness: number };
 };
-/** `span` plays at `percent` of its speed, voices at their own pitch, or without its sound when `muted`. */
-export type Speed = { span: Span; percent: number; muted?: boolean };
+/**
+ * `span` plays at `percent` of its speed, voices at their own pitch, or without its sound when `muted`. `enter` and
+ * `exit`: how much of the source it takes to reach that speed and to come back, in ticks.
+ */
+export type Speed = { span: Span; percent: number; muted?: boolean; enter?: number; exit?: number };
 /** What the film keeps of the picture, null for all of it, then left and right exchanged, then its quarter turns, clockwise. */
 export type Reframe = { crop?: Rect | null; mirror: boolean; turns: number };
 /** A drawing of the film, by the name of its record. `enter` and `exit`: how long it takes to appear and to go away, in ticks. */
@@ -387,12 +392,14 @@ export type Outcome = { size: [number, number]; bytes: number };
 export type ProjectView = {
   /** Zooms, masks, silences, speeds and drawings come with where they show, null once their whole passage is removed. */
   edit: {
-    /** `parts`: each part of the source, then where it shows. A cut or a change of speed starts another. */
+    /** `parts`: each part of the source, then where it shows. A cut or a change of speed starts another, many in a ramp. */
     duration: number; parts: [Span, Span][]; cuts: [number, Span][]; splits: number[]; audio: AudioTrack[];
     /** `follows`: a zoom can follow the pointer, whose gestures were kept. */
     zooms: [Span | null, Zoom][]; follows: boolean; masks: [Span | null, Rect][]; silence: (Span | null)[]; speeds: [Span | null, Speed][]; marks: (number | null)[];
     /** Zooms over the marks and double clicks, with the time of the first one, out of the film until accepted. `settled`: "suggestAgain" would bring some back. */
     suggestions: [Span, Zoom, number][]; settled: boolean;
+    /** The waits `findWaits` found: where each one shows, the speed proposed, and how much shorter it makes the film. */
+    waits: [Span, Speed, number][];
     /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */
     drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
     /** `film`: the size it gives. */
@@ -421,6 +428,8 @@ export type ProjectView = {
   exported: string | null;
 };
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+  // Fills `edit.waits`. "cancelExport" or an edit ends it.
+  | { findWaits: { preview: string } }
   // The picture of the film at this time, on the clipboard.
   | { copy: { preview: string; at: number } }
   | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };

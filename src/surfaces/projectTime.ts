@@ -14,3 +14,6 @@ export function parseTime(draft: string | undefined, max: number) {
   const valid = Number.isSafeInteger(ticks) && ticks <= max && (!match?.[2] || Number(match[3]) < 60);
   return valid ? ticks : undefined;
 }
+
+/** A length to compare with another one. */
+export const lasts = (ticks: number) => (ticks / second).toFixed(1) + " s";

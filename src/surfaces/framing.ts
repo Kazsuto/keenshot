@@ -105,6 +105,10 @@ export function sourceAt(parts: [Span, Span][], at: number): number {
   return source.start + Number((far * wanted + up) / length);
 }
 
+/** How long the part of the source that shows in `span` is, without what is cut. */
+export const recorded = (parts: [Span, Span][], span: Span): number =>
+  parts.reduce((sum, [source, shown]) => shown.start < span.end && span.start < shown.end ? sum + source.end - source.start : sum, 0);
+
 /** The row of each span, so that none covers another: the first one that is free, in the order they start. */
 export function stacked(spans: (Span | null)[]): number[] {
   const free: number[] = [];

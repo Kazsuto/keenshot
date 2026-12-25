@@ -7,7 +7,7 @@ import { clamp } from "../editor/annotations";
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
 import { around, cropOf, nearest, sourceAt } from "./framing";
-import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, type Aiming, type Pick } from "./ProjectFraming";
+import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, Waits, type Aiming, type Pick } from "./ProjectFraming";
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
@@ -59,10 +59,12 @@ type Props = {
   onAiming: (on: boolean) => void;
   /** A drawing did not reach the project: whoever was leaving must see it. */
   onRefused: () => void;
+  /** What a search left: an edit made on its own. */
+  onView: (view: ProjectView) => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, onView, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -81,6 +83,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
   const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
+  const [search, setSearch] = useState<"running" | "none" | "failed">();
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
@@ -108,7 +111,9 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const position = (time: number) => `${100 * (time - left) / size}%`;
   const visible = (time: number) => left <= time && time <= right;
   const wave = useMemo(sequence, [left, right, url]);
-  const points = [...view.edit.parts.map(([, shown]) => shown.start), ...splits, duration].sort((a,b) => a-b);
+  // Not the steps of a ramp, which nobody chose.
+  const limits = view.edit.speeds.flatMap(([span]) => span ? [span.start, span.end] : []);
+  const points = [0, ...cuts.map(([time]) => time), ...limits, ...splits, duration].sort((a,b) => a-b);
   // Those of a removed passage have no place in the film, and come back with it.
   const marks = view.edit.marks.flatMap((time, index) => time === null ? [] : [{ time, index }]);
   const marked = marks.find(({ time }) => time === at);
@@ -162,6 +167,32 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     } catch (error) {
       console.error(error);
       setCopied({ ...picture, state: "failed" });
+    }
+  };
+  /** From a second before, at the speed it has now. */
+  const watch = (span: Span) => seek(Math.max(0, span.start - second), true);
+  const seeWait = (index: number) => {
+    const [span] = view.edit.waits[index];
+    setPick(undefined);
+    setRange(span);
+    watch(span);
+  };
+  const head = useRef(at);
+  useLayoutEffect(() => { head.current = at; }, [at]);
+  const findWaits = async () => {
+    setSearch("running");
+    try {
+      const next = await call("project_document", { action: { findWaits: { preview: view.preview! } } });
+      setSearch(next?.edit.waits.length ? undefined : "none");
+      if (next && next.preview !== view.preview) {
+        onView(next);
+        seek(head.current);
+      }
+    } catch (error) {
+      // An edit made meanwhile ends it too: the take may not have the same waits any more.
+      const ended = error === "cancelled" || error === "expired project";
+      if (!ended) console.error(error);
+      setSearch(ended ? undefined : "failed");
     }
   };
   const clock = useRef<AudioContext | null>(null);
@@ -666,10 +697,12 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           <button className={button} aria-label={t("project.markRemove")} title={t("project.markRemove")} disabled={!marked} onClick={() => marked && edit({ removeMark: marked.index })}>{t("project.cut")}</button>
         </div>}
         <Suggestions edit={view.edit} onSee={seeSuggested} onChange={(change, span) => void edit(change, span?.start)} />
-        <Items edit={view.edit} range={range} pick={pick} onPick={setPick}
+        <Items edit={view.edit} range={range} pick={pick} onPick={setPick} onWatch={watch}
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
+        <Waits edit={view.edit} search={search} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
+          onSee={seeWait} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
@@ -721,7 +754,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       </div>
     </div>
     <Lanes edit={view.edit} drawing={drawing} pick={pick} view={{ left, size }} busy={busy || hidden || saving}
-      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={seeSuggested} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
+      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={(lane, index) => (lane === "speed" ? seeWait : seeSuggested)(index)} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {
         const heard = JSON.stringify([left, right, cuts, view.edit.silence, view.edit.speeds, a.percent, a.shiftMs]);
