@@ -124,6 +124,7 @@ KeenShot is a [Tauri 2](https://tauri.app) app. The core (`src-tauri/`, Rust) ow
 - `KEENSHOT_DEV_SAVE=<folder>` also writes each capture to `capture.png` there. Captures and thumbnail actions are printed to stderr.
 - `KEENSHOT_DEV_MIC_STOP=<seconds>` makes the microphone fail that long after it starts.
 - `KEENSHOT_DEV_MIC_TONE=1`, with the `studio` feature, replaces every microphone with a short tone each second. Nobody is recorded, and `KEENSHOT_DEV_MIC_STOP` has no effect.
+- `KEENSHOT_DEV_ENCODER=1280x720@60` refuses to write a video of more pixels or frames per second, recordings included, as a PC with a smaller encoder does.
 - `KEENSHOT_DEV_VERSION=<version>` makes the update check compare the latest release with that version instead of the running one, so `0.1.0` gets the update offered.
 
 </details>

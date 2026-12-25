@@ -475,8 +475,14 @@ export type ProjectView = {
   gif: Outcome<Gif>;
   /** Frames per second of the film, before an export leaves any out. */
   fps: number;
-  /** Rate of the picture of the MP4. */
+  /** Rate of the picture of the MP4: the one typed, or the one its quality takes. */
   kbps: number;
+  /** `checkExport` has answered for the MP4 as it is set. Before, its rate and its weight are the most they can be. */
+  checked: boolean;
+  /** Its rate and its weight come from passages of the film, not from the most its settings allow. */
+  advised: boolean;
+  /** This PC doesn't write that MP4, but these, if any. */
+  instead: Movie[] | null;
   /** The last file exported from this window. */
   exported: string | null;
   /** What `findWaits` or `findPauses` found in the take, for a "waits" or "pauses" edit. Null when the project already has it. */
@@ -494,7 +500,9 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   // `from` on the clock of `project_player` in units of 100 ns. Refused for another reason than "no voice", it can be
   // asked again.
   | { recordVoice: { preview: string; at: number } } | { keepVoice: { from: number } } | "dropVoice"
-  // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
+  // Whether this PC writes the MP4 as it is set, and at what weight. "cancelExport", an edit or an export ends it.
+  // The next two answer with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
+  | { checkExport: { preview: string } }
   | { findWaits: { preview: string } } | { findPauses: { preview: string } }
   // Answers with `measured`, for a "clean" or a "sound" edit, or fails with "no voice". It ends in the same way.
   | { measureVoice: { preview: string; voice: { track: number } | { sound: number } } }

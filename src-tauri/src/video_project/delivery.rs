@@ -78,12 +78,61 @@ impl Movie {
         self.fps.map_or(film, |fps| film.min(fps.into())).max(1)
     }
 
-    /// Bits per second of the picture.
+    /// Bits per second of the picture, at most when a quality decides.
     pub fn rate(&self, size: (u32, u32), fps: u32) -> u32 {
         match self.rate {
             Rate::Quality(quality) => media::bitrate(size, fps, quality.bpp()),
             Rate::Kbps(rate) => rate * 1000,
         }
+    }
+
+    /// How close to the film every picture stays, from 1 to 100. Under a rate set by hand, the best there is: the
+    /// encoder has nothing to spend more on.
+    pub fn care(&self) -> u32 {
+        match self.rate {
+            Rate::Quality(Quality::High) => 80,
+            Rate::Quality(Quality::Medium) => 60,
+            Rate::Quality(Quality::Low) => 40,
+            Rate::Kbps(_) => 100,
+        }
+    }
+
+    /// What to ask for when this PC does not write this movie: a smaller one, a slower one, or one that is both when
+    /// neither is enough. `writes` tries a size and a rate.
+    pub fn instead(
+        &self,
+        film: (u32, u32),
+        fps: u32,
+        writes: impl Fn((u32, u32), u32) -> bool,
+    ) -> Vec<Movie> {
+        let area = |movie: &Movie| {
+            let (width, height) = movie.size(film);
+            u64::from(width) * u64::from(height)
+        };
+        let lines = [2160, 1080, 720].map(Size::Lines);
+        let mut smaller: Vec<_> = lines
+            .into_iter()
+            .chain([75, 50, 25].map(Size::Percent))
+            .map(|size| Movie { size, ..*self })
+            .filter(|movie| area(movie) < area(self))
+            .collect();
+        smaller.sort_by_key(|movie| std::cmp::Reverse(area(movie)));
+        let now = self.fps(fps);
+        let slower = |movie: Movie| {
+            let less = [60, 30, 24, 15].into_iter();
+            less.filter(move |fps| u32::from(*fps) < now)
+                .map(move |fps| Movie {
+                    fps: Some(fps),
+                    ..movie
+                })
+        };
+        let good = |movie: &Movie| writes(movie.size(film), movie.fps(fps));
+        let mut found: Vec<_> = smaller.iter().copied().find(good).into_iter().collect();
+        found.extend(slower(*self).find(good));
+        if found.is_empty() {
+            found.extend(smaller.into_iter().flat_map(slower).find(good));
+        }
+        found
     }
 }
 
@@ -166,5 +215,46 @@ mod tests {
             ..Default::default()
         };
         assert_eq!([fixed.rate(hd, 60), fixed.rate((2, 2), 1)], [1_500_000; 2]);
+    }
+
+    /// The encoder of another PC, which takes no more than `most` pixels at `fastest` pictures per second.
+    #[test]
+    fn a_refused_movie_gets_the_closest_ones_this_pc_writes() {
+        let (film, fps) = ((3840, 2160), 60);
+        let asked = Movie {
+            rate: Rate::Kbps(8000),
+            ..Default::default()
+        };
+        let instead = |movie: Movie, most: (u32, u32), fastest| {
+            let writes = |(w, h): (u32, u32), fps| w * h <= most.0 * most.1 && fps <= fastest;
+            movie.instead(film, fps, writes)
+        };
+        let set = |size, fps| Movie { size, fps, ..asked };
+        let (hd, uhd) = ((1920, 1080), film);
+        assert_eq!(
+            instead(asked, hd, 60),
+            [set(Size::Lines(1080), None)],
+            "too large"
+        );
+        assert_eq!(
+            instead(asked, uhd, 30),
+            [set(Size::Source, Some(30))],
+            "too fast"
+        );
+        // Neither is enough alone, then nothing is.
+        assert_eq!(instead(asked, hd, 30), [set(Size::Lines(1080), Some(30))]);
+        assert_eq!(instead(asked, hd, 10), []);
+        // Never larger or faster than what was asked.
+        let low = set(Size::Lines(720), Some(24));
+        assert_eq!(
+            instead(low, (1000, 600), 24),
+            [set(Size::Percent(25), Some(24))]
+        );
+        // Either would do.
+        let either = asked.instead(film, fps, |(w, _), fps| w < 3840 || fps <= 30);
+        assert_eq!(
+            either,
+            [set(Size::Percent(75), None), set(Size::Source, Some(30))]
+        );
     }
 }
