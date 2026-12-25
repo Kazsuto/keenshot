@@ -342,10 +342,16 @@ export type UpdateState = { current: string; available: { version: string; notes
 export type ProjectEntry = { id: string; folder: string; bytes: number | null; interrupted: boolean };
 export type ProjectOpen = "pick" | { library: string } | { history: number } | { draft: string } | { recent: string } | { locate: string } | { forget: string } | { delete: string };
 export type Span = { start: number; end: number };
-export type AudioTrack = { stream: number; role: "microphone" | "system" | "mixed" | "unlabeled"; percent: number; shiftMs: number };
+export type AudioTrack = { stream: number; role: "microphone" | "system" | "mixed" | "unlabeled"; percent: number; shiftMs: number; clean?: Clean };
+/**
+ * What `measureVoice` heard in a voice, and what the film does with it. `noise` is empty when there is none to `reduce`.
+ * With `level`, the voice plays at `percent`, on top of its own setting.
+ */
+export type Clean = { noise: number[]; reduce: boolean; percent: number; level: boolean };
 export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span }
   | { restore: { index: number; left: boolean; ticks: number } }
   | { level: { stream: number; percent: number } } | { shift: { stream: number; ms: number } }
+  | { clean: { stream: number; clean: Clean | null } }
   // Spans are on the edited clock. An index replaces that item, null adds one.
   | { zoom: Zoom & { index: number | null } } | { zoomFactor: number } | { removeZoom: number }
   // One suggestion, or all of them with null.
@@ -355,6 +361,8 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { speed: Required<Speed> & { index: number | null } } | { removeSpeed: number }
   // One wait, or all of them with null.
   | { waits: Span[] } | "acceptWaits" | { refuseWait: number | null }
+  // The same for the silences, which leave the film.
+  | { pauses: Span[] } | { acceptPauses: number | null } | { refusePause: number | null }
   | { removeMark: number }
   // `picture` is the name `projectDrawing` gave.
   | { drawing: Drawn & { index: number | null } } | { removeDrawing: number } | { hideDrawings: boolean }
@@ -393,7 +401,7 @@ export type Drawn = { span: Span; picture: string; enter?: number; exit?: number
  * the part that plays, from the moment `at` of the source. `enter` and `exit` are its fades. All in ticks. `under`: what is
  * left of the music while this voice speaks, in percent; music has none.
  */
-export type Clip = { at: number; sound: string; total: number; start: number; length: number; percent: number; enter?: number; exit?: number; under?: number | null };
+export type Clip = { at: number; sound: string; total: number; start: number; length: number; percent: number; enter?: number; exit?: number; under?: number | null; clean?: Clean };
 /** A passage where only `percent` of the music is left. */
 export type Dip = { span: Span; percent: number };
 /** Left, top, right, bottom in source pixels. */
@@ -411,6 +419,8 @@ export type ProjectView = {
     suggestions: [Span, Zoom, number][]; settled: boolean;
     /** The waits `findWaits` found: where each one shows, the speed proposed, and how much shorter it makes the film. */
     waits: [Span, Speed, number][];
+    /** Where each silence `findPauses` found shows. */
+    pauses: Span[];
     /** From the back to the front. `drawingsHidden`: the film leaves them all aside. */
     drawings: [Span | null, Drawn][]; drawingsHidden: boolean;
     /** With how much later in the source each one starts, when the moment it started with is removed. */
@@ -439,8 +449,10 @@ export type ProjectView = {
   gif: Outcome;
   /** The last file exported from this window. */
   exported: string | null;
-  /** What `findWaits` found in the take, for a "waits" edit. Null when the project already has it. */
+  /** What `findWaits` or `findPauses` found in the take, for a "waits" or "pauses" edit. Null when the project already has it. */
   found: Span[] | null;
+  /** What `measureVoice` heard. */
+  measured: Clean | null;
   /** The record of a sound that has just come in, and how long it is, for a "sound" edit. */
   added: [string, number] | null;
 };
@@ -453,12 +465,16 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   // asked again.
   | { recordVoice: { preview: string; at: number } } | { keepVoice: { from: number } } | "dropVoice"
   // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
-  | { findWaits: { preview: string } }
+  | { findWaits: { preview: string } } | { findPauses: { preview: string } }
+  // Answers with `measured`, for a "clean" or a "sound" edit, or fails with "no voice". It ends in the same way.
+  | { measureVoice: { preview: string; voice: { track: number } | { sound: number } } }
   // The picture of the film at this time, on the clipboard.
   | { copy: { preview: string; at: number } }
   | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
+/** What is heard for a while, one track alone or the voices as recorded: the film stays the same. */
+export type Listen = { solo?: number; raw: boolean };
 export type PlayerOrder = "clock" | "stop" | { start: number }
-  | { arm: { rect: number[]; solo?: number; running: boolean } }
+  | { arm: { rect: number[]; listen: Listen; running: boolean } }
   | { clip: Span & { repeat: boolean; last: boolean } };
 export type PlayerEvent = `ready:${number}` | "buffered" | "failed" | "ended";
 

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { t, type Key } from "../i18n";
 import { parseTime, stamp } from "./projectTime";
 
 /** The buttons of the project windows' sheets and of the shelf. */
@@ -40,4 +41,34 @@ export function Numeric({ label, value, min, max, step = 1, disabled, commit }: 
         if (valid && value !== n) commit(n);
       }} />
   </label>;
+}
+
+const SAYS = { running: "project.waitsRunning", none: "project.waitsNone", failed: "project.waitsFailed", unheard: "project.cleanUnheard" } as const;
+
+/** How a search through the take goes. `running`: this one or another, and there is one at a time. */
+export type Searching = { state?: keyof typeof SAYS; says?: Partial<Record<keyof typeof SAYS, Key>>; running: boolean; onFind: () => void; onStop: () => void };
+
+/** A search through the take, with what it found. Without `find`, there is nothing more to look for. */
+export function Search({ title, hint, find, says, state, running, onFind, onStop, children }: Searching & {
+  title: string; hint: string; find?: string; children?: ReactNode;
+}) {
+  const said: Key | undefined = state && { ...SAYS, ...says }[state];
+  // The panel scrolls: an answer or its settings would come under its edge, out of sight.
+  const last = useRef<HTMLParagraphElement>(null);
+  const shown = `${said} ${!find}`;
+  const before = useRef(shown);
+  useEffect(() => {
+    if (before.current !== shown && (said || !find)) last.current?.scrollIntoView({ block: "nearest" });
+    before.current = shown;
+  }, [shown]);
+  return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
+    <strong>{title}</strong>
+    <p className="text-gc-ink-2">{hint}</p>
+    {children}
+    {find && <div className="flex flex-wrap items-center gap-1">
+      <button className={button} disabled={running} onClick={onFind}>{find}</button>
+      {state === "running" && <button className={button} onClick={onStop}>{t("project.waitsStop")}</button>}
+    </div>}
+    <p ref={last} role="status" className={state === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{said && t(said)}</p>
+  </div>;
 }

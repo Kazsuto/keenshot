@@ -147,6 +147,7 @@ impl Storage<'_> {
                     project.pointer = None;
                     project.settled.clear();
                     project.waits.clear();
+                    project.pauses.clear();
                     // Each one stays where it started.
                     project.zooms.iter_mut().for_each(|zoom| zoom.follow = None);
                     project.revision =

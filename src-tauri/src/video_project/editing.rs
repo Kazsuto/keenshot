@@ -22,6 +22,11 @@ pub enum Change {
         stream: u32,
         ms: i32,
     },
+    /// Makes the voice of a track cleaner, or leaves it as it was recorded.
+    Clean {
+        stream: u32,
+        clean: Option<Clean>,
+    },
     // Spans use the edited clock. An index replaces that item, none adds one.
     Zoom {
         index: Option<usize>,
@@ -69,6 +74,10 @@ pub enum Change {
     AcceptWaits,
     /// One of them, or all.
     RefuseWait(Option<usize>),
+    /// The same for the silences, which leave the film.
+    Pauses(Vec<Range<i64>>),
+    AcceptPauses(Option<usize>),
+    RefusePause(Option<usize>),
     RemoveMark(usize),
     /// `picture` is a record the page has just added.
     Drawing {
@@ -127,6 +136,8 @@ pub struct EditView {
     speeds: Vec<(Option<Range<i64>>, Speed)>,
     /// Where each wait shows, the speed it could have, and how much shorter that makes the film.
     waits: Vec<(Range<i64>, Speed, i64)>,
+    /// Where each silence shows.
+    pauses: Vec<Range<i64>>,
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
     drawings_hidden: bool,
@@ -154,6 +165,7 @@ struct State {
     marks: Vec<i64>,
     settled: Vec<i64>,
     waits: Vec<Range<i64>>,
+    pauses: Vec<Range<i64>>,
     drawings: Vec<drawings::Drawing>,
     drawings_hidden: bool,
     sounds: Vec<sounds::Clip>,
@@ -218,6 +230,7 @@ impl Editor {
                 marks: project.marks.clone(),
                 settled: project.settled.clone(),
                 waits: project.waits.clone(),
+                pauses: project.pauses.clone(),
                 drawings: project.drawings.clone(),
                 drawings_hidden: project.drawings_hidden,
                 sounds: project.sounds.clone(),
@@ -299,6 +312,10 @@ impl Editor {
             waits: waits::propose(project, &timeline)
                 .into_iter()
                 .map(|s| (s.shown, s.speed, s.saved))
+                .collect(),
+            pauses: waits::silences(project, &timeline)
+                .iter()
+                .filter_map(|pause| timeline.shown(pause))
                 .collect(),
             marks: project
                 .marks
@@ -407,6 +424,7 @@ impl Editor {
                         // The search left it out: someone can speak where it found a wait.
                         if track.percent == 0 && percent > 0 {
                             next.waits.clear();
+                            next.pauses.clear();
                         }
                         track.percent = percent;
                     }
@@ -422,6 +440,11 @@ impl Editor {
                             .ok_or("missing track")?
                             .shift_ms = ms;
                         next.waits.clear();
+                        next.pauses.clear();
+                    }
+                    Change::Clean { stream, clean } => {
+                        let track = next.audio.iter_mut().find(|t| t.stream == stream);
+                        track.ok_or("missing track")?.clean = clean;
                     }
                     Change::Zoom {
                         index,
@@ -536,6 +559,22 @@ impl Editor {
                             next.waits = waits::refuse(&next.waits, &made);
                         }
                     }
+                    Change::Pauses(found) => next.pauses = found,
+                    Change::AcceptPauses(index) | Change::RefusePause(index) => {
+                        let mut made = waits::silences(current, &timeline);
+                        if let Some(index) = index {
+                            made = made.into_iter().skip(index).take(1).collect();
+                        }
+                        if made.is_empty() {
+                            return Err("no suggestion".into());
+                        }
+                        if matches!(change, Change::AcceptPauses(_)) {
+                            next.cuts.extend(made);
+                            next.cuts.sort_by_key(|cut| cut.start);
+                        } else {
+                            next.pauses = waits::leave(&next.pauses, made);
+                        }
+                    }
                     Change::RemoveMark(index) => take(&mut next.marks, index)?,
                     Change::Drawing {
                         index,
@@ -610,6 +649,7 @@ impl Editor {
         p.marks.clone_from(&self.state.marks);
         p.settled.clone_from(&self.state.settled);
         p.waits.clone_from(&self.state.waits);
+        p.pauses.clone_from(&self.state.pauses);
         p.drawings.clone_from(&self.state.drawings);
         p.drawings_hidden = self.state.drawings_hidden;
         p.sounds.clone_from(&self.state.sounds);
@@ -622,6 +662,38 @@ impl Editor {
             .ok_or("revision exhausted")?;
         p.timeline()?;
         Ok(p)
+    }
+
+    /// Each part that stays needs a picture of its own: a video can hold one for a long time, and a cut never shows
+    /// again what comes before it. Of all the silences accepted at once, those that would leave a part without any
+    /// stay in the film; anything else is refused whole.
+    pub fn spare(
+        &mut self,
+        current: &Project,
+        next: &mut Project,
+        all: bool,
+        mut shows: impl FnMut(Range<i64>) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let refused = "no frame in a kept interval";
+        let end = next.duration..next.duration;
+        let made = |cut: &Range<i64>| all && *cut != end && !current.cuts.contains(cut);
+        let mut kept = Vec::<Range<i64>>::new();
+        'cuts: for cut in next.cuts.iter().chain([&end]) {
+            while !shows(kept.last().map_or(0, |last| last.end)..cut.start)? {
+                if made(cut) {
+                    continue 'cuts;
+                }
+                kept.pop().filter(made).ok_or(refused)?;
+            }
+            kept.push(cut.clone());
+        }
+        kept.pop();
+        if all && kept == current.cuts {
+            return Err(refused.into());
+        }
+        Arc::make_mut(&mut self.state).cuts.clone_from(&kept);
+        next.cuts = kept;
+        Ok(())
     }
 
     // The source is still locked by WorkingCopy. Do not hash a long video on every drag.

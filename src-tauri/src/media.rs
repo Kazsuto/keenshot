@@ -16,6 +16,8 @@ use windows::Win32::System::Com::StructuredStorage::{PropVariantToUInt64, PROPVA
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+use crate::clean::{Clean, Meter, Reducer, MARGIN};
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
 use crate::stretch::Stretch;
 use crate::text;
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -1464,6 +1466,8 @@ pub(crate) struct ProjectTrial {
     pub silence: Vec<std::ops::Range<i64>>,
     // Stream id and signed milliseconds, applied before cuts.
     pub shifts: Vec<(u32, i32)>,
+    /// The voices made cleaner: they need more than their own samples, but never past a cut or in a silence.
+    pub cleans: Vec<(u32, Clean)>,
     // Source crop and output dimensions.
     #[cfg(test)]
     pub zoom: Option<([u32; 4], (u32, u32))>,
@@ -1927,12 +1931,15 @@ impl ProjectTrial {
             if shown == 0 {
                 continue;
             }
+            let (from, length) = if segment.steady() {
+                (sample_at(a) - sample_at(segment.output.start), shown)
+            } else {
+                let from = sample_at(start - segment.source.start);
+                (from, sample_at(end - start))
+            };
             let mut mix = self
-                .mix(path, levels, start, end, 0)?
+                .tracks(path, levels, segment, start..end, (from, length), 0)?
                 .ok_or("missing track")?;
-            if segment.steady() {
-                mix.length = shown;
-            }
             // A peak needs no stretched sound, only its place.
             let mut step = (0, 0);
             while mix.taken < mix.length {
@@ -1962,6 +1969,27 @@ impl ProjectTrial {
         Ok(peaks)
     }
 
+    /// Listens to the only track `levels` leave, as it was recorded, for what would make its voice cleaner.
+    pub fn measure(
+        &self,
+        path: &Path,
+        levels: &[TrackLevel],
+        duration: i64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Clean>, String> {
+        let mut mix = self
+            .mix(path, levels, 0, duration, 0)?
+            .ok_or("missing track")?;
+        let mut meter = Meter::new();
+        while mix.taken < mix.length {
+            meter.hear(&mix.take_until(mix.taken + RATE as usize / 10, &cancelled)?);
+            if cancelled() {
+                return Err("cancelled".into());
+            }
+        }
+        Ok(meter.finish())
+    }
+
     fn picture(
         &self,
         mut pixels: Vec<u8>,
@@ -1983,6 +2011,89 @@ impl ProjectTrial {
             pixels = resize(&*crop, ow, oh, FilterType::Triangle).into_raw();
         }
         Ok(pixels)
+    }
+
+    /// The tracks of `span`, in a segment: `length` samples from its sample `from` on.
+    fn tracks(
+        &self,
+        path: &Path,
+        levels: &[TrackLevel],
+        segment: &crate::timeline::Segment,
+        span: std::ops::Range<i64>,
+        (from, length): (usize, usize),
+        origin: i64,
+    ) -> Result<Option<Tracks>, String> {
+        if levels.is_empty() {
+            return Ok(None);
+        }
+        let heard = |id: u32| levels.iter().find(|l| l.stream == id && l.percent > 0);
+        let cleans = self
+            .cleans
+            .iter()
+            .filter_map(|(id, clean)| Some((heard(*id)?, clean.gain(), Reducer::new(clean)?)));
+        let cleans: Vec<_> = cleans.collect();
+        // Each voice loses its noise alone: the others are read together.
+        let only = |kept: &dyn Fn(u32) -> Option<u16>| -> Vec<_> {
+            let level = |level: &TrackLevel| TrackLevel {
+                stream: level.stream,
+                percent: kept(level.stream).unwrap_or(0),
+            };
+            levels.iter().map(level).collect()
+        };
+        let others = only(&|id| {
+            let apart = cleans.iter().any(|(level, ..)| level.stream == id);
+            heard(id).filter(|_| !apart).map(|level| level.percent)
+        });
+        let mut plain = None;
+        if cleans.is_empty() || others.iter().any(|level| level.percent > 0) {
+            plain = self.mix(path, &others, span.start, span.end, origin)?;
+        }
+        if let Some(mix) = &mut plain {
+            for (id, clean) in &self.cleans {
+                if let Some(at) = mix.streams.iter().position(|stream| stream == id) {
+                    // Silent already for a voice that is apart.
+                    let gain = &mut mix.formats[at].2;
+                    *gain = gain.map(|gain| gain * f64::from(clean.gain()));
+                }
+            }
+            // Subtract rounded endpoints, not separately rounded lengths.
+            mix.length = length;
+        }
+        let kept = segment.source.start - origin..segment.source.end - origin;
+        let whole = if segment.steady() {
+            sample_at(segment.output.end) - sample_at(segment.output.start)
+        } else {
+            sample_at(segment.source.end - segment.source.start)
+        };
+        let mut cleaned = Vec::new();
+        for (level, gain, reducer) in cleans {
+            // What is around counts too, up to the ends of the segment: what follows can be cut. All count from its start,
+            // for a portion to have the samples of the whole film.
+            let before = from.min(MARGIN);
+            let after = whole.saturating_sub(from + length).min(MARGIN);
+            let tick = |sample: usize| kept.start + boundary(sample as i64, RATE);
+            let start = tick(from - before);
+            let end = tick(from + length + after + 1).min(kept.end);
+            let alone = only(&|id| (id == level.stream).then_some(100));
+            let Some(mut mix) = self.mix(path, &alone, start, end, origin)? else {
+                continue;
+            };
+            mix.length = before + length + after;
+            cleaned.push(Cleaned {
+                mix,
+                reducer,
+                gain: f32::from(level.percent) / 100. * gain,
+                held: Vec::new(),
+                base: from - before,
+                next: from,
+            });
+        }
+        Ok(Some(Tracks {
+            plain,
+            cleaned,
+            length,
+            taken: 0,
+        }))
     }
 
     /// The size `picture` gives when a test crops the source.
@@ -2089,10 +2200,73 @@ impl ProjectTrial {
     }
 }
 
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+/// One voice made cleaner, on the samples of its segment.
+struct Cleaned {
+    mix: Mix,
+    reducer: Reducer,
+    gain: f32,
+    /// Its own sound from `base` on, interleaved.
+    held: Vec<f32>,
+    base: usize,
+    /// The next one to give.
+    next: usize,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl Cleaned {
+    fn add(&mut self, pcm: &mut [f32], cancelled: &impl Fn() -> bool) -> Result<(), String> {
+        let want = self.next..self.next + pcm.len() / 2;
+        let taken = self.mix.taken;
+        let ahead = want.end + MARGIN - (self.base + self.held.len() / 2);
+        self.held
+            .extend(self.mix.take_until(taken + ahead, cancelled)?);
+        self.next = want.end;
+        let made = self.reducer.reduce(&self.held, self.base, want);
+        for (sum, sample) in pcm.iter_mut().zip(made) {
+            *sum += sample * self.gain;
+        }
+        let old = self.next.saturating_sub(MARGIN).saturating_sub(self.base);
+        let old = old.min(self.held.len() / 2);
+        self.held.drain(..2 * old);
+        self.base += old;
+        Ok(())
+    }
+}
+
+/// The sound of a part of a segment, at the speed of the source.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+struct Tracks {
+    plain: Option<Mix>,
+    cleaned: Vec<Cleaned>,
+    length: usize,
+    taken: usize,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl Tracks {
+    fn take_until(
+        &mut self,
+        until: usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Vec<f32>, String> {
+        let until = until.min(self.length).max(self.taken);
+        let mut pcm = match &mut self.plain {
+            Some(mix) => mix.take_until(until, cancelled)?,
+            None => vec![0.; 2 * (until - self.taken)],
+        };
+        for voice in &mut self.cleaned {
+            voice.add(&mut pcm, cancelled)?;
+        }
+        self.taken = until;
+        Ok(pcm)
+    }
+}
+
 /// The sound of one segment, at its speed.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 struct Voice {
-    mix: Mix,
+    mix: Tracks,
     /// And the sample of the source `mix` starts at.
     stretch: Option<(Stretch, usize)>,
 }
@@ -2115,12 +2289,10 @@ impl Voice {
         let length = sample_at(last) - sample_at(first);
         if segment.steady() {
             let start = segment.source_of(first) - origin;
-            let mix = trial.mix(path, levels, start, start + (last - first), origin)?;
-            return Ok(mix.map(|mut mix| {
-                // Subtract rounded endpoints, not separately rounded lengths.
-                mix.length = length;
-                Self { mix, stretch: None }
-            }));
+            let place = (sample_at(first) - sample_at(segment.output.start), length);
+            let span = start..start + (last - first);
+            let mix = trial.tracks(path, levels, segment, span, place, origin)?;
+            return Ok(mix.map(|mix| Self { mix, stretch: None }));
         }
         let begin = sample_at(segment.output.start);
         let ends = segment.steps().map(|(source, output)| {
@@ -2131,7 +2303,9 @@ impl Voice {
         // Never past the segment: what follows can be cut.
         let from = stretch.first();
         let start = kept + boundary(from as i64, RATE);
-        let mix = trial.mix(path, levels, start, segment.source.end - origin, origin)?;
+        let span = start..segment.source.end - origin;
+        let place = (from, sample_at(span.end - span.start));
+        let mix = trial.tracks(path, levels, segment, span, place, origin)?;
         Ok(mix.map(|mix| Self {
             mix,
             stretch: Some((stretch, from)),
@@ -2524,6 +2698,11 @@ fn render_to(
         let (clips, dips) = (&trial.sounds, &trial.dips);
         sound.added = crate::video_project::sounds::Added::open(folder, clips, dips, timeline)?;
         sound.silence = trial.silent_output(timeline, &portion);
+        if let Some(added) = &mut sound.added {
+            let margin = boundary(MARGIN as i64 + 1, RATE);
+            let around = (portion.start - margin).max(0)..portion.end + margin;
+            added.silence = trial.silent_output(timeline, &around);
+        }
     }
     if clicks {
         // One that starts just before the portion is still heard in it.
@@ -3661,6 +3840,169 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The noise of one track goes down in the film, the other track stays, and what a silence or a cut takes away is
+    /// not heard around it.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_voice_made_cleaner_keeps_its_words_and_gives_no_secret_back() {
+        let dir = crate::video_project::tests::scratch("clean-film");
+        let path = dir.join("source.mp4");
+        let size = (320, 180);
+        let mut writer = Writer::open(&path, size, size, 30, &[2, 2], SCREEN_BPP, true).unwrap();
+        let mut seed = 1_u32;
+        for n in 0..60_usize {
+            for picture in 3 * n as i64..3 * n as i64 + 3 {
+                let (at, until) = (boundary(picture, 30), boundary(picture + 1, 30));
+                writer
+                    .video_for(&vec![90; 320 * 180 * 4], at, until - at)
+                    .unwrap();
+            }
+            // In tenths of a second: words, a secret, and what the cut takes, over a breath.
+            let (hertz, loud) = match n {
+                26..30 => (3000., 9000.),
+                36..44 => (2000., 9000.),
+                0..10 | 20..26 | 50.. => (440., 9000.),
+                _ => (440., 0.),
+            };
+            let wave = |at: usize, hertz: f64| {
+                let at = (n * 4800 + at) as f64 / f64::from(RATE);
+                (at * hertz * std::f64::consts::TAU).sin()
+            };
+            let voice: Vec<_> = (0..4800)
+                .flat_map(|at| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let breath = (f64::from(seed >> 16) / 65_536. - 0.5) * 800.;
+                    [(breath + loud * wave(at, hertz)) as i16; 2]
+                })
+                .collect();
+            let other: Vec<_> = (0..4800)
+                .flat_map(|at| [(300. * wave(at, 700.)) as i16; 2])
+                .collect();
+            let time = n as i64 * SECOND / 10;
+            writer.audio(0, &voice, time).unwrap();
+            writer.audio(1, &other, time).unwrap();
+        }
+        writer.finish().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // The file lists the last track written first.
+        let streams = project_streams(&path).unwrap();
+        let levels = |voice, other| {
+            [(streams[1], voice), (streams[0], other)]
+                .map(|(stream, percent)| TrackLevel { stream, percent })
+        };
+        let tenth = SECOND / 10;
+        let trial = |cleans, portion| ProjectTrial {
+            silence: Vec::from_iter(Some(26 * tenth..30 * tenth)),
+            cleans,
+            portion,
+            ..Default::default()
+        };
+        let heard = trial(vec![], None);
+        let measure = |levels: &[TrackLevel]| heard.measure(&path, levels, 6 * SECOND, || false);
+        let clean = measure(&levels(100, 0)).unwrap().unwrap();
+        assert!(clean.reduce && clean.valid(), "{clean:?}");
+        assert!(!measure(&levels(0, 100)).unwrap().unwrap().reduce);
+        assert!(heard
+            .measure(&path, &levels(100, 0), 6 * SECOND, || true)
+            .is_err());
+        let clean = Clean {
+            percent: 150,
+            level: true,
+            ..clean
+        };
+        let cleans = vec![(streams[1], clean.clone())];
+
+        let cut = 36 * tenth..44 * tenth;
+        let play = |edit: &Timeline, levels: &[TrackLevel], options: ProjectTrial| {
+            let trace = dir.join("trace");
+            std::fs::create_dir(&trace).unwrap();
+            let film = trace.join("film.mp4");
+            let options = ProjectTrial {
+                trace: Some(trace.clone()),
+                ..options
+            };
+            render_trial(&path, &film, edit, levels, 0, &options).unwrap();
+            let bytes = std::fs::read(trace.join("mix.pcm")).unwrap();
+            std::fs::remove_dir_all(trace).unwrap();
+            let pcm = bytes.as_chunks::<2>().0.iter();
+            pcm.map(|b| i16::from_le_bytes(*b)).collect::<Vec<_>>()
+        };
+        // With its noise, the voice only gets louder.
+        let louder = Clean {
+            reduce: false,
+            ..clean.clone()
+        };
+        let plain = Timeline::new(6 * SECOND, &[], &[]).unwrap();
+        let [old, new] = [vec![], vec![(streams[1], louder)]]
+            .map(|cleans| play(&plain, &levels(100, 0), trial(cleans, None)));
+        let mut pairs = old.iter().zip(&new);
+        assert!(pairs.all(|(a, b)| (f64::from(*a) * 1.5 - f64::from(*b)).abs() <= 2.));
+        for percent in [100, 200] {
+            let speeds = [speed(46 * tenth..58 * tenth, percent)];
+            let edit = Timeline::new(6 * SECOND, std::slice::from_ref(&cut), &speeds).unwrap();
+            let part = |pcm: &[i16], from: i64, to: i64| {
+                let at = |time| 2 * sample_at(edit.reached(time * tenth));
+                pcm[at(from)..at(to)].to_vec()
+            };
+            let strength = |pcm: Vec<i16>| {
+                let sum: f64 = pcm.iter().map(|n| f64::from(*n).powi(2)).sum();
+                (sum / pcm.len() as f64).sqrt()
+            };
+            let old = play(&edit, &levels(100, 0), trial(vec![], None));
+            let new = play(&edit, &levels(100, 0), trial(cleans.clone(), None));
+            assert_eq!(old.len(), new.len());
+            // Beside a word, in its pause, then beside the cut.
+            for (from, to) in [(12, 19), (31, 35), (44, 46)] {
+                let left = strength(part(&new, from, to)) / strength(part(&old, from, to));
+                assert!(left < 0.3, "{percent} {from}: {left}");
+            }
+            // The words come out at the level asked.
+            for (from, to) in [(1, 9), (21, 25), (52, 57)] {
+                let tone = |pcm| tone_strength(&part(pcm, from, to), 440.);
+                let gain = tone(&new) / tone(&old);
+                assert!((1.4..1.6).contains(&gain), "{percent} {from}: {gain}");
+            }
+            for hertz in [3000., 2000.] {
+                let strength = tone_strength(&new, hertz);
+                assert!(strength < 1e5, "{percent} {hertz}: {strength}");
+            }
+            assert!(part(&new, 26, 30).iter().all(|n| *n == 0));
+            // A portion can start anywhere: its sound is the one of the film, but for the decoder after a jump.
+            for from in [7 * tenth, 2 * SECOND + 4321, 33 * tenth, 4 * SECOND] {
+                let portion = Some(from..from + 5 * tenth);
+                let part = play(&edit, &levels(100, 0), trial(cleans.clone(), portion));
+                let first = 2 * sample_at(from);
+                let far = part.iter().zip(&new[first..]);
+                let far = far.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(
+                    far <= 3 || percent > 100 && far <= 200,
+                    "{percent} {from}: {far}"
+                );
+            }
+            // The other track keeps what it had, and the wave under the ruler shows the noise gone.
+            let both = play(&edit, &levels(100, 100), trial(cleans.clone(), None));
+            let alone = play(&edit, &levels(0, 100), trial(cleans.clone(), None));
+            let whole = both.iter().zip(&new).zip(&alone);
+            let far = whole.map(|((both, a), b)| both.abs_diff(a + b)).max();
+            // Played faster, the pieces chosen in the sum are others.
+            assert!(percent > 100 || far <= Some(2), "{percent}: {far:?}");
+            let peaks = |options: ProjectTrial| {
+                let all = 0..edit.duration();
+                let peaks = options.peaks(&path, &edit, &levels(100, 0), all, || false);
+                let slot = |time| (edit.reached(time * tenth) * 512 / edit.duration()) as usize;
+                let peaks = peaks.unwrap();
+                [5, 15, 28].map(|time| peaks[slot(time)])
+            };
+            let ([_, breath, _], [word, quiet, secret]) = (
+                peaks(trial(vec![], None)),
+                peaks(trial(cleans.clone(), None)),
+            );
+            assert!(word > 80 && breath >= 2 && quiet < breath && secret == 0);
+        }
+        assert!(before == std::fs::read(&path).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     #[ignore = "run with pnpm check:media"]
     fn media_e2e_project_video_decodes_only_kept_frames_across_both_joins() {
@@ -4433,6 +4775,38 @@ pub(crate) mod tests {
             let (part, _) = play(&edit, &levels(0), options(Some(from..from + SECOND)));
             let first = 2 * sample_at(from);
             assert!(part == whole[first..first + part.len()], "{from}");
+        }
+
+        // A voice whose noise goes down is read around each instant. What a silence hides is heard nowhere, even in a
+        // portion that starts just after it.
+        let secret = |n: usize| (125 * 480..175 * 480).contains(&n);
+        let hidden: Vec<_> = (0..3 * RATE as usize)
+            .flat_map(|n| {
+                [if secret(n) {
+                    [9000, -9000][n / 8 % 2]
+                } else {
+                    0
+                }; 2]
+            })
+            .collect();
+        let clean = Clean {
+            noise: vec![600; 93],
+            reduce: true,
+            percent: 100,
+            level: false,
+        };
+        assert!(clean.valid());
+        let hidden = Clip {
+            clean: Some(clean),
+            ..sounds::lay(&dir, SECOND / 2, &hidden)
+        };
+        for from in [0, SECOND * 9 / 4] {
+            let options = ProjectTrial {
+                sounds: vec![hidden.clone()],
+                ..options(Some(from..from + SECOND))
+            };
+            let (pcm, _) = play(&edit, &levels(0), options);
+            assert!(pcm.iter().all(|n| *n == 0), "{from}");
         }
 
         // It is the only sound of the film, and a film without its picture's sound can be a GIF or a still.

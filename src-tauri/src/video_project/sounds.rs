@@ -2,6 +2,7 @@
 //! clock of the film: a cut or a faster passage under it doesn't break it. `drawings.bin` holds what they play, decoded
 //! when they came in: a project from another PC never has Windows decode a sound nobody chose.
 use super::*;
+use crate::clean::{Meter, Reducer, MARGIN};
 use media::{boundary, sample_at, RATE, SECOND};
 use std::os::windows::fs::FileExt;
 
@@ -35,6 +36,9 @@ pub struct Clip {
     /// For a voice: what is left of the music while it speaks, in percent. Music has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<u16>,
+    /// Made cleaner. Its record stays as it came in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean: Option<Clean>,
 }
 
 /// A passage of the source where the music goes down to `percent`.
@@ -56,6 +60,7 @@ impl Clip {
             && (0..=self.length).contains(&self.enter)
             && (0..=self.length - self.enter).contains(&self.exit)
             && self.under.is_none_or(|percent| percent <= 100)
+            && self.clean.as_ref().is_none_or(Clean::valid)
     }
 
     /// Where the film plays it, up to the end of the film.
@@ -126,6 +131,7 @@ struct Playing {
     enter: usize,
     exit: usize,
     music: bool,
+    reducer: Option<Reducer>,
 }
 
 /// What plays over the sound of a film.
@@ -134,6 +140,8 @@ pub(crate) struct Added {
     playing: Vec<Playing>,
     /// Where the music goes down, and what is left of it.
     dips: Vec<(Range<usize>, f32)>,
+    /// Where the film is silent: a voice made cleaner takes nothing from there to its neighbours.
+    pub silence: Vec<Range<usize>>,
 }
 
 /// From 0 at the ends of a range to 1 once `length` inside it.
@@ -187,17 +195,69 @@ impl Added {
                 range,
                 at,
                 width,
-                gain: share(clip.percent),
+                gain: share(clip.percent) * clip.clean.as_ref().map_or(1., Clean::gain),
                 enter: sample_at(clip.enter),
                 exit: sample_at(clip.exit),
                 music: clip.under.is_none(),
+                reducer: clip.clean.as_ref().and_then(Reducer::new),
             });
         }
         Ok(Some(Self {
             file,
             playing,
             dips: lows,
+            silence: Vec::new(),
         }))
+    }
+
+    /// Listens to the whole sound of a clip, as it came in, for what would make its voice cleaner.
+    pub fn measure(
+        folder: &Path,
+        clip: &Clip,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Clean>, String> {
+        let whole = Clip {
+            at: 0,
+            start: 0,
+            length: clip.total,
+            percent: 100,
+            enter: 0,
+            exit: 0,
+            clean: None,
+            ..clip.clone()
+        };
+        let alone = Timeline::new(clip.total, &[], &[]).ok_or("no sound")?;
+        let sound = Self::open(folder, &[whole], &[], &alone)?.ok_or("no sound")?;
+        let mut meter = Meter::new();
+        let end = sample_at(clip.total);
+        for from in (0..end).step_by(RATE as usize) {
+            if cancelled() {
+                return Err("cancelled".into());
+            }
+            let mut pcm = vec![0.; 2 * (end - from).min(RATE as usize)];
+            sound.mix(from, &mut pcm)?;
+            meter.hear(&pcm);
+        }
+        Ok(meter.finish())
+    }
+
+    /// Its samples, from the first one it plays, as interleaved stereo.
+    fn read(&self, one: &Playing, part: Range<usize>) -> Result<Vec<f32>, String> {
+        let mut bytes = vec![0; part.len() * one.width];
+        let mut at = one.at + (part.start * one.width) as u64;
+        let mut rest = bytes.as_mut_slice();
+        while !rest.is_empty() {
+            let read = self.file.seek_read(rest, at).map_err(text)?;
+            if read == 0 {
+                return Err("truncated sound".into());
+            }
+            at += read as u64;
+            rest = &mut rest[read..];
+        }
+        let sides = bytes.chunks_exact(one.width).flat_map(|bytes| {
+            [0, one.width - 2].map(|at| f32::from(i16::from_le_bytes([bytes[at], bytes[at + 1]])))
+        });
+        Ok(sides.collect())
     }
 
     /// Adds them to `pcm`, interleaved stereo that starts at sample `from` of the film.
@@ -224,25 +284,29 @@ impl Added {
             if a >= b {
                 continue;
             }
-            let mut bytes = vec![0; (b - a) * one.width];
-            let mut at = one.at + ((a - one.range.start) * one.width) as u64;
-            let mut rest = bytes.as_mut_slice();
-            while !rest.is_empty() {
-                let read = self.file.seek_read(rest, at).map_err(text)?;
-                if read == 0 {
-                    return Err("truncated sound".into());
+            let part = a - one.range.start..b - one.range.start;
+            let sound = match &one.reducer {
+                Some(reducer) => {
+                    let first = part.start.saturating_sub(MARGIN);
+                    let last = (part.end + MARGIN).min(one.range.len());
+                    let mut sound = self.read(one, first..last)?;
+                    let start = one.range.start + first;
+                    for span in &self.silence {
+                        let [a, b] = [span.start, span.end]
+                            .map(|at| at.clamp(start, start + last - first) - start);
+                        sound[2 * a..2 * b].fill(0.);
+                    }
+                    reducer.reduce(&sound, first, part)
                 }
-                at += read as u64;
-                rest = &mut rest[read..];
-            }
+                None => self.read(one, part)?,
+            };
             let pairs = &mut pcm.as_chunks_mut::<2>().0[a - from..];
-            for ((n, pair), bytes) in (a..b).zip(pairs).zip(bytes.chunks_exact(one.width)) {
+            for ((n, pair), sound) in (a..b).zip(pairs).zip(sound.as_chunks::<2>().0) {
                 let faded =
                     ramp(n - one.range.start, one.enter).min(ramp(one.range.end - n, one.exit));
                 let gain = one.gain * faded * if one.music { left(n) } else { 1. };
-                let side = |at: usize| f32::from(i16::from_le_bytes([bytes[at], bytes[at + 1]]));
-                pair[0] += side(0) * gain;
-                pair[1] += side(one.width - 2) * gain;
+                pair[0] += sound[0] * gain;
+                pair[1] += sound[1] * gain;
             }
         }
         Ok(())
@@ -277,6 +341,7 @@ pub(crate) mod tests {
             enter: 0,
             exit: 0,
             under: None,
+            clean: None,
         }
     }
 
@@ -418,6 +483,90 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_voice_made_cleaner_keeps_its_record_and_takes_nothing_from_a_silence() {
+        let dir = scratch("sounds-clean");
+        let mut seed = 1_u32;
+        // A breath, a word in each second, and a secret from 4.0 to 4.5 s.
+        let voice: Vec<_> = (0..sample_at(6 * SECOND))
+            .flat_map(|n| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let breath = (f64::from(seed >> 16) / 65_536. - 0.5) * 600.;
+                let turn = n as f64 * std::f64::consts::TAU / f64::from(RATE);
+                let word = match n / 4800 {
+                    40..45 => 20_000. * (turn * 3000.).sin(),
+                    at if at % 10 < 5 && at < 40 => {
+                        // As rich as a voice.
+                        (1..30)
+                            .map(|n| (turn * 220. * f64::from(n)).sin())
+                            .sum::<f64>()
+                            * 300.
+                    }
+                    _ => 0.,
+                };
+                [(breath + word) as i16; 2]
+            })
+            .collect();
+        let clip = Clip {
+            under: Some(30),
+            ..lay(&dir, SECOND, &voice)
+        };
+        let file = dir.join(drawings::NAME);
+        let before = fs::read(&file).unwrap();
+        let clean = Added::measure(&dir, &clip, || false).unwrap().unwrap();
+        assert!(clean.reduce && clean.valid(), "{clean:?}");
+        assert!(Added::measure(&dir, &clip, || true).is_err());
+        let cleaned = Clip {
+            start: SECOND / 3,
+            length: 5 * SECOND,
+            clean: Some(Clean {
+                percent: 200,
+                level: true,
+                ..clean
+            }),
+            ..clip
+        };
+        let film = film(&None);
+        let open = |clip: &Clip, silence: Option<Range<i64>>| {
+            let clips = std::slice::from_ref(clip);
+            let mut added = Added::open(&dir, clips, &[], &film).unwrap().unwrap();
+            let silence = silence.iter();
+            added.silence = silence
+                .map(|s| sample_at(s.start)..sample_at(s.end))
+                .collect();
+            added
+        };
+        let whole = 0..10 * SECOND;
+        let new = heard(&open(&cleaned, None), whole.clone(), 4800);
+        let raw = Clip {
+            clean: None,
+            ..cleaned.clone()
+        };
+        let old = heard(&open(&raw, None), whole.clone(), 4800);
+        let loudest = |all: &[f32], from: i64, to: i64| {
+            let part = &all[sample_at(from * SECOND / 100)..sample_at(to * SECOND / 100)];
+            part.iter().fold(0_f32, |most, x| most.max(x.abs()))
+        };
+        // The clip shows its record 2/3 s later: the words of 1.0 s are at 1.67 s, the breath after them at 2.17 s.
+        let (breath, word) = ((225, 260), (175, 210));
+        assert!(loudest(&new, breath.0, breath.1) < loudest(&old, breath.0, breath.1) * 0.6);
+        let gain = loudest(&new, word.0, word.1) / loudest(&old, word.0, word.1);
+        assert!((1.7..2.1).contains(&gain), "{gain}");
+        // The same by parts of any size, and from any sample.
+        for (from, part) in [(0, 999), (SECOND + 4321, 480), (2 * SECOND - 77, 20_000)] {
+            let part = heard(&open(&cleaned, None), from..from + SECOND / 2, part);
+            let first = sample_at(from);
+            assert_eq!(part, new[first..first + part.len()], "{from}");
+        }
+        // The secret shows from 4.67 to 5.17 s. A silence over it leaves nothing of it beside it either.
+        let hidden = 466 * SECOND / 100..517 * SECOND / 100;
+        let hushed = heard(&open(&cleaned, Some(hidden)), whole, 4800);
+        assert!(loudest(&new, 458, 466) > 1000.);
+        assert!(loudest(&hushed, 458, 466) < 300. && loudest(&hushed, 517, 525) < 300.);
+        assert_eq!(fs::read(&file).unwrap(), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_sound_keeps_its_moment_until_it_is_moved() {
         let sound = "a".repeat(64);
         let clip = Clip {
@@ -430,6 +579,7 @@ pub(crate) mod tests {
             enter: 0,
             exit: 0,
             under: None,
+            clean: None,
         };
         let mut project = edit();
         project.cuts.clear();

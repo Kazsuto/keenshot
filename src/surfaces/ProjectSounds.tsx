@@ -1,8 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { call, DRAW_FULL, type Clip, type ProjectChange, type ProjectView, type Span } from "../commands";
-import { t, type Key } from "../i18n";
-import { button, Numeric, Time } from "./ProjectFields";
+import { call, DRAW_FULL, type Clean, type Clip, type ProjectChange, type ProjectView, type Span } from "../commands";
+import { locale, t, type Key } from "../i18n";
+import { button, Numeric, Search, Time, type Searching } from "./ProjectFields";
 import { InputLevel } from "./ProjectRecording";
 import { lasts, second, stamp } from "./projectTime";
 
@@ -166,6 +166,19 @@ export function SoundFields({ edit, index, onChange }: { edit: Edit; index: numb
     {moved > 0 && <p role="status">{t("project.soundJoin").replace("{time}", lasts(moved))}</p>}
     {quiet && <p role="status">{t("project.soundQuiet").replace("{time}", stamp(Math.max(quiet.start, span.start)))}</p>}
   </>;
+}
+
+/** Takes down the noise of a voice and brings it to the usual level, once KeenShot has listened to it. */
+export function Cleaning({ clean, onChange, ...search }: Searching & { clean?: Clean; onChange: (clean: Clean | null) => void }) {
+  const gain = clean && new Intl.NumberFormat(locale, { maximumFractionDigits: 0, signDisplay: "exceptZero" }).format(20 * Math.log10(clean.percent / 100));
+  return <Search title={t("project.clean")} hint={t("project.cleanHint")} find={clean ? undefined : t("project.cleanFind")}
+    says={{ running: "project.cleanRunning", none: "project.cleanNone" }} {...search}>
+    {clean && <>
+      {clean.noise.length > 0 && <label className="flex items-center gap-2"><input type="checkbox" checked={clean.reduce} onChange={e => onChange({ ...clean, reduce: e.target.checked })} />{t("project.cleanNoise")}</label>}
+      {clean.percent !== 100 && <label className="flex items-center gap-2"><input type="checkbox" checked={clean.level} onChange={e => onChange({ ...clean, level: e.target.checked })} />{t("project.cleanLevel").replace("{n}", gain!)}</label>}
+      <button className={button + " self-start"} onClick={() => onChange(null)}>{t("project.cleanRemove")}</button>
+    </>}
+  </Search>;
 }
 
 /** How low the music goes in a passage. */

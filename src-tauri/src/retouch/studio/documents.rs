@@ -1,3 +1,4 @@
+use crate::clean::Clean;
 use crate::history::Links;
 use crate::retouch::*;
 pub use crate::video_project::shelf::Entry;
@@ -33,6 +34,14 @@ pub enum Open {
     Delete(String),
 }
 
+/// A track of the take, by its stream, or an added sound, by its place.
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Heard {
+    Track(u32),
+    Sound(usize),
+}
+
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
@@ -55,6 +64,15 @@ pub enum Action {
     /// Looks for the waits of the whole take. `CancelExport` or an edit ends it.
     FindWaits {
         preview: String,
+    },
+    /// Looks for the silences of the whole take, like `FindWaits`.
+    FindPauses {
+        preview: String,
+    },
+    /// Listens to a whole voice for what would make it cleaner, and changes nothing. It ends like `FindWaits`.
+    MeasureVoice {
+        preview: String,
+        voice: Heard,
     },
     /// Asks for a file of sound and keeps what it plays in the draft. The page then says where, like for a drawing.
     AddSound,
@@ -106,6 +124,8 @@ pub struct View {
     exported: Option<PathBuf>,
     /// What a search has just found, in the source, when the project has something else: only in its answer.
     found: Option<Vec<std::ops::Range<i64>>>,
+    /// What would make the voice just listened to cleaner: only in that answer.
+    measured: Option<Clean>,
     /// The record of a sound that has just come in, and how long it is: only in the answer that brings it.
     added: Option<(String, i64)>,
 }
@@ -548,6 +568,7 @@ fn present(
         gif: Outcome::default(),
         exported: None,
         found: None,
+        measured: None,
         added: None,
     };
     show(
@@ -874,8 +895,12 @@ fn still(
     take(&image)
 }
 
-/// The waits of the take. An edit, an export or `CancelExport` ends the search.
-fn find_waits(label: &str, preview: &str) -> Result<Vec<std::ops::Range<i64>>, String> {
+/// Looks through the take. An edit, an export or `CancelExport` ends it.
+fn search<T>(
+    label: &str,
+    preview: &str,
+    run: impl FnOnce(&Path, &Project, &dyn Fn() -> bool) -> Result<T, String>,
+) -> Result<T, String> {
     let session = playback::session(label, Some(preview), 1)?;
     let edits = session.export.load(Ordering::SeqCst);
     let stale = || {
@@ -884,11 +909,34 @@ fn find_waits(label: &str, preview: &str) -> Result<Vec<std::ops::Range<i64>>, S
     };
     let locked = session.source.read().map_err(text)?;
     let copy = locked.as_ref().ok_or("missing source")?;
-    let found = waits::find(&copy.source, &session.project, stale);
+    let found = run(&copy.source, &session.project, &stale);
     if stale() {
         return Err("cancelled".into());
     }
     found
+}
+
+/// Nothing when nobody speaks there.
+fn measure(
+    source: &Path,
+    project: &Project,
+    voice: Heard,
+    stale: &dyn Fn() -> bool,
+) -> Result<Clean, String> {
+    let measured = match voice {
+        Heard::Track(stream) => {
+            let (options, mut levels) = project.render_settings(Some(stream));
+            let level = levels.iter_mut().find(|level| level.stream == stream);
+            level.ok_or("missing track")?.percent = 100;
+            options.measure(source, &levels, project.duration, stale)?
+        }
+        Heard::Sound(index) => {
+            let clip = project.sounds.get(index).ok_or("unknown item")?;
+            let folder = source.parent().ok_or("missing project")?;
+            sounds::Added::measure(folder, clip, stale)?
+        }
+    };
+    measured.ok_or_else(|| "no voice".into())
 }
 
 /// The export's name: the film's without its extension, the project folder's whole, or a number when it
@@ -983,8 +1031,8 @@ fn revise<T>(
             return Err("missing sound".into());
         }
     }
-    let next = editor.apply(current, change)?;
-    let view = editor.view(&next)?;
+    let all = change == Change::AcceptPauses(None);
+    let mut next = editor.apply(current, change)?;
     // Cancel pending playback and release its decoder before probing
     // joins. Never keep two full-resolution readers across an edit.
     let _suspended = suspend()?;
@@ -998,17 +1046,16 @@ fn revise<T>(
         // Only timestamps are needed to prove each kept interval
         // has an image. Avoid buffering full-resolution RGB here.
         let mut frames = media::Frames::decode(&copy.source, Some(320), true)?;
-        for range in next.timeline()?.runs() {
-            if old.runs().contains(range) {
-                continue;
+        editor.spare(current, &mut next, all, |range| {
+            if range.is_empty() || old.runs().contains(&range) {
+                return Ok(true);
             }
             frames.seek((range.start - 1).max(0))?;
-            frames
-                .next_bgra(range.start)?
-                .filter(|(at, _)| *at < range.end)
-                .ok_or("no frame in a kept interval")?;
-        }
+            let first = frames.next_bgra(range.start)?;
+            Ok(first.is_some_and(|(at, _)| at < range.end))
+        })?;
     }
+    let view = editor.view(&next)?;
     // A film that moves for a zoom has its own rate, and a faster one.
     let (old, new) = (current.timeline()?, next.timeline()?);
     let (png, fps, undrawn) = if old.source_at(0) == new.source_at(0)
@@ -1091,12 +1138,33 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             return current(app, label);
         }
         // The page makes the edit itself: a drawing on its way to the project goes first.
-        Action::FindWaits { preview } => {
-            let found = find_waits(label, &preview)?;
-            let new = with_session(label, |s| s.project.waits != found)?;
+        Action::FindWaits { ref preview } | Action::FindPauses { ref preview } => {
+            let slow = matches!(action, Action::FindWaits { .. });
+            let sought = if slow { &waits::WAIT } else { &waits::PAUSE };
+            let found = search(label, preview, |source, project, stale| {
+                waits::find(source, project, sought, stale)
+            })?;
+            let new = with_session(label, |s| {
+                let known = if slow {
+                    &s.project.waits
+                } else {
+                    &s.project.pauses
+                };
+                *known != found
+            })?;
             let view = current(app, label)?;
             return Ok(view.map(|view| View {
                 found: new.then_some(found),
+                ..view
+            }));
+        }
+        Action::MeasureVoice { preview, voice } => {
+            let measured = search(label, &preview, |source, project, stale| {
+                measure(source, project, voice, stale)
+            })?;
+            let view = current(app, label)?;
+            return Ok(view.map(|view| View {
+                measured: Some(measured),
                 ..view
             }));
         }
@@ -1239,6 +1307,7 @@ mod tests {
                 gif: Outcome::default(),
                 exported: None,
                 found: None,
+                measured: None,
                 added: None,
             },
             project: Arc::new(project),
@@ -1503,6 +1572,76 @@ mod tests {
         assert!(kept && disk == other && retired.get() == 1);
         assert_eq!(export, Err("review protections".into()));
         assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn a_silence_that_would_leave_a_part_without_a_picture_stays_in_the_film() {
+        let root = scratch("silences");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, draft) = store.begin(0).unwrap();
+        let mut session = owner(&draft, "silences", id);
+        let mut project = (*session.project).clone();
+        // No picture starts between the first two.
+        let at = |picture: i64| picture * SECOND / 30;
+        let [one, two, three] = [
+            1..at(18) + 10,
+            at(18) + 20..at(38),
+            at(41)..project.duration,
+        ];
+        project.pauses = vec![one.clone(), two.clone(), three.clone()];
+        session.editor = Arc::new(Editor::new(&project));
+        session.project = Arc::new(project.clone());
+        Slot::Recovery.save(&draft, &project).unwrap();
+        *session.source.write().unwrap() = Some(WorkingCopy::resume(&draft, project).unwrap());
+        WINDOWS.lock().unwrap().push(session);
+        let steps = [
+            Change::AcceptPauses(None),
+            // The one that is left can't leave, alone or with others.
+            Change::AcceptPauses(None),
+            Change::AcceptPauses(Some(0)),
+            Change::Undo,
+            Change::AcceptPauses(Some(1)),
+            Change::AcceptPauses(None),
+            Change::Undo,
+            Change::Redo,
+            Change::Undo,
+            Change::Undo,
+            // The last picture starts before the end of this last one, and the film goes on.
+            Change::Pauses(vec![one.clone(), at(41)..at(59) + 10]),
+            Change::AcceptPauses(None),
+        ];
+        let made = steps.map(|change| {
+            let grant = with_session("silences", |s| s.view.preview.clone().unwrap()).unwrap();
+            let done = revise("silences", &store, &grant, change, || Ok(()), |_| Ok(()));
+            let cuts = with_session("silences", |s| s.project.cuts.clone()).unwrap();
+            (done.is_ok(), cuts)
+        });
+        WINDOWS.lock().unwrap().retain(|s| s.label != "silences");
+        let disk = Slot::Recovery.open(&draft).unwrap().cuts;
+        fs::remove_dir_all(root).unwrap();
+        let without_two = vec![one.clone(), three.clone()];
+        let without_one = vec![two.clone(), three];
+        let wanted = [
+            (true, without_two.clone()),
+            (false, without_two.clone()),
+            (false, without_two),
+            (true, vec![]),
+            (true, vec![two.clone()]),
+            (true, without_one.clone()),
+            (true, vec![two.clone()]),
+            (true, without_one),
+            (true, vec![two]),
+            (true, vec![]),
+            (true, vec![]),
+            (true, vec![one.clone()]),
+        ];
+        assert_eq!(made, wanted);
+        assert_eq!(disk, [one]);
     }
 
     #[test]

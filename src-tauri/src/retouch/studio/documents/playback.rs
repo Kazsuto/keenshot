@@ -3,10 +3,21 @@ use std::ops::Range;
 
 use crate::retouch::studio::Portions;
 
+/// What is listened to, for a while: the film stays the same.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listen {
+    /// One track alone.
+    pub solo: Option<u32>,
+    /// The voices as they were recorded.
+    #[serde(default)]
+    pub raw: bool,
+}
+
 #[derive(Clone, PartialEq)]
 struct Key {
     range: Range<i64>,
-    solo: Option<u32>,
+    listen: Listen,
 }
 
 #[derive(Default)]
@@ -20,15 +31,11 @@ pub(super) struct Playback {
 }
 
 impl Playback {
-    pub(super) fn cached(
-        &self,
-        range: Range<i64>,
-        solo: Option<u32>,
-    ) -> Result<Arc<Vec<u8>>, String> {
+    pub(super) fn cached(&self, range: Range<i64>, listen: Listen) -> Result<Arc<Vec<u8>>, String> {
         self.video
             .lock()
             .map_err(text)?
-            .cached(&Key { range, solo })
+            .cached(&Key { range, listen })
             .ok_or_else(|| "missing portion".into())
     }
 
@@ -39,7 +46,11 @@ impl Playback {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>, String> {
-        let (options, levels) = project.render_settings(key.solo);
+        let raw = key.listen.raw.then(|| project.raw());
+        let (options, levels) = raw
+            .as_ref()
+            .unwrap_or(project)
+            .render_settings(key.listen.solo);
         let options = media::ProjectTrial {
             preview: true,
             prime_audio: true,
@@ -124,7 +135,11 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
     };
     let id = id.parse::<u64>().map_err(text)?;
     let range = start.parse::<i64>().map_err(text)?..end.parse::<i64>().map_err(text)?;
-    let solo = (wave || *track != "mix")
+    let (track, raw) = match track.strip_suffix("-raw") {
+        Some(track) => (track, true),
+        None => (*track, false),
+    };
+    let solo = (wave || track != "mix")
         .then(|| track.parse::<u32>().map_err(text))
         .transpose()?;
     let session = session(label, Some(grant), id)?;
@@ -205,7 +220,10 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         if stale() {
             return Err("expired seek".into());
         }
-        let key = Key { range, solo };
+        let key = Key {
+            range,
+            listen: Listen { solo, raw },
+        };
         let mut files = playback.video.lock().map_err(text)?;
         let bytes = if let Some(bytes) = files.cached(&key) {
             bytes

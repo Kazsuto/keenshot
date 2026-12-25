@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::clean::Clean;
 use crate::media;
 use crate::timeline::{Speed, Timeline, Zoom};
 use crate::{retouch, text};
@@ -90,6 +91,9 @@ pub struct Track {
     pub role: Role,
     pub percent: u16,
     pub shift_ms: i32,
+    /// For a voice made cleaner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean: Option<Clean>,
 }
 
 /// Source times are signed 100 ns ticks. Keep the original cuts so that each
@@ -149,6 +153,13 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, { waits::MAX }>"
     )]
     pub waits: Vec<Range<i64>>,
+    /// The silences found and not refused, that could leave the film. As the waits.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, { waits::MAX }>"
+    )]
+    pub pauses: Vec<Range<i64>>,
     /// From the back to the front.
     #[serde(
         default,
@@ -200,6 +211,11 @@ impl Project {
             reframe: self.reframe.clone(),
             pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
+            cleans: self
+                .audio
+                .iter()
+                .filter_map(|t| Some((t.stream, t.clean.clone()?)))
+                .collect(),
             sounds: if solo.is_some() {
                 Vec::new()
             } else {
@@ -221,6 +237,14 @@ impl Project {
             })
             .collect();
         (options, levels)
+    }
+
+    /// The same film with its voices as they were recorded, to compare.
+    pub(crate) fn raw(&self) -> Self {
+        let mut raw = self.clone();
+        raw.audio.iter_mut().for_each(|track| track.clean = None);
+        raw.sounds.iter_mut().for_each(|clip| clip.clean = None);
+        raw
     }
 
     /// What it needs in `drawings.bin`.
@@ -291,6 +315,7 @@ impl Project {
         }
         for (i, track) in self.audio.iter().enumerate() {
             if track.percent > 200
+                || track.clean.as_ref().is_some_and(|clean| !clean.valid())
                 || track.stream >= 64
                 || self.audio[..i].iter().any(|other| {
                     other.stream == track.stream
@@ -340,7 +365,10 @@ impl Project {
         {
             return Err("invalid settled moment".into());
         }
-        if !waits::valid(&self.waits, self.duration) {
+        if [&self.waits, &self.pauses]
+            .iter()
+            .any(|found| !waits::valid(found, self.duration))
+        {
             return Err("invalid wait".into());
         }
         if self.drawings.len() > drawings::MAX
@@ -514,6 +542,7 @@ pub(crate) mod tests {
             marks: Vec::new(),
             settled: Vec::new(),
             waits: Vec::new(),
+            pauses: Vec::new(),
             drawings: Vec::new(),
             drawings_hidden: false,
             reframe: Default::default(),
@@ -603,12 +632,14 @@ pub(crate) mod tests {
                 role: Role::System,
                 percent: 0,
                 shift_ms: -40,
+                clean: None,
             },
             Track {
                 stream: levels[0].stream,
                 role: Role::Microphone,
                 percent: 150,
                 shift_ms: 40,
+                clean: None,
             },
         ];
         assert_eq!(&fs::read(&source).unwrap(), original);
@@ -675,6 +706,7 @@ pub(crate) mod tests {
             role: Role::System,
             percent: 100,
             shift_ms: 0,
+            clean: None,
         });
         let mut editor = Editor::new(&project);
         let rect = [10., 10., 20., 20.];
@@ -1030,6 +1062,7 @@ pub(crate) mod tests {
             role: Role::Mixed,
             percent: 100,
             shift_ms: 0,
+            clean: None,
         }];
         let before = serde_json::to_string(&project).unwrap();
         assert!(!before.contains("speeds"));
