@@ -18,7 +18,9 @@ const BACK: usize = PIECE + FADE + REACH;
 type Sample = [f32; 2];
 
 pub(crate) struct Stretch {
-    /// How long the passage is, in the source and in the film.
+    /// Where each step of the passage ends, in the source and in the film.
+    steps: Vec<[usize; 2]>,
+    /// How long it is, in the source and in the film.
     source: usize,
     output: usize,
     /// How many pieces depend on one another.
@@ -36,12 +38,19 @@ pub(crate) struct Stretch {
 }
 
 impl Stretch {
-    /// `from`: the first sample of the film it gives.
-    pub fn new(source: usize, output: usize, from: usize) -> Self {
-        // The piece at the head of a chain needs the end of the chain before.
-        let chain = (CHAIN * output / source.max(1)).clamp(CHAIN / 16, CHAIN);
+    /// `steps`: where each part played at one speed ends, in the source and in the film. `from`: the first sample of the
+    /// film it gives.
+    pub fn new(steps: Vec<[usize; 2]>, from: usize) -> Self {
+        let [source, output] = steps.last().copied().unwrap_or_default();
+        // The piece at the head of a chain needs the end of the chain before. The fastest step has the most to read.
+        let starts = [[0; 2]].into_iter().chain(steps.iter().copied());
+        let chains = starts
+            .zip(&steps)
+            .map(|(from, to)| CHAIN * (to[1] - from[1]) / (to[0] - from[0]).max(1));
+        let chain = chains.min().unwrap_or(CHAIN).clamp(CHAIN / 16, CHAIN);
         let piece = (from / PIECE).saturating_sub(1) / chain * chain;
         let mut new = Self {
+            steps,
             source,
             output,
             chain,
@@ -63,8 +72,14 @@ impl Stretch {
 
     /// Where a piece comes from, before it is moved.
     fn due(&self, piece: usize) -> usize {
-        let far = (piece * PIECE) as u128 * self.source as u128;
-        (far / self.output.max(1) as u128) as usize
+        let at = piece * PIECE;
+        let next = self.steps.partition_point(|step| step[1] <= at);
+        let next = next.min(self.steps.len().saturating_sub(1));
+        let before = next.checked_sub(1).and_then(|n| self.steps.get(n));
+        let from = before.copied().unwrap_or_default();
+        let to = self.steps.get(next).copied().unwrap_or_default();
+        let far = (at - from[1]) as u128 * (to[0] - from[0]) as u128;
+        from[0] + (far / (to[1] - from[1]).max(1) as u128) as usize
     }
 
     /// The next `count` samples of the film, interleaved. `read` gives the source from where it stopped up to a sample,
@@ -194,7 +209,11 @@ mod tests {
     }
 
     fn played(sound: &[f64], output: usize, from: usize, parts: &[usize]) -> Vec<i16> {
-        let mut stretch = Stretch::new(sound.len(), output, from);
+        paced(sound, vec![[sound.len(), output]], from, parts)
+    }
+
+    fn paced(sound: &[f64], steps: Vec<[usize; 2]>, from: usize, parts: &[usize]) -> Vec<i16> {
+        let mut stretch = Stretch::new(steps, from);
         let mut read = stretch.first();
         let mut made = Vec::new();
         for count in parts {
@@ -272,6 +291,39 @@ mod tests {
             let count = 24_000.min(output - from);
             let part = played(&sound, output, from, &[count]);
             assert!(part == whole[from..from + count], "{from}");
+        }
+    }
+
+    #[test]
+    fn a_voice_keeps_its_pitch_while_its_speed_changes_and_from_any_portion() {
+        let sound = voice(24 * RATE as usize);
+        for most in [0.5_f64, 2., 8.] {
+            // Up to that speed in 8 s, 8 s of it, then back.
+            let mut steps = vec![[0, 0]];
+            let mut add = |length: usize, speed: f64| {
+                let [source, output] = steps[steps.len() - 1];
+                steps.push([source + length, output + (length as f64 / speed) as usize]);
+            };
+            let step = RATE as usize / 4;
+            (0..32).for_each(|n| add(step, most.powf((f64::from(n) + 0.5) / 32.)));
+            add(32 * step, most);
+            (0..32).for_each(|n| add(step, most.powf((31.5 - f64::from(n)) / 32.)));
+            let steps = steps.split_off(1);
+            let output = steps[steps.len() - 1][1];
+            let whole = paced(&sound, steps.clone(), 0, &[output]);
+            let made: Vec<_> = whole.iter().copied().map(f64::from).collect();
+            let (was, is) = (pitch(&sound), pitch(&made));
+            assert!((is / was - 1.).abs() < 0.03, "{most}: {was} Hz, {is} Hz");
+            let steepest = |all: &[f64]| {
+                let jumps = all.windows(2).map(|w| (w[1] - w[0]).abs());
+                jumps.fold(0., f64::max)
+            };
+            assert!(steepest(&made) < 1.5 * steepest(&sound), "{most}");
+            for share in [1, 2, 3, 5, 6] {
+                let from = output * share / 7;
+                let part = paced(&sound, steps.clone(), from, &[9600]);
+                assert!(part == whole[from..from + 9600], "{most} {share}");
+            }
         }
     }
 

@@ -29,6 +29,7 @@ pub(crate) mod storage;
 pub(crate) mod suggestions;
 #[cfg(test)]
 mod trial;
+pub(crate) mod waits;
 pub use admission::WorkingCopy;
 
 pub(crate) const SOURCE: &str = "source.mp4";
@@ -140,6 +141,13 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, { suggestions::MAX_SETTLED }>"
     )]
     pub settled: Vec<i64>,
+    /// The waits found and not refused, that could play faster. They go with the journal too.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded::<_, _, { waits::MAX }>"
+    )]
+    pub waits: Vec<Range<i64>>,
     /// From the back to the front.
     #[serde(
         default,
@@ -305,6 +313,9 @@ impl Project {
         {
             return Err("invalid settled moment".into());
         }
+        if !waits::valid(&self.waits, self.duration) {
+            return Err("invalid wait".into());
+        }
         if self.drawings.len() > drawings::MAX
             || self.drawings.iter().any(|d| !d.valid(self.duration))
         {
@@ -451,7 +462,7 @@ pub(crate) mod tests {
     use super::*;
     use media::SECOND;
 
-    fn edit() -> Project {
+    pub(crate) fn edit() -> Project {
         Project {
             version: 1,
             revision: 1,
@@ -469,6 +480,7 @@ pub(crate) mod tests {
             speeds: Vec::new(),
             marks: Vec::new(),
             settled: Vec::new(),
+            waits: Vec::new(),
             drawings: Vec::new(),
             drawings_hidden: false,
             reframe: Default::default(),
@@ -992,6 +1004,8 @@ pub(crate) mod tests {
             span,
             percent,
             muted: false,
+            enter: 0,
+            exit: 0,
         };
         let tenths = |from: i64, to: i64| from * SECOND / 10..to * SECOND / 10;
         // 8 to 12 s of the source.
@@ -1083,6 +1097,8 @@ pub(crate) mod tests {
                 span: 0..SECOND,
                 percent: 200,
                 muted,
+                enter: 0,
+                exit: 0,
             }];
             let shift = Change::Shift { stream: 1, ms: 5 };
             let moved = Editor::new(&project).apply(&project, shift);

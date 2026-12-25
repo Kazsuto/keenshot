@@ -146,6 +146,7 @@ impl Storage<'_> {
                     // Without its path there is nothing to draw it from.
                     project.pointer = None;
                     project.settled.clear();
+                    project.waits.clear();
                     // Each one stays where it started.
                     project.zooms.iter_mut().for_each(|zoom| zoom.follow = None);
                     project.revision =
@@ -217,6 +218,7 @@ mod tests {
         for slot in [Slot::Saved, Slot::Recovery] {
             let project = slot.open(&folder).unwrap();
             assert!(project.gestures.is_none() && project.settled.is_empty());
+            assert!(project.waits.is_empty());
             assert_eq!(project.zooms.len(), 1);
             assert_eq!(project.zooms[0].follow, None);
             assert_eq!(project.revision, 2);
@@ -248,6 +250,7 @@ mod tests {
         fs::write(folder.join(NAME), row).unwrap();
         project.gestures = Some(Sha256::digest(row).into());
         project.settled = vec![0];
+        project.waits = std::iter::once(0..1).collect();
         project.zooms.push(Zoom {
             span: 0..media::SECOND,
             center: [160., 90.],

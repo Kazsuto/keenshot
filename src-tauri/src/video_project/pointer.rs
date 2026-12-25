@@ -1249,6 +1249,8 @@ mod tests {
             span: span.start * SECOND..span.end * SECOND,
             percent,
             muted,
+            enter: 0,
+            exit: 0,
         };
         let heard = |speeds: &[Speed], range: Range<i64>| {
             let cut = 5 * SECOND..12 * SECOND;

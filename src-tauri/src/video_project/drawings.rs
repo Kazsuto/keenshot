@@ -35,15 +35,10 @@ pub struct Drawing {
     pub span: Range<i64>,
     pub picture: String,
     /// How long it takes to appear, and to go away.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
     pub enter: i64,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
     pub exit: i64,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference.
-fn is_zero(ticks: &i64) -> bool {
-    *ticks == 0
 }
 
 impl Drawing {

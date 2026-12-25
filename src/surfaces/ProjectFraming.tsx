@@ -2,11 +2,11 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type K
 import { icons } from "../components/icon";
 import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } from "../commands";
 import { clamp } from "../editor/annotations";
-import { t, type Key } from "../i18n";
-import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
+import { locale, t, type Key } from "../i18n";
+import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
-import { second, stamp } from "./projectTime";
+import { lasts, second, stamp } from "./projectTime";
 
 export type Lane = "zoom" | "mask" | "silence" | "speed" | "drawing";
 export type Pick = { lane: Lane; index: number };
@@ -23,8 +23,8 @@ const spansOf = (edit: Edit, lane: Lane): (Span | null)[] =>
 const zoomChange = (index: number | null, zoom: Zoom, span: Span): ProjectChange =>
   ({ zoom: { ...zoom, index, span } });
 
-const speedChange = (index: number | null, { percent, muted = false }: Omit<Speed, "span">, span: Span): ProjectChange =>
-  ({ speed: { index, span, percent, muted } });
+const speedChange = (index: number | null, { percent, muted = false, enter = 0, exit = 0 }: Omit<Speed, "span">, span: Span): ProjectChange =>
+  ({ speed: { index, span, percent, muted, enter, exit } });
 
 /** Two of them never overlap: the other items can. */
 const alone = (lane: Lane) => lane === "zoom" || lane === "speed";
@@ -137,7 +137,7 @@ export function Aim({ address, at, size, aiming, onChange }: { address: (at: num
 
 /** The zooms, masks, silences, speeds and drawings under the ruler: dragged, stretched by their edges, or moved with the arrows. */
 export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, onPick, onChange, onSuggested, onHide }: {
-  onSuggested: (index: number) => void; onHide: (hidden: boolean) => void;
+  onSuggested: (lane: Lane, index: number) => void; onHide: (hidden: boolean) => void;
   /** They are being drawn: a row that comes would move the picture under the hand. */
   drawing: boolean;
   edit: Edit; pick?: Pick; view: { left: number; size: number }; busy: boolean;
@@ -220,7 +220,8 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
   return <div className="max-h-[84px] shrink-0 space-y-1 overflow-y-auto">
     {LANES.filter(([lane]) => lane !== "drawing" || !drawing).map(([lane, label]) => {
       const spans = spansOf(edit, lane);
-      const suggested = lane === "zoom" ? edit.suggestions : [];
+      const suggested: Span[] = (lane === "zoom" ? edit.suggestions : lane === "speed" ? edit.waits : []).map(([span]) => span);
+      const [suggestion, see]: [Key, Key] = lane === "speed" ? ["project.wait", "project.waitSee"] : ["project.suggestion", "project.suggestionSee"];
       const drawings = lane === "drawing";
       const hide = t(edit.drawingsHidden ? "project.drawingsShow" : "project.drawingsHide");
       return spans.length + suggested.length > 0 && <div key={lane} className="flex items-start gap-3 pr-2">
@@ -229,14 +230,35 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
         </span>
         <div className="min-w-0 flex-1 space-y-1">{Array.from({ length: drawings ? 1 + Math.max(...rows) : 1 }, (_, row) =>
         <div key={row} data-lane className="relative h-6 rounded bg-gc-fill">{spans.map((span, i) => span && (!drawings || rows[i] === row) && block(lane, i, span))}
-          {suggested.map(([span], i) => span.end > left && span.start < left + size && <button key={"s" + i} disabled={busy} onClick={() => onSuggested(i)}
+          {suggested.map((span, i) => span.end > left && span.start < left + size && <button key={"s" + i} disabled={busy} onClick={() => onSuggested(lane, i)}
             className="absolute inset-y-0 min-w-2 truncate rounded border border-dashed border-gc-primary text-center hover:bg-gc-fill-h"
             style={{ left: place(span.start) + "%", width: place(span.end) - place(span.start) + "%" }}
-            aria-label={`${t("project.suggestion")} ${i + 1}, ${stamp(span.start)} – ${stamp(span.end)}`} title={t("project.suggestionSee")}>?</button>)}
+            aria-label={`${t(suggestion)} ${i + 1}, ${stamp(span.start)} – ${stamp(span.end)}`} title={t(see)}>?</button>)}
         </div>)}</div>
       </div>;
     })}
   </div>;
+}
+
+type Proposal = { name: string; label: string; text: string; accept: string; change: ProjectChange; span: Span };
+
+/** What KeenShot proposes: each one seen, accepted or refused, or all of them at once. */
+function Proposals({ rows, see, refuse, all, onSee, onChange }: {
+  rows: Proposal[]; see: string; refuse: (index: number) => ProjectChange; all: [text: string, change: ProjectChange][];
+  onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
+}) {
+  return <>
+    <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
+      {rows.map(({ name, label, text, accept, change, span }, i) => <li key={span.start} className="flex gap-1">
+        <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${label}`} title={see} onClick={() => onSee(i)}>{text}</button>
+        <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={accept} onClick={() => onChange(change, span)}>✓</button>
+        <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange(refuse(i))}>✕</button>
+      </li>)}
+    </ul>
+    {rows.length > 1 && <div className="flex flex-wrap gap-1">
+      {all.map(([text, change]) => <button key={text} className={button} onClick={() => onChange(change)}>{text}</button>)}
+    </div>}
+  </>;
 }
 
 /** The zooms KeenShot proposes: each one seen on the picture, accepted or refused. */
@@ -249,23 +271,43 @@ export function Suggestions({ edit, onSee, onChange }: {
     <strong>{t("project.suggestions")}</strong>
     {suggestions.length > 0 && <>
       <p className="text-gc-ink-2">{t("project.suggestionsHint")}</p>
-      <ul className="flex max-h-28 shrink-0 flex-col gap-1 overflow-y-auto">
-        {suggestions.map(([span, zoom], i) => {
-          const name = `${t("project.suggestion")} ${i + 1}`;
-          return <li key={span.start} className="flex gap-1">
-            <button className={button + " min-w-0 flex-1 truncate text-left tabular-nums"} aria-label={`${name}, ${stamp(span.start)} – ${stamp(span.end)}`}
-              title={t("project.suggestionSee")} onClick={() => onSee(i)}>{stamp(span.start)}</button>
-            <button className={button} aria-label={`${t("project.accept")}, ${name}`} title={t("project.accept")} onClick={() => onChange(zoomChange(null, zoom, span), span)}>✓</button>
-            <button className={button} aria-label={`${t("project.refuse")}, ${name}`} title={t("project.refuse")} onClick={() => onChange({ refuseZoom: i })}>✕</button>
-          </li>;
-        })}
-      </ul>
-      {suggestions.length > 1 && <div className="flex flex-wrap gap-1">
-        <button className={button} onClick={() => onChange("acceptZooms")}>{t("project.acceptAll")}</button>
-        <button className={button} onClick={() => onChange({ refuseZoom: null })}>{t("project.refuseAll")}</button>
-      </div>}
+      <Proposals see={t("project.suggestionSee")} refuse={index => ({ refuseZoom: index })} onSee={onSee} onChange={onChange}
+        all={[[t("project.acceptAll"), "acceptZooms"], [t("project.refuseAll"), { refuseZoom: null }]]}
+        rows={suggestions.map(([span, zoom], i) => ({
+          name: `${t("project.suggestion")} ${i + 1}`, label: `${stamp(span.start)} – ${stamp(span.end)}`, text: stamp(span.start),
+          accept: t("project.accept"), change: zoomChange(null, zoom, span), span,
+        }))} />
     </>}
     {settled && <button className={button + " self-start"} title={t("project.suggestAgainHint")} onClick={() => onChange("suggestAgain")}>{t("project.suggestAgain")}</button>}
+  </div>;
+}
+
+/** The waits KeenShot finds in the take: each one played as it is, sped up or refused. */
+export function Waits({ edit, search, onFind, onStop, onSee, onChange }: {
+  edit: Edit; search?: "running" | "none" | "failed"; onFind: () => void; onStop: () => void;
+  onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
+}) {
+  const { waits } = edit;
+  // The film redraws the page at each picture while it plays, and there can be hundreds of waits.
+  const rows = useMemo(() => waits.map(([span, speed, saved], i) => {
+    const length = span.end - span.start;
+    const lengths = `${lasts(length)} → ${lasts(length - saved)}`;
+    return {
+      name: `${t("project.wait")} ${i + 1}`, label: `${stamp(span.start)}, ${lengths}`, text: `${stamp(span.start).slice(0, 8)} · ${lengths}`,
+      accept: `${t("project.accept")} (×${speed.percent / 100})`, change: speedChange(null, speed, span), span,
+    };
+  }), [waits, locale]);
+  return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
+    <strong>{t("project.waits")}</strong>
+    <p className="text-gc-ink-2">{t("project.waitsHint")}</p>
+    {waits.length > 0 && <Proposals see={t("project.waitSee")} refuse={index => ({ refuseWait: index })} onSee={onSee} onChange={onChange}
+      all={[[t("project.waitsAccept"), "acceptWaits"], [t("project.waitsRefuse"), { refuseWait: null }]]}
+      rows={rows} />}
+    <div className="flex flex-wrap items-center gap-1">
+      <button className={button} disabled={search === "running"} onClick={onFind}>{t("project.waitsFind")}</button>
+      {search === "running" && <button className={button} onClick={onStop}>{t("project.waitsStop")}</button>}
+    </div>
+    <p role="status" className={search === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{search && t(({ running: "project.waitsRunning", none: "project.waitsNone", failed: "project.waitsFailed" } as const)[search])}</p>
   </div>;
 }
 
@@ -286,7 +328,9 @@ export function Reframing({ edit, onCrop, onChange }: { edit: Edit; onCrop: () =
 }
 
 /** Adds an item over the selection, and sets the chosen one. */
-export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
+export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onChange }: {
+  /** Plays the film from just before a passage. */
+  onWatch: (span: Span) => void;
   /** Over one of them, or the selection. */
   onDraw: (span: Span) => void;
   edit: Edit; range: Span; pick?: Pick; onPick: (pick?: Pick) => void;
@@ -309,11 +353,12 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
   const rezoom = (change: Partial<Zoom>) => zoom && span && pick && onChange({ zoom: { ...zoom, ...change, index: pick.index, span } }, span);
   const respeed = (change: Partial<Speed>) => speed && span && pick && onChange(speedChange(pick.index, { ...speed, ...change }, span), span);
   // A ramp fits in the source passage, whose length a cut or a speed inside changes.
-  const faded = zoom ?? drawing;
+  const faded = zoom ?? drawing ?? speed;
   const inner = faded ? faded.span.end - faded.span.start : 0;
   const refade = (change: { enter?: number; exit?: number }) =>
-    drawing && span && pick ? onChange({ drawing: { ...drawing, ...change, index: pick.index, span } }, span) : rezoom(change);
-  const ramp = (side: "enter" | "exit", other = 0) => faded && <Time label={t(zoom ? side === "enter" ? "project.enter" : "project.exit" : side === "enter" ? "project.fadeIn" : "project.fadeOut")}
+    speed ? respeed(change) : drawing && span && pick ? onChange({ drawing: { ...drawing, ...change, index: pick.index, span } }, span) : rezoom(change);
+  const ramps: [Key, Key] = zoom ? ["project.enter", "project.exit"] : speed ? ["project.speedEnter", "project.speedExit"] : ["project.fadeIn", "project.fadeOut"];
+  const ramp = (side: "enter" | "exit", other = 0) => faded && <Time label={t(ramps[side === "enter" ? 0 : 1])}
     value={faded[side] ?? 0} max={inner - other} commit={ticks => ticks !== (faded[side] ?? 0) && refade({ [side]: ticks })} />;
   return <>
     <div className="flex flex-wrap gap-1 border-t border-gc-line pt-2">
@@ -349,6 +394,10 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onChange }: {
       </>}
       {speed && <>
         <Numeric label={t("project.speedFactor")} value={speed.percent / 100} min={SPEED.min} max={SPEED.max} step={0.01} commit={factor => respeed({ percent: Math.round(factor * 100) })} />
+        {ramp("enter", speed.exit)}
+        {ramp("exit", speed.enter)}
+        <div className="flex items-center justify-between gap-1"><span className="tabular-nums">{lasts(recorded(edit.parts, span))} → {lasts(length)}</span>
+          <button className={button} title={t("project.speedWatchHint")} onClick={() => onWatch(span)}>{t("project.speedWatch")}</button></div>
         <label className="flex items-center gap-2"><input type="checkbox" checked={!!speed.muted} onChange={e => respeed({ muted: e.target.checked })} />{t("project.speedMuted")}</label>
         <p className="text-gc-ink-2">{t("project.speedHint")}</p>
       </>}

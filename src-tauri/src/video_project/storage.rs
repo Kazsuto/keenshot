@@ -396,6 +396,7 @@ impl Storage<'_> {
             speeds: vec![],
             marks: vec![],
             settled: vec![],
+            waits: vec![],
             drawings: vec![],
             drawings_hidden: false,
             reframe: Default::default(),

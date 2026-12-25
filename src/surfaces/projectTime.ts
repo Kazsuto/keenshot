@@ -1,3 +1,5 @@
+import { locale } from "../i18n";
+
 export const second = 10_000_000;
 
 export function stamp(ticks: number) {
@@ -14,3 +16,7 @@ export function parseTime(draft: string | undefined, max: number) {
   const valid = Number.isSafeInteger(ticks) && ticks <= max && (!match?.[2] || Number(match[3]) < 60);
   return valid ? ticks : undefined;
 }
+
+/** A length to compare with another one. */
+export const lasts = (ticks: number) =>
+  new Intl.NumberFormat(locale, { style: "unit", unit: "second", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(ticks / second);

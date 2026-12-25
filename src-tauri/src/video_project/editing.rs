@@ -1,5 +1,5 @@
 use super::*;
-use crate::timeline::{fitted, Follow};
+use crate::timeline::{fitted, Follow, Segment};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use suggestions::Moment;
@@ -57,8 +57,18 @@ pub enum Change {
         span: Range<i64>,
         percent: u16,
         muted: bool,
+        #[serde(default)]
+        enter: i64,
+        #[serde(default)]
+        exit: i64,
     },
     RemoveSpeed(usize),
+    /// What a search has just found, in the source.
+    Waits(Vec<Range<i64>>),
+    /// Speeds up all of those suggested.
+    AcceptWaits,
+    /// One of them, or all.
+    RefuseWait(Option<usize>),
     RemoveMark(usize),
     /// `picture` is a record the page has just added.
     Drawing {
@@ -101,6 +111,8 @@ pub struct EditView {
     masks: Vec<(Option<Range<i64>>, [f64; 4])>,
     silence: Vec<Option<Range<i64>>>,
     speeds: Vec<(Option<Range<i64>>, Speed)>,
+    /// Where each wait shows, the speed it could have, and how much shorter that makes the film.
+    waits: Vec<(Range<i64>, Speed, i64)>,
     marks: Vec<Option<i64>>,
     drawings: Vec<(Option<Range<i64>>, drawings::Drawing)>,
     drawings_hidden: bool,
@@ -124,6 +136,7 @@ struct State {
     speeds: Vec<Speed>,
     marks: Vec<i64>,
     settled: Vec<i64>,
+    waits: Vec<Range<i64>>,
     drawings: Vec<drawings::Drawing>,
     drawings_hidden: bool,
     reframe: reframe::Reframe,
@@ -185,6 +198,7 @@ impl Editor {
                 speeds: project.speeds.clone(),
                 marks: project.marks.clone(),
                 settled: project.settled.clone(),
+                waits: project.waits.clone(),
                 drawings: project.drawings.clone(),
                 drawings_hidden: project.drawings_hidden,
                 reframe: project.reframe.clone(),
@@ -222,7 +236,7 @@ impl Editor {
             parts: timeline
                 .segments()
                 .iter()
-                .map(|s| (s.source.clone(), s.output.clone()))
+                .flat_map(Segment::steps)
                 .collect(),
             audio: project.audio.clone(),
             cuts: project
@@ -257,6 +271,10 @@ impl Editor {
                 .speeds
                 .iter()
                 .map(|speed| (timeline.shown(&speed.span), speed.clone()))
+                .collect(),
+            waits: waits::propose(project, &timeline)
+                .into_iter()
+                .map(|s| (s.shown, s.speed, s.saved))
                 .collect(),
             marks: project
                 .marks
@@ -345,11 +363,13 @@ impl Editor {
                         }
                     }
                     Change::Level { stream, percent } => {
-                        next.audio
-                            .iter_mut()
-                            .find(|t| t.stream == stream)
-                            .ok_or("missing track")?
-                            .percent = percent;
+                        let track = next.audio.iter_mut().find(|t| t.stream == stream);
+                        let track = track.ok_or("missing track")?;
+                        // The search left it out: someone can speak where it found a wait.
+                        if track.percent == 0 && percent > 0 {
+                            next.waits.clear();
+                        }
+                        track.percent = percent;
                     }
                     Change::Shift { stream, ms } => {
                         // Both follow the picture: a sound moved under them would let out what they take away.
@@ -362,6 +382,7 @@ impl Editor {
                             .find(|t| t.stream == stream)
                             .ok_or("missing track")?
                             .shift_ms = ms;
+                        next.waits.clear();
                     }
                     Change::Zoom {
                         index,
@@ -443,18 +464,39 @@ impl Editor {
                         span,
                         percent,
                         muted,
+                        enter,
+                        exit,
                     } => {
                         let old = index.and_then(|i| next.speeds.get(i)).map(|s| &s.span);
                         let span = placed(&timeline, &span, old)?;
+                        let (enter, exit) = fitted(&span, enter, exit);
                         let speed = Speed {
                             span,
                             percent,
                             muted,
+                            enter,
+                            exit,
                         };
                         put(&mut next.speeds, index, speed)?;
                         next.speeds.sort_by_key(|speed| speed.span.start);
                     }
                     Change::RemoveSpeed(index) => take(&mut next.speeds, index)?,
+                    Change::Waits(found) => next.waits = found,
+                    Change::AcceptWaits | Change::RefuseWait(_) => {
+                        let mut made = waits::propose(current, &timeline);
+                        if let Change::RefuseWait(Some(index)) = change {
+                            made = made.into_iter().skip(index).take(1).collect();
+                        }
+                        if made.is_empty() {
+                            return Err("no suggestion".into());
+                        }
+                        if matches!(change, Change::AcceptWaits) {
+                            next.speeds.extend(made.into_iter().map(|s| s.speed));
+                            next.speeds.sort_by_key(|speed| speed.span.start);
+                        } else {
+                            next.waits = waits::refuse(&next.waits, &made);
+                        }
+                    }
                     Change::RemoveMark(index) => take(&mut next.marks, index)?,
                     Change::Drawing {
                         index,
@@ -502,6 +544,7 @@ impl Editor {
         p.speeds.clone_from(&self.state.speeds);
         p.marks.clone_from(&self.state.marks);
         p.settled.clone_from(&self.state.settled);
+        p.waits.clone_from(&self.state.waits);
         p.drawings.clone_from(&self.state.drawings);
         p.drawings_hidden = self.state.drawings_hidden;
         p.reframe.clone_from(&self.state.reframe);

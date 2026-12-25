@@ -7,7 +7,7 @@ use crate::video_project::{
     reframe::Reframe,
     shelf::Draft,
     storage::Storage,
-    suggestions, Project, WorkingCopy,
+    suggestions, waits, Project, WorkingCopy,
 };
 mod playback;
 mod player;
@@ -50,6 +50,10 @@ pub enum Action {
     },
     CancelExport,
     Reveal,
+    /// Looks for the waits of the whole take. `CancelExport` or an edit ends it.
+    FindWaits {
+        preview: String,
+    },
     /// The picture of the film at this time, on the clipboard.
     Copy {
         preview: String,
@@ -84,6 +88,8 @@ pub struct View {
     mp4: Outcome,
     gif: Outcome,
     exported: Option<PathBuf>,
+    /// What a search has just found, in the source, when the project has something else: only in its answer.
+    found: Option<Vec<std::ops::Range<i64>>>,
 }
 
 #[derive(Clone)]
@@ -516,6 +522,7 @@ fn present(
         mp4: Outcome::default(),
         gif: Outcome::default(),
         exported: None,
+        found: None,
     };
     show(
         app,
@@ -840,6 +847,23 @@ fn still(
     take(&image)
 }
 
+/// The waits of the take. An edit, an export or `CancelExport` ends the search.
+fn find_waits(label: &str, preview: &str) -> Result<Vec<std::ops::Range<i64>>, String> {
+    let session = playback::session(label, Some(preview), 1)?;
+    let edits = session.export.load(Ordering::SeqCst);
+    let stale = || {
+        session.export.load(Ordering::SeqCst) != edits
+            || !with_session(label, |s| s.view.preview.as_deref() == Some(preview)).unwrap_or(false)
+    };
+    let locked = session.source.read().map_err(text)?;
+    let copy = locked.as_ref().ok_or("missing source")?;
+    let found = waits::find(&copy.source, &session.project, stale);
+    if stale() {
+        return Err("cancelled".into());
+    }
+    found
+}
+
 /// The export's name: the film's without its extension, the project folder's whole, or a number when it
 /// never had one.
 fn stem(name: &str) -> String {
@@ -991,6 +1015,16 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             still(label, &preview, at, |image| shell::copy_image(image, None))?;
             return current(app, label);
         }
+        // The page makes the edit itself: a drawing on its way to the project goes first.
+        Action::FindWaits { preview } => {
+            let found = find_waits(label, &preview)?;
+            let new = with_session(label, |s| s.project.waits != found)?;
+            let view = current(app, label)?;
+            return Ok(view.map(|view| View {
+                found: new.then_some(found),
+                ..view
+            }));
+        }
         _ => {}
     }
     if let Action::Edit { preview, change } = action {
@@ -1129,6 +1163,7 @@ mod tests {
                 mp4: Outcome::default(),
                 gif: Outcome::default(),
                 exported: None,
+                found: None,
             },
             project: Arc::new(project),
             editor: Arc::new(editor),

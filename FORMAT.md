@@ -224,10 +224,19 @@ The `project.json` of a video project can play passages faster or slower. `sourc
 | `speeds[].span` | object | `start` and `end` in `source.mp4`, in units of 100 ns, from `0` to `duration`. |
 | `speeds[].percent` | number | Whole percent of the recorded speed, 25 to 1,600: `200` plays twice as fast. |
 | `speeds[].muted` | boolean | `true` leaves out all the sound of the passage. `false` by default: voices then keep their pitch. |
+| `speeds[].enter`, `speeds[].exit` | number | How much of the passage it takes to reach that speed, then to come back to the recorded one, in units of 100 ns. Together, they never exceed the length of `span`. Left out when `0`, the default. |
 
 A cut inside a passage takes nothing from its speed. The entry and exit of a zoom or a drawing are also times in `source.mp4`: they go by at the speed of their passage.
 
-A project without `speeds` plays as it was recorded. A build older than this field refuses a project that has it.
+`enter` and `exit` each play in 32 equal parts of the source, at a constant speed within each part. In part `n`, from `0` to `31` counted from the edge of the passage, the speed is `(percent / 100) ^ ((n + 0.5) / 32)`.
+
+KeenShot looks for waits to speed up when asked, and stores where they are.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `waits` | array | Up to 1,000 objects with `start` and `end`, in units of 100 ns, from `0` to `duration`, in order and without overlap. Only a suggestion: they don't change the film. One that is refused is removed, and all go when the gestures are erased, a track is shifted or a muted track plays again. Left out when there are none. |
+
+A project without `speeds` plays as it was recorded. A build older than `speeds`, `enter`, `exit` or `waits` refuses a project that has it.
 
 ## Example
 
