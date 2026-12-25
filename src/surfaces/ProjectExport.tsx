@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { call, type Gif, type Movie, type ProjectView, type VideoQuality } from "../commands";
+import { icons } from "../components/icon";
 import { weight } from "../files";
 import { useOn } from "../hooks";
 import { t } from "../i18n";
@@ -64,21 +65,59 @@ function Settings({ view, known, gif, movie, animation, onMovie, onGif }: {
   </>;
 }
 
-/** Exports a new copy, with its progress. The project stays open unless the user chose otherwise. */
-export function ProjectExport({ view, poster, running, onView, onSetting, onClose, onLeave }: {
-  view: ProjectView; poster: ReactNode; running: RefObject<boolean>;
+/** What an export is asked for. `close`: the window closes once it succeeds, null as long as nobody chose. */
+export type Wanted = { gif: boolean; close: boolean | null };
+
+/** How the last export of a window goes. `outdated`: the project changed while it ran. `leave`: the window can close. */
+export type Exported = { state: "running" | "cancelled" | "protected" | "refused" | "failed" } | { state: "done"; path: string; outdated: boolean; leave: boolean };
+
+function Progress() {
+  const [[percent, again], setDone] = useState<[number?, boolean?]>([]);
+  useOn("project:export", setDone);
+  return <>
+    <span className="min-w-0 truncate">{t(again ? "project.exportAgain" : "project.exportRunning")}</span>
+    <progress className="h-2 min-w-16 flex-1 overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-gc-fill-h [&::-webkit-progress-value]:bg-gc-primary" max={100} value={percent} aria-label={t("project.exportRunning")} />
+    <span className="w-[4ch] text-right tabular-nums">{percent === undefined ? "…" : percent + "%"}</span>
+  </>;
+}
+
+const ENDED = { cancelled: "project.exportCancelled", protected: "project.exportProtected", refused: "project.exportUnwritten", failed: "project.exportFailed" } as const;
+
+/** Follows an export beside the film, which can change meanwhile. */
+export function ExportStatus({ ref, export: { state, ...made }, onChoose, onDismiss }: {
+  ref: Ref<HTMLDivElement>; export: Exported & { path?: string; outdated?: boolean }; onChoose: () => void; onDismiss: () => void;
+}) {
+  const [unseen, setUnseen] = useState(false);
+  const running = state === "running";
+  const reveal = () => call("project_document", { action: "reveal" }).then(() => setUnseen(false), error => { console.error(error); setUnseen(true); });
+  return <div ref={ref} tabIndex={-1} role="group" aria-label={t("project.exportTitle")} className="flex min-w-0 flex-1 items-center gap-3 outline-none">
+    {running && <Progress />}
+    <p role="status" className={"min-w-0 " + (running ? "sr-only" : "flex-1") + (state === "done" && !unseen || state === "cancelled" ? "" : " text-gc-record")}>
+      {state === "done" ? unseen ? t("project.revealFailed") : <>
+        {t("project.exported")} <code className="select-text break-all text-gc-ink-2" title={made.path}>{made.path?.split(/[\\/]/).pop()}</code>
+        {made.outdated && <span className="block text-gc-ink-2">{t("project.exportOutdated")}</span>}
+      </> : !running && t(ENDED[state])}
+    </p>
+    {state === "done" && <button className={button + " shrink-0"} onClick={reveal}>{t("menu.reveal")}</button>}
+    {state === "refused" && <button className={button + " shrink-0"} onClick={onChoose}>{t("project.exportOther")}</button>}
+    {/* Two buttons for React: a click on the first as the export ends must not dismiss what became of it. */}
+    {running ? <button key="cancel" className={button + " shrink-0"} onClick={() => call("project_document", { action: "cancelExport" })}>{t("project.cancel")}</button>
+      : <button key="dismiss" className={button + " shrink-0"} aria-label={t("project.exportDismiss")} title={t("project.exportDismiss")} onClick={onDismiss}>{icons.quit}</button>}
+  </div>;
+}
+
+/** Chooses how the film is exported. The export itself goes on without this dialog. */
+export function ProjectExport({ view, poster, wanted, onWanted, onView, onSetting, onClose, onExport }: {
+  view: ProjectView; poster: ReactNode;
+  /** What was asked for last in this window. */
+  wanted?: Wanted; onWanted: (wanted: Wanted) => void;
   /** A setting is on its way to the project. */
   onSetting: (on: boolean) => void;
-  onView: (view: ProjectView) => void; onClose: () => void;
-  /** The export succeeded and the user wants the window closed: its usual question about the draft follows. */
-  onLeave: () => void;
+  onView: (view: ProjectView) => void; onClose: () => void; onExport: (wanted: Wanted) => void;
 }) {
-  const [gif, setGif] = useState(appSettings().videoAction === "gif");
-  const [close, setClose] = useState(appSettings().videoClose);
-  const [percent, setPercent] = useState<number>();
-  const [stage, setStage] = useState<"choose" | "running" | "done" | "cancelled" | "failed">("choose");
-  const [unseen, setUnseen] = useState(false);
-  useOn("project:export", setPercent);
+  const asked = wanted ?? { gif: appSettings().videoAction === "gif", close: appSettings().videoClose };
+  const { gif, close } = asked;
+  const setGif = (gif: boolean) => onWanted({ ...asked, gif });
   /** The settings chosen that the project does not have yet. They go one after the other, so that the last one stays. */
   const [chosen, setChosen] = useState<{ movie?: Movie; gif?: Gif }>({});
   const [refused, setRefused] = useState(false);
@@ -86,7 +125,6 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
   const choose = (change: { movie: Movie } | { gif: Gif }) => {
     setChosen(before => ({ ...before, ...change }));
     setRefused(false);
-    setStage("choose");
     onSetting(true);
     const queue = sent.current;
     queue.waiting++;
@@ -104,14 +142,12 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
       onSetting(false);
     });
   };
-  const cancel = () => void call("project_document", { action: "cancelExport" });
-  const busy = stage === "running";
   const pending = !!(chosen.movie || chosen.gif);
   /** This PC could not be asked about the MP4: the most it can weigh is shown. */
   const [unasked, setUnasked] = useState(false);
   const asking = useRef(false);
   useEffect(() => {
-    if (gif || busy || pending || view.checked) return;
+    if (gif || pending || view.checked) return;
     let active = true;
     asking.current = true;
     setUnasked(false);
@@ -121,9 +157,16 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
       setUnasked(true);
     }).finally(() => { if (active) asking.current = false; });
     return () => { active = false; };
-  }, [gif, busy, pending, view]);
-  // The film can play again at once.
-  useEffect(() => () => { if (asking.current) cancel(); }, []);
+  }, [gif, pending, view]);
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+      // The film can play again at once.
+      if (asking.current) void call("project_document", { action: "cancelSearch" });
+    };
+  }, []);
   const known = view.checked || unasked;
   const refusal = !gif && !pending && view.instead;
   const settings = useRef<HTMLFieldSetElement>(null);
@@ -132,31 +175,14 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
     flushSync(choose);
     settings.current?.querySelector<HTMLElement>("[aria-checked=true]")?.focus();
   };
+  const [going, setGoing] = useState(false);
   const go = async () => {
-    running.current = true;
-    setPercent(undefined);
-    setStage("running");
-    setUnseen(false);
+    setGoing(true);
     // Never with other settings than those on screen.
-    if (!(await sent.current.last)) {
-      running.current = false;
-      return setStage("choose");
-    }
-    try {
-      const next = await call("project_document", { action: { export: { gif, close } } });
-      running.current = false;
-      if (next) onView(next);
-      setStage("done");
-      if (close) onLeave();
-    } catch (error) {
-      running.current = false;
-      if (error === "cancelled") return setStage("cancelled");
-      console.error(error);
-      // It says so when this PC refuses the MP4 in the end.
-      const next = await call("project_document", { action: "info" }).catch(() => null);
-      if (next) onView(next);
-      setStage(!gif && next?.instead ? "choose" : "failed");
-    }
+    const kept = await sent.current.last;
+    if (!open.current) return;
+    setGoing(false);
+    if (kept) onExport(asked);
   };
   const { size, bytes } = gif ? view.gif : view.mp4;
   return <div className="grid gap-3">
@@ -179,28 +205,17 @@ export function ProjectExport({ view, poster, running, onView, onSetting, onClos
           <p className="text-gc-ink-2">{t("project.exportHint")}</p>
         </>}
       </div>
-      <fieldset ref={settings} disabled={busy} className="grid min-w-0 content-start gap-2 disabled:opacity-60">
-        <div><Seg label={t("retouch.format")} options={[["mp4", "MP4"], ["gif", "GIF"]]} value={gif ? "gif" : "mp4"} disabled={busy}
-          onChange={format => { setGif(format === "gif"); setStage("choose"); }} /></div>
+      <fieldset ref={settings} disabled={going} className="grid min-w-0 content-start gap-2 disabled:opacity-60">
+        <div><Seg label={t("retouch.format")} options={[["mp4", "MP4"], ["gif", "GIF"]]} value={gif ? "gif" : "mp4"} disabled={going}
+          onChange={format => setGif(format === "gif")} /></div>
         <Settings view={view} known={known && !pending} gif={gif} movie={chosen.movie ?? view.mp4.set} animation={chosen.gif ?? view.gif.set} onMovie={movie => choose({ movie })} onGif={gif => choose({ gif })} />
         {refused && <p role="alert" className="text-gc-record">{t("project.exportUnset")}</p>}
-        <label className="flex items-center gap-2 border-t border-gc-line pt-3"><input type="checkbox" checked={close ?? false} onChange={e => setClose(e.target.checked)} />{t("editor.closeAfter")}</label>
+        <label className="flex items-center gap-2 border-t border-gc-line pt-3"><input type="checkbox" checked={close ?? false} onChange={e => onWanted({ ...asked, close: e.target.checked })} />{t("editor.closeAfter")}</label>
       </fieldset>
     </div>
-    {busy && <div className="flex items-center gap-3">
-      <progress className="min-w-0 flex-1 accent-(--gc-primary)" max={100} value={percent} aria-label={t("project.exportRunning")} />
-      <span className="w-[4ch] text-right tabular-nums">{percent === undefined ? "…" : percent + "%"}</span>
-    </div>}
-    <div aria-live="polite">
-      {stage === "failed" && !refusal && <p className="text-gc-record">{t("project.exportFailed")}</p>}
-      {stage === "cancelled" && <p>{t("project.exportCancelled")}</p>}
-      {stage === "done" && <p>{t("project.exported")} <code className="block select-text break-all text-gc-ink-2">{view.exported}</code></p>}
-      {stage === "done" && unseen && <p className="text-gc-record">{t("project.revealFailed")}</p>}
-    </div>
     <div className="flex justify-end gap-2">
-      {stage === "done" && <button className={button} onClick={() => call("project_document", { action: "reveal" }).then(() => setUnseen(false), error => { console.error(error); setUnseen(true); })}>{t("menu.reveal")}</button>}
-      <button className={button} onClick={busy ? cancel : onClose}>{t(busy ? "project.cancel" : "window.close")}</button>
-      <button className={primary} disabled={busy || !!refusal} onClick={go}>{t("project.export")}</button>
+      <button className={button} onClick={onClose}>{t("window.close")}</button>
+      <button className={primary} disabled={going || !!refusal} onClick={go}>{t("project.export")}</button>
     </div>
   </div>;
 }

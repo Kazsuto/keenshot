@@ -292,6 +292,27 @@ impl Project {
         backdrop::kept(&self.reframe, &self.backdrop, self.size)
     }
 
+    /// Whether a passage is masked, silent, cropped or cut in this film, and not in `other`.
+    pub(crate) fn hides_more(&self, other: &Self) -> bool {
+        let inside = |a: &Range<i64>, b: &Range<i64>| b.start <= a.start && a.end <= b.end;
+        let more = |ours: &[Range<i64>], theirs: &[Range<i64>]| {
+            ours.iter()
+                .any(|one| !theirs.iter().any(|two| inside(one, two)))
+        };
+        let shows = |[x, y, w, h]: [f64; 4], [l, t, wide, high]: [f64; 4]| {
+            x <= l && y <= t && x + w >= l + wide && y + h >= t + high
+        };
+        let masked = |(span, rect): &(Range<i64>, [f64; 4])| {
+            let covers = |(all, over): &(Range<i64>, _)| inside(span, all) && shows(*over, *rect);
+            other.masks.iter().any(covers)
+        };
+        let [ours, theirs] = [self, other].map(|film| film.reframe.area(film.size));
+        more(&self.cuts, &other.cuts)
+            || more(&self.silence, &other.silence)
+            || !self.masks.iter().all(masked)
+            || !shows(ours, theirs)
+    }
+
     /// The preview's largest size. Protection, framing and drawings need every
     /// source pixel, so only a film without them is shrunk while it is decoded. The pointer is drawn at any size.
     pub fn preview_size(&self) -> (u32, u32) {
@@ -1034,6 +1055,43 @@ pub(crate) mod tests {
             let refused = hostile.timeline().err();
             assert_eq!(refused.as_deref(), Some("invalid profile"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_film_hides_more_once_a_passage_is_masked_silent_cropped_or_cut() {
+        let root = scratch("hides-more");
+        let mut film = fixture(&root);
+        fs::remove_dir_all(root).unwrap();
+        film.cuts = vec![100..200, 300..400];
+        film.silence.push(500..600);
+        film.masks = vec![(100..900, [10., 10., 50., 50.])];
+        film.reframe.crop = Some([0, 0, 200, 150]);
+        let after = |change: &dyn Fn(&mut Project)| {
+            let mut next = film.clone();
+            change(&mut next);
+            next.hides_more(&film)
+        };
+        let less: [&dyn Fn(&mut Project); 8] = [
+            &|_| (),
+            &|p| p.cuts[0] = 120..200,
+            &|p| p.cuts.clear(),
+            &|p| p.silence.clear(),
+            &|p| p.masks.clear(),
+            &|p| p.masks[0] = (200..800, [20., 20., 10., 10.]),
+            &|p| p.reframe.crop = None,
+            &|p| p.reframe.mirror = true,
+        ];
+        let more: [&dyn Fn(&mut Project); 7] = [
+            &|p| p.cuts[0] = 90..200,
+            &|p| p.cuts.push(700..701),
+            &|p| p.silence[0].end += 1,
+            &|p| p.masks[0].0.end += 1,
+            &|p| p.masks[0].1[2] += 1.,
+            &|p| p.masks[0].1[0] -= 1.,
+            &|p| p.reframe.crop = Some([0, 0, 199, 150]),
+        ];
+        assert_eq!(less.map(after), [false; 8]);
+        assert_eq!(more.map(after), [true; 7]);
     }
 
     #[test]

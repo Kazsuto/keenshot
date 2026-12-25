@@ -63,12 +63,14 @@ type Props = {
   onSaving: (on: boolean) => void;
   /** A zoom or a mask is on the picture, and not in the project yet. */
   onAiming: (on: boolean) => void;
+  /** So is a drawing, a voice or a field being filled in: nothing closes the window by itself. */
+  onWorking: (on: boolean) => void;
   /** A drawing did not reach the project: whoever was leaving must see it. */
   onRefused: () => void;
   change: (change: ProjectChange) => Promise<ProjectView | undefined>;
 };
 
-export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onRefused, change }: Props) {
+export function Timeline({ view, poster, busy, closing, saving, onSaving, onAiming, onWorking, onRefused, change }: Props) {
   const { duration, cuts, splits, audio, undo, redo } = view.edit;
   const url = convertFileSrc("project-" + view.preview);
   const stage = useRef<HTMLDivElement>(null);
@@ -106,6 +108,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [dressing, setDressing] = useState(false);
   /** Where a voice being recorded starts. */
   const [voice, setVoice] = useState<number>();
+  const working = !!aiming || drawing || dressing || voice !== undefined || typing;
+  useLayoutEffect(() => {
+    onWorking(working);
+    return () => onWorking(false);
+  }, [working]);
   const [said, setSaid] = useState<Key>();
   /** When the film started for that voice, on the clock of the player in units of 100 ns. */
   const since = useRef<number>(undefined);
@@ -217,7 +224,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const searching = (of: string, action: ProjectAction, change: Found["change"]): Searching => ({
     state: searched?.of === of || away && of === "waits" ? searched?.state : undefined, running: searched?.state === "running",
     ...away && of === "waits" && { says: { running: "project.cleanRunning" } },
-    onFind: () => void find(of, action, change), onStop: () => void call("project_document", { action: "cancelExport" }),
+    onFind: () => void find(of, action, change), onStop: () => void call("project_document", { action: "cancelSearch" }),
   });
   /** What is heard in a voice, and the edit that keeps it. */
   const cleaning = (voice: { track: number } | { sound: number }, change: (clean: Clean | null) => ProjectChange) => ({

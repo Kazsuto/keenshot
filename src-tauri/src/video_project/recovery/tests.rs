@@ -52,19 +52,28 @@ fn interrupted_save_and_export_preserve_the_last_readable_state() {
     let target = root.join("export.mp4");
     full_after(12);
     assert_eq!(
-        store.export(&root, "export.mp4", 0, render).unwrap_err(),
+        store
+            .export(&root, "export", "mp4", 0, render, || Ok(()))
+            .unwrap_err(),
         reason
     );
     assert!(!target.exists());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
-    store.export(&root, "export.mp4", 0, render).unwrap();
+    let name = store
+        .export(&root, "export", "mp4", 0, render, || Ok(()))
+        .unwrap();
+    assert_eq!(name, "export.mp4");
     assert!(decode(&target).unwrap() > 12);
     let exported = fs::read(&target).unwrap();
     let lock = member(&root, "export.mp4").unwrap();
-    assert!(store
-        .export(&root, "export.mp4", 0, |_| panic!("busy target"))
-        .is_err());
+    // Even while another program holds it, the file there stays, and the next one goes beside it.
+    let other = |path: &Path| fs::write(path, b"other").map_err(text);
+    let name = store
+        .export(&root, "export", "mp4", 0, other, || Ok(()))
+        .unwrap();
+    assert_eq!(name, "export-2.mp4");
     assert_eq!(fs::read(&target).unwrap(), exported);
+    fs::remove_file(root.join(name)).unwrap();
     drop(lock);
     assert_eq!(store.recover(id).unwrap(), Recovery::Current(last));
     assert!(!store.resume(id).unwrap().older);
