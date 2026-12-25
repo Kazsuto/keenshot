@@ -371,7 +371,17 @@ export type ProjectChange = "undo" | "redo" | { split: number } | { remove: Span
   | { dip: Dip & { index: number | null } } | { removeDip: number }
   | { pointer: PointerLook } | { reframe: Reframe } | { backdrop: Backdrop | null }
   // The look of a profile, in one edit. `pointer` is null when the film has none to draw.
-  | { profile: { id: string; backdrop: Backdrop | null; pointer: PointerLook | null } };
+  // Without `movie` or `gif`, the film keeps its own.
+  | { profile: { id: string; backdrop: Backdrop | null; pointer: PointerLook | null; movie?: Movie; gif?: Gif } }
+  // How the film is exported: no step for "undo", and `preview` stays good.
+  | { movie: Movie } | { gif: Gif };
+/**
+ * How an MP4 is made. `lines` is its shorter side in pixels, 720, 1080 or 2160, and `percent` 25, 50 or 75: never more
+ * than the film. `kbps`, from 100 to 100,000, is for the picture alone. `fps` is null for that of the film.
+ */
+export type Movie = { size: "source" | { lines: number } | { percent: number }; rate: { quality: VideoQuality } | { kbps: number }; fps: number | null };
+/** How a GIF is made. A `width` of 0 is that of the film. */
+export type Gif = { fps: number; width: number; optimize: boolean; quality: number };
 /**
  * How the pointer drawn again shows. Size, smoothing and blur in percent; `steady` is one speed between two clicks or
  * rests; `color` is the red, green and blue of the halo and the wave; `duration` of a wave in milliseconds, slowing
@@ -420,8 +430,8 @@ export type Clip = { at: number; sound: string; total: number; start: number; le
 export type Dip = { span: Span; percent: number };
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
-/** What an export would give. */
-export type Outcome = { size: [number, number]; bytes: number };
+/** What an export would give, and the settings it follows. */
+export type Outcome<T> = { set: T; size: [number, number]; bytes: number };
 export type ProjectView = {
   /** Zooms, masks, silences, speeds, drawings, sounds and dips come with where they show, null once their whole passage is removed. */
   edit: {
@@ -461,8 +471,12 @@ export type ProjectView = {
   preview: string | null;
   destination: string | null;
   saved: string | null;
-  mp4: Outcome;
-  gif: Outcome;
+  mp4: Outcome<Movie>;
+  gif: Outcome<Gif>;
+  /** Frames per second of the film, before an export leaves any out. */
+  fps: number;
+  /** Rate of the picture of the MP4. */
+  kbps: number;
   /** The last file exported from this window. */
   exported: string | null;
   /** What `findWaits` or `findPauses` found in the take, for a "waits" or "pauses" edit. Null when the project already has it. */

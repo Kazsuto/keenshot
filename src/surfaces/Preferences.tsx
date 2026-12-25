@@ -85,7 +85,9 @@ const VIDEO_MAX = [
   ["p1080", "prefs.video1080"],
   ["p720", "prefs.video720"],
 ] as const;
-const GIF_FPS = [15, 12, 10];
+export const GIF_FPS = [15, 12, 10];
+/** The name of a GIF quality from 1 to 100. */
+export const gifCare = (quality: number) => quality >= 80 ? "high" : quality >= 50 ? "medium" : "low";
 const GIF_WIDTHS = [800, 1200, 0];
 
 /** The ten pages, in the order of the side list. */
@@ -591,7 +593,7 @@ function LookGroup({ settings, change }: PageProps) {
 function Recording({ settings, change }: PageProps) {
   const [mics, setMics] = useState<Mics>();
   useEffect(() => void call("record_microphones").then(setMics).catch(console.error), []);
-  const quality = settings.gifQuality >= 80 ? "prefs.gifHigh" : settings.gifQuality >= 50 ? "prefs.gifMedium" : "prefs.gifLow";
+  const quality = ({ high: "prefs.gifHigh", medium: "prefs.gifMedium", low: "prefs.gifLow" } as const)[gifCare(settings.gifQuality)];
   const { toggle, choose } = rows(settings, change);
   return (
     <>

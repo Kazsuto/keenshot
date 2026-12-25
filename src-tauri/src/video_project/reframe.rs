@@ -155,7 +155,16 @@ mod tests {
                 turns,
             };
             let (whole, film) = (framing.area((3, 2)), framing.film((3, 2)));
-            let turned = media::magnify(&pixels, (3, 2), whole, film, &framing).unwrap();
+            let turned = media::resample(
+                &pixels,
+                (3, 2),
+                framing.area((3, 2)),
+                whole,
+                film,
+                &framing,
+                false,
+            )
+            .unwrap();
             let turned: Vec<_> = turned.iter().step_by(4).copied().collect();
             assert_eq!(turned, expected, "{mirror} {turns}");
         }

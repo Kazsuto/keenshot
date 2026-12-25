@@ -286,6 +286,26 @@ A project whose background is missing or damaged opens with the film blurred in 
 
 `profile`, beside `backdrop`, is the id of the video profile the look came from: 1 to 64 ASCII letters, digits or dashes. Left out when the film has none. KeenShot only uses it to say that the film has changed since. The project never holds the name or the settings of the profile, and the film never depends on it: a profile that is gone, or an id from another PC, changes nothing. A build older than this field refuses a project that has it.
 
+## Video project exports (Studio development builds only)
+
+The `project.json` of a video project can keep how its exports are made. The film, its preview and its source never depend on it. Every field of `movie` and `gif` is required.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `movie` | object | For an MP4. Left out until the user changes one of its settings, or saves or chooses a video profile. |
+| `movie.size` | string or object | `"source"` for the size of the film. `{ "lines": 720 }`, `1080` or `2160` for its shorter side in pixels. `{ "percent": 25 }`, `50` or `75` for a share of it. |
+| `movie.rate` | object | `{ "quality": "high" }`, `"medium"` or `"low"` for a bit rate that follows the size and the frames per second, never under a floor: 2 Mbit/s for high. `{ "kbps": 2500 }` for a fixed one, 100 to 100,000. The sound comes on top. |
+| `movie.fps` | number or null | Frames per second, 1 to 120. `null` for those of the film. |
+| `gif` | object | For a GIF. Left out in the same way: the export then follows the preferences. |
+| `gif.fps` | number | Frames per second, 5 to 30. |
+| `gif.width` | number | Width in pixels, 0 for that of the film. |
+| `gif.optimize` | boolean | Pixels that stay the same are left out of the next frame. |
+| `gif.quality` | number | Care given to the colours, 1 to 100. |
+
+An export is never larger or faster than the film, whatever these fields ask for, and a smaller size leaves at least 48 pixels to its shorter side. Both sides of an MP4 are even.
+
+A project without these fields opens as before. A build older than these fields refuses a project that has them.
+
 ## Video project speeds (Studio development builds only)
 
 The `project.json` of a video project can play passages faster or slower. `source.mp4` doesn't change, and every other time in the project stays on its clock.

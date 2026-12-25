@@ -114,12 +114,20 @@ pub enum Change {
     Backdrop(Option<backdrop::Backdrop>),
     /// Only in a film that has one to draw.
     Pointer(pointer::Look),
-    /// The look of a profile, in one edit: `backdrop` as above, and `pointer` when the film has one to draw.
+    /// The look of a profile, in one edit: `backdrop` as above, and `pointer` when the film has one to draw. Without
+    /// `movie` or `gif`, those of the film stay.
     Profile {
         id: String,
         backdrop: Option<backdrop::Backdrop>,
         pointer: Option<pointer::Look>,
+        #[serde(default)]
+        movie: Option<delivery::Movie>,
+        #[serde(default)]
+        gif: Option<delivery::Gif>,
     },
+    /// How the film is exported.
+    Movie(delivery::Movie),
+    Gif(delivery::Gif),
     Undo,
     Redo,
 }
@@ -187,6 +195,8 @@ struct State {
     reframe: reframe::Reframe,
     backdrop: Option<backdrop::Backdrop>,
     profile: Option<String>,
+    movie: Option<delivery::Movie>,
+    gif: Option<delivery::Gif>,
     pointer: Option<pointer::Pointer>,
 }
 
@@ -254,6 +264,8 @@ impl Editor {
                 reframe: project.reframe.clone(),
                 backdrop: project.backdrop.clone(),
                 profile: project.profile.clone(),
+                movie: project.movie,
+                gif: project.gif,
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
@@ -376,6 +388,13 @@ impl Editor {
         })
     }
 
+    /// Changes now, and all that an undo or a redo can bring back.
+    fn each(&mut self, change: impl Fn(&mut State)) {
+        let past = self.undo.iter_mut().chain(&mut self.redo);
+        past.chain([&mut self.state])
+            .for_each(|state| change(Arc::make_mut(state)));
+    }
+
     // Work on a snapshot. Publish its history only after the recovery write succeeds.
     pub fn apply(&mut self, current: &Project, change: Change) -> Result<Project, String> {
         let timeline = current.timeline()?;
@@ -389,6 +408,9 @@ impl Editor {
                 self.undo.push_back(self.state.clone());
                 self.state = self.redo.pop().ok_or("no redo")?;
             }
+            // Not a step: going back through the edits keeps what was chosen for the file.
+            Change::Movie(movie) => self.each(|state| state.movie = Some(movie)),
+            Change::Gif(gif) => self.each(|state| state.gif = Some(gif)),
             _ => {
                 match change {
                     Change::Split(at) => {
@@ -661,14 +683,20 @@ impl Editor {
                         id,
                         backdrop,
                         pointer,
+                        movie,
+                        gif,
                     } => {
                         if let Some(look) = pointer {
                             next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
                         }
                         next.backdrop = backdrop;
                         next.profile = Some(id);
+                        next.movie = movie.or(next.movie);
+                        next.gif = gif.or(next.gif);
                     }
-                    Change::Undo | Change::Redo => return Err("invalid change".into()),
+                    Change::Undo | Change::Redo | Change::Movie(_) | Change::Gif(_) => {
+                        return Err("invalid change".into())
+                    }
                 }
                 self.redo.clear();
                 self.undo.push_back(self.state.clone());
@@ -696,6 +724,7 @@ impl Editor {
         p.reframe.clone_from(&self.state.reframe);
         p.backdrop.clone_from(&self.state.backdrop);
         p.profile.clone_from(&self.state.profile);
+        (p.movie, p.gif) = (self.state.movie, self.state.gif);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision

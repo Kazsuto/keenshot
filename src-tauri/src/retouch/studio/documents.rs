@@ -3,6 +3,7 @@ use crate::history::Links;
 use crate::retouch::*;
 pub use crate::video_project::shelf::Entry;
 use crate::video_project::{
+    delivery::{Gif, Movie},
     drawings,
     editing::{Change, EditView, Editor},
     reframe::Reframe,
@@ -95,9 +96,10 @@ pub enum Action {
     },
 }
 
-/// What an export makes: dimensions and approximate weight in bytes.
-#[derive(Serialize, Clone, Copy, Default)]
-struct Outcome {
+/// What an export makes, and from which settings: dimensions and approximate weight in bytes.
+#[derive(Serialize, Clone, Copy)]
+struct Outcome<T> {
+    set: T,
     size: (u32, u32),
     bytes: u64,
 }
@@ -119,8 +121,12 @@ pub struct View {
     preview: Option<String>,
     destination: Option<PathBuf>,
     saved: Option<PathBuf>,
-    mp4: Outcome,
-    gif: Outcome,
+    mp4: Option<Outcome<Movie>>,
+    gif: Option<Outcome<Gif>>,
+    /// Frames per second of the film, before an export leaves any out.
+    fps: u32,
+    /// Of the picture of the MP4, in thousands of bits per second.
+    kbps: u32,
     exported: Option<PathBuf>,
     /// What a search has just found, in the source, when the project has something else: only in its answer.
     found: Option<Vec<std::ops::Range<i64>>>,
@@ -564,8 +570,10 @@ fn present(
         // Changing preferences must never redirect an open document.
         destination: settings::get(app).project_folder,
         saved: None,
-        mp4: Outcome::default(),
-        gif: Outcome::default(),
+        mp4: None,
+        gif: None,
+        fps,
+        kbps: 0,
         exported: None,
         found: None,
         measured: None,
@@ -734,42 +742,37 @@ fn save(
         .map(|_| saved.join("project.json")))
 }
 
-// The page also shows what an export would give with today's settings.
+// The page also shows what an export would give. A film without settings of its own takes those of the recorded GIFs.
 fn current(app: &AppHandle, label: &str) -> Result<Option<View>, String> {
     let settings = settings::get(app);
     with_session(label, |s| {
         let seconds = s.project.timeline().ok()?.duration() as f64 / SECOND as f64;
         let film = s.project.film();
-        let size = ((film.0 & !1).max(2), (film.1 & !1).max(2));
+        let fps = s.screen.fps.load(Ordering::SeqCst).max(1);
+        let movie = s.project.movie.unwrap_or_default();
+        let size = movie.size(film);
         let (options, levels) = s.project.render_settings(None);
         let sound = if options.voiced(&levels) {
             media::aac_bytes(2)
         } else {
             0
         };
-        let rate = media::bitrate(size, s.screen.fps.load(Ordering::SeqCst).max(1), SCREEN_BPP) / 8
-            + sound;
-        s.view.mp4 = Outcome {
+        let rate = movie.rate(size, movie.fps(fps));
+        (s.view.fps, s.view.kbps) = (fps, rate / 1000);
+        s.view.mp4 = Some(Outcome {
+            set: movie,
             size,
-            bytes: (f64::from(rate) * seconds) as u64,
-        };
-        let options = gif_options(&settings);
-        let size = media::fitted_width(film, options.width);
-        s.view.gif = Outcome {
+            bytes: (f64::from(rate / 8 + sound) * seconds) as u64,
+        });
+        let gif = s.project.gif.unwrap_or_else(|| Gif::of(&settings));
+        let size = media::fitted_width(film, gif.width.into());
+        s.view.gif = Some(Outcome {
+            set: gif,
             size,
-            bytes: gif_weight(size, seconds, &settings),
-        };
+            bytes: gif_weight(size, seconds, fps.min(gif.fps.into()), gif.optimize),
+        });
         Some(s.view.clone())
     })
-}
-
-fn gif_options(settings: &settings::Settings) -> GifOptions {
-    GifOptions {
-        fps: settings.gif_fps.into(),
-        width: settings.gif_width.into(),
-        optimize: settings.gif_optimize,
-        quality: settings.gif_quality,
-    }
 }
 
 /// Renders the edited film next to its destination, then publishes it under
@@ -795,8 +798,9 @@ fn export(window: &WebviewWindow, gif: bool, close: Option<bool>) -> Result<(), 
         },
     };
     let view = current(app, label)?.ok_or("closed project")?;
-    let bytes = if gif { view.gif } else { view.mp4 }.bytes;
-    let kind = gif.then(|| gif_options(&settings));
+    let (movie, animation) = view.mp4.zip(view.gif).ok_or("closed project")?;
+    let bytes = if gif { animation.bytes } else { movie.bytes };
+    let kind = gif.then(|| animation.set.options());
     // Only a display: a lost event does not concern the file.
     let progress = |percent| drop(app.emit_to(label, "project:export", percent));
     produce(label, &storage, &parent, kind, bytes, progress)?;
@@ -822,7 +826,9 @@ fn produce(
     let locked = session.source.read().map_err(text)?;
     let copy = locked.as_ref().ok_or("missing source")?;
     let (project, timeline) = (&session.project, session.project.timeline()?);
-    let (options, levels) = project.render_settings(None);
+    let (mut options, levels) = project.render_settings(None);
+    // A GIF has settings of its own.
+    options.movie = project.movie.filter(|_| gif.is_none()).unwrap_or_default();
     let stale = || {
         session.export.load(Ordering::SeqCst) != ticket
             || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
@@ -1032,6 +1038,8 @@ fn revise<T>(
         }
     }
     let all = change == Change::AcceptPauses(None);
+    // The film stays as it is, and so do the pictures and the sound given of it.
+    let same = matches!(change, Change::Movie(_) | Change::Gif(_));
     let mut next = editor.apply(current, change)?;
     // Cancel pending playback and release its decoder before probing
     // joins. Never keep two full-resolution readers across an edit.
@@ -1075,8 +1083,11 @@ fn revise<T>(
         let (png, fps, undrawn) = poster_for(copy, &next)?;
         (Arc::new(png), fps, undrawn)
     };
-    let grant = token()?;
-    let playback = Arc::default();
+    let (grant, playback) = if same {
+        (preview.to_owned(), session.playback.clone())
+    } else {
+        (token()?, Arc::default())
+    };
     Editor::checkpoint(copy, store, session.draft, current, &next)?;
     retire(session.draft)?;
     copy.project.clone_from(&next);
@@ -1281,7 +1292,7 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
 mod tests {
     use super::*;
     use crate::video_project::tests::{fixture, scratch};
-    use crate::video_project::Slot;
+    use crate::video_project::{delivery, Slot};
 
     pub(super) fn owner(root: &Path, label: &str, draft: u128) -> Session {
         let mut project = fixture(root);
@@ -1304,8 +1315,10 @@ mod tests {
                 preview: Some("initial".into()),
                 destination: None,
                 saved: None,
-                mp4: Outcome::default(),
-                gif: Outcome::default(),
+                mp4: None,
+                gif: None,
+                fps: 0,
+                kbps: 0,
                 exported: None,
                 found: None,
                 measured: None,
@@ -1542,6 +1555,12 @@ mod tests {
         let locked = edit("initial", zoom());
         with_session("edits", |s| s.view.read_only = false).unwrap();
         let untouched = Slot::Recovery.open(&draft).unwrap() == *first && retired.get() == 0;
+        // The film is the same: what was given of it stays good for the next edit.
+        let half = Movie {
+            size: delivery::Size::Percent(50),
+            ..Default::default()
+        };
+        let chosen = edit("initial", Change::Movie(half));
         let made = edit("initial", zoom());
         let (zoomed, fps) = (Slot::Recovery.open(&draft).unwrap(), rate());
         let replayed = edit("initial", Change::Undo);
@@ -1567,11 +1586,12 @@ mod tests {
         assert!(absent.is_err());
         assert_eq!(unheard, Err("missing sound".into()));
         assert!(untouched);
+        assert_eq!((chosen, zoomed.movie), (Ok(()), Some(half)));
         assert_eq!(made, Ok(()));
         assert_eq!((zoomed.zooms.len(), fps), (1, 30));
         assert_eq!(replayed, Err("expired project".into()));
         assert_eq!(stale, Err("stale draft".into()));
-        assert!(kept && disk == other && retired.get() == 1);
+        assert!(kept && disk == other && retired.get() == 2);
         assert_eq!(export, Err("review protections".into()));
         assert_eq!(written, 0);
     }
@@ -1688,9 +1708,16 @@ mod tests {
             project.gestures = Some([0; 32]);
             let pointer = serde_json::json!({ "scale": 1.0, "look": { "click": true } });
             project.pointer = Some(serde_json::from_value(pointer).unwrap());
+            // The file has the size its project asks for.
+            project.movie = Some(Movie {
+                size: delivery::Size::Percent(50),
+                ..Default::default()
+            });
         })
         .unwrap();
         let clicked = run(None, &|_| ());
+        // A GIF has its own width, whatever the size of the movie.
+        let wide = run(Some(GifOptions { width: 240, ..gif }), &|_| ());
         // An edit takes the next number before it waits for the source.
         let edited = run(None, &|_| {
             export.fetch_add(1, Ordering::SeqCst);
@@ -1703,10 +1730,30 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(made, [Ok(()), Ok(())]);
-        assert_eq!(clicked, Ok(()));
+        assert_eq!((clicked, wide), (Ok(()), Ok(())));
         assert_eq!(edited, Err("cancelled".into()));
         assert!(closed.is_err());
-        assert_eq!(names, ["film-2.mp4", "film-3.mp4", "film.gif", "film.mp4"]);
+        assert_eq!(
+            names,
+            [
+                "film-2.gif",
+                "film-2.mp4",
+                "film-3.mp4",
+                "film.gif",
+                "film.mp4"
+            ]
+        );
+        // Its header gives its width and its height.
+        let wide = fs::read(folder.join("film-2.gif")).unwrap();
+        assert_eq!(wide[6..10], [240, 0, 135, 0]);
+        let size = |name| {
+            let film = media::Frames::open(&folder.join(name), None).unwrap();
+            (film.width, film.height)
+        };
+        assert_eq!(
+            (size("film-2.mp4"), size("film-3.mp4")),
+            ((320, 180), (160, 90))
+        );
         assert_eq!(fs::read(folder.join("film.mp4")).unwrap(), b"another film");
         assert_eq!(
             fs::read(work.join(crate::video_project::SOURCE)).unwrap(),
