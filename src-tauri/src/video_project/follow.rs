@@ -298,6 +298,7 @@ mod tests {
                 sensitivity,
                 softness,
             }),
+            whole: false,
         }
     }
 

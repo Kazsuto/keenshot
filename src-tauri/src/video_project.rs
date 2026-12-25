@@ -15,6 +15,7 @@ use crate::timeline::{Speed, Timeline, Zoom};
 use crate::{retouch, text};
 
 mod admission;
+pub(crate) mod backdrop;
 pub(crate) mod editing;
 pub(crate) use admission::digest;
 pub(crate) mod drawings;
@@ -172,6 +173,8 @@ pub struct Project {
     pub drawings_hidden: bool,
     #[serde(default, skip_serializing_if = "reframe::Reframe::none")]
     pub reframe: reframe::Reframe,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<backdrop::Backdrop>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -209,6 +212,7 @@ impl Project {
             zooms: self.zooms.clone(),
             drawings: self.shown_drawings().to_vec(),
             reframe: self.reframe.clone(),
+            backdrop: self.backdrop.clone(),
             pointer: pointer.map(|pointer| (pointer, self.size)),
             shifts: self.audio.iter().map(|t| (t.stream, t.shift_ms)).collect(),
             cleans: self
@@ -250,7 +254,14 @@ impl Project {
     /// What it needs in `drawings.bin`.
     pub(crate) fn records(&self) -> impl Iterator<Item = &str> {
         let pictures = self.drawings.iter().map(|d| d.picture.as_str());
-        pictures.chain(self.sounds.iter().map(|clip| clip.sound.as_str()))
+        pictures
+            .chain(self.sounds.iter().map(|clip| clip.sound.as_str()))
+            .chain(self.background())
+    }
+
+    /// The record of what is behind the film.
+    fn background(&self) -> Option<&str> {
+        self.backdrop.as_ref()?.picture.as_deref()
     }
 
     fn shown_drawings(&self) -> &[drawings::Drawing] {
@@ -261,9 +272,15 @@ impl Project {
         }
     }
 
-    /// The size of the film, once cropped and turned.
+    /// The size of the film, once cropped, turned and surrounded.
     pub fn film(&self) -> (u32, u32) {
-        self.reframe.film(self.size)
+        let film = self.reframe.film(self.size);
+        self.backdrop.as_ref().map_or(film, |b| b.whole(film))
+    }
+
+    /// The part [x, y, width, height] of the source it keeps.
+    pub fn kept(&self) -> [f64; 4] {
+        backdrop::kept(&self.reframe, &self.backdrop, self.size)
     }
 
     /// The preview's largest size. Protection, framing and drawings need every
@@ -271,7 +288,7 @@ impl Project {
     pub fn preview_size(&self) -> (u32, u32) {
         let (w, h) = self.size;
         let plain = self.masks.is_empty() && self.zooms.is_empty() && self.reframe.none();
-        if !(plain && self.shown_drawings().is_empty()) {
+        if !(plain && self.shown_drawings().is_empty() && self.backdrop.is_none()) {
             return media::halved(self.film());
         }
         let width = ((w / 2) & !1).clamp(2, 640);
@@ -337,6 +354,9 @@ impl Project {
         }
         if !self.reframe.valid(self.size) {
             return Err("invalid framing".into());
+        }
+        if self.backdrop.as_ref().is_some_and(|b| !b.valid()) {
+            return Err("invalid backdrop".into());
         }
         if self.zooms.iter().any(|zoom| {
             !zoom.valid(self.size, self.duration)
@@ -546,6 +566,7 @@ pub(crate) mod tests {
             drawings: Vec::new(),
             drawings_hidden: false,
             reframe: Default::default(),
+            backdrop: None,
             sounds: Vec::new(),
             dips: Vec::new(),
             output_scale: 1.,
@@ -719,6 +740,7 @@ pub(crate) mod tests {
             exit: 0,
             smooth: true,
             follow: None,
+            whole: false,
         };
         // Four to six seconds of the film hide the cut from five to seven.
         let across = || 4 * SECOND..6 * SECOND;
@@ -998,6 +1020,7 @@ pub(crate) mod tests {
             exit: SECOND,
             smooth: false,
             follow: None,
+            whole: false,
         });
         type Spoil = fn(&mut crate::timeline::Zoom);
         let read = |project: &Project| {
@@ -1129,6 +1152,7 @@ pub(crate) mod tests {
             exit: SECOND / 2,
             smooth: true,
             follow: None,
+            whole: false,
         };
         let join = 14 * SECOND + 3;
         for span in [12 * SECOND..join, join..16 * SECOND] {

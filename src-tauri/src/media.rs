@@ -22,6 +22,7 @@ use crate::stretch::Stretch;
 use crate::text;
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 use crate::video_project::{
+    backdrop::Scene,
     effects::{Effect, Kind},
     follow::Camera,
 };
@@ -1478,6 +1479,8 @@ pub(crate) struct ProjectTrial {
     pub dips: Vec<crate::video_project::sounds::Dip>,
     // Over all the above. The zooms stay inside.
     pub reframe: crate::video_project::reframe::Reframe,
+    // Around it.
+    pub backdrop: Option<crate::video_project::backdrop::Backdrop>,
     // The pointer to draw again, and the size of the film its journal counts in.
     pub pointer: Option<(crate::video_project::pointer::Pointer, (u32, u32))>,
     // Ticks of the edited film already composed, for the caller's display.
@@ -1507,16 +1510,65 @@ pub(crate) fn fitted_width((w, h): (u32, u32), width: u32) -> (u32, u32) {
     (width, (height as u32).max(1))
 }
 
+/// Two of the four channels of a pixel, to count them at once in one integer.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+const PAIR: u32 = 0x00ff_00ff;
+
+/// `share` of 256 of the pixel `b`, and the rest of `a`.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn mixed(a: u32, b: u32, share: u32) -> u32 {
+    let low = ((a & PAIR) * (256 - share) + (b & PAIR) * share) >> 8;
+    let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
+    (low & PAIR) | (high & !PAIR)
+}
+
+/// Calls `paint` with each row of a picture, on several threads.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn each_row(
+    pixels: &mut [u8],
+    width: u32,
+    paint: impl Fn(usize, &mut [[u8; 4]]) + Sync,
+) {
+    let row = width as usize * 4;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let band = (pixels.len() / row).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (n, rows) in pixels.chunks_mut(band * row).enumerate() {
+            let paint = &paint;
+            scope.spawn(move || {
+                for (i, line) in rows.chunks_exact_mut(row).enumerate() {
+                    paint(n * band + i, line.as_chunks_mut::<4>().0);
+                }
+            });
+        }
+    });
+}
+
 /// Enlarge a fractional part of an already protected picture. A blend of
 /// two equal colours is that exact colour, so a black mask stays black.
 /// Nothing the film leaves out is blended in, and the result is the way up of the film.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) fn magnify(
     pixels: &[u8],
+    size: (u32, u32),
+    part: [f64; 4],
+    out: (u32, u32),
+    reframe: &crate::video_project::reframe::Reframe,
+) -> Result<Vec<u8>, String> {
+    resample(pixels, size, reframe.area(size), part, out, reframe, false)
+}
+
+/// The same from any protected picture. `area` is what can be read of it, in whole pixels. `fine` is for a picture that
+/// shrinks: it averages all it covers, so that a thin line never goes away.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn resample(
+    pixels: &[u8],
     (w, h): (u32, u32),
+    area: [f64; 4],
     [x, y, width, height]: [f64; 4],
     (ow, oh): (u32, u32),
     reframe: &crate::video_project::reframe::Reframe,
+    fine: bool,
 ) -> Result<Vec<u8>, String> {
     let source = pixels.as_chunks::<4>().0;
     if source.len() < w as usize * h as usize {
@@ -1536,54 +1588,116 @@ pub(crate) fn magnify(
             })
             .collect::<Vec<(usize, usize, u32)>>()
     };
-    let area = reframe.area((w, h));
     let (across, down) = reframe.turned((ow, oh));
+    // Written the right way up at once: a pass of its own over each picture took longer than the zoom.
+    let flips = (
+        reframe.mirror != (reframe.turns >= 2),
+        matches!(reframe.turns, 1 | 2),
+    );
+    let sideways = reframe.turns % 2 == 1;
+    if fine && (width > f64::from(across) || height > f64::from(down)) {
+        let mut columns = shares(x, width, across, area[0], area[2], 1);
+        let mut rows = shares(y, height, down, area[1], area[3], w);
+        if flips.0 {
+            columns.reverse();
+        }
+        if flips.1 {
+            rows.reverse();
+        }
+        let (lines, dots) = if sideways {
+            (columns, rows)
+        } else {
+            (rows, columns)
+        };
+        return Ok(averaged(source, &lines, &dots, ow));
+    }
     let mut columns = taps(x, width, across, area[0], area[2], 1);
     let mut rows = taps(y, height, down, area[1], area[3], w);
-    // Written the right way up at once: a pass of its own over each picture took longer than the zoom.
-    if reframe.mirror != (reframe.turns >= 2) {
+    if flips.0 {
         columns.reverse();
     }
-    if matches!(reframe.turns, 1 | 2) {
+    if flips.1 {
         rows.reverse();
     }
-    let (lines, dots) = match reframe.turns % 2 {
-        1 => (columns, rows),
-        _ => (rows, columns),
-    };
-    // Two of the four channels at a time in one integer.
-    let blend = |a: u32, b: u32, share: u32| {
-        const PAIR: u32 = 0x00ff_00ff;
-        let low = ((a & PAIR) * (256 - share) + (b & PAIR) * share) >> 8;
-        let high = ((a >> 8) & PAIR) * (256 - share) + ((b >> 8) & PAIR) * share;
-        (low & PAIR) | (high & !PAIR)
+    let (lines, dots) = if sideways {
+        (columns, rows)
+    } else {
+        (rows, columns)
     };
     let mut out = vec![0; ow as usize * oh as usize * 4];
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let band = lines.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        for (out, lines) in out
-            .chunks_mut(band * ow as usize * 4)
-            .zip(lines.chunks(band))
-        {
-            let dots = &dots;
-            scope.spawn(move || {
-                for (line, &(near, far, between)) in
-                    out.chunks_exact_mut(ow as usize * 4).zip(lines)
-                {
-                    let line = line.as_chunks_mut::<4>().0;
-                    for (pixel, &(first, second, share)) in line.iter_mut().zip(dots) {
-                        let read = |line: usize| {
-                            let (a, b) = (source[line + first], source[line + second]);
-                            blend(u32::from_le_bytes(a), u32::from_le_bytes(b), share)
-                        };
-                        *pixel = blend(read(near), read(far), between).to_le_bytes();
-                    }
-                }
-            });
+    each_row(&mut out, ow, |line, pixels| {
+        let (near, far, between) = lines[line];
+        for (pixel, &(first, second, share)) in pixels.iter_mut().zip(&dots) {
+            let read = |line: usize| {
+                let (a, b) = (source[line + first], source[line + second]);
+                mixed(u32::from_le_bytes(a), u32::from_le_bytes(b), share)
+            };
+            *pixel = mixed(read(near), read(far), between).to_le_bytes();
         }
     });
     Ok(out)
+}
+
+/// The pixels each output pixel covers along one side, and the share of each, of 256 in all.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn shares(
+    start: f64,
+    length: f64,
+    count: u32,
+    first: f64,
+    side: f64,
+    step: u32,
+) -> Vec<Vec<(usize, u32)>> {
+    let each = length / f64::from(count);
+    // Enlarged, two neighbours are blended, as around the centre of a pixel one wide.
+    let wide = each.max(1.);
+    (0..count)
+        .map(|i| {
+            let middle = start + (f64::from(i) + 0.5) * each;
+            let (from, to) = (middle - wide / 2., middle + wide / 2.);
+            let mut left = 256_u32;
+            let mut taps = Vec::new();
+            for at in from.floor() as i64..to.ceil() as i64 {
+                let at = at as f64;
+                // What is left goes to the last one: a plain colour stays that very colour.
+                let done = ((to - at - 1.).max(0.) / wide * 256.).round() as u32;
+                let share = left.saturating_sub(done);
+                left -= share;
+                if share > 0 {
+                    let at = at.clamp(first, first + side - 1.) as usize;
+                    taps.push((at * step as usize, share));
+                }
+            }
+            taps
+        })
+        .collect()
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn averaged(
+    source: &[[u8; 4]],
+    lines: &[Vec<(usize, u32)>],
+    dots: &[Vec<(usize, u32)>],
+    width: u32,
+) -> Vec<u8> {
+    let mut out = vec![0; lines.len() * width as usize * 4];
+    each_row(&mut out, width, |line, pixels| {
+        for (pixel, across) in pixels.iter_mut().zip(dots) {
+            let (mut low, mut high) = (0, 0);
+            for &(line, tall) in &lines[line] {
+                let (mut even, mut odd) = (0, 0);
+                for &(dot, wide) in across {
+                    let pixel = u32::from_le_bytes(source[line + dot]);
+                    even += (pixel & PAIR) * wide;
+                    odd += ((pixel >> 8) & PAIR) * wide;
+                }
+                low += ((even >> 8) & PAIR) * tall;
+                high += ((odd >> 8) & PAIR) * tall;
+            }
+            *pixel = (((low >> 8) & PAIR) | (high & !PAIR)).to_le_bytes();
+        }
+    });
+    out
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -2573,7 +2687,8 @@ fn render_to(
     let width = trial
         .preview_width
         .filter(|_| trial.preview && trial.masks.is_empty() && trial.cropped().is_none())
-        .filter(|_| trial.zooms.is_empty() && trial.drawings.is_empty() && trial.reframe.none());
+        .filter(|_| trial.zooms.is_empty() && trial.drawings.is_empty() && trial.reframe.none())
+        .filter(|_| trial.backdrop.is_none());
     // Full-size protected seeks need the same ordered frames as exports.
     // MF_LOW_LATENCY can return timestamps out of order after a seek.
     let mut frames = Frames::decode(from, width, true)?;
@@ -2587,11 +2702,13 @@ fn render_to(
         preview_workers(&frames.reader).map_err(text)?;
     }
     let source = (frames.width, frames.height);
-    if !trial.reframe.valid(source) {
+    if !trial.reframe.inside(source) {
         return Err("invalid framing".into());
     }
-    let area = trial.reframe.area(source);
-    let mut input = trial.cropped().unwrap_or(trial.reframe.film(source));
+    let area = crate::video_project::backdrop::kept(&trial.reframe, &trial.backdrop, source);
+    let film = trial.reframe.film(source);
+    let film = trial.backdrop.as_ref().map_or(film, |b| b.whole(film));
+    let mut input = trial.cropped().unwrap_or(film);
     // Let the writer scale only after the source masks are applied.
     let size = if trial.preview && width.is_none() {
         halved(input)
@@ -2599,9 +2716,15 @@ fn render_to(
         ((input.0 & !1).max(2), (input.1 & !1).max(2))
     };
     // Compose an enlarged or cropped preview directly at the size it is written.
-    if trial.preview && !(trial.zooms.is_empty() && trial.reframe.none()) {
+    let plain = trial.zooms.is_empty() && trial.reframe.none() && trial.backdrop.is_none();
+    if trial.preview && !plain {
         input = size;
     }
+    let folder = from.parent().ok_or("missing project")?;
+    let scene = trial.backdrop.as_ref();
+    let scene = scene
+        .map(|b| Scene::open(folder, b, &trial.reframe, source, input))
+        .transpose()?;
     let mut fps = (frames.fps.round() as u32).clamp(1, 120);
     if !(trial.zooms.is_empty() && trial.drawings.is_empty() && trial.pointer.is_none()) || faster {
         fps = fps.max(MOVING);
@@ -2859,13 +2982,14 @@ fn render_to(
                 if moving && until - next >= SECOND / i64::from(fps) / 2 {
                     end = next;
                 }
-                let mut crop = None;
+                let (mut crop, mut whole) = (None, false);
                 for (zoom, camera) in trial.zooms.iter().zip(&mut cameras) {
                     crop = match camera {
                         Some(camera) => camera.crop(instant, &cancelled)?,
                         None => zoom.within(instant, area),
                     };
                     if crop.is_some() {
+                        whole = zoom.whole;
                         break;
                     }
                 }
@@ -2884,6 +3008,9 @@ fn render_to(
                 }
                 let pixels = painted.as_ref().unwrap_or(&pixels);
                 let compose = || -> Result<std::borrow::Cow<'_, Vec<u8>>, String> {
+                    if let Some(scene) = &scene {
+                        return Ok(std::borrow::Cow::Owned(scene.compose(pixels, crop, whole)?));
+                    }
                     // Unzoomed pictures keep the reader's pixels as they are.
                     let plain = crop.is_none() && trial.reframe.none() && input == source;
                     if trial.cropped().is_some() || plain {
@@ -4124,6 +4251,7 @@ pub(crate) mod tests {
                 exit: SECOND / 2,
                 smooth: true,
                 follow: None,
+                whole: false,
             }],
             ..Default::default()
         };
@@ -4295,6 +4423,7 @@ pub(crate) mod tests {
                 exit: 0,
                 smooth: false,
                 follow: None,
+                whole: false,
             })),
             reframe: reframe([96, 32, 224, 144], 1),
             ..Default::default()
@@ -4437,6 +4566,155 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// In each format, with each zoom, over the film itself blurred: neither what a mask hides nor what was cropped or
+    /// cut shows, in the film or behind it.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_blurred_background_and_a_format_bring_no_secret_back() {
+        use crate::video_project::backdrop::{Backdrop, Format};
+        use crate::video_project::reframe::Reframe;
+        let dir = crate::video_project::tests::scratch("surrounded");
+        let (path, movie) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let (size, fps) = ((320, 180), 30);
+        let cut = SECOND * 6 / 5..SECOND * 9 / 5;
+        let mut writer =
+            Writer::open(&path, size, size, fps as u32, &[], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..3 * fps {
+            let (at, until) = (boundary(n, 30), boundary(n + 1, 30));
+            let mut bgra = vec![200; 320 * 180 * 4];
+            for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % 320, i / 320);
+                // Green: what was cropped, and all that is cut.
+                if cut.contains(&at) || !(28..292).contains(&x) || !(14..166).contains(&y) {
+                    *pixel = [0, 255, 0, 255];
+                } else if (fps..2 * fps).contains(&n)
+                    && (120..200).contains(&x)
+                    && (50..130).contains(&y)
+                {
+                    *pixel = [0, 0, 255, 255]; // Red, the secret.
+                }
+            }
+            writer.video_for(&bgra, at, until - at).unwrap();
+        }
+        writer.finish().unwrap();
+        let edit = Timeline::from_cuts(3 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let trial = |format, cover, whole, masked: bool| ProjectTrial {
+            masks: Vec::from_iter(masked.then_some((SECOND..2 * SECOND, [110., 40., 210., 140.]))),
+            zooms: vec![crate::timeline::Zoom {
+                span: SECOND * 11 / 10..SECOND * 5 / 2,
+                center: [120., 60.],
+                factor: 1.6,
+                enter: SECOND / 5,
+                exit: SECOND / 5,
+                smooth: true,
+                follow: None,
+                whole,
+            }],
+            reframe: Reframe {
+                crop: Some([32, 18, 288, 162]),
+                mirror: true,
+                turns: 0,
+            },
+            backdrop: Some(Backdrop {
+                format,
+                cover,
+                align: 4,
+                padding: 90,
+                radius: 30,
+                opacity: 40,
+                blur: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // Pixels where red, then green, stands out, even faintly: a blur spreads it.
+        let strong = |pixels: &[[u8; 3]]| {
+            [0, 1].map(|n| {
+                let over = |p: &&[u8; 3]| {
+                    let others = p[(n + 1) % 3].max(p[(n + 2) % 3]);
+                    p[n] > others.saturating_add(24)
+                };
+                pixels.iter().filter(over).count()
+            })
+        };
+        let film = |path: &Path| {
+            let mut reader = Frames::decode(path, None, true).unwrap();
+            let mut all = Vec::new();
+            while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                let rgb = pixels.as_chunks::<4>().0.iter().map(|p| [p[2], p[1], p[0]]);
+                all.push((at, (reader.width, reader.height), rgb.collect::<Vec<_>>()));
+            }
+            all
+        };
+        let secret = SECOND..SECOND * 7 / 5;
+        for (format, cover, whole, expected) in [
+            (Format::Tall, false, true, (144, 256)),
+            (Format::Square, true, false, (144, 144)),
+            (Format::Wide, false, false, (256, 144)),
+            (Format::Tall, true, true, (144, 256)),
+        ] {
+            let name = format!("{format:?} {cover} {whole}");
+            for masked in [false, true] {
+                let options = trial(format, cover, whole, masked);
+                export_project(&path, &movie, &edit, &[], &options, None, || false).unwrap();
+                let shown = film(&movie);
+                std::fs::remove_file(&movie).unwrap();
+                assert_eq!(shown.len(), 72, "{name}");
+                for (at, size, rgb) in &shown {
+                    assert_eq!(*size, expected);
+                    let [red, green] = strong(rgb);
+                    assert_eq!(green, 0, "{name} {at}");
+                    let hidden = secret.contains(&(at + 10));
+                    assert_eq!(red > 60, hidden && !masked, "{name} {masked} {at}: {red}");
+                    assert!(!masked || red == 0, "{name} {at}: {red}");
+                }
+            }
+            // The picture shown while the ruler moves, the GIF, and portions that start inside a picture.
+            for at in [SECOND, SECOND * 6 / 5 - 1, SECOND * 6 / 5, SECOND * 7 / 5] {
+                let options = trial(format, cover, whole, true);
+                let (still, _) = project_still(&path, &edit, options, at, || false).unwrap();
+                assert_eq!(still.dimensions(), expected);
+                let rgb: Vec<_> = still.pixels().map(|p| [p[0], p[1], p[2]]).collect();
+                assert_eq!(strong(&rgb), [0, 0], "{name} {at}");
+            }
+            for start in [SECOND, SECOND + SECOND / 45, SECOND * 6 / 5] {
+                let options = ProjectTrial {
+                    preview: true,
+                    preview_width: Some(50),
+                    portion: Some(start..start + SECOND / 5),
+                    ..trial(format, cover, whole, true)
+                };
+                render_trial(&path, &movie, &edit, &[], 0, &options).unwrap();
+                for (at, size, rgb) in film(&movie) {
+                    assert_eq!(size, halved(expected));
+                    assert_eq!(strong(&rgb), [0, 0], "{name} {start} {at}");
+                }
+                std::fs::remove_file(&movie).unwrap();
+            }
+            let gif = dir.join("film.gif");
+            let kind = GifOptions {
+                fps: 15,
+                width: 100,
+                optimize: true,
+                quality: 90,
+            };
+            let options = trial(format, cover, whole, true);
+            export_project(&path, &gif, &edit, &[], &options, Some(kind), || false).unwrap();
+            let mut decoder = gif::DecodeOptions::new();
+            decoder.set_color_output(gif::ColorOutput::RGBA);
+            let mut decoder = decoder.read_info(File::open(&gif).unwrap()).unwrap();
+            let (w, h) = fitted_width(expected, 100);
+            assert_eq!((decoder.width(), decoder.height()), (w as u16, h as u16));
+            while let Some(frame) = decoder.read_next_frame().unwrap() {
+                let pixels = frame.buffer.as_chunks::<4>().0.iter();
+                let rgb = pixels.filter(|p| p[3] > 0).map(|p| [p[0], p[1], p[2]]);
+                assert_eq!(strong(&rgb.collect::<Vec<_>>()), [0, 0], "{name}");
+            }
+            std::fs::remove_file(&gif).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A still picture lasting a second keeps a smooth zoom, on time.
     #[test]
     #[ignore = "run with pnpm check:media"]
@@ -4462,6 +4740,7 @@ pub(crate) mod tests {
                 exit: SECOND / 2,
                 smooth: false,
                 follow: None,
+                whole: false,
             }],
             ..Default::default()
         };
@@ -4502,6 +4781,7 @@ pub(crate) mod tests {
                     sensitivity: 0,
                     softness: 50,
                 }),
+                whole: false,
             }],
             portion,
             ..Default::default()
@@ -4954,6 +5234,7 @@ pub(crate) mod tests {
                     exit: 0,
                     smooth: false,
                     follow: None,
+                    whole: false,
                 })),
                 drawings: vec![drawings::Drawing {
                     span: span.clone(),

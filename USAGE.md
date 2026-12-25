@@ -337,14 +337,19 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - Each drawing is a block of the **Drawings** row under the timeline. Drag it to move it in time, or its edges to change its length. **Fade in** and **Fade out** beside the picture make it appear and go away little by little.
    - The eye button of the row takes all the drawings out of the film and the exports, or puts them back. Masks stay.
 8. Under **Framing**, choose **Crop** and draw the part to keep, then choose **Apply**. Lines cut it in thirds to help you place your subject. **Rotate left** and **Flip** turn the picture. All of them apply to the whole film, and drawings follow: a flip also reverses their texts. **Reset** brings the whole picture back.
-9. To paste one picture of the film elsewhere, go to its moment and choose **Copy the picture shown**. It has the full size of the film, with its masks, drawings and framing.
-10. To add a sound, go to the moment it should start, then choose **Music…** or **Voice…** under **Music and voices**. KeenShot reads MP3, M4A, AAC, WAV and FLAC files, up to 30 minutes each, and the project keeps its own copy.
+9. To put a background behind the film or change its format, choose **Background and format** under **Framing**. The picture shows the result where the playhead is. Choose **Done** when you are finished, or **No background** to go back to the film alone.
+   - Pick a gradient, a picture, your wallpaper or a colour, as for an image. Under **Images**, **The film, blurred** makes a background of the film itself. The project keeps its own copy of the background.
+   - **Format** makes the film `16:9`, `1:1` or `9:16`. **Fit** shows it whole. **Fill** makes it larger and cuts what goes past its room: **Placement** chooses the part kept.
+   - **Padding**, **Inset**, **Corners** and **Shadow** work as for an image. Inside an inset, the corners of the film follow its curve.
+   - Select a zoom to choose what it **Enlarges**: **The film** alone, in its place, or **Everything**, its background included.
+10. To paste one picture of the film elsewhere, go to its moment and choose **Copy the picture shown**. It has the full size of the film, with its masks, drawings, framing and background.
+11. To add a sound, go to the moment it should start, then choose **Music…** or **Voice…** under **Music and voices**. KeenShot reads MP3, M4A, AAC, WAV and FLAC files, up to 30 minutes each, and the project keeps its own copy.
     - To say it now, choose **Record a voice**, then speak while the film plays without its sound. Choose **Finish**, or let the film end: your voice starts where the ruler was. **Cancel** keeps nothing. KeenShot listens to the microphone chosen for recordings, and only until then.
     - Each sound is a block under the timeline. Drag it to move it. Pull its edges to choose the part that plays. Set its **Level (%)**, **Fade in** and **Fade out** beside the picture.
     - A sound keeps its start on the same picture, then plays on through the cuts and the changes of speed. If you remove that picture, the sound starts at the join, or leaves the film when nothing follows. KeenShot tells you before you cut.
     - The music goes down under a voice. **Music left (%)** sets how much of it stays. To lower it elsewhere, under a sentence of the take for example, select the passage and choose **Lower the music**.
     - Select an added voice to find **Clean up the voice**, as for a track.
-11. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, speeds, masks, drawings, framing and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+12. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, speeds, masks, drawings, framing, background and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
 
 **Masks, crops and silences protect the preview, the copied picture and the exports only.** The project folder and its draft still contain the original picture and sound, and the whole of each added sound. Share the exported file, never the project.
 

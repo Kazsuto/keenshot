@@ -38,6 +38,8 @@ pub enum Change {
         smooth: bool,
         #[serde(default)]
         follow: Option<Follow>,
+        #[serde(default)]
+        whole: bool,
     },
     ZoomFactor(f64),
     RemoveZoom(usize),
@@ -108,6 +110,8 @@ pub enum Change {
     RemoveDip(usize),
     /// The whole of it, for the whole film.
     Reframe(reframe::Reframe),
+    /// What surrounds the whole film, or nothing. Its picture is a record just added, or the one it has.
+    Backdrop(Option<backdrop::Backdrop>),
     /// Only in a film that has one to draw.
     Pointer(pointer::Look),
     Undo,
@@ -145,7 +149,10 @@ pub struct EditView {
     sounds: Vec<(Option<Range<i64>>, sounds::Clip, i64)>,
     dips: Vec<(Option<Range<i64>>, sounds::Dip)>,
     reframe: reframe::Reframe,
-    /// The size it gives the film.
+    backdrop: Option<backdrop::Backdrop>,
+    /// The part of the source the two keep: left, top, right and bottom.
+    kept: [f64; 4],
+    /// The size they give the film.
     film: (u32, u32),
     pointer: Option<pointer::Look>,
     undo: bool,
@@ -171,6 +178,7 @@ struct State {
     sounds: Vec<sounds::Clip>,
     dips: Vec<sounds::Dip>,
     reframe: reframe::Reframe,
+    backdrop: Option<backdrop::Backdrop>,
     pointer: Option<pointer::Pointer>,
 }
 
@@ -236,6 +244,7 @@ impl Editor {
                 sounds: project.sounds.clone(),
                 dips: project.dips.clone(),
                 reframe: project.reframe.clone(),
+                backdrop: project.backdrop.clone(),
                 pointer: project.pointer.clone(),
                 ..Default::default()
             }),
@@ -256,7 +265,10 @@ impl Editor {
         let past = self.undo.iter().chain(&self.redo).chain([&self.state]);
         past.flat_map(|state| {
             let pictures = state.drawings.iter().map(|d| d.picture.as_str());
-            pictures.chain(state.sounds.iter().map(|clip| clip.sound.as_str()))
+            let backdrop = state.backdrop.as_ref();
+            pictures
+                .chain(state.sounds.iter().map(|clip| clip.sound.as_str()))
+                .chain(backdrop.and_then(|b| b.picture.as_deref()))
         })
     }
 
@@ -268,6 +280,7 @@ impl Editor {
         }
         let propose = |settled| suggestions::propose(&self.moments, project, &timeline, settled);
         let settled = |at: &i64| project.settled.binary_search(at).is_ok();
+        let [x, y, w, h] = project.kept();
         Ok(EditView {
             duration: timeline.duration(),
             parts: timeline
@@ -344,6 +357,8 @@ impl Editor {
                 .map(|dip| (timeline.shown(&dip.span), dip.clone()))
                 .collect(),
             reframe: project.reframe.clone(),
+            backdrop: project.backdrop.clone(),
+            kept: [x, y, x + w, y + h],
             film: project.film(),
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
             undo: !self.undo.is_empty(),
@@ -455,6 +470,7 @@ impl Editor {
                         exit,
                         smooth,
                         follow,
+                        whole,
                     } => {
                         let old = index.and_then(|i| next.zooms.get(i)).map(|z| &z.span);
                         let span = placed(&timeline, &span, old)?;
@@ -467,6 +483,7 @@ impl Editor {
                             exit,
                             smooth,
                             follow,
+                            whole,
                         };
                         let span = zoom.span.clone();
                         put(&mut next.zooms, index, zoom)?;
@@ -626,6 +643,7 @@ impl Editor {
                     }
                     Change::RemoveDip(index) => take(&mut next.dips, index)?,
                     Change::Reframe(reframe) => next.reframe = reframe,
+                    Change::Backdrop(backdrop) => next.backdrop = backdrop,
                     Change::Pointer(look) => {
                         next.pointer.as_mut().ok_or("no pointer to draw")?.look = look;
                     }
@@ -655,6 +673,7 @@ impl Editor {
         p.sounds.clone_from(&self.state.sounds);
         p.dips.clone_from(&self.state.dips);
         p.reframe.clone_from(&self.state.reframe);
+        p.backdrop.clone_from(&self.state.backdrop);
         p.pointer.clone_from(&self.state.pointer);
         p.revision = current
             .revision

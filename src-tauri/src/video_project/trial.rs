@@ -227,6 +227,7 @@ fn edit_and_reopen() {
         exit: SECOND / 2,
         smooth,
         follow: None,
+        whole: false,
     };
     if simulated {
         // The only bright picture is the first one after the late cut. The

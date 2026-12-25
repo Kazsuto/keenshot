@@ -169,7 +169,7 @@ The drawings made over a recording are not in the picture of `source.mp4`. The `
 
 `drawings.bin` is a sequence of up to 100,000 records, 1 GiB in all. Each one starts with the 32 bytes of the SHA-256 of its body and the length of that body, an unsigned 32-bit little-endian integer. The body follows. It is one of three things:
 
-- **A picture that was pasted:** a PNG and nothing else. The project keeps it once, however many times its drawing is moved or resized. KeenShot reduces it to fit the film before it keeps it.
+- **A picture that was pasted, or a background:** a PNG and nothing else. The project keeps a pasted picture once, however many times its drawing is moved or resized. KeenShot reduces it to fit the film before it keeps it. For a background, see "Video project background" below.
 - **A drawing:** the length of its shape, an unsigned 32-bit little-endian integer, the shape, then the picture the film shows, a transparent PNG.
 - **An added sound:** see "Video project sounds" below.
 
@@ -254,9 +254,35 @@ The `project.json` of a video project can say which part of the picture the film
 | `reframe.mirror` | boolean | `true` swaps left and right. `false` by default. |
 | `reframe.turns` | number | Quarter turns clockwise, 0 (the default) to 3. |
 
-KeenShot applies it last, over the masks, the pointer and the drawings: the crop first, then the zoom, inside the part kept, then `mirror`, then `turns`.
+KeenShot applies it over the masks, the pointer and the drawings: the crop first, then the zoom, inside the part kept, then `mirror`, then `turns`. Only the background below comes after it.
 
 A project without `reframe` opens with the whole picture. A build older than this field refuses a project that has it.
+
+## Video project background (Studio development builds only)
+
+The `project.json` of a video project can give the film a format, a background and a margin. They are the same for the whole film. Every field of `backdrop` is required, except `picture` and `paint`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `backdrop` | object | Left out when nothing surrounds the film. |
+| `backdrop.format` | string | `auto` for the size of the film as `reframe` leaves it, or `16:9`, `1:1` or `9:16`. These keep its shorter side, or less so that no side is longer than 4,096 pixels. Both sides are even. |
+| `backdrop.cover` | boolean | `false` shows the film whole in its room, which is all but the margin and the band. `true` fills that room: what goes past it is left out. |
+| `backdrop.align` | number | Where the film is in its room, or with `cover` the part it keeps: 0 to 8, row by row from the top left. |
+| `backdrop.padding`, `backdrop.inset` | number | The width of the margin, then of a plain band around the film, 0 to 200. |
+| `backdrop.insetColor` | array | Red, green and blue of the band, 0 to 255. |
+| `backdrop.radius` | number | Radius of the outer corners, 0 to 50. Inside a band, the corners of the film follow the same curve: their radius is this one less the width of the band. |
+| `backdrop.shadow` | string | `none`, `spread` or `hug`. |
+| `backdrop.opacity` | number | Opacity of the shadow in percent, 20 to 100. |
+| `backdrop.picture` | string | The SHA-256 of the background in `drawings.bin`, in 64 lowercase hexadecimal digits: a PNG and nothing else. It covers the whole film from its centre, whatever its shape. Left out, the background is the film itself, blurred. |
+| `backdrop.blur` | number | How much the film is blurred when it is its own background, 1 to 10. |
+| `backdrop.paint` | any | The settings that painted `picture`, for the panel that opens it again: 4,096 bytes at most. The film never depends on them. |
+| `zooms[].whole` | boolean | `true` enlarges what surrounds the film too. Left out when `false`: only the film grows, in its place. |
+
+Lengths are in pixels of a film whose shorter side is 1,080, and follow the size of the film.
+
+KeenShot draws the background last, from the film as it shows: masked, cropped and cut. A blurred background has nothing that the film hides or leaves out.
+
+A project whose background is missing or damaged opens with the film blurred in its place, and KeenShot says so. A project without `backdrop` opens with the film alone. A build older than these fields refuses a project that has them.
 
 ## Video project speeds (Studio development builds only)
 

@@ -183,7 +183,9 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
         if aim {
             options.zooms.clear();
             // As recorded: what is aimed at is in source pixels.
-            let crop = options.reframe.crop.filter(|_| *kind == "part");
+            options.backdrop = None;
+            let [x, y, w, h] = session.project.kept().map(|n| n as u32);
+            let crop = (*kind == "part").then_some([x, y, x + w, y + h]);
             options.reframe = Reframe {
                 crop,
                 ..Default::default()

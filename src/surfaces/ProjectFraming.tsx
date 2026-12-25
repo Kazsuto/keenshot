@@ -6,6 +6,7 @@ import { locale, t, type Key } from "../i18n";
 import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, retimed, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
 import { applyTyped, button, Numeric, Search, Time, type Searching } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
+import { Seg } from "./Preferences";
 import { DipFields, SoundFields } from "./ProjectSounds";
 import { lasts, second, stamp } from "./projectTime";
 
@@ -60,7 +61,7 @@ export const AIMS: Record<Aiming["lane"], { title: Key; hint: Key }> = {
   crop: { title: "editor.crop", hint: "project.cropHint" },
 };
 
-/** What the film keeps of the picture. */
+/** What the crop keeps of the picture. */
 const kept = ([w, h]: Size, { crop }: { crop?: Reframe["crop"] }): Rect => crop ?? [0, 0, w, h];
 
 export function keptSize(size: Size, reframe: { crop?: Reframe["crop"] }): Size {
@@ -69,7 +70,7 @@ export function keptSize(size: Size, reframe: { crop?: Reframe["crop"] }): Size 
 }
 
 /** The size of the picture to aim on: a zoom only moves over what the film keeps. */
-export const aimSize = (edit: Edit, size: Size, lane: Aiming["lane"]) => lane === "zoom" ? keptSize(size, edit.reframe) : size;
+export const aimSize = (edit: Edit, size: Size, lane: Aiming["lane"]) => lane === "zoom" ? keptSize(size, { crop: edit.kept }) : size;
 
 /** The crop, over the whole film. */
 export const cropAt = (edit: Edit, size: Size): Aiming => ({ lane: "crop", index: null, span: { start: 0, end: edit.duration }, rect: kept(size, edit.reframe) });
@@ -78,7 +79,7 @@ export const cropAt = (edit: Edit, size: Size): Aiming => ({ lane: "crop", index
 export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: number | null, span: Span, suggested?: Zoom): Aiming {
   const [w, h] = size;
   if (lane === "zoom") {
-    const [left, top, right, bottom] = kept(size, edit.reframe);
+    const [left, top, right, bottom] = edit.kept;
     const { center: [x, y], factor } = suggested ?? (index === null ? { center: [(left + right) / 2, (top + bottom) / 2], factor: 2 } : edit.zooms[index][1]);
     return { lane, index, span, rect: zoomRect(aimSize(edit, size, lane), [x - left, y - top], factor) };
   }
@@ -88,7 +89,7 @@ export function aimAt(edit: Edit, size: Size, lane: "zoom" | "mask", index: numb
 export function aimed(edit: Edit, size: Size, { lane, index, span, rect }: Aiming): ProjectChange {
   if (lane === "mask") return { mask: { index, span, rect } };
   if (lane === "crop") return { reframe: { ...edit.reframe, crop: cropOf(size, rect) } };
-  const [left, top] = kept(size, edit.reframe);
+  const [left, top] = edit.kept;
   const { center: [x, y], factor } = zoomOf(aimSize(edit, size, lane), rect);
   const zoom = index === null ? { enter: second / 2, exit: second / 2, smooth: true } : edit.zooms[index][1];
   return zoomChange(index, { ...zoom, span, center: [x + left, y + top], factor }, span);
@@ -344,8 +345,8 @@ export function Pauses({ edit: { pauses }, onSee, onChange, ...search }: Propose
   </Search>;
 }
 
-/** The crop, the turns and the flip of the whole film. */
-export function Reframing({ edit, onCrop, onChange }: { edit: Edit; onCrop: () => void; onChange: (change: ProjectChange) => void }) {
+/** The crop, the turns, the flip and the surroundings of the whole film. */
+export function Reframing({ edit, onCrop, onDress, onChange }: { edit: Edit; onCrop: () => void; onDress: () => void; onChange: (change: ProjectChange) => void }) {
   const { crop, mirror, turns } = edit.reframe;
   const tip = (key: Key) => ({ "aria-label": t(key), title: t(key) });
   return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
@@ -357,6 +358,7 @@ export function Reframing({ edit, onCrop, onChange }: { edit: Edit; onCrop: () =
       <button className={button} disabled={!crop && !mirror && !turns} title={t("project.reframeReset")} onClick={() => onChange({ reframe: { crop: null, mirror: false, turns: 0 } })}>{t("project.reset")}</button>
     </div>
     <p className="text-gc-ink-2">{t("project.reframeHint")}</p>
+    <button className={button + " self-start"} aria-pressed={!!edit.backdrop} title={t("project.backdropHint")} onClick={onDress}>{t("project.backdrop")}</button>
   </div>;
 }
 
@@ -427,7 +429,10 @@ export function Items({ edit, range, pick, onPick, onAim, onDraw, onWatch, onCha
           <Numeric label={t("project.sensitivity")} value={zoom.follow.sensitivity} min={0} max={100} commit={sensitivity => rezoom({ follow: { ...zoom.follow!, sensitivity } })} />
           <Numeric label={t("project.softness")} value={zoom.follow.softness} min={0} max={100} commit={softness => rezoom({ follow: { ...zoom.follow!, softness } })} />
         </>}
-        <p className="text-gc-ink-2">{t(zoom.follow ? "project.followHint" : "project.zoomContent")}</p>
+        {edit.backdrop && <div className="flex items-center justify-between gap-1">{t("project.zoomWhat")}
+          <Seg small label={t("project.zoomWhat")} options={[[0, t("project.zoomFilm")], [1, t("project.zoomWhole")]]} value={Number(!!zoom.whole)} onChange={whole => rezoom({ whole: whole === 1 })} />
+        </div>}
+        {(zoom.follow || !zoom.whole || !edit.backdrop) && <p className="text-gc-ink-2">{t(zoom.follow ? "project.followHint" : "project.zoomContent")}</p>}
       </>}
       {speed && <>
         <Numeric label={t("project.speedFactor")} value={speed.percent / 100} min={SPEED.min} max={SPEED.max} step={0.01} commit={factor => respeed({ percent: Math.round(factor * 100) })} />

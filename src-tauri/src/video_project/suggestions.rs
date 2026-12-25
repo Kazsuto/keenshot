@@ -103,7 +103,7 @@ pub(super) fn propose(
     timeline: &Timeline,
     settled: &[i64],
 ) -> Vec<Suggestion> {
-    let area = project.reframe.area(project.size);
+    let area = project.kept();
     let size = [area[2], area[3]];
     let mut groups: Vec<Group> = Vec::new();
     let mut before = 0;
@@ -190,6 +190,7 @@ pub(super) fn propose(
                 exit,
                 smooth: true,
                 follow: None,
+                whole: false,
             },
             at: start,
             moments: group.moments,
@@ -361,6 +362,7 @@ mod tests {
             exit: 0,
             smooth: false,
             follow: None,
+            whole: false,
         };
         edited.cuts.push(16 * SECOND..17 * SECOND);
         edited.zooms = vec![
@@ -397,6 +399,7 @@ mod tests {
             exit: 0,
             smooth: false,
             follow: None,
+            whole: false,
         };
         let edited = editor.apply(&project, change).unwrap();
         assert_eq!(shown(&edited, &found), all[1..]);

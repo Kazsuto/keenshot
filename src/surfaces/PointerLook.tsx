@@ -3,7 +3,9 @@ import { t, type Key } from "../i18n";
 import { Colors } from "./DrawTools";
 import { Numeric } from "./ProjectFields";
 
-const hex = (color: Look["color"]) => "#" + color.map(value => value.toString(16).padStart(2, "0")).join("");
+export const hex = (color: Look["color"]) => "#" + color.map(value => value.toString(16).padStart(2, "0")).join("");
+/** Its red, green and blue, whatever its opacity. */
+export const rgb = (color: string) => [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)) as Look["color"];
 
 /** How the pointer drawn again shows, over the whole film. */
 export function PointerLook({ look, onChange }: { look: Look; onChange: (look: Look) => void }) {
@@ -40,7 +42,7 @@ export function PointerLook({ look, onChange }: { look: Look; onChange: (look: L
         </>}
         {(look.halo || look.wave) && <div className="flex items-center justify-between gap-1">{t("editor.color")}
           <Colors value={hex(look.color)} tip={name => ({ "aria-label": name, title: name })}
-            onPick={color => set({ color: [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)) as Look["color"] })} />
+            onPick={color => set({ color: rgb(color) })} />
         </div>}
         {check("project.pointerClick", "click")}
       </div>
