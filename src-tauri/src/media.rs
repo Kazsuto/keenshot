@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use crate::shell::Apartment;
@@ -480,6 +480,10 @@ pub struct Frames {
     pub fps: f64,
     /// Bytes from one row to the next, negative when they run bottom-up.
     stride: i32,
+    /// What `decode` was given, to open it again.
+    source: (PathBuf, Option<u32>, bool),
+    /// Something was read since it was opened.
+    used: bool,
     _com: Option<Apartment>,
 }
 
@@ -495,6 +499,7 @@ impl Frames {
         width: Option<u32>,
         preserve_timing: bool,
     ) -> Result<Frames, String> {
+        let source = (path.to_owned(), width, preserve_timing);
         let com = init_thread()?;
         // SAFETY: `init_thread` started COM and Media Foundation on this thread.
         unsafe {
@@ -539,6 +544,8 @@ impl Frames {
                 height,
                 fps,
                 stride,
+                source,
+                used: false,
             })
         }
     }
@@ -584,6 +591,12 @@ impl Frames {
     /// Moves the reading to a key frame at or before `time`, where Media Foundation typically lands, so that
     /// `next_from(time)` decodes from there instead of from the start.
     pub fn seek(&mut self, time: i64) -> Result<(), String> {
+        // Moved after a read, the H.264 decoder of Windows can wait for ever, or lose pictures, on a loaded processor.
+        // One that has just been opened never did.
+        if self.used {
+            let (path, width, preserve_timing) = &self.source;
+            *self = Self::decode(path, *width, *preserve_timing)?;
+        }
         // SAFETY: Media Foundation was started on the thread that opened this reader; GUID_NULL with a VT_I8
         // position is the format every source takes.
         unsafe {
@@ -606,6 +619,7 @@ impl Frames {
     }
 
     fn next_sample(&mut self, from: i64) -> Result<Option<(i64, IMFSample)>, String> {
+        self.used = true;
         // SAFETY: Media Foundation was started on the thread that opened this reader.
         unsafe {
             loop {
