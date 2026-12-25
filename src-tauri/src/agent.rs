@@ -93,6 +93,14 @@ fn problem(problem: Problem) -> Failure {
     }
 }
 
+/// Asked again just before a request writes something: agents may have been turned off since it began.
+pub(crate) fn still_allowed(app: &AppHandle) -> Result<(), Failure> {
+    match settings::get(app).agents {
+        true => Ok(()),
+        false => Err((Code::Disabled, crate::feedback::REVOKED.into())),
+    }
+}
+
 pub fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(crate::data_dir(app)?.join(FOLDER))
 }
@@ -316,6 +324,7 @@ fn keep(
     screen: Option<u32>,
     preview: bool,
 ) -> Result<Value, Failure> {
+    still_allowed(app)?;
     let id = history::now_id();
     let path = folder(app).map_err(failed)?.join(format!("{id}.png"));
     let png = output::encode(&image, output::Format::Png, 100).map_err(failed)?;
