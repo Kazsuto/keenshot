@@ -2030,9 +2030,9 @@ impl ProjectTrial {
         let cleans = self
             .cleans
             .iter()
-            .filter_map(|(id, clean)| Some((heard(*id)?, clean)));
+            .filter_map(|(id, clean)| Some((heard(*id)?, clean.gain(), Reducer::new(clean)?)));
         let cleans: Vec<_> = cleans.collect();
-        // Each voice is cleaned alone: the others keep their sound, read together.
+        // Each voice loses its noise alone: the others are read together.
         let only = |kept: &dyn Fn(u32) -> Option<u16>| -> Vec<_> {
             let level = |level: &TrackLevel| TrackLevel {
                 stream: level.stream,
@@ -2041,7 +2041,7 @@ impl ProjectTrial {
             levels.iter().map(level).collect()
         };
         let others = only(&|id| {
-            let apart = cleans.iter().any(|(level, _)| level.stream == id);
+            let apart = cleans.iter().any(|(level, ..)| level.stream == id);
             heard(id).filter(|_| !apart).map(|level| level.percent)
         });
         let mut plain = None;
@@ -2049,6 +2049,13 @@ impl ProjectTrial {
             plain = self.mix(path, &others, span.start, span.end, origin)?;
         }
         if let Some(mix) = &mut plain {
+            for (id, clean) in &self.cleans {
+                if let Some(at) = mix.streams.iter().position(|stream| stream == id) {
+                    // Silent already for a voice that is apart.
+                    let gain = &mut mix.formats[at].2;
+                    *gain = gain.map(|gain| gain * f64::from(clean.gain()));
+                }
+            }
             // Subtract rounded endpoints, not separately rounded lengths.
             mix.length = length;
         }
@@ -2059,13 +2066,11 @@ impl ProjectTrial {
             sample_at(segment.source.end - segment.source.start)
         };
         let mut cleaned = Vec::new();
-        for (level, clean) in cleans {
-            let reducer = Reducer::new(clean);
-            let margin = if reducer.is_some() { MARGIN } else { 0 };
+        for (level, gain, reducer) in cleans {
             // What is around counts too, up to the ends of the segment: what follows can be cut. All count from its start,
             // for a portion to have the samples of the whole film.
-            let before = from.min(margin);
-            let after = whole.saturating_sub(from + length).min(margin);
+            let before = from.min(MARGIN);
+            let after = whole.saturating_sub(from + length).min(MARGIN);
             let tick = |sample: usize| kept.start + boundary(sample as i64, RATE);
             let start = tick(from - before);
             let end = tick(from + length + after + 1).min(kept.end);
@@ -2077,7 +2082,7 @@ impl ProjectTrial {
             cleaned.push(Cleaned {
                 mix,
                 reducer,
-                gain: f32::from(level.percent) / 100. * clean.gain(),
+                gain: f32::from(level.percent) / 100. * gain,
                 held: Vec::new(),
                 base: from - before,
                 next: from,
@@ -2199,7 +2204,7 @@ impl ProjectTrial {
 /// One voice made cleaner, on the samples of its segment.
 struct Cleaned {
     mix: Mix,
-    reducer: Option<Reducer>,
+    reducer: Reducer,
     gain: f32,
     /// Its own sound from `base` on, interleaved.
     held: Vec<f32>,
@@ -2213,19 +2218,15 @@ impl Cleaned {
     fn add(&mut self, pcm: &mut [f32], cancelled: &impl Fn() -> bool) -> Result<(), String> {
         let want = self.next..self.next + pcm.len() / 2;
         let taken = self.mix.taken;
-        let margin = if self.reducer.is_some() { MARGIN } else { 0 };
-        let ahead = want.end + margin - (self.base + self.held.len() / 2);
+        let ahead = want.end + MARGIN - (self.base + self.held.len() / 2);
         self.held
             .extend(self.mix.take_until(taken + ahead, cancelled)?);
         self.next = want.end;
-        let made = match &self.reducer {
-            Some(reducer) => reducer.reduce(&self.held, self.base, want),
-            None => self.held.clone(),
-        };
+        let made = self.reducer.reduce(&self.held, self.base, want);
         for (sum, sample) in pcm.iter_mut().zip(made) {
             *sum += sample * self.gain;
         }
-        let old = self.next.saturating_sub(margin).saturating_sub(self.base);
+        let old = self.next.saturating_sub(MARGIN).saturating_sub(self.base);
         let old = old.min(self.held.len() / 2);
         self.held.drain(..2 * old);
         self.base += old;
@@ -3926,6 +3927,16 @@ pub(crate) mod tests {
             let pcm = bytes.as_chunks::<2>().0.iter();
             pcm.map(|b| i16::from_le_bytes(*b)).collect::<Vec<_>>()
         };
+        // With its noise, the voice only gets louder.
+        let louder = Clean {
+            reduce: false,
+            ..clean.clone()
+        };
+        let plain = Timeline::new(6 * SECOND, &[], &[]).unwrap();
+        let [old, new] = [vec![], vec![(streams[1], louder)]]
+            .map(|cleans| play(&plain, &levels(100, 0), trial(cleans, None)));
+        let mut pairs = old.iter().zip(&new);
+        assert!(pairs.all(|(a, b)| (f64::from(*a) * 1.5 - f64::from(*b)).abs() <= 2.));
         for percent in [100, 200] {
             let speeds = [speed(46 * tenth..58 * tenth, percent)];
             let edit = Timeline::new(6 * SECOND, std::slice::from_ref(&cut), &speeds).unwrap();
@@ -4764,6 +4775,38 @@ pub(crate) mod tests {
             let (part, _) = play(&edit, &levels(0), options(Some(from..from + SECOND)));
             let first = 2 * sample_at(from);
             assert!(part == whole[first..first + part.len()], "{from}");
+        }
+
+        // A voice whose noise goes down is read around each instant. What a silence hides is heard nowhere, even in a
+        // portion that starts just after it.
+        let secret = |n: usize| (125 * 480..175 * 480).contains(&n);
+        let hidden: Vec<_> = (0..3 * RATE as usize)
+            .flat_map(|n| {
+                [if secret(n) {
+                    [9000, -9000][n / 8 % 2]
+                } else {
+                    0
+                }; 2]
+            })
+            .collect();
+        let clean = Clean {
+            noise: vec![600; 93],
+            reduce: true,
+            percent: 100,
+            level: false,
+        };
+        assert!(clean.valid());
+        let hidden = Clip {
+            clean: Some(clean),
+            ..sounds::lay(&dir, SECOND / 2, &hidden)
+        };
+        for from in [0, SECOND * 9 / 4] {
+            let options = ProjectTrial {
+                sounds: vec![hidden.clone()],
+                ..options(Some(from..from + SECOND))
+            };
+            let (pcm, _) = play(&edit, &levels(0), options);
+            assert!(pcm.iter().all(|n| *n == 0), "{from}");
         }
 
         // It is the only sound of the film, and a film without its picture's sound can be a GIF or a still.

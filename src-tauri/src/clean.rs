@@ -4,6 +4,8 @@
 
 use crate::media::RATE;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 
 /// The samples of one spectrum, ...
@@ -137,10 +139,19 @@ impl Spectrum {
     }
 }
 
-/// Takes the noise of one voice down.
+/// One spectrum of a passage: what it holds, how strong its lines are, and its samples without the noise, once asked.
+struct Slice {
+    heard: Vec<Complex>,
+    power: Vec<f32>,
+    made: Vec<Complex>,
+}
+
+/// Takes the noise down in one passage of a voice.
 pub(crate) struct Reducer {
     spectrum: Spectrum,
     noise: Vec<f32>,
+    /// The slices of the last part, from this one on: a film asks for a picture's sound at a time, shorter than one.
+    known: RefCell<(usize, VecDeque<Slice>)>,
 }
 
 impl Reducer {
@@ -153,10 +164,11 @@ impl Reducer {
         (clean.reduce && !clean.noise.is_empty()).then(|| Self {
             spectrum: Spectrum::new(),
             noise,
+            known: RefCell::default(),
         })
     }
 
-    /// The samples `want` of a passage, interleaved stereo. `pcm` starts at its sample `from` and holds `MARGIN` more on
+    /// The samples `want` of its passage, always the same one, interleaved stereo. `pcm` starts at its sample `from` and holds `MARGIN` more on
     /// each side: what it lacks is taken as outside of the passage, silent.
     pub fn reduce(&self, pcm: &[f32], from: usize, want: Range<usize>) -> Vec<f32> {
         let mut out = vec![0.; 2 * want.len()];
@@ -168,39 +180,28 @@ impl Reducer {
         let place = |n: usize| (n + 1) * HOP;
         let (first, last) = (want.start / HOP, (want.end - 1) / HOP + SIZE / HOP - 1);
         let base = first.saturating_sub(AROUND);
-        let spectrums: Vec<_> = (base..=last + AROUND)
-            .map(|n| {
-                self.spectrum.of(|at| {
-                    let at = (place(n) + at).checked_sub(SIZE + from);
-                    at.and_then(|at| pairs.get(at)).copied().unwrap_or_default()
-                })
-            })
-            .collect();
-        let powers: Vec<_> = spectrums.iter().map(|s| Spectrum::power(s)).collect();
+        let mut known = self.known.borrow_mut();
+        let (start, slices) = &mut *known;
+        let old = base.checked_sub(*start).unwrap_or(usize::MAX);
+        slices.drain(..old.min(slices.len()));
+        *start = base;
+        for n in base + slices.len()..=last + AROUND {
+            let heard = self.spectrum.of(|at| {
+                let at = (place(n) + at).checked_sub(SIZE + from);
+                at.and_then(|at| pairs.get(at)).copied().unwrap_or_default()
+            });
+            slices.push_back(Slice {
+                power: Spectrum::power(&heard),
+                heard,
+                made: Vec::new(),
+            });
+        }
         for n in first..=last {
-            let near = &powers[(n - base).saturating_sub(AROUND)..=n - base + AROUND];
-            let heard: Vec<f32> = (0..=SIZE / 2)
-                .map(|line| near.iter().map(|power| power[line]).sum())
-                .collect();
-            let share = |line: usize| {
-                let lines = line.saturating_sub(AROUND)..=(line + AROUND).min(SIZE / 2);
-                let count = lines.clone().count() * (2 * AROUND + 1);
-                let mean = heard[lines].iter().sum::<f32>() / count as f32;
-                let kept = 1. - OVER * self.noise[line] / mean.max(f32::MIN_POSITIVE);
-                kept.max(LEFT * LEFT).sqrt()
-            };
-            let mut all = spectrums[n - base].clone();
-            for line in 0..=SIZE / 2 {
-                let share = share(line);
-                all[line] = all[line].map(|x| x * share);
-                if line > 0 && line < SIZE / 2 {
-                    all[SIZE - line] = all[SIZE - line].map(|x| x * share);
-                }
+            if slices[n - base].made.is_empty() {
+                slices[n - base].made = self.quiet(slices, n - base);
             }
-            // The way back is the same one with both parts exchanged.
-            all.iter_mut().for_each(|x| x.swap(0, 1));
-            self.spectrum.turn(&mut all);
-            for (at, (value, share)) in all.iter().zip(&self.spectrum.window).enumerate() {
+            let made = &slices[n - base].made;
+            for (at, (value, share)) in made.iter().zip(&self.spectrum.window).enumerate() {
                 let Some(at) = (place(n) + at).checked_sub(SIZE + want.start) else {
                     continue;
                 };
@@ -212,6 +213,36 @@ impl Reducer {
             }
         }
         out
+    }
+
+    /// The samples of a slice without the noise, both sides exchanged.
+    fn quiet(&self, slices: &VecDeque<Slice>, at: usize) -> Vec<Complex> {
+        let near = slices.range(at.saturating_sub(AROUND)..=at + AROUND);
+        let mut heard = vec![0.; SIZE / 2 + 1];
+        for slice in near {
+            for (sum, power) in heard.iter_mut().zip(&slice.power) {
+                *sum += power;
+            }
+        }
+        let share = |line: usize| {
+            let lines = line.saturating_sub(AROUND)..=(line + AROUND).min(SIZE / 2);
+            let count = lines.clone().count() * (2 * AROUND + 1);
+            let mean = heard[lines].iter().sum::<f32>() / count as f32;
+            let kept = 1. - OVER * self.noise[line] / mean.max(f32::MIN_POSITIVE);
+            kept.max(LEFT * LEFT).sqrt()
+        };
+        let mut all = slices[at].heard.clone();
+        for line in 0..=SIZE / 2 {
+            let share = share(line);
+            all[line] = all[line].map(|x| x * share);
+            if line > 0 && line < SIZE / 2 {
+                all[SIZE - line] = all[SIZE - line].map(|x| x * share);
+            }
+        }
+        // The way back is the same one with both parts exchanged.
+        all.iter_mut().for_each(|x| x.swap(0, 1));
+        self.spectrum.turn(&mut all);
+        all
     }
 }
 

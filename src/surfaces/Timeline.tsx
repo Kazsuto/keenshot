@@ -207,8 +207,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     }
   };
   const searched = search?.preview === view.preview ? search : undefined;
+  const heard = [selected && JSON.stringify({ track: selected.stream }), pick?.lane === "sound" && JSON.stringify({ sound: pick.index })];
+  /** Another voice was chosen while one is listened to: the waits, always there, say it and stop it. */
+  const away = searched?.state === "running" && !["waits", "pauses", ...heard].includes(searched.of);
   const searching = (of: string, action: ProjectAction, change: Found["change"]): Searching => ({
-    state: searched?.of === of ? searched.state : undefined, running: searched?.state === "running",
+    state: searched?.of === of || away && of === "waits" ? searched?.state : undefined, running: searched?.state === "running",
     onFind: () => void find(of, action, change), onStop: () => void call("project_document", { action: "cancelExport" }),
   });
   /** What is heard in a voice, and the edit that keeps it. */
@@ -568,7 +571,13 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const keepFound = useEffectEvent(async (found: Found) => {
     const { of } = search!;
     setSearch(undefined);
+    const chosen = pick;
     const next = await edit(found.edit);
+    // What was chosen while a voice was listened to stays chosen.
+    if (typeof found.edit === "object" && "sound" in found.edit) {
+      const { index } = found.edit.sound;
+      setPick(now => now?.lane === "sound" && now.index === index ? chosen : now);
+    }
     if (next && found.change(next) === undefined) setSearch({ of, preview: next.preview, state: "none" });
   });
   // What is being drawn, placed or typed goes first.
