@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { DRAW_FULL, type ProjectChange, type ProjectView } from "../commands";
-import type { Size } from "../editor/board";
 import { PresetMenu } from "../editor/PresetMenu";
 import { NAME_LENGTH, pictureOf } from "../editor/style";
 import { t, type Key } from "../i18n";
@@ -11,9 +10,9 @@ import { alike, loadProfiles, type Profile, PROFILES, updateProfiles } from "./p
 const MENU = "video-profiles";
 const menu = () => document.getElementById(MENU)!;
 
-/** The profile of the film: its background, its format and its pointer, to give them to another one. */
-export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onChange }: {
-  edit: ProjectView["edit"]; size: Size; onStart: () => void; onSaving: (on: boolean) => void; onRefused: () => void; onChange: (change: ProjectChange) => Promise<unknown>;
+/** The profile of the film: its background, its format, its pointer and how it is exported, to give them to another one. */
+export function ProjectProfile({ view: { edit, size, mp4, gif }, onStart, onSaving, onRefused, onChange }: {
+  view: ProjectView; onStart: () => void; onSaving: (on: boolean) => void; onRefused: () => void; onChange: (change: ProjectChange) => Promise<unknown>;
 }) {
   const [profiles, setProfiles] = useState(loadProfiles);
   /** The profile whose update waits for its confirmation. */
@@ -24,7 +23,7 @@ export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onCha
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
   }, []);
-  const film = { look: edit.backdrop && lookOf(edit.backdrop), pointer: edit.pointer ?? undefined };
+  const film = { look: edit.backdrop && lookOf(edit.backdrop), pointer: edit.pointer ?? undefined, movie: mp4.set, gif: gif.set };
   const worn = profiles.find(({ id }) => id === edit.profile);
   const changed = !!worn && !alike(worn, film);
   // The question goes with the difference it is about.
@@ -68,7 +67,7 @@ export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onCha
     void work(async () => {
       const backdrop = profile.look && (await backdropOf(profile.look, edit, size, true));
       if (again && backdrop?.picture === edit.backdrop?.picture) return;
-      await send({ profile: { id: profile.id, backdrop, pointer: edit.pointer && { ...edit.pointer, ...profile.pointer } } });
+      await send({ profile: { id: profile.id, backdrop, pointer: edit.pointer && { ...edit.pointer, ...profile.pointer }, movie: profile.movie, gif: profile.gif } });
     });
   };
   /** The look of the film, unless another one could not have its background. */
@@ -81,17 +80,17 @@ export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onCha
     menu().hidePopover();
     void work(async () => {
       const profile = { id: crypto.randomUUID(), name, ...(await taken()) };
-      if (await keep((all) => all.push(profile))) await send({ profile: { id: profile.id, backdrop: edit.backdrop, pointer: edit.pointer } });
+      if (await keep((all) => all.push(profile))) await send({ profile: { id: profile.id, backdrop: edit.backdrop, pointer: edit.pointer, movie: profile.movie, gif: profile.gif } });
     });
   };
   const update = async ({ id }: Profile) => {
     setAsked(undefined);
     try {
-      const { look, pointer } = await taken();
+      const { pointer, ...rest } = await taken();
       await keep((all) => {
         const profile = all.find((other) => other.id === id);
         // One without a pointer to draw says nothing about it.
-        if (profile) Object.assign(profile, { look, pointer: pointer ?? profile.pointer });
+        if (profile) Object.assign(profile, { ...rest, pointer: pointer ?? profile.pointer });
       });
     } catch (error) {
       fail(error, "project.profileFailed");

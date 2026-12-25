@@ -166,7 +166,8 @@ pub struct Writer {
 }
 
 struct Encoding {
-    bpp: f64,
+    /// Bits per second of the picture.
+    rate: u32,
     preserve_timing: bool,
     hardware: bool,
     low_latency: bool,
@@ -226,7 +227,7 @@ impl Writer {
                 fps,
                 tracks,
                 Encoding {
-                    bpp: SCREEN_BPP,
+                    rate: bitrate(size, fps, SCREEN_BPP),
                     preserve_timing: false,
                     hardware,
                     low_latency: false,
@@ -283,7 +284,7 @@ impl Writer {
             fps,
             tracks,
             Encoding {
-                bpp,
+                rate: bitrate(size, fps, bpp),
                 preserve_timing,
                 hardware: !preserve_timing || source == size,
                 low_latency: false,
@@ -298,7 +299,7 @@ impl Writer {
         fps: u32,
         tracks: &[u32],
         Encoding {
-            bpp,
+            rate,
             preserve_timing,
             hardware,
             low_latency,
@@ -349,11 +350,8 @@ impl Writer {
             }
             .map_err(text)?;
 
-            let bitrate = bitrate(size, fps, bpp);
             let output = video_type(&MFVideoFormat_H264, size, fps).map_err(text)?;
-            output
-                .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
-                .map_err(text)?;
+            output.SetUINT32(&MF_MT_AVG_BITRATE, rate).map_err(text)?;
             let video = sink.AddStream(&output).map_err(text)?;
             let input = video_type(&MFVideoFormat_RGB32, source, fps).map_err(text)?;
             // Positive: the rows run top-down, as the screen gives them.
@@ -1481,6 +1479,8 @@ pub(crate) struct ProjectTrial {
     pub reframe: crate::video_project::reframe::Reframe,
     // Around it.
     pub backdrop: Option<crate::video_project::backdrop::Backdrop>,
+    // Only for a movie that is exported: the size and the rate it is written at.
+    pub movie: crate::video_project::delivery::Movie,
     // The pointer to draw again, and the size of the film its journal counts in.
     pub pointer: Option<(crate::video_project::pointer::Pointer, (u32, u32))>,
     // Ticks of the edited film already composed, for the caller's display.
@@ -1544,22 +1544,10 @@ pub(crate) fn each_row(
     });
 }
 
-/// Enlarge a fractional part of an already protected picture. A blend of
-/// two equal colours is that exact colour, so a black mask stays black.
-/// Nothing the film leaves out is blended in, and the result is the way up of the film.
-#[cfg(any(test, all(debug_assertions, feature = "studio")))]
-pub(crate) fn magnify(
-    pixels: &[u8],
-    size: (u32, u32),
-    part: [f64; 4],
-    out: (u32, u32),
-    reframe: &crate::video_project::reframe::Reframe,
-) -> Result<Vec<u8>, String> {
-    resample(pixels, size, reframe.area(size), part, out, reframe, false)
-}
-
-/// The same from any protected picture. `area` is what can be read of it, in whole pixels. `fine` is for a picture that
-/// shrinks: it averages all it covers, so that a thin line never goes away.
+/// Another size for a fractional part of an already protected picture. `area` is what can be read of it, in whole
+/// pixels: nothing the film leaves out is blended in. A blend of two equal colours is that exact colour, so a black mask
+/// stays black. The result is the way up of the film. `fine` is for a picture that shrinks: it averages all it covers, so
+/// that a thin line never goes away.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) fn resample(
     pixels: &[u8],
@@ -2605,27 +2593,46 @@ enum Output<'a> {
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 enum Sink<'a> {
-    Movie(Writer),
+    /// With the grid of a movie at a lower rate than the film.
+    Movie(Writer, Option<Grid>),
     Gif(FilmGif),
     Still(&'a mut Option<RgbaImage>),
+}
+
+/// The regular instants of an output that shows fewer pictures than the film.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+struct Grid {
+    fps: u32,
+    next: i64,
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+impl Grid {
+    /// When the picture that the film shows until `end` does: from the first of these instants it covers to the one of
+    /// the next picture. Nothing when it falls between two.
+    fn take(&mut self, end: i64) -> Option<std::ops::Range<i64>> {
+        let start = boundary(self.next, self.fps);
+        if start >= end {
+            return None;
+        }
+        while boundary(self.next, self.fps) < end {
+            self.next += 1;
+        }
+        Some(start..boundary(self.next, self.fps))
+    }
 }
 
 /// Samples the composed film on the GIF's own regular grid.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 struct FilmGif {
     gif: GifWriter,
-    fps: u32,
-    next: i64,
+    grid: Grid,
     shown: u64,
     pending: Option<RgbaImage>,
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 impl FilmGif {
-    fn due(&self) -> i64 {
-        boundary(self.next, self.fps)
-    }
-
     fn replace(&mut self, image: Option<RgbaImage>, at: i64) -> Result<(), String> {
         // Centiseconds, rounded on the whole film rather than per image.
         let at = ((at + 50_000) / 100_000) as u64;
@@ -2713,11 +2720,13 @@ fn render_to(
     let size = if trial.preview && width.is_none() {
         halved(input)
     } else {
-        ((input.0 & !1).max(2), (input.1 & !1).max(2))
+        trial.movie.size(input)
     };
-    // Compose an enlarged or cropped preview directly at the size it is written.
+    let whole = ((input.0 & !1).max(2), (input.1 & !1).max(2));
+    let smaller = !trial.preview && size != whole;
+    // Compose an enlarged or cropped preview, or a smaller movie, directly at the size it is written.
     let plain = trial.zooms.is_empty() && trial.reframe.none() && trial.backdrop.is_none();
-    if trial.preview && !plain {
+    if smaller || trial.preview && !plain {
         input = size;
     }
     let folder = from.parent().ok_or("missing project")?;
@@ -2771,25 +2780,29 @@ fn render_to(
         })
         .transpose()?;
     let mut sink = match to {
-        Output::Movie(to) => Sink::Movie(Writer::encode(
-            to,
-            input,
-            size,
-            fps,
-            tracks,
-            Encoding {
-                bpp: SCREEN_BPP,
+        Output::Movie(to) => {
+            let written = trial.movie.fps(fps);
+            let encoding = Encoding {
+                rate: trial.movie.rate(size, written),
                 preserve_timing: true,
                 hardware: !trial.preview && input == size,
                 low_latency: trial.preview && trial.preview_width.is_some(),
-            },
-        )?),
+            };
+            let grid = (written < fps).then_some(Grid {
+                fps: written,
+                next: 0,
+            });
+            let writer = Writer::encode(to, input, size, written, tracks, encoding)?;
+            Sink::Movie(writer, grid)
+        }
         Output::Gif(path, options) => {
             let fitted = fitted_width(input, options.width);
             Sink::Gif(FilmGif {
                 gif: GifWriter::create(path, fitted, options)?,
-                fps: options.fps.max(1),
-                next: 0,
+                grid: Grid {
+                    fps: options.fps.max(1),
+                    next: 0,
+                },
                 shown: 0,
                 pending: None,
             })
@@ -2801,7 +2814,7 @@ fn render_to(
     // stream. The player skips one silent AAC frame in the decoded mix,
     // so the video must still begin and advance on the unpadded clock.
     if trial.preview && trial.prime_audio && voiced {
-        if let Sink::Movie(writer) = &mut sink {
+        if let Sink::Movie(writer, _) = &mut sink {
             sound.lead = boundary(1024, RATE);
             writer.audio_for(0, &[0; 2048], 0, sound.lead)?;
         }
@@ -3016,25 +3029,33 @@ fn render_to(
                     if trial.cropped().is_some() || plain {
                         return Ok(std::borrow::Cow::Borrowed(pixels));
                     }
-                    let shown =
-                        magnify(pixels, source, crop.unwrap_or(area), input, &trial.reframe)?;
+                    let (part, reframe) = (crop.unwrap_or(area), &trial.reframe);
+                    let all = reframe.area(source);
+                    let shown = resample(pixels, source, all, part, input, reframe, smaller)?;
                     Ok(std::borrow::Cow::Owned(shown))
                 };
                 match &mut sink {
-                    Sink::Movie(writer) => {
-                        let pixels = compose()?;
-                        #[cfg(test)]
-                        if let Some(trace) = &mut video_trace {
-                            use std::io::Write;
-                            trace.write_all(&pixels).map_err(text)?;
+                    Sink::Movie(writer, grid) => {
+                        let shown = match grid {
+                            Some(grid) => grid.take(end - offset),
+                            None => Some(at - offset..end - offset),
+                        };
+                        if let Some(shown) = shown {
+                            let pixels = compose()?;
+                            #[cfg(test)]
+                            if let Some(trace) = &mut video_trace {
+                                use std::io::Write;
+                                trace.write_all(&pixels).map_err(text)?;
+                            }
+                            let until = shown.end.min(portion.end - offset);
+                            writer.video_for(&pixels, shown.start, until - shown.start)?;
                         }
-                        writer.video_for(&pixels, at - offset, end - at)?;
                         if voiced {
                             sound.feed(writer, voice.as_mut(), end, &cancelled)?;
                         }
                     }
                     Sink::Gif(film) => {
-                        if film.due() < end - offset {
+                        if let Some(shown) = film.grid.take(end - offset) {
                             // Shrink without copying the whole picture. Each
                             // channel stays apart, whatever its order.
                             let pixels = compose()?;
@@ -3047,10 +3068,7 @@ fn render_to(
                             let size = (film.gif.size.0.into(), film.gif.size.1.into());
                             let small = image::imageops::thumbnail(&whole, size.0, size.1);
                             let small = film_picture(small.into_raw(), size)?;
-                            film.replace(Some(small), film.due())?;
-                            while film.due() < end - offset {
-                                film.next += 1;
-                            }
+                            film.replace(Some(small), shown.start)?;
                         }
                     }
                     Sink::Still(image) => {
@@ -3102,7 +3120,7 @@ fn render_to(
         trace.flush().map_err(text)?;
     }
     match sink {
-        Sink::Movie(writer) => writer.finish()?,
+        Sink::Movie(writer, _) => writer.finish()?,
         Sink::Gif(mut film) => {
             film.replace(None, portion.end - offset)?;
             film.gif.finish()?;
@@ -4570,6 +4588,139 @@ pub(crate) mod tests {
     /// cut shows, in the film or behind it.
     #[test]
     #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_smaller_and_slower_movie_keeps_its_clock_its_lines_and_its_mask() {
+        use crate::video_project::delivery::{Movie, Rate, Size};
+        let dir = crate::video_project::tests::scratch("smaller");
+        let (path, out) = (dir.join("source.mp4"), dir.join("film.mp4"));
+        let size = (640, 360);
+        let mut writer = Writer::open(&path, size, size, 30, &[2], SCREEN_BPP * 8., true).unwrap();
+        for n in 0..90 {
+            let mut bgra = vec![40; 640 * 360 * 4];
+            for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % 640, i / 640);
+                *pixel = match (x, y) {
+                    // The secret, for one second, up to the edge of the picture.
+                    (400.., 201..) if (30..60).contains(&n) => [0, 0, 255, 255],
+                    // A line of one pixel.
+                    (100, _) => [255; 4],
+                    // Only before the cut, then only after it.
+                    (200..300, 40..140) if n < 66 => [255, 0, 0, 255],
+                    (200..300, 40..140) if n >= 75 => [0, 255, 0, 255],
+                    _ => continue,
+                };
+            }
+            let (at, until) = (boundary(n, 30), boundary(n + 1, 30));
+            writer.video_for(&bgra, at, until - at).unwrap();
+            let beep: Vec<i16> = (0..3200)
+                .map(|i| {
+                    if (45..48).contains(&n) && i / 48 % 2 == 0 {
+                        12_000
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            writer.audio_for(0, &beep, at, until - at).unwrap();
+        }
+        writer.finish().unwrap();
+        let stream = project_streams(&path).unwrap()[0];
+        let levels = [TrackLevel {
+            stream,
+            percent: 100,
+        }];
+        let cut = boundary(66, 30)..boundary(75, 30);
+        let edit = Timeline::from_cuts(3 * SECOND, std::slice::from_ref(&cut)).unwrap();
+        let film = |movie: Movie, masked: bool| {
+            let trial = ProjectTrial {
+                masks: Vec::from_iter(
+                    masked.then_some((SECOND..2 * SECOND, [399.5, 200.5, 640., 360.])),
+                ),
+                movie,
+                ..Default::default()
+            };
+            export_project(&path, &out, &edit, &levels, &trial, None, || false).unwrap();
+            let mut reader = Frames::decode(&out, None, true).unwrap();
+            let mut all = Vec::new();
+            while let Some((at, pixels)) = reader.next_bgra(i64::MIN).unwrap() {
+                all.push((at, pixels.as_chunks::<4>().0.to_vec()));
+            }
+            let length = reader.length(&out).unwrap();
+            let mut mix = Mix::project(&out, 0, length, &[levels[0]])
+                .unwrap()
+                .unwrap();
+            let sound = mix.take(usize::MAX).unwrap();
+            let bytes = std::fs::metadata(&out).unwrap().len();
+            std::fs::remove_file(&out).unwrap();
+            ((reader.width, reader.height), all, length, sound, bytes)
+        };
+        let set = |size, fps| Movie {
+            size,
+            fps,
+            ..Default::default()
+        };
+        // Pixels where one channel of BGR stands out.
+        let strong = |bgr: &[[u8; 4]], n: usize| {
+            let over = |p: &&[u8; 4]| {
+                p[n] > p[(n + 1) % 3].saturating_add(60) && p[n] > p[(n + 2) % 3].saturating_add(60)
+            };
+            bgr.iter().filter(over).count()
+        };
+        let joined = boundary(66, 30);
+        for (movie, wanted, fps) in [
+            (Movie::default(), (640, 360), 30),
+            (set(Size::Percent(75), Some(12)), (480, 270), 12),
+            (set(Size::Percent(25), Some(24)), (160, 90), 24),
+            (set(Size::Source, Some(60)), (640, 360), 30),
+        ] {
+            for masked in [false, true] {
+                let (made, all, length, sound, _) = film(movie, masked);
+                assert_eq!(made, wanted, "{movie:?}");
+                assert!((length - edit.duration()).abs() < SECOND / 100, "{length}");
+                let count = edit.duration() * fps / SECOND + 1;
+                assert!(
+                    (count - 1..=count).contains(&(all.len() as i64)),
+                    "{}",
+                    all.len()
+                );
+                let mut red = 0;
+                for (n, (at, pixels)) in all.iter().enumerate() {
+                    assert!(
+                        (at - boundary(n as i64, fps as u32)).abs() <= 10_000,
+                        "{n} {at}"
+                    );
+                    red += strong(pixels, 2);
+                    // The picture due then, and never one the cut removed.
+                    let shown = [strong(pixels, 0) > 0, strong(pixels, 1) > 0];
+                    assert_eq!(shown, [*at < joined, *at >= joined], "{at} {movie:?}");
+                    let row = &pixels[..made.0 as usize];
+                    let line = 100 * made.0 as usize / 640;
+                    let bright = row[line - 1..=line + 1].iter().map(|p| p[1]).max();
+                    assert!(bright > Some(70), "{bright:?} {movie:?}");
+                    assert!(row[line + 6][1].abs_diff(40) < 5);
+                }
+                assert_eq!(red > 0, !masked, "{movie:?}");
+                let heard = |from: i64, to: i64| {
+                    let span = sample_at(boundary(from, 30)) * 2..sample_at(boundary(to, 30)) * 2;
+                    sound[span].iter().map(|s| i64::from(s.abs())).sum::<i64>()
+                };
+                assert!(heard(45, 48) > 100 * heard(20, 40).max(1), "{movie:?}");
+            }
+        }
+        // A rate set by hand is the one written.
+        let at = |kbps| {
+            let rate = Rate::Kbps(kbps);
+            let movie = Movie {
+                rate,
+                ..Default::default()
+            };
+            film(movie, true).4
+        };
+        assert!(at(100) < at(20_000));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run with pnpm check:media"]
     fn media_e2e_a_blurred_background_and_a_format_bring_no_secret_back() {
         use crate::video_project::backdrop::{Backdrop, Format};
         use crate::video_project::reframe::Reframe;
@@ -5650,7 +5801,7 @@ pub(crate) mod tests {
                     fps,
                     &[2],
                     Encoding {
-                        bpp: SCREEN_BPP,
+                        rate: bitrate((w / 2, h / 2), fps, SCREEN_BPP),
                         preserve_timing: true,
                         hardware: false,
                         low_latency: editor,
@@ -5690,7 +5841,7 @@ pub(crate) mod tests {
                 30,
                 &[],
                 Encoding {
-                    bpp: SCREEN_BPP,
+                    rate: bitrate((320, 180), 30, SCREEN_BPP),
                     preserve_timing: false,
                     hardware,
                     low_latency: false,

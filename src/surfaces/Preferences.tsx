@@ -85,7 +85,7 @@ const VIDEO_MAX = [
   ["p1080", "prefs.video1080"],
   ["p720", "prefs.video720"],
 ] as const;
-const GIF_FPS = [15, 12, 10];
+export const GIF_FPS = [15, 12, 10];
 const GIF_WIDTHS = [800, 1200, 0];
 
 /** The ten pages, in the order of the side list. */

@@ -342,7 +342,7 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - **Format** makes the film `16:9`, `1:1` or `9:16`. **Fit** shows it whole. **Fill** makes it larger and cuts what goes past its room: **Placement** chooses the part kept.
    - **Padding**, **Inset**, **Corners** and **Shadow** work as for an image. Inside an inset, the corners of the film follow its curve.
    - Select a zoom to choose what it **Enlarges**: **The film** alone, in its place, or **Everything**, its background included.
-10. To give several films the same look, open the menu under **Video profile**, type a **Profile name** and choose **Save**. In the next film, pick the profile in the same menu. It brings the background, the format and the pointer of the first film, never its cuts, masks, crop, drawings, zooms or sounds.
+10. To give several films the same look, open the menu under **Video profile**, type a **Profile name** and choose **Save**. In the next film, pick the profile in the same menu. It brings the background, the format, the pointer and the export settings of the first film, never its cuts, masks, crop, drawings, zooms or sounds.
     - Picking a profile is one step for **Undo**. A film recorded without a pointer to draw gets the rest.
     - When the film no longer looks like its profile, KeenShot says so. **Update** replaces the settings of the profile with those of the film, and can't be undone. **New profile…** keeps them under another name instead. Pick the profile again to go back to it.
     - The buttons beside a name rename, duplicate or delete it. A deleted profile doesn't come back. Your other films keep the settings they have, even when their profile changes or is deleted.
@@ -354,7 +354,11 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
     - A sound keeps its start on the same picture, then plays on through the cuts and the changes of speed. If you remove that picture, the sound starts at the join, or leaves the film when nothing follows. KeenShot tells you before you cut.
     - The music goes down under a voice. **Music left (%)** sets how much of it stays. To lower it elsewhere, under a sentence of the take for example, select the passage and choose **Lower the music**.
     - Select an added voice to find **Clean up the voice**, as for a track.
-13. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight. The export is a new file with the cuts, speeds, masks, drawings, framing, background and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+13. Choose **Export…**, then MP4 or GIF. Check the length, size and estimated weight, which follow the settings below. The export is a new file with the cuts, speeds, masks, drawings, framing, background and one mixed track, or no sound for a GIF. You can cancel it. The project stays open unless you turn on **Close after success**, which still asks what to do with the draft.
+    - For an MP4, **Size** goes from that of the film down to 25%. 4K, 1080p and 720p count the shorter side, so a vertical film has them too. **Frames per second** can be lower than in the film. An export is never larger or faster than its film.
+    - **Quality** sets the bit rate from the size and the frames per second. Type a **Bit rate (Mbit/s)** to set it yourself, from 0.1 to 100, and choose a quality to go back.
+    - For a GIF, choose the **Width**, the **Quality** and the **Frames per second**. **Make it lighter** leaves out what doesn't move. A film starts with the GIF settings of your preferences.
+    - The project keeps these settings. They aren't steps for **Undo**, except when a video profile brings them.
 
 **Masks, crops and silences protect the preview, the copied picture and the exports only.** The project folder and its draft still contain the original picture and sound, and the whole of each added sound. Share the exported file, never the project.
 

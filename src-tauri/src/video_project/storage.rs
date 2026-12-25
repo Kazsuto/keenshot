@@ -405,6 +405,8 @@ impl Storage<'_> {
             reframe: Default::default(),
             backdrop: None,
             profile: None,
+            movie: None,
+            gif: None,
             sounds: vec![],
             dips: vec![],
             output_scale: 1.,

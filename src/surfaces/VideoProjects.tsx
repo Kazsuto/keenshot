@@ -96,7 +96,8 @@ export function ProjectDocument() {
   const [closing, setClosing] = useState<"close" | "export">();
   /** Drawings still on their way: whatever takes the whole project waits for the last one. */
   const [saving, setSaving] = useState(false);
-  const held = busy || saving;
+  const [setting, setSetting] = useState(false);
+  const held = busy || saving || setting;
   const panel = useRef<HTMLDialogElement>(null);
   const sheet = useRef<HTMLDialogElement>(null);
   const expired = useRef(false);
@@ -195,10 +196,10 @@ export function ProjectDocument() {
         <p className="text-gc-ink-2 tabular-nums">{view.edit.film.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
         {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
       </footer>}
-      <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[460px]"}
+      <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[720px]"}
         onCancel={event => { if (exporting.current) { event.preventDefault(); void call("project_document", { action: "cancelExport" }); } }}
         onClose={() => setClosing(now => now === "export" ? undefined : now)}>
-        {closing === "export" && view?.preview && <ProjectExport view={view} running={exporting} poster={poster(view.preview)} onView={setView}
+        {closing === "export" && view?.preview && <ProjectExport view={view} running={exporting} poster={poster(view.preview)} onView={setView} onSetting={setSetting}
           onClose={() => sheet.current?.close()} onLeave={close} />}
       </dialog>
       <dialog ref={panel} onClose={() => setClosing(undefined)} aria-labelledby="close-project" className={modal + " w-[460px]"} onCancel={(event) => (busy || view?.saved) && event.preventDefault()}>

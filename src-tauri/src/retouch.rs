@@ -143,7 +143,7 @@ pub fn info(label: &str) -> Result<Info, String> {
     })
 }
 
-#[derive(Deserialize, Clone, Copy, Debug)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Quality {
     High,
@@ -153,7 +153,7 @@ pub enum Quality {
 
 impl Quality {
     /// Bits per pixel and frame of the video.
-    fn bpp(self) -> f64 {
+    pub(crate) fn bpp(self) -> f64 {
         SCREEN_BPP
             * match self {
                 Quality::High => 1.0,
@@ -190,7 +190,7 @@ pub struct Request {
 }
 
 /// The size of the result: `scale` of the video's, even sides.
-fn target((width, height): (u32, u32), scale: f64) -> (u32, u32) {
+pub(crate) fn target((width, height): (u32, u32), scale: f64) -> (u32, u32) {
     let even = |length: u32| ((length as f64 * scale.clamp(0.05, 1.0)).round() as u32 & !1).max(2);
     (even(width), even(height))
 }
@@ -203,7 +203,9 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
     let size = target((width, height), request.scale);
     let seconds = request.end_ms.saturating_sub(request.start_ms) as f64 / 1000.0;
     if request.gif {
-        return Ok(gif_weight(size, seconds, &settings::get(app)));
+        let settings = settings::get(app);
+        let fps = u32::from(settings.gif_fps);
+        return Ok(gif_weight(size, seconds, fps, settings.gif_optimize));
     }
     let video =
         media::bitrate(size, (fps.round() as u32).max(1), request.quality.bpp()) as f64 / 8.0;
@@ -215,10 +217,10 @@ pub fn estimate(app: &AppHandle, label: &str, request: Request) -> Result<u64, S
     Ok(((video + audio as f64) * seconds) as u64)
 }
 
-fn gif_weight((width, height): (u32, u32), seconds: f64, settings: &settings::Settings) -> u64 {
+fn gif_weight((width, height): (u32, u32), seconds: f64, fps: u32, optimize: bool) -> u64 {
     // ponytail: bytes per pixel and frame measured on screen recordings; encode a second of it if the guess must be closer.
-    let per_pixel = if settings.gif_optimize { 0.1 } else { 0.45 };
-    let frames = seconds * settings.gif_fps as f64;
+    let per_pixel = if optimize { 0.1 } else { 0.45 };
+    let frames = seconds * f64::from(fps);
     (width as f64 * height as f64 * frames * per_pixel) as u64
 }
 

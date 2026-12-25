@@ -43,6 +43,13 @@ test("a film is only said to have changed for what it shows", () => {
   assert.ok(alike({ look: look(bare) }, { look: look({ ...bare, strength: 9, opacity: 90, insetColor: "#ff0000" }) }));
   for (const seen of [{ effect: "grain", strength: 9 }, { shadow: "hug", opacity: 90 }, { inset: 4, insetColor: "#ff0000" }])
     assert.ok(!alike({ look: look({ ...bare, ...seen, strength: 2, opacity: 30, insetColor: "#00ff00" }) }, { look: look({ ...bare, ...seen }) }), JSON.stringify(seen));
+  // How it is exported counts too, unless the profile is older than that.
+  const movie = { size: { lines: 720 }, rate: { quality: "high" }, fps: null };
+  const gif = { fps: 15, width: 800, optimize: true, quality: 80 };
+  assert.ok(alike({ look: null, movie, gif }, { look: null, movie: { ...movie, size: { lines: 720 } }, gif: { ...gif } }));
+  assert.ok(!alike({ look: null, movie, gif }, { look: null, movie: { ...movie, rate: { kbps: 900 } }, gif }));
+  assert.ok(!alike({ look: null, movie, gif }, { look: null, movie, gif: { ...gif, width: 0 } }));
+  assert.ok(alike({ look: null }, { look: null, movie, gif }));
   // Without a format, there is no room to fill.
   assert.ok(alike({ look: look({}, { cover: true }) }, { look: look() }));
   assert.ok(!alike({ look: look({ format: "1:1" }, { cover: true }) }, { look: look({ format: "1:1" }) }));

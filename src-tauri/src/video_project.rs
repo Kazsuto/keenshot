@@ -16,6 +16,7 @@ use crate::{retouch, text};
 
 mod admission;
 pub(crate) mod backdrop;
+pub(crate) mod delivery;
 pub(crate) mod editing;
 pub(crate) use admission::digest;
 pub(crate) mod drawings;
@@ -178,6 +179,11 @@ pub struct Project {
     /// The profile of the page its look came from. The film never depends on it: the project has its own settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// How its exports are made, once the user chose. They leave the film as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub movie: Option<delivery::Movie>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif: Option<delivery::Gif>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -191,7 +197,7 @@ pub struct Project {
         deserialize_with = "bounded::<_, _, MAX_EDITS>"
     )]
     pub dips: Vec<sounds::Dip>,
-    /// Only 1 until an export applies it.
+    /// Always 1: the size of an export is in `movie`.
     pub output_scale: f64,
 }
 
@@ -369,6 +375,10 @@ impl Project {
             .is_some_and(|id| !(1..=64).contains(&id.len()) || !plain(id))
         {
             return Err("invalid profile".into());
+        }
+        if !self.movie.is_none_or(|movie| movie.valid()) || !self.gif.is_none_or(|gif| gif.valid())
+        {
+            return Err("invalid export settings".into());
         }
         if self.zooms.iter().any(|zoom| {
             !zoom.valid(self.size, self.duration)
@@ -580,6 +590,8 @@ pub(crate) mod tests {
             reframe: Default::default(),
             backdrop: None,
             profile: None,
+            movie: None,
+            gif: None,
             sounds: Vec::new(),
             dips: Vec::new(),
             output_scale: 1.,
@@ -1021,6 +1033,76 @@ pub(crate) mod tests {
             hostile.profile = Some(bad.into());
             let refused = hostile.timeline().err();
             assert_eq!(refused.as_deref(), Some("invalid profile"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_settings_of_an_export_are_no_step_of_the_edit() {
+        use editing::{Change, Editor};
+        let change = |json: serde_json::Value| -> Change { serde_json::from_value(json).unwrap() };
+        let movie = |lines: u16| serde_json::json!({ "size": { "lines": lines }, "rate": { "kbps": 2500 }, "fps": 15 });
+        let gif = |width: u16| serde_json::json!({ "fps": 12, "width": width, "optimize": false, "quality": 60 });
+        let project = edit();
+        assert!(!serde_json::to_string(&project).unwrap().contains("movie"));
+        let mut editor = Editor::new(&project);
+        let split = editor.apply(&project, Change::Split(SECOND)).unwrap();
+        let cut = editor.apply(&split, Change::Remove(0..SECOND)).unwrap();
+        let back = editor.apply(&cut, Change::Undo).unwrap();
+        let set = change(serde_json::json!({ "movie": movie(720) }));
+        let set = editor.apply(&back, set).unwrap();
+        let both = change(serde_json::json!({ "gif": gif(640) }));
+        let set = editor.apply(&set, both).unwrap();
+        let wanted = |p: &Project| {
+            let made = serde_json::to_value(p).unwrap();
+            (made["movie"].clone(), made["gif"].clone())
+        };
+        assert_eq!(wanted(&set), (movie(720), gif(640)));
+        assert_eq!(set.cuts, project.cuts);
+        let read: Project = serde_json::from_slice(&serde_json::to_vec(&set).unwrap()).unwrap();
+        assert_eq!(read, set);
+        // The edit they came after can still be made again, and undone, without them.
+        let again = editor.apply(&set, Change::Redo).unwrap();
+        assert_eq!((&again.cuts, wanted(&again)), (&cut.cuts, wanted(&set)));
+        let undone = editor.apply(&again, Change::Undo).unwrap();
+        assert_eq!(
+            (&undone.cuts, wanted(&undone)),
+            (&project.cuts, wanted(&set))
+        );
+
+        // Those of a profile come and go with its look. One without any leaves the film its own.
+        let wear = |movie: serde_json::Value| {
+            change(serde_json::json!({
+                "profile": { "id": "demo", "backdrop": null, "pointer": null, "movie": movie },
+            }))
+        };
+        let worn = editor.apply(&undone, wear(movie(1080))).unwrap();
+        assert_eq!(wanted(&worn), (movie(1080), gif(640)));
+        let bare = editor.apply(&worn, wear(serde_json::Value::Null)).unwrap();
+        assert_eq!(wanted(&bare), (movie(1080), gif(640)));
+        let bare = editor.apply(&bare, Change::Undo).unwrap();
+        let bare = editor.apply(&bare, Change::Undo).unwrap();
+        assert_eq!(wanted(&bare), wanted(&set));
+
+        for (good, bad) in [
+            (r#"{"lines":720}"#, r#"{"lines":4320}"#),
+            (r#"{"lines":720}"#, r#"{"percent":0}"#),
+            (r#"{"lines":720}"#, r#""huge""#),
+            (r#"{"kbps":2500}"#, r#"{"kbps":0}"#),
+            (r#"{"kbps":2500}"#, r#"{"kbps":4294967295}"#),
+            (r#"{"kbps":2500}"#, r#"{"quality":"best"}"#),
+            (r#""fps":15"#, r#""fps":0"#),
+            (r#""fps":15"#, r#""fps":15,"path":"C:/""#),
+            (r#""fps":12"#, r#""fps":0"#),
+            (r#""fps":12"#, r#""fps":100"#),
+            (r#""quality":60"#, r#""quality":0"#),
+            (r#""quality":60"#, r#""quality":101"#),
+            (r#""width":640"#, r#""width":70000"#),
+        ] {
+            let text = serde_json::to_string(&set).unwrap();
+            assert!(text.contains(good), "{good}");
+            let hostile = serde_json::from_str::<Project>(&text.replace(good, bad));
+            let refused = hostile.is_err() || hostile.unwrap().timeline().is_err();
+            assert!(refused, "{bad}");
         }
     }
 
