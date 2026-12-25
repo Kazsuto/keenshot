@@ -642,7 +642,7 @@ impl GraphicsCaptureApiHandler for Grab {
 
 /// Now, on the clock of the pictures and the sound.
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
-fn date() -> Option<i64> {
+pub(crate) fn date() -> Option<i64> {
     let (mut counter, mut rate) = (0, 0);
     // SAFETY: both output pointers are writable local i64s.
     unsafe {

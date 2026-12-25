@@ -447,6 +447,10 @@ export type ProjectView = {
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
   // Asks for a file of sound and answers with `added`, or without when the user cancels.
   | "addSound"
+  // Listens to the microphone while the page plays the film, and tells how loud it is: `project:voice`, from 0 to 1, or
+  // -1 when it stopped by itself. `keepVoice` answers like `addSound`, with what was said since the film started, at
+  // `from` on the clock of `project_player` in units of 100 ns.
+  | { recordVoice: { preview: string } } | { keepVoice: { from: number } } | "dropVoice"
   // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
   | { findWaits: { preview: string } }
   // The picture of the film at this time, on the clipboard.

@@ -12,6 +12,7 @@ use crate::video_project::{
 };
 mod playback;
 mod player;
+mod voice;
 pub use playback::portion;
 pub use player::{control, Order};
 use std::sync::{Arc, RwLock};
@@ -57,6 +58,17 @@ pub enum Action {
     },
     /// Asks for a file of sound and keeps what it plays in the draft. The page then says where, like for a drawing.
     AddSound,
+    /// Listens to the microphone while the page plays the film.
+    RecordVoice {
+        preview: String,
+    },
+    /// Ends it and keeps what was said since the film started, at `from` on the clock of the packets. It answers like
+    /// `AddSound`.
+    KeepVoice {
+        from: i64,
+    },
+    /// Ends it and keeps nothing.
+    DropVoice,
     /// The picture of the film at this time, on the clipboard.
     Copy {
         preview: String,
@@ -626,6 +638,7 @@ fn closed(_: &AppHandle, label: &str) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|s| s.label != label);
+    voice::forget(label);
 }
 
 pub fn poster(label: &str, token: &str) -> Result<Vec<u8>, String> {
@@ -1052,6 +1065,15 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             let stereo = media::whole_sound(&path, sounds::LONGEST)?;
             return hold(window, &stereo);
         }
+        Action::RecordVoice { preview } => {
+            voice::record(window, &preview)?;
+            return current(app, label);
+        }
+        Action::KeepVoice { from } => return hold(window, &voice::keep(label, from)?),
+        Action::DropVoice => {
+            voice::forget(label);
+            return current(app, label);
+        }
         // The page makes the edit itself: a drawing on its way to the project goes first.
         Action::FindWaits { preview } => {
             let found = find_waits(label, &preview)?;
@@ -1176,7 +1198,7 @@ mod tests {
     use crate::video_project::tests::{fixture, scratch};
     use crate::video_project::Slot;
 
-    fn owner(root: &Path, label: &str, draft: u128) -> Session {
+    pub(super) fn owner(root: &Path, label: &str, draft: u128) -> Session {
         let mut project = fixture(root);
         project.cuts.clear();
         let editor = Editor::new(&project);

@@ -1,11 +1,15 @@
-import { useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { call, DRAW_FULL, type Clip, type ProjectChange, type ProjectView, type Span } from "../commands";
 import { t, type Key } from "../i18n";
 import { button, Numeric, Time } from "./ProjectFields";
+import { InputLevel } from "./ProjectRecording";
 import { lasts, second, stamp } from "./projectTime";
 
 type Edit = ProjectView["edit"];
 
+/** The longest voice or music, in ticks. */
+const LONGEST = 1800 * second;
 /** What is left of the music under a voice or in a passage, until it is changed. */
 const UNDER = 30;
 
@@ -18,23 +22,25 @@ export const newClip = ([sound, total]: [string, number], voice: boolean): Omit<
 /** Why a sound did not come in. */
 export const refusal = (error: unknown): Key => ({
   [DRAW_FULL]: "project.soundFull", "sound too long": "project.soundLong", "no sound": "project.soundEmpty",
+  "no voice": "project.voiceNone",
 } as Record<string, Key>)[String(error)] ?? "project.soundFailed";
 
 /** Adds music or a voice at the head of the ruler, and lowers the music over the selection. */
-export function AddSounds({ edit, at, range, onSaving, onChange }: {
+export function AddSounds({ edit, at, range, said, onSaid, onRecord, onSaving, onChange }: {
   edit: Edit; at: number; range: Span; onSaving: (on: boolean) => void; onChange: (change: ProjectChange, target: number) => Promise<unknown>;
+  /** How the last one ended, when there is something to say. */
+  said?: Key; onSaid: (said?: Key) => void; onRecord: () => void;
 }) {
-  const [failed, setFailed] = useState<Key>();
   const start = Math.min(at, edit.duration - 1);
   const add = async (voice: boolean) => {
-    setFailed(undefined);
+    onSaid();
     onSaving(true);
     try {
       const next = await call("project_document", { action: "addSound" });
       if (next?.added) await onChange({ sound: { index: null, at: start, clip: { at: start, ...newClip(next.added, voice) } } }, start);
     } catch (error) {
       console.error(error);
-      setFailed(refusal(error));
+      onSaid(refusal(error));
     } finally {
       onSaving(false);
     }
@@ -45,10 +51,79 @@ export function AddSounds({ edit, at, range, onSaving, onChange }: {
     <div className="flex flex-wrap gap-1">
       <button className={button} title={t("project.soundFiles")} onClick={() => void add(false)}>{t("project.music")}…</button>
       <button className={button} title={t("project.soundFiles")} onClick={() => void add(true)}>{t("project.voice")}…</button>
+      <button className={button} title={t("project.voiceRecordHint")} disabled={at >= edit.duration} onClick={() => { onSaid(); onRecord(); }}>{t("project.voiceRecord")}</button>
       {edit.sounds.some(([, { under }]) => under == null) && <button className={button} title={t("project.dipHint")}
         onClick={() => void onChange({ dip: { index: null, span: range, percent: UNDER } }, range.start)}>{t("project.dip")}</button>}
     </div>
-    {failed && <p role="alert" className="text-gc-record">{t(failed)}</p>}
+    {said && <p role="alert" className="text-gc-record">{t(said)}</p>}
+  </div>;
+}
+
+/** Records a voice from `start` while the film plays without its sound. The end of either ends the other. */
+export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd }: {
+  preview: string; start: number; at: number;
+  /** "late" once the film had to wait: what is said would not be over its picture any more. */
+  film: "still" | "playing" | "late";
+  /** When the film started, on the clock of the microphone. */
+  since: RefObject<number | undefined>;
+  onFilm: (running: boolean) => void; onSaving: (on: boolean) => void;
+  onEnd: (added: [string, number] | null | undefined, said?: Key) => Promise<void>;
+}) {
+  const [state, setState] = useState<"opening" | "open" | "ending">("opening");
+  const [level, setLevel] = useState<number>();
+  const [heard, setHeard] = useState(false);
+  const ended = useRef(false);
+  const end = useEffectEvent(async (keep: boolean, said?: Key) => {
+    if (ended.current) return;
+    ended.current = true;
+    setState("ending");
+    onFilm(false);
+    const from = since.current;
+    try {
+      const next = await call("project_document", { action: keep && from !== undefined ? { keepVoice: { from } } : "dropVoice" });
+      await onEnd(next?.added, said);
+    } catch (error) {
+      console.error(error);
+      await onEnd(null, refusal(error));
+    }
+  });
+  const open = useEffectEvent(async () => {
+    try {
+      await call("project_document", { action: { recordVoice: { preview } } });
+      if (ended.current) return;
+      setState("open");
+      onFilm(true);
+    } catch (error) {
+      console.error(error);
+      ended.current = true;
+      await onEnd(null, error === "recording" ? "project.voiceBusy" : "project.voiceFailed");
+    }
+  });
+  useEffect(() => {
+    onSaving(true);
+    const off = getCurrentWindow().listen<number>("project:voice", ({ payload }) => {
+      if (payload < 0) return void end(true, "project.voiceLost");
+      setLevel(payload);
+      if (payload > 0) setHeard(true);
+    });
+    void off.then(open);
+    return () => {
+      if (!ended.current) void call("project_document", { action: "dropVoice" });
+      ended.current = true;
+      void off.then(stop => stop());
+      onSaving(false);
+    };
+  }, []);
+  const over = film !== "playing" || at - start >= LONGEST;
+  useEffect(() => { if (state === "open" && over) void end(true, film === "late" ? "project.voiceLate" : undefined); }, [state, over]);
+  const spoken = at - start;
+  return <div className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
+    <strong>{t("project.voiceRecord")}</strong>
+    <p role="status">{t(state === "opening" ? "project.voiceOpening" : spoken > 0 ? "project.voiceOn" : "project.voiceSoon")}</p>
+    <p className="flex justify-between"><InputLevel name={t("record.mic")} value={level} missing={false} /><span className="tabular-nums">{lasts(spoken)}</span></p>
+    {!heard && spoken > 2 * second && <p role="alert" className="text-gc-warn">{t("project.voiceQuiet")}</p>}
+    <button autoFocus className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} disabled={state === "ending"} onClick={() => void end(true)}>{t("project.voiceKeep")}</button>
+    <button className={button} disabled={state === "ending"} onClick={() => void end(false)}>{t("project.cancel")}</button>
   </div>;
 }
 

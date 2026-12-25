@@ -1,7 +1,7 @@
 import { Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyPress, type PointerEvent, type ReactNode } from "react";
 import { call, type AudioTrack, type PlayerEvent, type PlayerOrder, type ProjectChange, type ProjectView, type Span } from "../commands";
-import { t } from "../i18n";
+import { t, type Key } from "../i18n";
 import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
@@ -11,7 +11,7 @@ import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Refra
 import { icons } from "../components/icon";
 import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
-import { AddSounds, SoundsMoved } from "./ProjectSounds";
+import { AddSounds, newClip, SoundsMoved, Voice } from "./ProjectSounds";
 import { second, stamp } from "./projectTime";
 
 let serial = 0;
@@ -95,6 +95,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     return () => onAiming(false);
   }, [!!aiming]);
   const [drawing, setDrawing] = useState(false);
+  /** Where a voice being recorded starts. */
+  const [voice, setVoice] = useState<number>();
+  const [said, setSaid] = useState<Key>();
+  /** When the film started for that voice, on the clock of the player in units of 100 ns. */
+  const since = useRef<number>(undefined);
   /** While the pointer drags the ruler, `at` follows it in protected stills; they stay until the exact picture covers them. */
   const [scrub, setScrub] = useState<{ at?: number; drawn: boolean }>();
   /** The last target of the drag or of the held key, and whether the film is already there. */
@@ -197,7 +202,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const searched = search?.preview === view.preview ? search : undefined;
   const clock = useRef<AudioContext | null>(null);
   useEffect(() => () => { void clock.current?.close(); }, []);
-  const limit = loop && play?.running ? range.end : duration;
+  const looping = loop && voice === undefined;
+  const limit = looping && play?.running ? range.end : duration;
   const pauseForLayout = useEffectEvent(() => {
     if (play && !busy && !hidden) seek(at);
   });
@@ -219,6 +225,9 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       : null;
     const preview = view.preview!;
     const send = (order: PlayerOrder, events?: Channel<PlayerEvent>) => call("project_player", { preview, id, order, events });
+    // The speakers would come back in the microphone.
+    const output = context && new GainNode(context, { gain: voice === undefined ? 1 : 0 });
+    output?.connect(context!.destination);
     const sources = new Set<AudioBufferSourceNode>();
     const finished = new Set<AudioBufferSourceNode>();
     const releaseFinished = () => {
@@ -243,6 +252,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       for (const source of sources) { source.onended = null; source.stop(); source.disconnect(); }
       sources.clear();
       releaseFinished();
+      output?.disconnect();
       observer.disconnect();
     };
     stop.current = halt;
@@ -274,12 +284,12 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     window.addEventListener("resize", checkArea, { signal });
     window.addEventListener("scroll", checkArea, { signal, capture: true });
     const load = (start: number, before?: Promise<unknown>) => {
-      const repeat = loop && play.running && start === range.start && limit - start <= second;
+      const repeat = looping && play.running && start === range.start && limit - start <= second;
       // After a wait, that portion is ready at the size it was asked for.
       const size = start === play.start && !repeat && !play.late ? second / 5 : second / 2;
       // Fold a short loop tail into this clip so that the next request
       // has at least the initial buffering interval to prepare the return.
-      const end = repeat || (loop && play.running && limit - start <= size + second / 5)
+      const end = repeat || (looping && play.running && limit - start <= size + second / 5)
         ? limit : Math.min(start + size, limit);
       const address = `${url}/play/${id}/${start}/${end}/${solo ?? "mix"}`;
       const request = () => fetch(address, { cache: "no-store", signal: controller.signal });
@@ -288,7 +298,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         return r;
       });
       ready.catch(() => {}); // Reported where it is awaited.
-      return { start, end, ready, repeat, last: !loop && end === limit };
+      return { start, end, ready, repeat, last: !looping && end === limit };
     };
     const sound = async (response: Response) => {
       const bytes = await response.arrayBuffer();
@@ -357,7 +367,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         releaseFinished();
         const source = context.createBufferSource();
         sources.add(source);
-        source.connect(context.destination);
+        source.connect(output!);
         source.onended = () => { sources.delete(source); finished.add(source); };
         if (repeat) {
           // Loop only the kept samples. Match their period to the exact
@@ -409,6 +419,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       const origin = Math.round(offset + (local - advance) * hz / 1000);
       schedule(first, part, when);
       if (next) schedule(secondBuffer ?? null, next, sampleTime(part.end - part.start));
+      since.current = Math.round(origin * second / hz);
       await send({ start: origin });
       if (!active) return;
       const now = () => context?.currentTime ?? performance.now() / 1000;
@@ -440,7 +451,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         // Keep the last trusted ruler position while the clock is off.
         if (adrift === undefined) {
           const at = play.start + Math.max(0, Math.round(seconds * second));
-          setAt(loop && at >= limit ? range.start + (at - limit) % (limit - range.start) : Math.min(limit, at));
+          setAt(looping && at >= limit ? range.start + (at - limit) % (limit - range.start) : Math.min(limit, at));
         }
         frame = requestAnimationFrame(follow);
       };
@@ -489,7 +500,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     void run().catch(fail);
     return halt;
     // Only a running loop reads the start of the range.
-  }, [url, play, solo, limit, hidden, busy, loop, loop && play?.running ? range.start : 0]);
+  }, [url, play, solo, limit, hidden, busy, looping, looping && play?.running ? range.start : 0]);
 
   const edit = async (action: ProjectChange, target = at) => {
     stop.current();
@@ -670,7 +681,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         {aiming && !busy && !closing && <Aim key={url} address={still(aiming.lane === "zoom" ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
         {failed && !aiming && !drawing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
-      {drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} first={pick?.lane === "drawing" ? pick.index : undefined} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
+      {voice !== undefined ? <Voice preview={view.preview!} start={voice} at={at} film={play?.late ? "late" : play?.running ? "playing" : "still"} since={since}
+        onFilm={running => seek(running ? voice : at, running)} onSaving={onSaving}
+        onEnd={async (added, said) => {
+          setSaid(said);
+          if (added) await edit({ sound: { index: null, at: voice, clip: { at: voice, ...newClip(added, true) } } }, voice);
+          setVoice(undefined);
+        }} /> :
+      drawing && (!closing || saving) ? <Drawings edit={view.edit} url={url} first={pick?.lane === "drawing" ? pick.index : undefined} film={view.size} at={Math.min(at, duration - 1)} range={range} busy={busy} still={still("bare")} stage={stage}
         onChange={change => edit(change)} onDone={() => setDrawing(false)} onRefused={onRefused}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
       aiming ? <fieldset disabled={busy} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
@@ -713,7 +731,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
-        <AddSounds edit={view.edit} at={at} range={range} onSaving={onSaving} onChange={edit} />
+        <AddSounds edit={view.edit} at={at} range={range} said={said} onSaid={setSaid}
+          onRecord={() => { seek(at); setError(false); since.current = undefined; setVoice(at); }} onSaving={onSaving} onChange={edit} />
         <Waits edit={view.edit} search={searched?.state} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
           onSee={seeWait} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />
@@ -738,7 +757,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       <button className={button} disabled={!undo} onClick={() => edit("undo")}>{t("editor.undo")}</button>
       <button className={button} disabled={!redo} onClick={() => edit("redo")}>{t("editor.redo")}</button>
     </fieldset>
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3" inert={voice !== undefined}>
       <div className="grid w-28 grid-cols-[auto_1fr_auto] items-center gap-1 text-center">
         <button className={button} aria-label={t("project.out")} disabled={zoom === 1} onClick={() => setZoom(zoom/2)}>−</button>
         <span>×{zoom}</span>
