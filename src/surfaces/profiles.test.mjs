@@ -38,6 +38,11 @@ test("a film is only said to have changed for what it shows", () => {
   const red = { kind: "color", color: "#ff0000" };
   assert.ok(alike({ look: look({}, { blurred: true }) }, { look: look({ fill: red, effect: "grain" }, { blurred: true }) }));
   assert.ok(!alike({ look: look() }, { look: look({ fill: red }) }));
+  // What an absent effect, shadow or band would have been does not show.
+  const bare = { effect: "none", shadow: "none", inset: 0 };
+  assert.ok(alike({ look: look(bare) }, { look: look({ ...bare, strength: 9, opacity: 90, insetColor: "#ff0000" }) }));
+  for (const seen of [{ effect: "grain", strength: 9 }, { shadow: "hug", opacity: 90 }, { inset: 4, insetColor: "#ff0000" }])
+    assert.ok(!alike({ look: look({ ...bare, ...seen, strength: 2, opacity: 30, insetColor: "#00ff00" }) }, { look: look({ ...bare, ...seen }) }), JSON.stringify(seen));
   // Without a format, there is no room to fill.
   assert.ok(alike({ look: look({}, { cover: true }) }, { look: look() }));
   assert.ok(!alike({ look: look({ format: "1:1" }, { cover: true }) }, { look: look({ format: "1:1" }) }));

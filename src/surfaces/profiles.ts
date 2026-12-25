@@ -25,8 +25,13 @@ export const loadProfiles = () => read() ?? [];
 export const updateProfiles = (change: (profiles: Profile[]) => void) => updateStored(PROFILES, read, change);
 
 /** Without what the film does not show: two looks that give the same film are the same. */
-export const shown = (look: Look | null): Look | null => look && {
-  style: look.blurred ? { ...look.style, fill: DEFAULT_STYLE.fill, effect: DEFAULT_STYLE.effect } : look.style,
+const shown = (look: Look | null): Look | null => look && {
+  style: {
+    ...look.style,
+    ...(look.blurred ? { fill: DEFAULT_STYLE.fill, effect: DEFAULT_STYLE.effect } : look.style.effect === "none" && { strength: DEFAULT_STYLE.strength }),
+    ...(look.style.shadow === "none" && { opacity: DEFAULT_STYLE.opacity }),
+    ...(!look.style.inset && { insetColor: DEFAULT_STYLE.insetColor }),
+  },
   cover: look.cover && look.style.format !== "auto",
   blurred: look.blurred,
 };

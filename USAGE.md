@@ -344,8 +344,8 @@ An interrupted recording appears in **Video projects**. **Recover a copy** opens
    - Select a zoom to choose what it **Enlarges**: **The film** alone, in its place, or **Everything**, its background included.
 10. To give several films the same look, open the menu under **Video profile**, type a **Profile name** and choose **Save**. In the next film, pick the profile in the same menu. It brings the background, the format and the pointer of the first film, never its cuts, masks, crop, drawings, zooms or sounds.
     - Picking a profile is one step for **Undo**. A film recorded without a pointer to draw gets the rest.
-    - When the film no longer looks like its profile, KeenShot says so. **Update** gives the settings of the film to the profile, and **New profile…** keeps them under another name. Pick the profile again to go back to it.
-    - The buttons beside a name rename, duplicate or delete it. Your other films keep the settings they have, even when their profile changes or is deleted.
+    - When the film no longer looks like its profile, KeenShot says so. **Update** replaces the settings of the profile with those of the film, and can't be undone. **New profile…** keeps them under another name instead. Pick the profile again to go back to it.
+    - The buttons beside a name rename, duplicate or delete it. A deleted profile doesn't come back. Your other films keep the settings they have, even when their profile changes or is deleted.
     - A profile stays on this PC. The wallpaper it asks for is the one this PC has when you pick it.
 11. To paste one picture of the film elsewhere, go to its moment and choose **Copy the picture shown**. It has the full size of the film, with its masks, drawings, framing and background.
 12. To add a sound, go to the moment it should start, then choose **Music…** or **Voice…** under **Music and voices**. KeenShot reads MP3, M4A, AAC, WAV and FLAC files, up to 30 minutes each, and the project keeps its own copy.

@@ -64,77 +64,80 @@ export function PresetMenu<P extends Named>({ id, className, label, field, all, 
         <span className="ml-auto shrink-0 text-gc-muted">{icons.chevron}</span>
       </button>
       <div id={id} popover="auto" role="menu" style={anchoredBelow(anchor)} onToggle={(event) => { if (event.newState === "closed") setDoomed(undefined); }} className={`${className} p-[5px] ${GLASS}`}>
-        {all.map((preset) => doomed === preset.id ? (
-          <div
-            key={preset.id}
-            role="group"
-            aria-label={t("style.delete")}
-            className="grid gap-1.5 rounded-[7px] bg-gc-fill p-2"
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              event.stopPropagation();
-              setDoomed(undefined);
-            }}
-          >
-            <p>{askRemove?.(preset)}</p>
-            <div className="flex gap-1.5">
-              <button autoFocus onClick={() => setDoomed(undefined)} className="h-7 rounded-lg bg-gc-fill px-2.5 hover:bg-gc-fill-h">{t("project.cancel")}</button>
-              <button onClick={() => remove(preset)} className="h-7 rounded-lg bg-gc-fill px-2.5 text-gc-record hover:bg-gc-fill-h">{t("style.delete")}</button>
+        {/* Half of the window at most with the form, so that it opens above or below. The margin leaves room for the focus ring. */}
+        <div className="-m-1 max-h-[calc(50vh-100px)] overflow-y-auto p-1">
+          {all.map((preset) => doomed === preset.id ? (
+            <div
+              key={preset.id}
+              role="group"
+              aria-label={t("style.delete")}
+              className="grid gap-1.5 rounded-[7px] bg-gc-fill p-2"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                setDoomed(undefined);
+              }}
+            >
+              <p>{askRemove?.(preset)}</p>
+              <div className="flex gap-1.5">
+                <button autoFocus onClick={() => setDoomed(undefined)} className="h-7 rounded-lg bg-gc-fill px-2.5 hover:bg-gc-fill-h">{t("project.cancel")}</button>
+                <button onClick={() => remove(preset)} className="h-7 rounded-lg bg-gc-fill px-2.5 text-gc-record hover:bg-gc-fill-h">{t("style.delete")}</button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div key={preset.id} className="flex items-center gap-0.5">
-            {renaming?.id === preset.id ? (
-              <input
-                autoFocus
-                aria-label={t("style.rename")}
-                maxLength={NAME_LENGTH}
-                value={renaming.name}
-                onChange={(event) => setRenaming({ ...renaming, name: event.target.value })}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    dropped.current = true;
-                  }
-                  // Leaving the field ends it.
-                  if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
-                }}
-                onBlur={() => rename(preset)}
-                className="h-7 min-w-0 flex-1 rounded-[7px] bg-gc-fill px-2 text-[13px]"
-              />
-            ) : (
-              <button
-                role="menuitemradio"
-                aria-checked={preset.id === active}
-                popoverTarget={id}
-                popoverTargetAction="hide"
-                onClick={() => onApply(preset)}
-                className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
-              >
-                <span className="truncate">{nameOf(preset)}</span>
-                {preset.id === active && <span className="ml-auto">✓</span>}
-              </button>
-            )}
-            {preset.id !== fixed && (
-              <>
-                <button aria-label={`${t("style.rename")} · ${preset.name}`} title={t("style.rename")} onClick={() => setRenaming({ id: preset.id, name: preset.name })} className={act}>
-                  {icons.pencil}
+          ) : (
+            <div key={preset.id} className="flex items-center gap-0.5">
+              {renaming?.id === preset.id ? (
+                <input
+                  autoFocus
+                  aria-label={t("style.rename")}
+                  maxLength={NAME_LENGTH}
+                  value={renaming.name}
+                  onChange={(event) => setRenaming({ ...renaming, name: event.target.value })}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      dropped.current = true;
+                    }
+                    // Leaving the field ends it.
+                    if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+                  }}
+                  onBlur={() => rename(preset)}
+                  className="h-7 min-w-0 flex-1 rounded-[7px] bg-gc-fill px-2 text-[13px]"
+                />
+              ) : (
+                <button
+                  role="menuitemradio"
+                  aria-checked={preset.id === active}
+                  popoverTarget={id}
+                  popoverTargetAction="hide"
+                  onClick={() => onApply(preset)}
+                  className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[7px] px-[9px] text-left hover:bg-gc-primary hover:text-white"
+                >
+                  <span className="truncate">{nameOf(preset)}</span>
+                  {preset.id === active && <span className="ml-auto">✓</span>}
                 </button>
-                {onUpdate && <button aria-label={`${t("style.update")} · ${preset.name}`} title={t("style.update")} onClick={() => onUpdate(preset)} className={act}>
-                  {icons.save}
-                </button>}
-                {onDuplicate && <button aria-label={`${t("project.duplicate")} · ${preset.name}`} title={t("project.duplicate")} onClick={() => void onDuplicate(preset).then((copy) => copy && setRenaming({ id: copy.id, name: copy.name }))} className={act}>
-                  {icons.copy}
-                </button>}
-                <button aria-label={`${t("style.delete")} · ${preset.name}`} title={t("style.delete")} onClick={() => askRemove ? setDoomed(preset.id) : remove(preset)} className={act.replace("hover:text-gc-ink", "hover:text-gc-record")}>
-                  {icons.trash}
-                </button>
-              </>
-            )}
-          </div>
-        ))}
+              )}
+              {preset.id !== fixed && (
+                <>
+                  <button aria-label={`${t("style.rename")} · ${preset.name}`} title={t("style.rename")} onClick={() => setRenaming({ id: preset.id, name: preset.name })} className={act}>
+                    {icons.pencil}
+                  </button>
+                  {onUpdate && <button aria-label={`${t("style.update")} · ${preset.name}`} title={t("style.update")} onClick={() => onUpdate(preset)} className={act}>
+                    {icons.save}
+                  </button>}
+                  {onDuplicate && <button aria-label={`${t("project.duplicate")} · ${preset.name}`} title={t("project.duplicate")} onClick={() => void onDuplicate(preset).then((copy) => copy && setRenaming({ id: copy.id, name: copy.name }))} className={act}>
+                    {icons.copy}
+                  </button>}
+                  <button aria-label={`${t("style.delete")} · ${preset.name}`} title={t("style.delete")} onClick={() => askRemove ? setDoomed(preset.id) : remove(preset)} className={act.replace("hover:text-gc-ink", "hover:text-gc-record")}>
+                    {icons.trash}
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
         {all.length > 0 && <hr className="mx-[9px] my-[5px] h-px border-0 bg-gc-line" />}
         <form
           className="flex items-center gap-1.5 p-1"

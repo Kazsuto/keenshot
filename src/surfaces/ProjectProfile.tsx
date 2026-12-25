@@ -6,7 +6,7 @@ import { NAME_LENGTH, pictureOf } from "../editor/style";
 import { t, type Key } from "../i18n";
 import { backdropOf, LOST, lookOf } from "./ProjectBackdrop";
 import { button } from "./ProjectFields";
-import { alike, loadProfiles, type Profile, PROFILES, shown, updateProfiles } from "./profiles";
+import { alike, loadProfiles, type Profile, PROFILES, updateProfiles } from "./profiles";
 
 const MENU = "video-profiles";
 const menu = () => document.getElementById(MENU)!;
@@ -24,9 +24,11 @@ export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onCha
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
   }, []);
-  const film = { look: shown(edit.backdrop && lookOf(edit.backdrop)), pointer: edit.pointer ?? undefined };
+  const film = { look: edit.backdrop && lookOf(edit.backdrop), pointer: edit.pointer ?? undefined };
   const worn = profiles.find(({ id }) => id === edit.profile);
   const changed = !!worn && !alike(worn, film);
+  // The question goes with the difference it is about.
+  if (asked && !changed) setAsked(undefined);
   const said = (key: Key, { name }: Profile) => t(key).replace("{name}", () => name);
 
   const fail = (error: unknown, otherwise: Key) => {
@@ -60,12 +62,14 @@ export function ProjectProfile({ edit, size, onStart, onSaving, onRefused, onCha
     }
   };
   const apply = (profile: Profile) => {
-    if (profile.id === edit.profile && !changed) return;
-    void work(async () => send({ profile: {
-      id: profile.id,
-      backdrop: profile.look && (await backdropOf(profile.look, edit, size)),
-      pointer: edit.pointer && { ...edit.pointer, ...profile.pointer },
-    } }));
+    const again = profile.id === edit.profile && !changed;
+    // The wallpaper of this PC may be another one since.
+    if (again && profile.look?.style.fill.kind !== "wallpaper") return;
+    void work(async () => {
+      const backdrop = profile.look && (await backdropOf(profile.look, edit, size, true));
+      if (again && backdrop?.picture === edit.backdrop?.picture) return;
+      await send({ profile: { id: profile.id, backdrop, pointer: edit.pointer && { ...edit.pointer, ...profile.pointer } } });
+    });
   };
   /** The look of the film, unless another one could not have its background. */
   const taken = async () => {
