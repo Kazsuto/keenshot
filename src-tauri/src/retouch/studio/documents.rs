@@ -229,8 +229,8 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ends the export when `next` hides more than its film does. A guide and a note end at any change: what the user has
-    /// just taken out of a text or a picture must not leave with it.
+    /// Ends the export when `next` hides more than its film does. A guide ends at any change of its own or of the
+    /// film, a note at any change of the film: what the user has just taken out must not leave with them.
     fn protect(&mut self, next: &Project) {
         let Some((film, making)) = &self.exporting else {
             return;
@@ -1085,7 +1085,7 @@ fn output_folder(
     }
 }
 
-/// Runs an export that any change ends, in the folder of the exports.
+/// Runs an export that any change of the film ends, in the folder of the exports.
 fn export_papers(
     window: &WebviewWindow,
     making: Making,
