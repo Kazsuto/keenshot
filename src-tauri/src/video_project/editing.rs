@@ -664,6 +664,38 @@ impl Editor {
         Ok(p)
     }
 
+    /// Each part that stays needs a picture of its own: a video can hold one for a long time, and a cut never shows
+    /// again what comes before it. Of all the silences accepted at once, those that would leave a part without any
+    /// stay in the film; anything else is refused whole.
+    pub fn spare(
+        &mut self,
+        current: &Project,
+        next: &mut Project,
+        all: bool,
+        mut shows: impl FnMut(Range<i64>) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let refused = "no frame in a kept interval";
+        let end = next.duration..next.duration;
+        let made = |cut: &Range<i64>| all && *cut != end && !current.cuts.contains(cut);
+        let mut kept = Vec::<Range<i64>>::new();
+        'cuts: for cut in next.cuts.iter().chain([&end]) {
+            while !shows(kept.last().map_or(0, |last| last.end)..cut.start)? {
+                if made(cut) {
+                    continue 'cuts;
+                }
+                kept.pop().filter(made).ok_or(refused)?;
+            }
+            kept.push(cut.clone());
+        }
+        kept.pop();
+        if all && kept == current.cuts {
+            return Err(refused.into());
+        }
+        Arc::make_mut(&mut self.state).cuts.clone_from(&kept);
+        next.cuts = kept;
+        Ok(())
+    }
+
     // The source is still locked by WorkingCopy. Do not hash a long video on every drag.
     pub fn checkpoint(
         copy: &WorkingCopy,

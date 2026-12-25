@@ -16,8 +16,8 @@ pub(crate) struct Sought {
     /// How large two pictures are compared, and how many pixels there are for each one that can change.
     width: u32,
     still: usize,
-    /// It leaves the film: its pictures are compared with its first one, for what comes little by little, what stays
-    /// around it needs a picture of its own, and someone must speak somewhere.
+    /// It leaves the film: its pictures are compared with its first one, for what comes little by little,
+    /// and someone must speak somewhere.
     leaves: bool,
 }
 
@@ -210,31 +210,6 @@ fn pictures(
     Ok(())
 }
 
-/// Those that leave a picture in all that stays around them. A video can hold one for a long time, and a cut never shows
-/// what comes before it again.
-fn apart(frames: &mut media::Frames, found: Spans, duration: i64) -> Result<Spans, String> {
-    let mut shows = |from: i64, to: i64| -> Result<bool, String> {
-        if from == to {
-            return Ok(true);
-        }
-        frames.seek((from - 1).max(0))?;
-        Ok(frames.next_bgra(from)?.is_some_and(|(at, _)| at < to))
-    };
-    let mut kept = Spans::new();
-    for span in found {
-        if shows(kept.last().map_or(0, |last| last.end), span.start)? {
-            kept.push(span);
-        }
-    }
-    while let Some(last) = kept.last() {
-        if shows(last.end, duration)? {
-            break;
-        }
-        kept.pop();
-    }
-    Ok(kept)
-}
-
 /// Every wait or silence of the take, on its own clock.
 pub(crate) fn find(
     source: &Path,
@@ -262,9 +237,6 @@ pub(crate) fn find(
         pictures(&mut frames, span, sought, &mut changes, &cancelled)?;
     }
     let mut found = without(&left, changes, sought.least);
-    if sought.leaves {
-        found = apart(&mut frames, found, project.duration)?;
-    }
     found.truncate(MAX);
     Ok(found)
 }
@@ -308,13 +280,20 @@ fn taken(project: &Project, timeline: &Timeline) -> Spans {
 pub(super) fn silences(project: &Project, timeline: &Timeline) -> Spans {
     let mut holes = taken(project, timeline);
     holes.extend(project.cuts.iter().cloned());
-    // A music placed over the last silence would leave the film with it: the end stays.
-    let ends = |span: &&Range<i64>| timeline.reached(span.end) == timeline.duration();
-    let end = project.pauses.iter().rfind(ends);
-    let last = |clip: &sounds::Clip| end.filter(|span| span.contains(&clip.at));
-    let ended = project.sounds.iter();
-    holes.extend(ended.filter_map(|clip| Some(clip.at - MARGIN..last(clip)?.end)));
     let made = without(&project.pauses, holes, PAUSE.least);
+    // A music that starts in what the film would lose at its end would leave with it: from there, the end stays.
+    let end = made.iter().rfold(timeline.duration(), |end, span| {
+        if timeline.reached(span.end) == end {
+            timeline.reached(span.start)
+        } else {
+            end
+        }
+    });
+    let ended = project.sounds.iter().filter_map(|clip| {
+        let at = Some(timeline.reached(clip.at)).filter(|at| *at >= end)?;
+        Some(timeline.source_at(at)? - MARGIN..project.duration)
+    });
+    let made = without(&made, ended.collect(), PAUSE.least);
     let mut cuts = [made.as_slice(), &project.cuts].concat();
     cuts.sort_by_key(|cut| cut.start);
     // What was said can have been cut since: something must stay.
@@ -643,6 +622,13 @@ mod tests {
         };
         closed.sounds = vec![music(10), music(25)];
         assert_eq!(shown(&closed), [(80, 120), (220, 245)]);
+        // The end can have been cut, just before the music or up to the end, or the passage where it was placed.
+        closed.cuts = seconds(&[(29, 30)]);
+        assert_eq!(shown(&closed), [(80, 120), (220, 245)]);
+        closed.cuts = seconds(&[(24, 27)]);
+        assert_eq!(shown(&closed), [(80, 120), (220, 240)]);
+        closed.sounds = vec![music(23)];
+        assert_eq!(shown(&closed), [(80, 120)]);
         // A track heard again can speak there.
         let mut muted = film(&[]);
         muted.pauses = seconds(&[(8, 12)]);
@@ -877,21 +863,6 @@ mod tests {
         assert!(rest[0].start < 2 * SECOND && rest[0].end == 15 * SECOND / 2);
         // The first picture of a passage can be the new one.
         assert_eq!(still(8, 12)[0].start, 17 * SECOND / 2);
-        // A silence only leaves if a picture starts in what stays between it and the one before, or after the last one.
-        let mut left = |found: &[(i64, i64)]| {
-            let tenths = |span: &(i64, i64)| span.0 * SECOND / 10..span.1 * SECOND / 10;
-            let found = found.iter().map(tenths).collect();
-            let kept = apart(&mut frames, found, 12 * SECOND).unwrap();
-            let tenths = |span: &Range<i64>| (span.start * 10 / SECOND, span.end * 10 / SECOND);
-            kept.iter().map(tenths).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            left(&[(15, 30), (40, 60), (85, 120)]),
-            [(15, 30), (85, 120)]
-        );
-        assert_eq!(left(&[(0, 5), (8, 30)]), [(0, 5), (8, 30)]);
-        let mut short = |found: Spans| apart(&mut frames, found, 7 * SECOND).unwrap();
-        assert_eq!(short(seconds(&[(2, 4)])), []);
         fs::remove_dir_all(folder).unwrap();
     }
 }

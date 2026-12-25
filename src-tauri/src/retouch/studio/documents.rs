@@ -1031,8 +1031,8 @@ fn revise<T>(
             return Err("missing sound".into());
         }
     }
-    let next = editor.apply(current, change)?;
-    let view = editor.view(&next)?;
+    let all = change == Change::AcceptPauses(None);
+    let mut next = editor.apply(current, change)?;
     // Cancel pending playback and release its decoder before probing
     // joins. Never keep two full-resolution readers across an edit.
     let _suspended = suspend()?;
@@ -1046,17 +1046,16 @@ fn revise<T>(
         // Only timestamps are needed to prove each kept interval
         // has an image. Avoid buffering full-resolution RGB here.
         let mut frames = media::Frames::decode(&copy.source, Some(320), true)?;
-        for range in next.timeline()?.runs() {
-            if old.runs().contains(range) {
-                continue;
+        editor.spare(current, &mut next, all, |range| {
+            if range.is_empty() || old.runs().contains(&range) {
+                return Ok(true);
             }
             frames.seek((range.start - 1).max(0))?;
-            frames
-                .next_bgra(range.start)?
-                .filter(|(at, _)| *at < range.end)
-                .ok_or("no frame in a kept interval")?;
-        }
+            let first = frames.next_bgra(range.start)?;
+            Ok(first.is_some_and(|(at, _)| at < range.end))
+        })?;
     }
+    let view = editor.view(&next)?;
     // A film that moves for a zoom has its own rate, and a faster one.
     let (old, new) = (current.timeline()?, next.timeline()?);
     let (png, fps, undrawn) = if old.source_at(0) == new.source_at(0)
@@ -1573,6 +1572,67 @@ mod tests {
         assert!(kept && disk == other && retired.get() == 1);
         assert_eq!(export, Err("review protections".into()));
         assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn a_silence_that_would_leave_a_part_without_a_picture_stays_in_the_film() {
+        let root = scratch("silences");
+        let store = Storage {
+            data: &root.join("data"),
+            temp: &root.join("temp"),
+        };
+        fs::create_dir(store.data).unwrap();
+        fs::create_dir(store.temp).unwrap();
+        let (id, draft) = store.begin(0).unwrap();
+        let mut session = owner(&draft, "silences", id);
+        let mut project = (*session.project).clone();
+        // No picture starts between the first two.
+        let at = |picture: i64| picture * SECOND / 30;
+        let [one, two, three] = [
+            1..at(18) + 10,
+            at(18) + 20..at(38),
+            at(41)..project.duration,
+        ];
+        project.pauses = vec![one.clone(), two.clone(), three.clone()];
+        session.editor = Arc::new(Editor::new(&project));
+        session.project = Arc::new(project.clone());
+        Slot::Recovery.save(&draft, &project).unwrap();
+        *session.source.write().unwrap() = Some(WorkingCopy::resume(&draft, project).unwrap());
+        WINDOWS.lock().unwrap().push(session);
+        let steps = [
+            Change::AcceptPauses(None),
+            // The one that is left can't leave, alone or with others.
+            Change::AcceptPauses(None),
+            Change::AcceptPauses(Some(0)),
+            Change::Undo,
+            Change::AcceptPauses(Some(1)),
+            Change::AcceptPauses(None),
+            Change::Undo,
+            Change::Redo,
+        ];
+        let made = steps.map(|change| {
+            let grant = with_session("silences", |s| s.view.preview.clone().unwrap()).unwrap();
+            let done = revise("silences", &store, &grant, change, || Ok(()), |_| Ok(()));
+            let cuts = with_session("silences", |s| s.project.cuts.clone()).unwrap();
+            (done.is_ok(), cuts)
+        });
+        WINDOWS.lock().unwrap().retain(|s| s.label != "silences");
+        let disk = Slot::Recovery.open(&draft).unwrap().cuts;
+        fs::remove_dir_all(root).unwrap();
+        let without_two = vec![one, three.clone()];
+        let without_one = vec![two.clone(), three];
+        let wanted = [
+            (true, without_two.clone()),
+            (false, without_two.clone()),
+            (false, without_two),
+            (true, vec![]),
+            (true, vec![two.clone()]),
+            (true, without_one.clone()),
+            (true, vec![two]),
+            (true, without_one.clone()),
+        ];
+        assert_eq!(made, wanted);
+        assert_eq!(disk, without_one);
     }
 
     #[test]

@@ -46,11 +46,11 @@ export function Numeric({ label, value, min, max, step = 1, disabled, commit }: 
 const SAYS = { running: "project.waitsRunning", none: "project.waitsNone", failed: "project.waitsFailed", unheard: "project.cleanUnheard" } as const;
 
 /** How a search through the take goes. `running`: this one or another, and there is one at a time. */
-export type Searching = { state?: keyof typeof SAYS; running: boolean; onFind: () => void; onStop: () => void };
+export type Searching = { state?: keyof typeof SAYS; says?: Partial<Record<keyof typeof SAYS, Key>>; running: boolean; onFind: () => void; onStop: () => void };
 
 /** A search through the take, with what it found. Without `find`, there is nothing more to look for. */
 export function Search({ title, hint, find, says, state, running, onFind, onStop, children }: Searching & {
-  title: string; hint: string; find?: string; says?: Partial<Record<keyof typeof SAYS, Key>>; children?: ReactNode;
+  title: string; hint: string; find?: string; children?: ReactNode;
 }) {
   const said: Key | undefined = state && { ...SAYS, ...says }[state];
   // The panel scrolls: an answer or its settings would come under its edge, out of sight.

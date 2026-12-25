@@ -212,6 +212,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const away = searched?.state === "running" && !["waits", "pauses", ...heard].includes(searched.of);
   const searching = (of: string, action: ProjectAction, change: Found["change"]): Searching => ({
     state: searched?.of === of || away && of === "waits" ? searched?.state : undefined, running: searched?.state === "running",
+    ...away && of === "waits" && { says: { running: "project.cleanRunning" } },
     onFind: () => void find(of, action, change), onStop: () => void call("project_document", { action: "cancelExport" }),
   });
   /** What is heard in a voice, and the edit that keeps it. */
