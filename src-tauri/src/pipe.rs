@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use bridge::{Code, Request, Response, MAX_LINE, PROTOCOL};
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::AppHandle;
 use windows::core::{Owned, HSTRING};
 use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, HLOCAL};
@@ -23,6 +23,7 @@ use windows::Win32::System::Pipes::{
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
+use crate::agent::Failure;
 use crate::{agent, feedback, settings};
 
 /// Says whether the caller of a request hung up: a long answer (a wait) checks it and gives up for nobody.
@@ -215,12 +216,44 @@ pub fn tell(app: &AppHandle) {
     }
 }
 
+/// Runs a request while agents are allowed (`allowed`), and gives nothing of it once they no longer are: an image or
+/// a text made meanwhile stays here. `run` is told its caller is gone as soon as agents are turned off, and `revoke`
+/// then ends what it began after the switch had already ended the rest.
+fn while_allowed(
+    allowed: impl Fn() -> bool,
+    gone: Gone,
+    run: impl FnOnce(Gone) -> Result<Value, Failure>,
+    revoke: impl FnOnce(),
+) -> Result<Value, Failure> {
+    let refused = || Err((Code::Disabled, DISABLED.to_string()));
+    if !allowed() {
+        return refused();
+    }
+    let done = run(&|| gone() || !allowed());
+    if allowed() || matches!(done, Err((Code::Disabled, _))) {
+        return done;
+    }
+    revoke();
+    refused()
+}
+
 /// The instance's answer to a request. The channel is open even while agents are off, to say how to turn them on.
 fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
-    if !settings::get(app).agents {
-        return Response::err(request.id, Code::Disabled, DISABLED);
+    let id = request.id;
+    let done = while_allowed(
+        || settings::get(app).agents,
+        gone,
+        |gone| perform(app, request, gone),
+        || agent::revoke(app),
+    );
+    match done {
+        Ok(result) => Response::ok(id, result),
+        Err((code, message)) => Response::err(id, code, message),
     }
-    let done = match request.op.as_str() {
+}
+
+fn perform(app: &AppHandle, request: Request, gone: Gone) -> Result<Value, Failure> {
+    match request.op.as_str() {
         "status" => Ok(json!({
             "version": app.package_info().version.to_string(),
             "protocol": PROTOCOL,
@@ -242,16 +275,13 @@ fn answer(app: &AppHandle, request: Request, gone: Gone) -> Response {
         "record_control" => agent::record_control(app, request.args, gone),
         "record_get" => Ok(agent::record_get(&request.args)),
         op => Err((Code::Invalid, format!("unknown operation: {op}"))),
-    };
-    match done {
-        Ok(result) => Response::ok(request.id, result),
-        Err((code, message)) => Response::err(request.id, code, message),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::BufRead;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use windows::core::PWSTR;
     use windows::Win32::Security::Authorization::{
@@ -321,6 +351,53 @@ mod tests {
         let mut line = String::new();
         BufReader::new(file).read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn agents_turned_off_get_nothing_of_what_was_under_way() {
+        let allowed = AtomicBool::new(true);
+        let revoked = AtomicUsize::new(0);
+        let ask = |gone: Gone, run: &dyn Fn(Gone) -> Result<Value, Failure>| {
+            while_allowed(
+                || allowed.load(Ordering::SeqCst),
+                gone,
+                run,
+                || {
+                    revoked.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+        let code = |done: Result<Value, Failure>| done.map_err(|(code, _)| code);
+        assert_eq!(
+            code(ask(&|| false, &|_| Ok(json!("read")))),
+            Ok(json!("read"))
+        );
+
+        // Turned off while an image is made: the image stays here, and what the request began ends.
+        let late = |_: Gone| {
+            allowed.store(false, Ordering::SeqCst);
+            Ok(json!("image"))
+        };
+        assert_eq!(code(ask(&|| false, &late)), Err(Code::Disabled));
+        assert_eq!(revoked.load(Ordering::SeqCst), 1);
+
+        // Off: refused before anything is done.
+        assert_eq!(
+            code(ask(&|| false, &|_| panic!(
+                "a request ran while agents are off"
+            ))),
+            Err(Code::Disabled)
+        );
+
+        // A wait that begins once the switch has ended the others learns it too.
+        allowed.store(true, Ordering::SeqCst);
+        let wait = |gone: Gone| {
+            assert!(!gone());
+            allowed.store(false, Ordering::SeqCst);
+            assert!(gone(), "the wait would go on for an agent turned off");
+            Err((Code::Cancelled, "the caller left".into()))
+        };
+        assert_eq!(code(ask(&|| false, &wait)), Err(Code::Disabled));
     }
 
     #[test]
