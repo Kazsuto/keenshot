@@ -1609,6 +1609,11 @@ mod tests {
             Change::AcceptPauses(None),
             Change::Undo,
             Change::Redo,
+            Change::Undo,
+            Change::Undo,
+            // The last picture starts before the end of this last one, and the film goes on.
+            Change::Pauses(vec![one.clone(), at(41)..at(59) + 10]),
+            Change::AcceptPauses(None),
         ];
         let made = steps.map(|change| {
             let grant = with_session("silences", |s| s.view.preview.clone().unwrap()).unwrap();
@@ -1619,7 +1624,7 @@ mod tests {
         WINDOWS.lock().unwrap().retain(|s| s.label != "silences");
         let disk = Slot::Recovery.open(&draft).unwrap().cuts;
         fs::remove_dir_all(root).unwrap();
-        let without_two = vec![one, three.clone()];
+        let without_two = vec![one.clone(), three.clone()];
         let without_one = vec![two.clone(), three];
         let wanted = [
             (true, without_two.clone()),
@@ -1628,11 +1633,15 @@ mod tests {
             (true, vec![]),
             (true, vec![two.clone()]),
             (true, without_one.clone()),
+            (true, vec![two.clone()]),
+            (true, without_one),
             (true, vec![two]),
-            (true, without_one.clone()),
+            (true, vec![]),
+            (true, vec![]),
+            (true, vec![one.clone()]),
         ];
         assert_eq!(made, wanted);
-        assert_eq!(disk, without_one);
+        assert_eq!(disk, [one]);
     }
 
     #[test]
