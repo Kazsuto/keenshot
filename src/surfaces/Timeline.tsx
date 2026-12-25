@@ -762,7 +762,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
-        {spoken?.[0] && (spoken[1].under != null || spoken[1].clean) && <Cleaning key={"clean" + pick!.index} clean={spoken[1].clean} {...cleaning({ sound: pick!.index }, clean =>
+        {spoken?.[0] && (spoken[1].under != null || spoken[1].clean) && <Cleaning key={"sound" + pick!.index} clean={spoken[1].clean} {...cleaning({ sound: pick!.index }, clean =>
           ({ sound: { index: pick!.index, at: spoken[0]!.start, clip: { ...spoken[1], clean: clean ?? undefined } } }))} />}
         <AddSounds edit={view.edit} at={at} range={range} said={said} onSaid={setSaid}
           onRecord={() => { seek(at); setError(false); since.current = undefined; setVoice(at); }} onSaving={onSaving} onChange={edit} />
@@ -778,7 +778,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
             if (selected.percent) levels.current.set(selected.stream, selected.percent);
             void edit({ level: { stream: selected.stream, percent: selected.percent ? 0 : levels.current.get(selected.stream) ?? 100 } });
           }} />}
-        {selected && <Cleaning key={"clean" + selected.stream} clean={selected.clean} {...cleaning({ track: selected.stream }, clean => ({ clean: { stream: selected.stream, clean } }))} />}
+        {selected && <Cleaning key={"track" + selected.stream} clean={selected.clean} {...cleaning({ track: selected.stream }, clean => ({ clean: { stream: selected.stream, clean } }))} />}
       </fieldset>}
     </div>
     {error && <p role="alert" className="text-gc-record">{t("project.editFailed")}</p>}
