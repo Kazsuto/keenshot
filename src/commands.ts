@@ -485,6 +485,8 @@ export type ProjectView = {
   instead: Movie[] | null;
   /** The last file exported from this window. */
   exported: string | null;
+  /** The project changed while that file was made. Only in the answer to "export". */
+  outdated: boolean;
   /** What `findWaits` or `findPauses` found in the take, for a "waits" or "pauses" edit. Null when the project already has it. */
   found: Span[] | null;
   /** What `measureVoice` heard. */
@@ -492,7 +494,7 @@ export type ProjectView = {
   /** The record of a sound that has just come in, and how long it is, for a "sound" edit. */
   added: [string, number] | null;
 };
-export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "reveal"
+export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "cancelSearch" | "reveal"
   // Asks for a file of sound and answers with `added`, or without when the user cancels.
   | "addSound"
   // Listens to the microphone while the page plays the film, and tells how loud it is: `project:voice`, from 0 to 1, or
@@ -500,14 +502,16 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   // `from` on the clock of `project_player` in units of 100 ns. Refused for another reason than "no voice", it can be
   // asked again.
   | { recordVoice: { preview: string; at: number } } | { keepVoice: { from: number } } | "dropVoice"
-  // Whether this PC writes the MP4 as it is set, and at what weight. "cancelExport", an edit or an export ends it.
-  // The next two answer with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
+  // Whether this PC writes the MP4 as it is set, and at what weight. "cancelSearch" or an edit ends it.
+  // The next two answer with `found`, for a "waits" edit. They end in the same way.
   | { checkExport: { preview: string } }
   | { findWaits: { preview: string } } | { findPauses: { preview: string } }
   // Answers with `measured`, for a "clean" or a "sound" edit, or fails with "no voice". It ends in the same way.
   | { measureVoice: { preview: string; voice: { track: number } | { sound: number } } }
   // The picture of the film at this time, on the clipboard.
   | { copy: { preview: string; at: number } }
+  // Answers once the file is there, with the film as it was asked for: the edits go on meanwhile. Fails with
+  // "cancelled", or with "protection added" when one of them hides something that file would have shown.
   | { export: { gif: boolean; close: boolean | null } } | { edit: { preview: string; change: ProjectChange } };
 /** What is heard for a while, one track alone or the voices as recorded: the film stays the same. */
 export type Listen = { solo?: number; raw: boolean };
@@ -815,8 +819,8 @@ export type Events = {
   /** A scrolling capture runs: `host` dims around `area` (x, y, width, height in physical pixels) and shows the preview. */
   "overlay:scroll": { host: string | null; area: [number, number, number, number]; dim: boolean; only: boolean };
   "scroll:state": ScrollState;
-  /** Sent to one project: how far its export is, 0 to 100. */
-  "project:export": number;
+  /** Sent to one project: how far its export is, 0 to 100, and whether it does the film a second time, too heavy at first. */
+  "project:export": [number, boolean];
   "overlay:reset": null;
   /** The bar's mode and delay, for the overlays of the other screens. */
   "overlay:mode": { mode: string; delay: number };

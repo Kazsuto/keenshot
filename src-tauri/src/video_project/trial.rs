@@ -211,9 +211,14 @@ fn edit_and_reopen() {
             .collect();
         let start = Instant::now();
         store
-            .export(&root, &format!("{name}.mp4"), 0, |path| {
-                media::render_trial(&media, path, &edit, &levels, origin, &settings)
-            })
+            .export(
+                &root,
+                name,
+                "mp4",
+                0,
+                |path| media::render_trial(&media, path, &edit, &levels, origin, &settings),
+                || Ok(()),
+            )
             .unwrap();
         println!("render {name} {} ms", start.elapsed().as_millis());
     }

@@ -1,11 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { call, type ProjectAction, type ProjectEntry, type ProjectOpen, type ProjectView } from "../commands";
 import { weight } from "../files";
 import { t } from "../i18n";
-import { ProjectExport } from "./ProjectExport";
+import { ExportStatus, ProjectExport, type Exported, type Wanted } from "./ProjectExport";
 import { Poster } from "./ProjectPoster";
 import { action as button, applyTyped, primary } from "./ProjectFields";
 import { stamp } from "./projectTime";
@@ -117,7 +117,8 @@ export function ProjectDocument() {
       setBusy(false);
     }
   };
-  const exporting = useRef(false);
+  /** An aim, a drawing, a voice or a field under way: the window never closes by itself on it. */
+  const working = useRef(false);
   const aiming = useRef(false);
   const [unapplied, setUnapplied] = useState(false);
   /** Whether all that is on the picture is in the project. A mask still being placed already hides it on screen, not in the film. */
@@ -126,13 +127,50 @@ export function ProjectDocument() {
     return !aiming.current;
   };
   const close = () => {
-    // A running export is cancelled first, in its own dialog.
-    if (exporting.current || !applied()) return;
+    if (!applied()) return;
     // A text still being typed over the film is one of the drawings to wait for.
     flushSync(applyTyped);
     sheet.current?.close();
     setClosing("close");
     setDiscard(false);
+  };
+  const [wanted, setWanted] = useState<Wanted>();
+  const [output, setOutput] = useState<Exported>();
+  const status = useRef<HTMLDivElement>(null);
+  const exporting = output?.state === "running";
+  /** Only what concerns the exports: the project can have gone on since this answer left. */
+  const learn = (next: ProjectView) => setView(prior => prior?.preview !== next.preview ? prior
+    : { ...prior, mp4: next.mp4, gif: next.gif, kbps: next.kbps, checked: next.checked, advised: next.advised, instead: next.instead });
+  const leave = useEffectEvent(() => { if (!held && !closing && !working.current) close(); });
+  const startExport = async (wanted: Wanted) => {
+    // The button that had the focus goes with the dialog, and the next one with the end of the export.
+    const tell = (next: Exported, focus = !!status.current?.contains(document.activeElement)) => {
+      flushSync(() => setOutput(next));
+      if (focus) status.current?.focus();
+    };
+    sheet.current?.close();
+    // Its own event comes later: an answer before it would open the dialog again.
+    setClosing(undefined);
+    tell({ state: "running" }, true);
+    try {
+      const next = await call("project_document", { action: { export: wanted } });
+      if (!next) return;
+      learn(next);
+      tell({ state: "done", path: next.exported!, outdated: next.outdated, leave: !!wanted.close && !next.outdated });
+    } catch (error) {
+      if (error === "cancelled") return tell({ state: "cancelled" });
+      if (error === "protection added") return tell({ state: "protected" });
+      console.error(error);
+      const next = await call("project_document", { action: "info" }).catch(() => null);
+      if (next) learn(next);
+      tell({ state: error === "unsupported movie" ? "refused" : "failed" });
+    }
+  };
+  useEffect(() => { if (output?.state === "done" && output.leave) leave(); }, [output]);
+  const chooseExport = () => {
+    if (!applied()) return;
+    setOutput(undefined);
+    setClosing("export");
   };
   useLayoutEffect(() => {
     const dialog = closing === "export" ? sheet.current : panel.current;
@@ -174,7 +212,7 @@ export function ProjectDocument() {
     <div className="flex h-full flex-col bg-gc-bg text-[13px] text-gc-ink">
       <header className="flex items-center gap-3 border-b border-gc-line px-5 py-3" data-tauri-drag-region>
         <h1 className="flex-1 truncate text-base font-semibold" data-tauri-drag-region>{t("project.title")} · {view?.name}</h1>
-        {view && !view.readOnly && <button className={primary} disabled={held || !view.preview} onClick={() => { if (applied()) setClosing("export"); }}>{t("project.export")}</button>}
+        {view && !view.readOnly && <button className={primary} disabled={held || exporting || !view.preview} onClick={chooseExport}>{t("project.export")}</button>}
         <button className={button} onClick={close}>{t("window.close")}</button>
       </header>
       <main className="flex min-h-0 flex-1 flex-col justify-center bg-gc-bg-2">
@@ -185,26 +223,29 @@ export function ProjectDocument() {
         {view?.older && <p role="status">{t("project.older")}</p>}
         {view?.preview && (view.readOnly ? poster(view.preview) :
           <Timeline view={view} busy={busy} closing={!!closing || setting} poster={poster(view.preview)} saving={saving} onSaving={setSaving}
-            onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)}
+            onWorking={on => { working.current = on; }} onAiming={on => { aiming.current = on; if (!on) setUnapplied(false); }} onRefused={() => setClosing(undefined)}
             change={change => run({ edit: { preview: view.preview!, change } })} />)}
         {view && !view.preview && !busy && <p role="alert">{t(view.readOnly ? "project.expired" : "project.blocked")}</p>}
         {busy && !view?.preview && <p role="status">{t("project.working")}</p>}
         {error && !panel.current?.open && <p role="alert">{t("project.failure")}</p>}
         {unapplied && <p role="alert">{t("project.aimPending")}</p>}
       </main>
-      {view && <footer className="flex items-center justify-between border-t border-gc-line px-5 py-3">
-        <p className="text-gc-ink-2 tabular-nums">{view.edit.film.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
-        {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
+      {/* As high with the longest message: the film would stop playing when its room changes. */}
+      {view && <footer className="flex h-15 shrink-0 items-center justify-between border-t border-gc-line px-5">
+        {output && view.preview ? <ExportStatus ref={status} export={output} onChoose={chooseExport} onDismiss={() => setOutput(undefined)} /> : <>
+          <p className="text-gc-ink-2 tabular-nums">{view.edit.film.join(" × ")} · {stamp(view.edit.duration)} · {t("project.tracks")} {view.tracks}</p>
+          {!view.readOnly && <button className={button} disabled={held} onClick={() => { if (applied()) void run("reconnect"); }}>{t("project.reconnect")}</button>}
+        </>}
       </footer>}
       <dialog ref={sheet} aria-labelledby="export-project" className={modal + " w-[720px]"}
-        onCancel={event => { if (exporting.current) { event.preventDefault(); void call("project_document", { action: "cancelExport" }); } }}
         onClose={() => setClosing(now => now === "export" ? undefined : now)}>
-        {closing === "export" && view?.preview && <ProjectExport view={view} running={exporting} poster={poster(view.preview)} onView={setView} onSetting={setSetting}
-          onClose={() => sheet.current?.close()} onLeave={close} />}
+        {closing === "export" && view?.preview && <ProjectExport view={view} poster={poster(view.preview)} wanted={wanted} onWanted={setWanted} onView={setView} onSetting={setSetting}
+          onClose={() => sheet.current?.close()} onExport={startExport} />}
       </dialog>
       <dialog ref={panel} onClose={() => setClosing(undefined)} aria-labelledby="close-project" className={modal + " w-[460px]"} onCancel={(event) => (busy || view?.saved) && event.preventDefault()}>
         <h2 id="close-project" className="mb-3 text-base font-semibold">{t(view?.saved ? "project.saved" : view?.readOnly ? "project.readOnly" : discard ? view?.recovered ? "project.confirmRecovered" : "project.confirm" : "project.closeAsk")}</h2>
         <div className="grid gap-2">
+          {exporting && <p>{t("project.closeExporting")}</p>}
           {view?.readOnly ? (
             <>
               {view.saved && <p role="alert">{t("project.notIndexed")}

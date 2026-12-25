@@ -10,6 +10,20 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::*;
 
+/// A free name in the export folder.
+fn free_name(parent: &Path, stem: &str, extension: &str) -> Result<String, String> {
+    for n in 1..=9999 {
+        let name = match n {
+            1 => format!("{stem}.{extension}"),
+            n => format!("{stem}-{n}.{extension}"),
+        };
+        if !occupied(&parent.join(&name))? {
+            return Ok(name);
+        }
+    }
+    Err("destination in use".into())
+}
+
 /// One note per export in progress: the folder that holds its stage.
 const EXPORTS: &str = "video-exports";
 const RENDERED: &str = "output.mp4";
@@ -444,16 +458,20 @@ impl Storage<'_> {
         Ok(lock)
     }
 
+    /// Gives the name of the new file: the first free one once it is ready, so what came meanwhile is never replaced.
+    /// `publish` has the last word on it, and what it answers is kept until the file has its name.
     // A failed renderer can leave bytes behind. The public destination
     // appears only after the writer has closed and the file is synced.
-    pub fn export(
+    pub fn export<T>(
         &self,
         parent: &Path,
-        name: &str,
+        stem: &str,
+        extension: &str,
         estimate: u64,
         render: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let _destination = self.destination(parent, name)?;
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<String, String> {
+        let _destination = self.destination(parent, &free_name(parent, stem, extension)?)?;
         check_space(parent, estimate)?;
         let stamp = stamp()?;
         let stage = export_stage(parent, stamp);
@@ -480,7 +498,16 @@ impl Storage<'_> {
                 .open(&path)
                 .and_then(|f| f.sync_all())
                 .map_err(text)?;
-            move_new(&path, &parent.join(name))
+            let _allowed = publish()?;
+            loop {
+                let name = free_name(parent, stem, extension)?;
+                let to = parent.join(&name);
+                match move_new(&path, &to) {
+                    // Another export has just taken it.
+                    Err(_) if occupied(&to)? => {}
+                    moved => return moved.map(|()| name),
+                }
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_file(path);
@@ -530,21 +557,6 @@ impl Storage<'_> {
             fs::remove_dir(stage).map_err(text)?;
         }
         fs::remove_file(root.join(name)).map_err(text)
-    }
-
-    /// A free name in the export folder. `export` checks it again when it
-    /// publishes, so a file that appears meanwhile is never replaced.
-    pub fn free_name(parent: &Path, stem: &str, extension: &str) -> Result<String, String> {
-        for n in 1..=9999 {
-            let name = match n {
-                1 => format!("{stem}.{extension}"),
-                n => format!("{stem}-{n}.{extension}"),
-            };
-            if !occupied(&parent.join(&name))? {
-                return Ok(name);
-            }
-        }
-        Err("destination in use".into())
     }
 
     pub fn save_as(
@@ -1022,14 +1034,21 @@ mod tests {
         // One noted here, one that belongs to another profile or program.
         let mut held = None;
         store
-            .export(&exports, "film.mp4", 0, |path| {
-                fs::write(path, b"film").map_err(text)?;
-                held = Some(File::open(path).unwrap());
-                let note = fs::read_dir(data.join(EXPORTS)).unwrap().next().unwrap();
-                let note = note.unwrap().path();
-                fs::copy(&note, note.with_file_name("5")).map_err(text)?;
-                Err("stopped".into())
-            })
+            .export(
+                &exports,
+                "film",
+                "mp4",
+                0,
+                |path| {
+                    fs::write(path, b"film").map_err(text)?;
+                    held = Some(File::open(path).unwrap());
+                    let note = fs::read_dir(data.join(EXPORTS)).unwrap().next().unwrap();
+                    let note = note.unwrap().path();
+                    fs::copy(&note, note.with_file_name("5")).map_err(text)?;
+                    Err("stopped".into())
+                },
+                || Ok(()),
+            )
             .unwrap_err();
         drop(held);
         for n in [5, 6] {
@@ -1114,15 +1133,32 @@ mod tests {
             temp: &temp,
         };
         let target = root.join("video.mp4");
-        assert!(store
-            .export(&root, "video.mp4", 0, |output| {
-                fs::write(output, b"rendered").unwrap();
-                fs::write(&target, b"other").unwrap();
-                Ok(())
-            })
-            .is_err());
-        assert_eq!(fs::read(target).unwrap(), b"other");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        let render = |output: &Path| {
+            fs::write(output, b"rendered").unwrap();
+            fs::write(&target, b"other").unwrap();
+            Ok(())
+        };
+        let name = store.export(&root, "video", "mp4", 0, render, || Ok(()));
+        // Refused once it is whole, or without room for it: nothing of it stays.
+        let refused = store.export(&root, "video", "mp4", 0, render, || {
+            Err::<(), _>("refused".into())
+        });
+        let huge = u64::MAX / 2;
+        let full = store.export(
+            &root,
+            "video",
+            "mp4",
+            huge,
+            |_| panic!("no room"),
+            || Ok(()),
+        );
+        assert_eq!(name.unwrap(), "video-2.mp4");
+        assert_eq!(refused.unwrap_err(), "refused");
+        assert!(full.unwrap_err().contains("not enough space"));
+        assert_eq!(fs::read(&target).unwrap(), b"other");
+        assert_eq!(fs::read(root.join("video-2.mp4")).unwrap(), b"rendered");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(data.join(EXPORTS)).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 
