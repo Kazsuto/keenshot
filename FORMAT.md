@@ -226,6 +226,23 @@ A sound's record is decoded: the 3 bytes `PCM`, one byte for the number of chann
 
 A project opens without a sound whose record is missing or damaged, and KeenShot says so. A project without `sounds` and `dips` plays its own sound. A build older than these fields refuses a project that has them.
 
+## Video project voices (Studio development builds only)
+
+The `project.json` of a video project can make voices cleaner and suggest silences to cut. Neither changes `source.mp4` nor a record of `drawings.bin`: KeenShot computes the cleaner voice each time it plays or exports the film.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `audio[].clean`, `sounds[].clean` | object | What KeenShot measured in the voice of a track or of an added sound. Left out for a voice that plays as it was recorded. |
+| `clean.noise` | array | The steady noise in 93 bands, from low to high, as whole tenths of a decibel from 0 to 2,000. Empty when there is none. |
+| `clean.reduce` | boolean | `true` takes that noise down, by 18 dB at most. Always `false` when `noise` is empty. |
+| `clean.percent` | number | What brings the voice to -16 LUFS, a whole percent from 10 to 1,000. |
+| `clean.level` | boolean | `true` applies `clean.percent`, on top of the level of the track or of the sound. |
+| `pauses` | array | Up to 1,000 objects with `start` and `end` in `source.mp4`, in units of 100 ns, from `0` to `duration`, in order and without overlap. Only a suggestion: they don't change the film. One that is accepted becomes a cut, one that is refused is removed. They all go when `waits` do. Left out when there are none. |
+
+A muted passage is silent before the voice is cleaned, and stays so after: nothing of it reaches the sound around it.
+
+A project without these fields plays as before. A build older than them refuses a project that has them.
+
 ## Video project framing (Studio development builds only)
 
 The `project.json` of a video project can say which part of the picture the film keeps, and which way up. It is the same for the whole film. `source.mp4` doesn't change: it still shows the rest.

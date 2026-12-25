@@ -5,6 +5,7 @@ use crate::retouch::studio::{
     decoder::Decoder,
     native::{Device, Surface},
 };
+use playback::Listen;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::Duration;
@@ -21,7 +22,7 @@ use windows::Win32::{
 pub enum Order {
     Arm {
         rect: [i32; 4],
-        solo: Option<u32>,
+        listen: Listen,
         running: bool,
     },
     Clip {
@@ -177,7 +178,7 @@ pub fn control(
         }
         Order::Arm {
             rect,
-            solo,
+            listen,
             running,
         } => {
             if state.id == id {
@@ -186,7 +187,10 @@ pub fn control(
             let events = events.ok_or("missing playback channel")?;
             let parent = window.hwnd().map_err(text)?;
             check_rect(parent, rect)?;
-            if solo.is_some_and(|id| !session.project.audio.iter().any(|a| a.stream == id)) {
+            if listen
+                .solo
+                .is_some_and(|id| !session.project.audio.iter().any(|a| a.stream == id))
+            {
                 return Err("invalid seek".into());
             }
             if session.playback.seek.fetch_max(id, Ordering::SeqCst) > id {
@@ -237,7 +241,7 @@ pub fn control(
                 id,
                 rect,
                 hz,
-                solo,
+                listen,
                 running,
                 events,
 
@@ -281,7 +285,7 @@ struct Run {
     id: u64,
     rect: [i32; 4],
     hz: i64,
-    solo: Option<u32>,
+    listen: Listen,
     running: bool,
     events: Channel<String>,
 
@@ -445,7 +449,7 @@ impl Run {
                 return Err(String::from("missing clip"));
             };
             self.check()?;
-            let data = self.playback.cached(start..end, self.solo)?;
+            let data = self.playback.cached(start..end, self.listen)?;
             let decoder = Decoder::open(&data, size.0, size.1).map_err(text)?;
             decoder.limit_workers().map_err(text)?;
             Ok((start, end, repeat, last, decoder))

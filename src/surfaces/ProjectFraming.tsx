@@ -4,7 +4,7 @@ import type { ProjectChange, ProjectView, Rect, Reframe, Span, Speed, Zoom } fro
 import { clamp } from "../editor/annotations";
 import { locale, t, type Key } from "../i18n";
 import { CROP, cropOf, drawn, FACTOR, flipped, gap, moved, recorded, retimed, room, sourceAt, SPEED, stacked, turnedLeft, zoomOf, zoomRect, type Size } from "./framing";
-import { applyTyped, button, Numeric, Time } from "./ProjectFields";
+import { applyTyped, button, Numeric, Search, Time, type Searching } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
 import { DipFields, SoundFields } from "./ProjectSounds";
 import { lasts, second, stamp } from "./projectTime";
@@ -245,8 +245,8 @@ export function Lanes({ edit, drawing, pick, view: { left, size }, busy, snap, o
   return <div className="max-h-[84px] shrink-0 space-y-1 overflow-y-auto">
     {LANES.filter(([lane]) => lane !== "drawing" || !drawing).map(([lane, label]) => {
       const spans = spansOf(edit, lane);
-      const suggested: Span[] = (lane === "zoom" ? edit.suggestions : lane === "speed" ? edit.waits : []).map(([span]) => span);
-      const [suggestion, see]: [Key, Key] = lane === "speed" ? ["project.wait", "project.waitSee"] : ["project.suggestion", "project.suggestionSee"];
+      const suggested: Span[] = lane === "silence" ? edit.pauses : (lane === "zoom" ? edit.suggestions : lane === "speed" ? edit.waits : []).map(([span]) => span);
+      const [suggestion, see]: [Key, Key] = lane === "zoom" ? ["project.suggestion", "project.suggestionSee"] : [lane === "speed" ? "project.wait" : "project.pause", "project.waitSee"];
       const drawings = lane === "drawing";
       const row = lane === "drawing" || lane === "sound" ? rows[lane] : undefined;
       const hide = t(edit.drawingsHidden ? "project.drawingsShow" : "project.drawingsHide");
@@ -308,12 +308,10 @@ export function Suggestions({ edit, onSee, onChange }: {
   </div>;
 }
 
+type Proposed = Searching & { edit: Edit; onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void };
+
 /** The waits KeenShot finds in the take: each one played as it is, sped up or refused. */
-export function Waits({ edit, search, onFind, onStop, onSee, onChange }: {
-  edit: Edit; search?: "running" | "none" | "failed"; onFind: () => void; onStop: () => void;
-  onSee: (index: number) => void; onChange: (change: ProjectChange, span?: Span) => void;
-}) {
-  const { waits } = edit;
+export function Waits({ edit: { waits }, onSee, onChange, ...search }: Proposed) {
   // The film redraws the page at each picture while it plays, and there can be hundreds of waits.
   const rows = useMemo(() => waits.map(([span, speed, saved], i) => {
     const length = span.end - span.start;
@@ -323,18 +321,27 @@ export function Waits({ edit, search, onFind, onStop, onSee, onChange }: {
       accept: `${t("project.accept")} (×${speed.percent / 100})`, change: speedChange(null, speed, span), span,
     };
   }), [waits, locale]);
-  return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
-    <strong>{t("project.waits")}</strong>
-    <p className="text-gc-ink-2">{t("project.waitsHint")}</p>
+  return <Search title={t("project.waits")} hint={t("project.waitsHint")} find={t("project.waitsFind")} {...search}>
     {waits.length > 0 && <Proposals see={t("project.waitSee")} refuse={index => ({ refuseWait: index })} onSee={onSee} onChange={onChange}
       all={[[t("project.waitsAccept"), "acceptWaits"], [t("project.waitsRefuse"), { refuseWait: null }]]}
       rows={rows} />}
-    <div className="flex flex-wrap items-center gap-1">
-      <button className={button} disabled={search === "running"} onClick={onFind}>{t("project.waitsFind")}</button>
-      {search === "running" && <button className={button} onClick={onStop}>{t("project.waitsStop")}</button>}
-    </div>
-    <p role="status" className={search === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{search && t(({ running: "project.waitsRunning", none: "project.waitsNone", failed: "project.waitsFailed" } as const)[search])}</p>
-  </div>;
+  </Search>;
+}
+
+/** The silences KeenShot finds in the take: each one played as it is, cut out of the film or left. */
+export function Pauses({ edit: { pauses }, onSee, onChange, ...search }: Proposed) {
+  const rows = useMemo(() => pauses.map((span, i) => {
+    const length = lasts(span.end - span.start);
+    return {
+      name: `${t("project.pause")} ${i + 1}`, label: `${stamp(span.start)}, ${length}`, text: `${stamp(span.start).slice(0, 8)} · ${length}`,
+      accept: t("project.cut"), change: { acceptPauses: i }, span,
+    };
+  }), [pauses, locale]);
+  return <Search title={t("project.pauses")} hint={t("project.pausesHint")} find={t("project.pausesFind")} says={{ none: "project.pausesNone" }} {...search}>
+    {pauses.length > 0 && <Proposals see={t("project.waitSee")} refuse={index => ({ refusePause: index })} onSee={onSee} onChange={onChange}
+      all={[[t("project.pausesAccept"), { acceptPauses: null }], [t("project.waitsRefuse"), { refusePause: null }]]}
+      rows={rows} />}
+  </Search>;
 }
 
 /** The crop, the turns and the flip of the whole film. */

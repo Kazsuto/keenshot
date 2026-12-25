@@ -7,6 +7,8 @@ mod acl_test;
 mod agent;
 mod audio;
 mod capture;
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+mod clean;
 mod clients;
 mod commands;
 #[cfg(test)]

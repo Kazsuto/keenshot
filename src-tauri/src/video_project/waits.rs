@@ -1,12 +1,41 @@
-//! Waits proposed to play faster: passages where nobody speaks or acts and the picture hardly changes. The search reads
-//! the whole take, so it only runs when asked. The project keeps what it found and nobody refused.
+//! Passages where nobody speaks or acts: waits proposed to play faster, whose picture hardly changes, and shorter
+//! silences proposed to leave the film, whose picture doesn't change at all: such a cut is not seen, and shows nothing
+//! less. A search reads the whole take, so it only runs when asked. The project keeps what it found and nobody refused.
 use super::gestures::Motion;
 use super::*;
 use crate::media::{merge_spans, SECOND};
 
 pub(super) const MAX: usize = 1000;
-/// Shorter ones gain too little to be worth a change of speed.
-const LEAST: i64 = 3 * SECOND;
+
+/// What a search looks for.
+pub(crate) struct Sought {
+    /// Shorter ones gain too little to be worth a change.
+    least: i64,
+    /// What stays around a sound.
+    breath: i64,
+    /// How large two pictures are compared, and how many pixels there are for each one that can change.
+    width: u32,
+    still: usize,
+    /// Compares with the first picture of the passage, for what comes little by little.
+    whole: bool,
+}
+
+/// More changes than a progress bar or a line that comes when something happens.
+pub(crate) const WAIT: Sought = Sought {
+    least: 3 * SECOND,
+    breath: MARGIN,
+    width: 320,
+    still: 50,
+    whole: false,
+};
+/// Two or three letters that are typed change more, a caret that blinks less.
+pub(crate) const PAUSE: Sought = Sought {
+    least: SECOND * 6 / 10,
+    breath: SECOND * 3 / 10,
+    width: 640,
+    still: 8_000,
+    whole: true,
+};
 /// What stays at its own speed around all that happens.
 const MARGIN: i64 = SECOND / 2;
 /// How long a wait should last in the film, up to `FASTEST` percent.
@@ -16,15 +45,13 @@ const FASTEST: i64 = 800;
 const RAMP: i64 = SECOND;
 /// A hand that rests on the mouse can move it by that much, in pixels of the film.
 const STILL: f64 = 8.;
-/// How often two pictures are compared, and the share of them, in percent, that changes when something happens: more
-/// than a progress bar or a line that comes.
+/// How often two pictures are compared.
 const STEP: i64 = SECOND / 5;
-const CHANGED: usize = 2;
 
 type Spans = Vec<Range<i64>>;
 
-/// What `holes` leave of `spans`, themselves in order and apart.
-fn without(spans: &[Range<i64>], mut holes: Spans) -> Spans {
+/// What `holes` leave of `spans`, themselves in order and apart, when it is long enough.
+fn without(spans: &[Range<i64>], mut holes: Spans, least: i64) -> Spans {
     holes.retain(|hole| !hole.is_empty());
     merge_spans(&mut holes);
     let mut left = Vec::new();
@@ -40,7 +67,7 @@ fn without(spans: &[Range<i64>], mut holes: Spans) -> Spans {
         }
         left.push(at..span.end);
     }
-    left.retain(|span| span.end - span.start >= LEAST);
+    left.retain(|span| span.end - span.start >= least);
     left
 }
 
@@ -91,10 +118,11 @@ fn audible(peaks: &[(i64, u8)]) -> u8 {
     breath.saturating_mul(2).saturating_add(2).clamp(3, 8)
 }
 
-/// When a track the film keeps is heard, whatever its level.
+/// When a track the film keeps is heard, whatever its level, with `breath` around.
 fn sounds(
     source: &Path,
     project: &Project,
+    breath: i64,
     busy: &mut Spans,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
@@ -104,6 +132,16 @@ fn sounds(
             .audio
             .iter()
             .map(|t| (t.stream, t.shift_ms))
+            .collect(),
+        // Without its noise, the pauses of a voice are quiet.
+        cleans: project
+            .audio
+            .iter()
+            .filter_map(|t| {
+                let clean = t.clean.clone()?;
+                let level = false;
+                Some((t.stream, Clean { level, ..clean }))
+            })
             .collect(),
         ..Default::default()
     };
@@ -124,15 +162,16 @@ fn sounds(
         }
         let audible = audible(&peaks);
         let heard = peaks.iter().filter(|(_, peak)| *peak >= audible);
-        busy.extend(heard.map(|(at, _)| around(*at..at + SECOND / 10)));
+        busy.extend(heard.map(|(at, _)| at - breath..at + SECOND / 10 + breath));
     }
     Ok(())
 }
 
-/// When a large part of the picture changes in `span`.
+/// When the picture changes too much in `span`.
 fn pictures(
     frames: &mut media::Frames,
     span: &Range<i64>,
+    sought: &Sought,
     busy: &mut Spans,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), String> {
@@ -147,17 +186,21 @@ fn pictures(
         if at >= span.end {
             break;
         }
-        if let Some((before, last)) = &last {
-            let pairs = last
+        if let Some((before, known)) = &mut last {
+            let pairs = known
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .zip(picture.as_chunks::<4>().0);
             let far = |(a, b): &(&[u8; 4], &[u8; 4])| (0..3).any(|n| a[n].abs_diff(b[n]) > 24);
-            if pairs.filter(far).count() * 100 > CHANGED * (picture.len() / 4) {
+            if pairs.filter(far).count() * sought.still > picture.len() / 4 {
                 // It is new now, or one of those passed over since. A picture that only stayed longer did nothing.
                 busy.push(around(*before..from));
                 busy.push(around(at..at));
+            } else if sought.whole {
+                *before = at;
+                from = at + STEP;
+                continue;
             }
         }
         last = Some((at, picture));
@@ -166,10 +209,11 @@ fn pictures(
     Ok(())
 }
 
-/// Every wait of the take, on its own clock.
+/// Every wait or silence of the take, on its own clock.
 pub(crate) fn find(
     source: &Path,
     project: &Project,
+    sought: &Sought,
     cancelled: impl Fn() -> bool,
 ) -> Result<Spans, String> {
     let whole = 0..project.duration;
@@ -178,15 +222,20 @@ pub(crate) fn find(
     if project.gestures.is_some() {
         gestures(source.parent().ok_or("missing project")?, &mut busy)?;
     }
-    sounds(source, project, &mut busy, &cancelled)?;
+    let acts = busy.len();
+    sounds(source, project, sought.breath, &mut busy, &cancelled)?;
+    // Where nobody ever speaks, a film is made of silence.
+    if sought.whole && busy.len() == acts {
+        return Ok(Vec::new());
+    }
     // Only what is still a wait is worth decoding.
-    let left = without(whole, busy);
-    let mut frames = media::Frames::decode(source, Some(320), true)?;
+    let left = without(whole, busy, sought.least);
+    let mut frames = media::Frames::decode(source, Some(sought.width), true)?;
     let mut changes = Vec::new();
     for span in &left {
-        pictures(&mut frames, span, &mut changes, &cancelled)?;
+        pictures(&mut frames, span, sought, &mut changes, &cancelled)?;
     }
-    let mut found = without(&left, changes);
+    let mut found = without(&left, changes, sought.least);
     found.truncate(MAX);
     Ok(found)
 }
@@ -208,9 +257,9 @@ pub(super) struct Suggestion {
     pub saved: i64,
 }
 
-/// Those of the film as it is now. A drawing is there to be read and a mark to be seen; a zoom keeps its movements. An
+/// What stays as it is in the film. A drawing is there to be read and a mark to be seen; a zoom keeps its movements. An
 /// added voice speaks of what it is heard over, when music only fills.
-pub(super) fn propose(project: &Project, timeline: &Timeline) -> Vec<Suggestion> {
+fn taken(project: &Project, timeline: &Timeline) -> Spans {
     let mut holes: Spans = project.speeds.iter().map(|s| s.span.clone()).collect();
     if !project.drawings_hidden {
         holes.extend(project.drawings.iter().map(|d| d.span.clone()));
@@ -223,16 +272,33 @@ pub(super) fn propose(project: &Project, timeline: &Timeline) -> Vec<Suggestion>
         let Range { start, end } = zoom.span;
         [start..start + zoom.enter, end - zoom.exit..end]
     }));
+    holes
+}
+
+/// The silences of the film as it is now, in the source, none of them cut yet.
+pub(super) fn silences(project: &Project, timeline: &Timeline) -> Spans {
+    let mut holes = taken(project, timeline);
+    holes.extend(project.cuts.iter().cloned());
+    let made = without(&project.pauses, holes, PAUSE.least);
+    let mut cuts = [made.as_slice(), &project.cuts].concat();
+    cuts.sort_by_key(|cut| cut.start);
+    // What was said can have been cut since: something must stay.
+    let film = Timeline::new(project.duration, &cuts, &project.speeds);
+    film.map_or(Vec::new(), |_| made)
+}
+
+/// The waits of the film as it is now.
+pub(super) fn propose(project: &Project, timeline: &Timeline) -> Vec<Suggestion> {
     let alone = |speeds: &[Speed]| {
         Timeline::new(project.duration, &project.cuts, speeds).map(|film| film.duration())
     };
     let before = alone(&[]);
-    let made = without(&project.waits, holes)
+    let made = without(&project.waits, taken(project, timeline), WAIT.least)
         .into_iter()
         .filter_map(|span| {
             let shown = timeline.shown(&span)?;
             let length = shown.end - shown.start;
-            if length < LEAST {
+            if length < WAIT.least {
                 return None;
             }
             let percent = (length * 100 / WANTED).clamp(200, FASTEST) / 50 * 50;
@@ -255,10 +321,13 @@ pub(super) fn propose(project: &Project, timeline: &Timeline) -> Vec<Suggestion>
 
 /// The waits left once these are refused.
 pub(super) fn refuse(waits: &[Range<i64>], refused: &[Suggestion]) -> Spans {
-    without(
-        waits,
-        refused.iter().map(|s| s.speed.span.clone()).collect(),
-    )
+    let refused = refused.iter().map(|s| s.speed.span.clone());
+    without(waits, refused.collect(), WAIT.least)
+}
+
+/// The silences left once these are refused.
+pub(super) fn leave(pauses: &[Range<i64>], refused: Spans) -> Spans {
+    without(pauses, refused, PAUSE.least)
 }
 
 #[cfg(test)]
@@ -305,7 +374,7 @@ mod tests {
         journal(&folder, &events);
         let mut busy = Vec::new();
         gestures(&folder, &mut busy).unwrap();
-        let tenths: Vec<_> = without(&seconds(&[(0, 30)]), busy)
+        let tenths: Vec<_> = without(&seconds(&[(0, 30)]), busy, WAIT.least)
             .iter()
             .map(|span| [span.start, span.end].map(|at| at * 10 / SECOND))
             .collect();
@@ -337,6 +406,7 @@ mod tests {
             role: Role::Microphone,
             percent: 0,
             shift_ms: 0,
+            clean: None,
         }];
         let shown = |project: &Project| -> Vec<_> {
             let project: Project =
@@ -446,6 +516,7 @@ mod tests {
                 enter: 0,
                 exit: 0,
                 under,
+                clean: None,
             }],
             ..one()
         };
@@ -455,6 +526,87 @@ mod tests {
         );
         assert_eq!(shown(&spoken(None, 100)).len(), 1);
         assert_eq!(shown(&spoken(Some(30), 0)).len(), 1);
+    }
+
+    #[test]
+    fn a_silence_leaves_the_film_alone_or_with_the_others_and_each_comes_back() {
+        let mut project = film(&[]);
+        project.pauses = seconds(&[(0, 2), (8, 12), (20, 21), (25, 30)]);
+        let tenths = |spans: &[Range<i64>]| -> Vec<_> {
+            let tenths = |at: i64| at * 10 / SECOND;
+            spans
+                .iter()
+                .map(|s| (tenths(s.start), tenths(s.end)))
+                .collect()
+        };
+        let shown = |project: &Project| tenths(&silences(project, &project.timeline().unwrap()));
+        let all = [(0, 20), (80, 120), (200, 210), (250, 300)];
+        assert_eq!(shown(&project), all);
+        let mut editor = Editor::new(&project);
+        // One refused stays in the film, whatever happens to the others.
+        let less = editor.apply(&project, Change::RefusePause(Some(2)));
+        let less = less.unwrap();
+        assert_eq!(shown(&less), [all[0], all[1], all[3]]);
+        let one = editor.apply(&less, Change::AcceptPauses(Some(1))).unwrap();
+        assert_eq!(tenths(&one.cuts), [(80, 120)]);
+        assert_eq!(shown(&one), [all[0], all[3]]);
+        let none = editor.apply(&one, Change::AcceptPauses(None)).unwrap();
+        assert_eq!(tenths(&none.cuts), [all[0], all[1], all[3]]);
+        assert_eq!(none.timeline().unwrap().duration(), 19 * SECOND);
+        assert!(shown(&none).is_empty());
+        for refused in [
+            Change::AcceptPauses(None),
+            Change::RefusePause(None),
+            Change::AcceptPauses(Some(9)),
+        ] {
+            assert!(editor.clone().apply(&none, refused).is_err());
+        }
+        // Each one is a cut of its own.
+        let back = Change::Restore {
+            index: 1,
+            left: true,
+            ticks: 4 * SECOND,
+        };
+        let back = editor.apply(&none, back).unwrap();
+        assert_eq!(tenths(&back.cuts), [all[0], all[3]]);
+        assert_eq!(shown(&back), [all[1]]);
+        let gone = editor.apply(&back, Change::RefusePause(None)).unwrap();
+        assert!(shown(&gone).is_empty());
+
+        // Across a cut, on both sides of a mark, under a speed.
+        let useful = Project {
+            cuts: seconds(&[(9, 10)]),
+            marks: vec![27 * SECOND],
+            speeds: vec![Speed {
+                span: 0..SECOND * 3 / 2,
+                percent: 200,
+                muted: false,
+                enter: 0,
+                exit: 0,
+            }],
+            ..project.clone()
+        };
+        let left = [(80, 90), (100, 120), (200, 210), (250, 265), (275, 300)];
+        assert_eq!(shown(&useful), left);
+        // All that was said is cut: the film can't lose the rest too.
+        project.cuts = seconds(&[(2, 8), (12, 20), (21, 25)]);
+        assert!(shown(&project).is_empty());
+        // A track heard again can speak there.
+        let mut muted = film(&[]);
+        muted.pauses = seconds(&[(8, 12)]);
+        muted.audio = vec![Track {
+            stream: 1,
+            role: Role::Microphone,
+            percent: 0,
+            shift_ms: 0,
+            clean: None,
+        }];
+        let level = Change::Level {
+            stream: 1,
+            percent: 80,
+        };
+        let louder = Editor::new(&muted).apply(&muted, level).unwrap();
+        assert_eq!(louder.pauses, []);
     }
 
     #[test]
@@ -469,6 +621,9 @@ mod tests {
             (vec![(0, 10), (9, 20)], false),
         ] {
             assert_eq!(film(&waits).timeline().is_ok(), fine, "{waits:?}");
+            let mut silent = film(&[]);
+            silent.pauses = seconds(&waits);
+            assert_eq!(silent.timeline().is_ok(), fine, "{waits:?}");
         }
         let mut many = film(&[]);
         assert!(!serde_json::to_string(&many).unwrap().contains("waits"));
@@ -540,13 +695,14 @@ mod tests {
             role: Role::Unlabeled,
             percent,
             shift_ms,
+            clean: None,
         };
         let mut project = film(&[]);
         project.duration = 40 * SECOND;
         project.gestures = Some([0; 32]);
         project.audio = vec![track(mic, 100, 0), track(system, 100, 0)];
         let found = |project: &Project| -> Vec<_> {
-            let spans = find(&path, project, || false).unwrap();
+            let spans = find(&path, project, &WAIT, || false).unwrap();
             let tenths = |at: i64| (at as f64 * 10. / SECOND as f64).round() as i64;
             spans
                 .iter()
@@ -573,7 +729,77 @@ mod tests {
         near(&project, &[(85, 125), (145, 400)]);
         project.audio.iter_mut().for_each(|track| track.percent = 0);
         near(&project, &[(0, 125), (145, 400)]);
-        assert!(find(&path, &project, || true).is_err());
+        assert!(find(&path, &project, &WAIT, || true).is_err());
+
+        // A silence is shorter, and nothing at all moves in it: the wheel leaves none here.
+        let pauses = |path: &Path, project: &Project| -> Vec<_> {
+            let spans = find(path, project, &PAUSE, || false).unwrap();
+            let tenths = |at: i64| (at as f64 * 10. / SECOND as f64).round() as i64;
+            spans
+                .iter()
+                .map(|span| (tenths(span.start), tenths(span.end)))
+                .collect()
+        };
+        project.audio[0] = track(mic, 100, 0);
+        assert!(pauses(&path, &project).is_empty());
+        // The same words over a page that stays. A caret blinks, then a word is typed from 6 to 8 s without a sound.
+        let typed = folder.join("typed.mp4");
+        let wide = (1280, 720);
+        let mut writer =
+            crate::media::Writer::open(&typed, wide, wide, 10, &[2], bpp, true).unwrap();
+        for tenth in 0..160 {
+            let mut picture = vec![250; 1280 * 720 * 4];
+            let mut ink = |left: usize, width: usize| {
+                for row in 300..318 {
+                    let at = (row * 1280 + left) * 4;
+                    picture[at..at + width * 4].fill(20);
+                }
+            };
+            let letters = (tenth as usize).clamp(60, 80) - 60;
+            (0..letters / 2).for_each(|n| ink(200 + 12 * n, 8));
+            if tenth % 10 < 5 {
+                ink(200 + 12 * (letters / 2), 1);
+            }
+            writer.video(&picture, tenth * SECOND / 10).unwrap();
+            // Words until 2 s, from 4 to 5 s and from 12 to 13 s, over a breath.
+            let spoken = matches!(tenth, 0..20 | 40..50 | 120..130);
+            let voice = if spoken { 500. } else { 0. };
+            let pcm: Vec<_> = (0..rate / 10)
+                .flat_map(|n| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let breath = (f64::from(seed >> 16) / 65_536. - 0.5) * 3000.;
+                    let at = (tenth as usize * rate / 10 + n) as f64 / rate as f64;
+                    // As rich as a voice.
+                    let turn = at * 220. * std::f64::consts::TAU;
+                    let word: f64 = (1..30).map(|n| (turn * f64::from(n)).sin()).sum();
+                    [(breath + voice * word) as i16; 2]
+                })
+                .collect();
+            writer.audio(0, &pcm, tenth * SECOND / 10).unwrap();
+        }
+        writer.finish().unwrap();
+        project.duration = 16 * SECOND;
+        project.audio = vec![track(1, 100, 0)];
+        project.audio[0].stream = crate::media::project_streams(&typed).unwrap()[0];
+        // So loud a breath hides them, until it is taken down.
+        assert!(pauses(&typed, &project).is_empty());
+        let levels = [media::TrackLevel {
+            stream: project.audio[0].stream,
+            percent: 100,
+        }];
+        let clean = media::ProjectTrial::default().measure(&typed, &levels, 16 * SECOND, || false);
+        project.audio[0].clean = clean.unwrap();
+        let found = pauses(&typed, &project);
+        let wanted = [(23, 37), (53, 57), (85, 117), (133, 160)];
+        // The second one is too short to be one.
+        assert_eq!(found.len(), 3, "{found:?}");
+        for (is, was) in found.iter().zip([wanted[0], wanted[2], wanted[3]]) {
+            assert!((was.0..=was.0 + 4).contains(&is.0), "{found:?}");
+            assert!((was.1 - 4..=was.1).contains(&is.1), "{found:?}");
+        }
+        // Nobody speaks at all: the film is not one long silence.
+        project.audio[0].percent = 0;
+        assert!(pauses(&typed, &project).is_empty());
 
         // A film can hold a still picture for as long as it stays, here from 1 to 8 s, then show another one.
         let sparse = folder.join("sparse.mp4");
@@ -591,8 +817,8 @@ mod tests {
         let mut frames = media::Frames::decode(&sparse, Some(320), true).unwrap();
         let mut still = |from: i64, to: i64| {
             let (span, mut busy) = (from * SECOND..to * SECOND, Vec::new());
-            pictures(&mut frames, &span, &mut busy, &|| false).unwrap();
-            without(&[span], busy)
+            pictures(&mut frames, &span, &WAIT, &mut busy, &|| false).unwrap();
+            without(&[span], busy, WAIT.least)
         };
         let rest = still(1, 12);
         assert_eq!(rest.len(), 2, "{rest:?}");

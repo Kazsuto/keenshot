@@ -292,6 +292,7 @@ impl Storage<'_> {
                 role,
                 percent: 100,
                 shift_ms: 0,
+                clean: None,
             });
         }
         if audio.len() != roles.len() {
@@ -368,6 +369,7 @@ impl Storage<'_> {
                 role: Role::Unlabeled,
                 percent: 100,
                 shift_ms: 0,
+                clean: None,
             })
             .collect();
         Slot::Recovery.save(folder, &Self::initial(&path, sha256, size, audio)?)
@@ -397,6 +399,7 @@ impl Storage<'_> {
             marks: vec![],
             settled: vec![],
             waits: vec![],
+            pauses: vec![],
             drawings: vec![],
             drawings_hidden: false,
             reframe: Default::default(),

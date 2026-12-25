@@ -1,17 +1,17 @@
 import { Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyPress, type PointerEvent, type ReactNode } from "react";
-import { call, type AudioTrack, type PlayerEvent, type PlayerOrder, type ProjectChange, type ProjectView, type Span } from "../commands";
+import { call, type AudioTrack, type Clean, type PlayerEvent, type PlayerOrder, type ProjectAction, type ProjectChange, type ProjectView, type Span } from "../commands";
 import { t, type Key } from "../i18n";
 import { clamp } from "../editor/annotations";
 
 import { Drawings } from "./Drawings";
 import { PointerLook } from "./PointerLook";
 import { around, cropOf, nearest, sourceAt } from "./framing";
-import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Reframing, Suggestions, Waits, type Aiming, type Pick } from "./ProjectFraming";
+import { Aim, aimAt, aimed, AIMS, aimSize, cropAt, Items, keptSize, Lanes, Pauses, Reframing, Suggestions, Waits, type Aiming, type Pick } from "./ProjectFraming";
 import { icons } from "../components/icon";
-import { applyTyped, button, field, Numeric, Time } from "./ProjectFields";
+import { applyTyped, button, field, Numeric, Time, type Searching } from "./ProjectFields";
 import { Still } from "./ProjectPoster";
-import { AddSounds, newClip, SoundsMoved, Voice } from "./ProjectSounds";
+import { AddSounds, Cleaning, newClip, SoundsMoved, Voice } from "./ProjectSounds";
 import { second, stamp } from "./projectTime";
 
 let serial = 0;
@@ -48,6 +48,9 @@ const Wave = memo(function Wave({ url }: { url?: string }) {
   </svg>;
 });
 
+/** The edit a search leads to, and how it is read in an answer: null says nothing, undefined that there is nothing to propose. */
+type Found = { edit: ProjectChange; change: (view: ProjectView) => ProjectChange | null | undefined };
+
 type Props = {
   view: ProjectView;
   poster: ReactNode;
@@ -74,6 +77,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   const [loop, setLoop] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [solo, setSolo] = useState<number>();
+  /** The voices play as they were recorded, to compare. */
+  const [original, setOriginal] = useState(false);
   const [join, setJoin] = useState<number>();
   const [restore, setRestore] = useState(0);
   const [play, setPlay] = useState<{ start: number; running: boolean; late?: boolean }>();
@@ -82,8 +87,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   /** The last copy of a picture. Its success is only said beside that picture, a failure until the next move. */
   const [copied, setCopied] = useState<{ preview: string | null; at: number; state: "running" | "done" | "failed" }>();
   const [track, setTrack] = useState(0);
-  /** The last search of waits, said until the next edit. `found` waits for its turn to become one. */
-  const [search, setSearch] = useState<{ preview: string | null; state: "running" | "none" | "failed"; found?: Span[] }>();
+  /** The last search through the take, said until the next edit, beside what asked for it. `found` waits for its turn to become one. */
+  const [search, setSearch] = useState<{ of: string; preview: string | null; state: NonNullable<Searching["state"]>; found?: Found }>();
   const levels = useRef(new Map<number, number>());
   const [dragOrigin, setDragOrigin] = useState<number>();
   const [pick, setPick] = useState<Pick>();
@@ -181,25 +186,40 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     setRange(span);
     seek(Math.max(0, span.start - second), true);
   };
-  const seeWait = (index: number) => {
+  const see = (span: Span) => {
     setPick(undefined);
-    watch(view.edit.waits[index][0]);
+    watch(span);
   };
-  const findWaits = async () => {
+  const find = async (of: string, action: ProjectAction, change: Found["change"]) => {
     const { preview } = view;
     // An edit made meanwhile ends it: the take may not have the same waits any more.
-    const end = (next?: typeof search) => setSearch(now => now?.preview === preview ? next : now);
-    setSearch({ preview, state: "running" });
+    const end = (next?: Omit<NonNullable<typeof search>, "of" | "preview">) => setSearch(now => now?.preview === preview ? next && { of, preview, ...next } : now);
+    setSearch({ of, preview, state: "running" });
     try {
-      const next = await call("project_document", { action: { findWaits: { preview: preview! } } });
-      end(next?.found ? { preview, state: "running", found: next.found } : next?.edit.waits.length ? undefined : { preview, state: "none" });
+      const next = await call("project_document", { action });
+      const made = next && change(next);
+      end(made ? { state: "running", found: { edit: made, change } } : made === undefined ? { state: "none" } : undefined);
     } catch (error) {
       const ended = error === "cancelled" || error === "expired project";
-      if (!ended) console.error(error);
-      end(ended ? undefined : { preview, state: "failed" });
+      const unheard = error === "no voice";
+      if (!ended && !unheard) console.error(error);
+      end(ended ? undefined : { state: unheard ? "unheard" : "failed" });
     }
   };
   const searched = search?.preview === view.preview ? search : undefined;
+  const searching = (of: string, action: ProjectAction, change: Found["change"]): Searching => ({
+    state: searched?.of === of ? searched.state : undefined, running: searched?.state === "running",
+    onFind: () => void find(of, action, change), onStop: () => void call("project_document", { action: "cancelExport" }),
+  });
+  /** What is heard in a voice, and the edit that keeps it. */
+  const cleaning = (voice: { track: number } | { sound: number }, change: (clean: Clean | null) => ProjectChange) => ({
+    ...searching(JSON.stringify(voice), { measureVoice: { preview: view.preview!, voice } }, ({ measured }) =>
+      !measured ? null : measured.noise.length || measured.percent !== 100 ? change(measured) : undefined),
+    onChange: (clean: Clean | null) => void edit(change(clean)),
+  });
+  const spoken = pick?.lane === "sound" ? view.edit.sounds[pick.index] : undefined;
+  const cleaned = [...audio, ...view.edit.sounds.map(([, clip]) => clip)].some(({ clean }) => clean);
+  const raw = original && cleaned;
   const clock = useRef<AudioContext | null>(null);
   useEffect(() => () => { void clock.current?.close(); }, []);
   const looping = loop && voice === undefined;
@@ -291,7 +311,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       // has at least the initial buffering interval to prepare the return.
       const end = repeat || (looping && play.running && limit - start <= size + second / 5)
         ? limit : Math.min(start + size, limit);
-      const address = `${url}/play/${id}/${start}/${end}/${solo ?? "mix"}`;
+      const address = `${url}/play/${id}/${start}/${end}/${solo ?? "mix"}${raw ? "-raw" : ""}`;
       const request = () => fetch(address, { cache: "no-store", signal: controller.signal });
       const ready = (before ? before.then(request) : request()).then(r => {
         if (!r.ok) throw Error();
@@ -325,7 +345,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       // The protected clip is cached. Calibrate the surface while Web
       // Audio decodes it, without competing with another video encode.
       try {
-        await send({ arm: { rect, solo, running: play.running } }, events);
+        await send({ arm: { rect, listen: { solo, raw }, running: play.running } }, events);
       } catch {
         // A rejected invocation may never construct the Rust channel
         // whose Drop normally unregisters this callback.
@@ -500,7 +520,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     void run().catch(fail);
     return halt;
     // Only a running loop reads the start of the range.
-  }, [url, play, solo, limit, hidden, busy, looping, looping && play?.running ? range.start : 0]);
+  }, [url, play, solo, raw, limit, hidden, busy, looping, looping && play?.running ? range.start : 0]);
 
   const edit = async (action: ProjectChange, target = at) => {
     stop.current();
@@ -545,10 +565,11 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
     seek(Math.min(total, pressed.current ?? time));
     return next;
   };
-  const keepFound = useEffectEvent(async (waits: Span[]) => {
+  const keepFound = useEffectEvent(async (found: Found) => {
+    const { of } = search!;
     setSearch(undefined);
-    const next = await edit({ waits });
-    if (next && !next.edit.waits.length) setSearch({ preview: next.preview, state: "none" });
+    const next = await edit(found.edit);
+    if (next && found.change(next) === undefined) setSearch({ of, preview: next.preview, state: "none" });
   });
   // What is being drawn, placed or typed goes first.
   const ready = !busy && !saving && !hidden && !typing && searched?.found;
@@ -731,10 +752,14 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           onDraw={span => { stop.current(); setError(false); seek(at < span.start || at >= span.end ? span.start : at); setDrawing(true); }}
           onAim={(lane, index, span) => aim(aimAt(view.edit, view.size, lane, index, span))}
           onChange={(change, span) => void edit(change, span?.start)} />
+        {spoken?.[0] && (spoken[1].under != null || spoken[1].clean) && <Cleaning key={"clean" + pick!.index} clean={spoken[1].clean} {...cleaning({ sound: pick!.index }, clean =>
+          ({ sound: { index: pick!.index, at: spoken[0]!.start, clip: { ...spoken[1], clean: clean ?? undefined } } }))} />}
         <AddSounds edit={view.edit} at={at} range={range} said={said} onSaid={setSaid}
           onRecord={() => { seek(at); setError(false); since.current = undefined; setVoice(at); }} onSaving={onSaving} onChange={edit} />
-        <Waits edit={view.edit} search={searched?.state} onFind={() => void findWaits()} onStop={() => void call("project_document", { action: "cancelExport" })}
-          onSee={seeWait} onChange={(change, span) => void edit(change, span?.start)} />
+        <Waits edit={view.edit} {...searching("waits", { findWaits: { preview: view.preview! } }, ({ found, edit }) => found ? { waits: found } : edit.waits.length ? null : undefined)}
+          onSee={index => see(view.edit.waits[index][0])} onChange={(change, span) => void edit(change, span?.start)} />
+        <Pauses edit={view.edit} {...searching("pauses", { findPauses: { preview: view.preview! } }, ({ found, edit }) => found ? { pauses: found } : edit.pauses.length ? null : undefined)}
+          onSee={index => see(view.edit.pauses[index])} onChange={(change, span) => void edit(change, span?.start)} />
         <Reframing edit={view.edit} onCrop={() => aim(cropAt(view.edit, view.size))} onChange={change => void edit(change)} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
@@ -743,6 +768,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
             if (selected.percent) levels.current.set(selected.stream, selected.percent);
             void edit({ level: { stream: selected.stream, percent: selected.percent ? 0 : levels.current.get(selected.stream) ?? 100 } });
           }} />}
+        {selected && <Cleaning key={"clean" + selected.stream} clean={selected.clean} {...cleaning({ track: selected.stream }, clean => ({ clean: { stream: selected.stream, clean } }))} />}
       </fieldset>}
     </div>
     {error && <p role="alert" className="text-gc-record">{t("project.editFailed")}</p>}
@@ -752,6 +778,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       <span className="mr-auto text-gc-muted tabular-nums">/ {stamp(duration)} · {t("retouch.original")} <span className="inline-block min-w-[16ch]">{stamp(source)}</span></span>
       <span role={told === "failed" ? "alert" : "status"} className={told === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{told === "done" ? t("prefs.copied") : told === "failed" ? t("project.copyFailed") : ""}</span>
       <button className={button} disabled={drawing || copied?.state === "running"} aria-label={t("project.copyPicture")} title={t("project.copyPicture")} onClick={() => void copy()}>{icons.copy}</button>
+      {cleaned && <button className={button} aria-pressed={raw} title={t("project.cleanRawHint")} onClick={() => { seek(at, play?.running); setOriginal(!raw); }}>{t("project.cleanRaw")}</button>}
       <button className={button} aria-pressed={loop} onClick={() => { seek(at); setLoop(!loop); }}>{t("project.loop")}</button>
       <button className={button} aria-pressed={snap} onClick={() => setSnap(!snap)}>{t("project.snap")}</button>
       <button className={button} disabled={!undo} onClick={() => edit("undo")}>{t("editor.undo")}</button>
@@ -786,10 +813,10 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       </div>
     </div>
     <Lanes edit={view.edit} drawing={drawing} pick={pick} view={{ left, size }} busy={busy || hidden || saving}
-      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={(lane, index) => (lane === "speed" ? seeWait : seeSuggested)(index)} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
+      snap={(time, width) => snapped(time, width, [at, range.start, range.end])} onPick={setPick} onSuggested={(lane, index) => lane === "zoom" ? seeSuggested(index) : see(lane === "speed" ? view.edit.waits[index][0] : view.edit.pauses[index])} onHide={hidden => void edit({ hideDrawings: hidden })} onChange={(change, span) => void edit(change, span.start)} />
     {audio.length>0 && <div className="max-h-[76px] min-h-8 space-y-1 overflow-y-auto">
       {audio.map((a,i) => {
-        const heard = JSON.stringify([left, right, cuts, view.edit.silence, view.edit.speeds, a.percent, a.shiftMs]);
+        const heard = JSON.stringify([left, right, cuts, view.edit.silence, view.edit.speeds, a.percent, a.shiftMs, a.clean]);
         const waveUrl = busy || closing ? undefined : `${url}/wave/${wave}/${left}/${right}/${a.stream}`;
         return <button key={a.stream} aria-label={trackName(a,i)+" · "+a.percent+"%"} aria-pressed={track===i} className="flex w-full items-center gap-3 rounded-md py-0.5 pr-2 aria-pressed:bg-gc-fill-h" onClick={() => setTrack(i)}>
           <span className="w-28 truncate">{solo === a.stream ? t("project.solo") + " · " : ""}{trackName(a,i)} · {a.percent}%</span>
