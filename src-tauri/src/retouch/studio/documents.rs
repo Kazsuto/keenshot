@@ -169,6 +169,8 @@ struct Session {
     // The number of the export allowed to publish. Anything that changes
     // the document takes the next one first.
     export: Arc<AtomicU64>,
+    /// The number of the only check that goes on.
+    checking: Arc<AtomicU64>,
     checks: Vec<Check>,
     view: View,
 }
@@ -649,6 +651,7 @@ fn present(
             screen: Arc::new(player::Screen::new(fps)),
             png: Arc::new(png),
             export: Arc::default(),
+            checking: Arc::default(),
             checks: Vec::new(),
             view,
         },
@@ -845,29 +848,32 @@ fn check(label: &str, preview: &str) -> Result<(), String> {
     if with_session(label, |s| s.answer().is_some())? {
         return Ok(());
     }
-    let session = with_session(label, |s| {
-        // The page can be asking already: one at a time.
-        s.export.fetch_add(1, Ordering::SeqCst);
-        s.clone()
-    })?;
+    let session = with_session(label, |s| s.clone())?;
+    let turn = session.checking.fetch_add(1, Ordering::SeqCst) + 1;
     let (movie, of) = session.asked();
     let (film, fps) = (
         session.project.film(),
         session.screen.fps.load(Ordering::SeqCst),
     );
     let answer = search(label, preview, |source, project, stale| {
+        let stale = || stale() || session.checking.load(Ordering::SeqCst) != turn;
         let mut trial = project.render_settings(None).0;
         trial.movie = movie;
         trial.steady = Some(of.2);
         let spent = media::spent(source, &project.timeline()?, trial, of.1, stale)
             .inspect_err(|error| eprintln!("weight of the export: {error}"));
-        Ok(match spent {
+        let answer = match spent {
             Ok(spent) => Ok(Some(spent)),
             Err(_) if stale() || media::writes(of.0, of.1) => Ok(None),
             Err(_) => {
                 Err(movie.instead(film, fps, |size, fps| !stale() && media::writes(size, fps)))
             }
-        })
+        };
+        // What stopped it says nothing about the encoder.
+        if stale() {
+            return Err("cancelled".into());
+        }
+        Ok(answer)
     })?;
     with_session(label, |s| {
         s.checks.retain(|check| check.preview == s.view.preview);
@@ -954,8 +960,8 @@ fn produce(
             || !with_session(label, |s| Arc::ptr_eq(&s.project, project)).unwrap_or(false)
     };
     // The passages tried can miss what moves the most: the film goes back to its rate once it weighs more than that.
-    let (movie, (size, fps, _)) = session.asked();
-    let most = i128::from(movie.rate(size, fps) / 8 + media::aac_bytes(2))
+    let (movie, of) = session.asked();
+    let most = i128::from(movie.rate(of.0, of.1) / 8 + media::aac_bytes(2))
         * i128::from(timeline.duration())
         / i128::from(SECOND);
     let heavy = |options: &media::ProjectTrial, path: &Path| {
@@ -986,6 +992,15 @@ fn produce(
             let mut made = film(&options);
             if heavy(&options, path) {
                 options.steady = None;
+                // Known from now on, by the page and by the next export.
+                with_session(label, |s| {
+                    let same = |check: &&mut Check| {
+                        check.of == of && check.preview == session.view.preview
+                    };
+                    if let Some(check) = s.checks.iter_mut().find(same) {
+                        check.answer = Ok(None);
+                    }
+                })?;
                 made = film(&options);
             }
             made?;
@@ -1476,6 +1491,7 @@ mod tests {
             screen: Arc::default(),
             png: Arc::new(vec![1]),
             export: Arc::default(),
+            checking: Arc::default(),
             checks: Vec::new(),
         }
     }
@@ -1991,6 +2007,9 @@ mod tests {
         assert_eq!(steady, Some(80));
         assert!(told < 500_000, "{told}");
         produce("lively", &store, &folder, None, 0, |_| ()).unwrap();
+        // The next one starts with what this one found.
+        let next = with_session("lively", |s| s.rate()).unwrap();
+        assert_eq!(next, (2_000_000, None));
         WINDOWS.lock().unwrap().retain(|s| s.draft != 714);
         let made = fs::metadata(folder.join("film.mp4")).unwrap().len() * 8 / 10;
         println!("{told} b/s told, {made} made");

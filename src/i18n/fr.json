@@ -630,7 +630,7 @@
   "project.exportRate": "Débit (Mbit/s)",
   "project.exportRateHint": "Une qualité ramène le débit automatique.",
   "project.exportRateAuto": "Conseillé d’après quelques passages.",
-  "project.exportRateMost": "Film non essayé : c’est le maximum.",
+  "project.exportRateMost": "Le maximum pour ces réglages.",
   "project.exportRateRunning": "Calcul du débit et du poids…",
   "project.exportRefused": "Ce PC ne peut pas écrire un MP4 de {size} à {fps} images/s. Rien n’a été exporté. Choisis une autre sortie, puis exporte :",
   "project.exportFps": "{n} images/s",
