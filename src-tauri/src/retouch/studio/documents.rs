@@ -58,12 +58,13 @@ pub enum Action {
     },
     /// Asks for a file of sound and keeps what it plays in the draft. The page then says where, like for a drawing.
     AddSound,
-    /// Listens to the microphone while the page plays the film.
+    /// Listens to the microphone while the page plays the film from `at`.
     RecordVoice {
         preview: String,
+        at: i64,
     },
     /// Ends it and keeps what was said since the film started, at `from` on the clock of the packets. It answers like
-    /// `AddSound`.
+    /// `AddSound`. When there was something to keep, a refusal leaves it there for another try.
     KeepVoice {
         from: i64,
     },
@@ -915,18 +916,30 @@ pub fn keep(window: &WebviewWindow, record: &[u8]) -> Result<String, String> {
         if session.view.read_only {
             return Err("read only".into());
         }
-        // The saved document can still show what an older edit took away.
-        let saved = store.saved_records(session.draft)?;
-        let used = || {
-            Ok(session
-                .editor
-                .records()
-                .map(Into::into)
-                .chain(saved)
-                .collect())
-        };
         let folder = store.draft(session.draft);
-        drawings::keep(&folder, record, session.project.size, used)
+        let used = needed(&store, &session)?;
+        drawings::keep(&folder, record, session.project.size, || Ok(used))
+    })
+}
+
+/// The records the draft cannot lose. The saved document can still show what an older edit took away.
+fn needed(store: &Storage<'_>, session: &Session) -> Result<Vec<String>, String> {
+    let saved = store.saved_records(session.draft)?;
+    let used = session.editor.records().map(Into::into);
+    Ok(used.chain(saved).collect())
+}
+
+/// Refuses a voice that would have no room if it went on from `at` to the end of the film: said once, it can't be
+/// chosen again like a file.
+fn spare(window: &WebviewWindow, at: i64) -> Result<(), String> {
+    profile(window.app_handle(), |store| {
+        let session = with_session(window.label(), |s| s.clone())?;
+        let left = session.project.timeline()?.duration().saturating_sub(at);
+        let bytes = 4 * media::sample_at(left.clamp(0, sounds::LONGEST)) as u64;
+        let used = needed(&store, &session)?;
+        let free = session.project.sounds.len() < sounds::MAX
+            && drawings::fits(&store.draft(session.draft), bytes, &used)?;
+        free.then_some(()).ok_or(drawings::FULL.into())
     })
 }
 
@@ -1065,11 +1078,18 @@ pub fn document(window: &WebviewWindow, action: Action) -> Result<Option<View>, 
             let stereo = media::whole_sound(&path, sounds::LONGEST)?;
             return hold(window, &stereo);
         }
-        Action::RecordVoice { preview } => {
+        Action::RecordVoice { preview, at } => {
+            spare(window, at)?;
             voice::record(window, &preview)?;
             return current(app, label);
         }
-        Action::KeepVoice { from } => return hold(window, &voice::keep(label, from)?),
+        Action::KeepVoice { from } => {
+            let stereo = voice::keep(label, from)?;
+            return hold(window, &stereo).or_else(|error| {
+                voice::put_back(label, from, stereo)?;
+                Err(error)
+            });
+        }
         Action::DropVoice => {
             voice::forget(label);
             return current(app, label);

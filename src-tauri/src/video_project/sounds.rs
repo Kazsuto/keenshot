@@ -3,10 +3,7 @@
 //! when they came in: a project from another PC never has Windows decode a sound nobody chose.
 use super::*;
 use media::{boundary, sample_at, RATE, SECOND};
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-};
+use std::os::windows::fs::FileExt;
 
 /// In one project.
 pub(crate) const MAX: usize = 100;
@@ -167,17 +164,7 @@ impl Added {
         if shown.is_empty() {
             return Ok(None);
         }
-        drop(drawings::patiently(|| {
-            admission::member(folder, drawings::NAME)
-        })?);
-        let file = drawings::patiently(|| {
-            File::options()
-                .read(true)
-                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(folder.join(drawings::NAME))
-                .map_err(text)
-        })?;
+        let file = drawings::patiently(|| admission::growing(folder, drawings::NAME))?;
         let mut lows: Vec<_> = dips
             .iter()
             .filter_map(|dip| Some((samples(timeline.shown(&dip.span)?), share(dip.percent))))
@@ -267,6 +254,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::video_project::tests::{edit, fixture, scratch};
     use editing::{Change, Editor};
+    use std::os::windows::fs::OpenOptionsExt;
 
     /// A steady sound, on both sides or on each its own.
     pub(crate) fn flat(length: i64, sides: [i16; 2]) -> Vec<i16> {
@@ -365,6 +353,13 @@ pub(crate) mod tests {
         let same = flat(SECOND, [7, 7]);
         assert_eq!(body(&same).len(), 4 + same.len());
         assert_eq!(length(&body(&same)), Some(SECOND));
+        // Another sound is being added, and holds the file as `drawings::add` does.
+        let adding = File::options()
+            .write(true)
+            .share_mode(1)
+            .open(dir.join(drawings::NAME));
+        assert!(open(&clip, &None).is_some());
+        drop(adding.unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
 

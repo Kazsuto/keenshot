@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 
 /// The microphone is open for a moment before the film starts.
 const MOST: i64 = sounds::LONGEST + 60 * SECOND;
-/// Windows dates its packets to a few milliseconds: only a longer hole is one.
+/// Windows dates its packets to a few milliseconds: the voice can be that late before a hole is filled.
 const HOLE: i64 = SECOND / 20;
 
 struct Voice {
@@ -24,24 +24,24 @@ static VOICE: Mutex<Option<Voice>> = Mutex::new(None);
 #[derive(Default)]
 struct Heard {
     from: i64,
-    until: i64,
     stereo: Vec<i16>,
 }
 
 impl Heard {
     fn add(&mut self, packet: &Packet) {
         if self.stereo.is_empty() {
-            (self.from, self.until) = (packet.at, packet.at);
+            self.from = packet.at;
         }
         let room = 2 * sample_at(MOST);
-        if packet.at - self.until > HOLE {
-            let hole = 2 * sample_at((packet.at - self.until).min(MOST));
+        // From the start, not from the packet before: short holes add up.
+        let late = packet.at - self.from - boundary(self.stereo.len() as i64 / 2, RATE);
+        if late > HOLE {
+            let hole = 2 * sample_at(late.min(MOST));
             self.stereo.resize((self.stereo.len() + hole).min(room), 0);
         }
         let left = room - self.stereo.len();
         self.stereo
             .extend(&packet.stereo[..packet.stereo.len().min(left)]);
-        self.until = packet.at + boundary(packet.stereo.len() as i64 / 2, RATE);
     }
 
     /// What was said since `start`, on the same clock.
@@ -88,6 +88,20 @@ fn listen(source: &Source, stop: &AtomicBool, tell: impl Fn(f32)) -> Heard {
 fn begin(label: &str, source: Source, tell: impl Fn(f32) + Send + 'static) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let halt = stop.clone();
+    place(label, stop, move || listen(&source, &halt, tell))
+}
+
+/// Puts back what could not be kept, for another try.
+pub(super) fn put_back(label: &str, start: i64, stereo: Vec<i16>) -> Result<(), String> {
+    let from = start;
+    place(label, Arc::default(), move || Heard { from, stereo })
+}
+
+fn place(
+    label: &str,
+    stop: Arc<AtomicBool>,
+    run: impl FnOnce() -> Heard + Send + 'static,
+) -> Result<(), String> {
     let mut voice = VOICE.lock().map_err(text)?;
     if voice.is_some() {
         return Err("recording".into());
@@ -95,7 +109,7 @@ fn begin(label: &str, source: Source, tell: impl Fn(f32) + Send + 'static) -> Re
     *voice = Some(Voice {
         label: label.into(),
         stop,
-        thread: thread::spawn(move || listen(&source, &halt, tell)),
+        thread: thread::spawn(run),
     });
     drop(voice);
     // The window can close while the microphone opens, and nothing would ever end the recording.
@@ -191,6 +205,17 @@ mod tests {
         for never in [day + SECOND, i64::MAX] {
             assert_eq!(since(never).unwrap_err(), "no voice", "{never}");
         }
+        // Holes too short to be filled one by one end up filled all the same.
+        let mut late = Heard::default();
+        for n in 0..100 {
+            late.add(&Packet {
+                at: n * 3 * PART,
+                position: 0,
+                discontinuity: false,
+                stereo: part(7),
+            });
+        }
+        assert!(late.stereo.len() as i64 / 960 > 298 - HOLE / PART);
         // A muted microphone gives zeros.
         let muted = Heard {
             stereo: part(0),
@@ -224,6 +249,8 @@ mod tests {
         assert!(VOICE.lock().unwrap().is_some());
         assert_eq!(keep("speaking", 0).unwrap_err(), "no voice");
         assert!(silent(), "kept");
+        put_back("speaking", 5, vec![1, 2]).unwrap();
+        assert_eq!(keep("speaking", 5).unwrap(), [1, 2], "another try");
         start("speaking").unwrap();
         WINDOWS.lock().unwrap().retain(|s| s.draft != 731);
         forget("speaking");

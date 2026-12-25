@@ -449,8 +449,9 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   | "addSound"
   // Listens to the microphone while the page plays the film, and tells how loud it is: `project:voice`, from 0 to 1, or
   // -1 when it stopped by itself. `keepVoice` answers like `addSound`, with what was said since the film started, at
-  // `from` on the clock of `project_player` in units of 100 ns.
-  | { recordVoice: { preview: string } } | { keepVoice: { from: number } } | "dropVoice"
+  // `from` on the clock of `project_player` in units of 100 ns. Refused for another reason than "no voice", it can be
+  // asked again.
+  | { recordVoice: { preview: string; at: number } } | { keepVoice: { from: number } } | "dropVoice"
   // Answers with `found`, for a "waits" edit. "cancelExport" or an edit ends it.
   | { findWaits: { preview: string } }
   // The picture of the film at this time, on the clipboard.

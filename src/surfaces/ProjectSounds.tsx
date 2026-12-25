@@ -62,41 +62,48 @@ export function AddSounds({ edit, at, range, said, onSaid, onRecord, onSaving, o
 /** Records a voice from `start` while the film plays without its sound. The end of either ends the other. */
 export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd }: {
   preview: string; start: number; at: number;
-  /** "late" once the film had to wait: what is said would not be over its picture any more. */
+  /** "late" once the film had to wait or failed: what is said would not be over its picture any more. */
   film: "still" | "playing" | "late";
   /** When the film started, on the clock of the microphone. */
   since: RefObject<number | undefined>;
   onFilm: (running: boolean) => void; onSaving: (on: boolean) => void;
   onEnd: (added: [string, number] | null | undefined, said?: Key) => Promise<void>;
 }) {
-  const [state, setState] = useState<"opening" | "open" | "ending">("opening");
+  const [state, setState] = useState<"opening" | "open" | "ending" | "held">("opening");
   const [level, setLevel] = useState<number>();
   const [heard, setHeard] = useState(false);
   const ended = useRef(false);
+  const opening = useRef<Promise<void>>(undefined);
   const end = useEffectEvent(async (keep: boolean, said?: Key) => {
     if (ended.current) return;
     ended.current = true;
     setState("ending");
     onFilm(false);
+    // A microphone that is still opening can't be closed yet.
+    await opening.current;
     const from = since.current;
+    const kept = keep && from !== undefined;
     try {
-      const next = await call("project_document", { action: keep && from !== undefined ? { keepVoice: { from } } : "dropVoice" });
-      await onEnd(next?.added, said);
+      const next = await call("project_document", { action: kept ? { keepVoice: { from } } : "dropVoice" });
+      await onEnd(next?.added, keep && !kept ? "project.voiceUnstarted" : said);
     } catch (error) {
       console.error(error);
-      await onEnd(null, refusal(error));
+      if (!kept || error === "no voice") return onEnd(null, refusal(error));
+      ended.current = false;
+      setState("held");
     }
   });
   const open = useEffectEvent(async () => {
     try {
-      await call("project_document", { action: { recordVoice: { preview } } });
+      await call("project_document", { action: { recordVoice: { preview, at: start } } });
       if (ended.current) return;
       setState("open");
       onFilm(true);
     } catch (error) {
       console.error(error);
+      if (ended.current) return;
       ended.current = true;
-      await onEnd(null, error === "recording" ? "project.voiceBusy" : "project.voiceFailed");
+      await onEnd(null, error === DRAW_FULL ? "project.soundFull" : error === "recording" ? "project.voiceBusy" : "project.voiceFailed");
     }
   });
   useEffect(() => {
@@ -106,11 +113,15 @@ export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd
       setLevel(payload);
       if (payload > 0) setHeard(true);
     });
-    void off.then(open);
+    void off.then(() => { if (!ended.current) opening.current = open(); });
     return () => {
-      if (!ended.current) void call("project_document", { action: "dropVoice" });
+      const running = !ended.current;
       ended.current = true;
-      void off.then(stop => stop());
+      void off.then(async stop => {
+        stop();
+        await opening.current;
+        if (running) await call("project_document", { action: "dropVoice" });
+      });
       onSaving(false);
     };
   }, []);
@@ -119,7 +130,8 @@ export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd
   const spoken = at - start;
   return <div className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
     <strong>{t("project.voiceRecord")}</strong>
-    <p role="status">{t(state === "opening" ? "project.voiceOpening" : spoken > 0 ? "project.voiceOn" : "project.voiceSoon")}</p>
+    {state === "held" ? <p role="alert" className="text-gc-record">{t("project.voiceHeld")}</p> :
+    <p role="status">{t(state === "opening" ? "project.voiceOpening" : spoken > 0 ? "project.voiceOn" : "project.voiceSoon")}</p>}
     <p className="flex justify-between"><InputLevel name={t("record.mic")} value={level} missing={false} /><span className="tabular-nums">{lasts(spoken)}</span></p>
     {!heard && spoken > 2 * second && <p role="alert" className="text-gc-warn">{t("project.voiceQuiet")}</p>}
     <button autoFocus className={button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)"} disabled={state === "ending"} onClick={() => void end(true)}>{t("project.voiceKeep")}</button>
@@ -131,6 +143,8 @@ export function Voice({ preview, start, at, film, since, onFilm, onSaving, onEnd
 export function SoundsMoved({ edit, range }: { edit: Edit; range: Span }) {
   const starts = edit.sounds.flatMap(([span]) => span && range.start < span.start && span.start < range.end ? [span.start - range.start] : []);
   if (!starts.length || range.end - range.start >= edit.duration) return null;
+  // Nothing follows a removed end.
+  if (range.end === edit.duration) return <p role="status">{t("project.soundsGone").replace("{n}", String(starts.length))}</p>;
   return <p role="status">{t("project.soundsMoved").replace("{n}", String(starts.length)).replace("{time}", lasts(Math.max(...starts)))}</p>;
 }
 

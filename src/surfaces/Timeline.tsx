@@ -681,7 +681,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
         {aiming && !busy && !closing && <Aim key={url} address={still(aiming.lane === "zoom" ? "part" : "still")} at={aimedAt} size={aimSize(view.edit, view.size, aiming.lane)} aiming={aiming} onChange={rect => setAiming({ ...aiming, rect })} />}
         {failed && !aiming && !drawing && <p className="m-auto text-white" role="alert">{t("project.previewFailed")}</p>}
       </div>
-      {voice !== undefined ? <Voice preview={view.preview!} start={voice} at={at} film={play?.late ? "late" : play?.running ? "playing" : "still"} since={since}
+      {voice !== undefined ? <Voice preview={view.preview!} start={voice} at={at} film={failed || play?.late ? "late" : play?.running ? "playing" : "still"} since={since}
         onFilm={running => seek(running ? voice : at, running)} onSaving={onSaving}
         onEnd={async (added, said) => {
           setSaid(said);

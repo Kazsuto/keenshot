@@ -529,6 +529,24 @@ pub(crate) fn keep(
     add(folder, body, film)
 }
 
+/// Whether `keep` would find room for `more` bytes. The pictures that were pasted for those `used` names are not counted.
+pub(crate) fn fits(folder: &Path, more: u64, used: &[String]) -> Result<bool, String> {
+    let mut size = more + HEAD as u64;
+    if occupied(&folder.join(NAME))? {
+        let file = patiently(|| member(folder, NAME))?;
+        let records = Records::of(&file)?;
+        let used: HashSet<_> = used
+            .iter()
+            .filter_map(|name| records.found.get(name))
+            .collect();
+        size += used
+            .iter()
+            .map(|at| at.end - at.start + HEAD as u64)
+            .sum::<u64>();
+    }
+    Ok(size <= MAX_FILE && storage::check_space(folder, more).is_ok())
+}
+
 fn part(folder: &Path) -> std::path::PathBuf {
     folder
         .join(NAME)
@@ -903,6 +921,9 @@ pub(crate) mod tests {
         let next = sample("rect", [2, 2, 8, 8], colour);
         assert_eq!(add(&dir, &next, film).unwrap_err(), FULL);
         let everything = || Ok(vec![used.clone(), "01".repeat(32)]);
+        assert!(!fits(&dir, 4096, &everything().unwrap()).unwrap());
+        assert!(fits(&dir, 4096, std::slice::from_ref(&used)).unwrap());
+        assert!(!fits(&dir, MAX_FILE, &[]).unwrap());
         assert_eq!(
             Records::of(&File::open(dir.join(NAME)).unwrap())
                 .unwrap()
