@@ -705,6 +705,7 @@
   "project.noteReady": "Voici tout ce qui part",
   "project.noteWarn": "Relis le texte et regarde chaque fichier. Celui qui les reçoit peut les transmettre ailleurs, et tu ne pourras pas les reprendre.",
   "project.noteExport": "Exporter le dossier",
+  "project.noteChanged": "Export arrêté, rien n’a été laissé : le film a changé entre-temps. Vois à nouveau ce qui part.",
   "project.noteChange": "Modifier la note",
   "project.closeExporting": "Un export est en cours. Enregistrer, garder ou abandonner le brouillon l’arrête.",
   "project.exported": "Copie exportée :",

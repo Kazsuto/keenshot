@@ -705,6 +705,7 @@
   "project.noteReady": "Here is all that leaves",
   "project.noteWarn": "Read the text again and look at each file. Whoever receives them can pass them on, and you can’t take them back.",
   "project.noteExport": "Export the folder",
+  "project.noteChanged": "Export stopped, nothing was left: the film has changed meanwhile. See what leaves again.",
   "project.noteChange": "Change the note",
   "project.closeExporting": "An export is in progress. Saving, keeping or discarding the draft stops it.",
   "project.exported": "Copy exported:",

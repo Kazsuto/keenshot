@@ -69,7 +69,7 @@ pub enum Action {
         preview: String,
         pdf: bool,
     },
-    /// Makes the files of a note and keeps them until the next edit: the page shows them before they leave. It ends like
+    /// Makes the files of a note and keeps them until the film changes: the page shows them before they leave. It ends like
     /// `FindWaits`.
     PackNote {
         preview: String,
@@ -216,7 +216,7 @@ struct Session {
     /// The number of the only check that goes on.
     checking: Arc<AtomicU64>,
     checks: Vec<Check>,
-    /// The files of a note as the page shows them. An edit drops them.
+    /// The files of a note as the page shows them. An edit of the film drops them.
     note: Option<Arc<note::Packed>>,
     view: View,
 }
@@ -238,7 +238,8 @@ impl Session {
         let ends = match making {
             Making::Movie => next.hides_more(film) || next.silences_more(film),
             Making::Gif => next.hides_more(film),
-            Making::Guide | Making::Note => !next.same_film(film) || next.guide != film.guide,
+            Making::Guide => !next.same_film(film) || next.guide != film.guide,
+            Making::Note => !next.same_film(film),
         };
         if ends {
             self.export.fetch_add(1, Ordering::SeqCst);
@@ -1050,10 +1051,12 @@ fn freeze(
         (s.project.clone(), s.outrun)
     })?;
     match made {
-        Err(_) if frozen.stale() && outrun && matches!(making, Making::Guide | Making::Note) => {
-            Err("guide changed".into())
+        Err(_) if frozen.stale() && outrun => Err(match making {
+            Making::Guide => "guide changed",
+            Making::Note => "note changed",
+            Making::Movie | Making::Gif => "protection added",
         }
-        Err(_) if frozen.stale() && outrun => Err("protection added".into()),
+        .into()),
         Err(_) if frozen.stale() => Err("cancelled".into()),
         made => made.map(|()| !project.same_film(&frozen.session.project)),
     }
@@ -1551,7 +1554,9 @@ fn revise<T>(
         s.screen.fps.store(fps, Ordering::SeqCst);
         s.project = Arc::new(next);
         s.playback = playback;
-        s.note = None;
+        if !same {
+            s.note = None;
+        }
         s.editor = Arc::new(editor);
     })
 }

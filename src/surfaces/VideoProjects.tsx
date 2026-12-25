@@ -161,6 +161,7 @@ export function ProjectDocument() {
       if (error === "cancelled") return tell({ state: "cancelled" });
       if (error === "protection added") return tell({ state: "protected" });
       if (error === "guide changed") return tell({ state: "changed" });
+      if (error === "note changed") return tell({ state: "noted" });
       console.error(error);
       const next = await call("project_document", { action: "info" }).catch(() => null);
       if (next) learn(next);

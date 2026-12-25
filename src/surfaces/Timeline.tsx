@@ -116,9 +116,9 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
   /** A note has the panel, over the film that still plays. It stays until the window closes, and the project never has it. */
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState(blank);
-  /** Its files, for the film they were made from: any edit asks for them again. */
+  /** Its files, for the film they were made from: any edit of it asks for them again. */
   const [packed, setPacked] = useState<Packed>();
-  const checking = noting && packed?.edit === view.edit;
+  const checking = noting && packed?.preview === view.preview;
   /** One of those has the panel to itself, and something else than the film shows. */
   const covered = drawing || dressing || guiding || checking;
   /** Where a voice being recorded starts. */
@@ -777,7 +777,7 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
       guiding && (!closing || saving) ? <ProjectGuide edit={view.edit} at={at} busy={busy} exporting={exporting} onSee={time => { pressed.current = time; seek(time); }}
         onFrame={index => aim(stepAt(view.edit, index))} onChange={change => edit(change)} onExport={onExportGuide} onDone={() => setGuiding(false)}
         onSaving={on => { if (on) setError(false); onSaving(on); }} /> :
-      noting && !closing ? <ProjectNote edit={view.edit} preview={view.preview!} land={land} note={note} at={Math.min(at, duration - 1)} range={range} busy={busy} exporting={exporting} packed={checking ? packed : undefined}
+      noting && !closing ? <ProjectNote preview={view.preview!} land={land} note={note} at={Math.min(at, duration - 1)} range={range} busy={busy} exporting={exporting} packed={checking ? packed : undefined}
         onNote={setNote} onPacked={setPacked} onSee={seek} onExport={onExportNote} onDone={() => setNoting(false)}
         onArea={index => { const { at, area } = note.pictures[index]; aim({ lane: "note", index, span: { start: at, end: at + 1 }, rect: area ?? [0, 0, ...view.edit.film] }); }} /> :
       <fieldset disabled={busy || saving} className="flex w-[245px] flex-col gap-2 overflow-auto px-1">
@@ -826,7 +826,8 @@ export function Timeline({ view, poster, busy, closing, saving, onSaving, onAimi
           seek(view.edit.guide?.steps.find(({ shown }) => shown !== null)?.shown ?? at);
           setGuiding(true);
         }} />
-        <NoteEntry onOpen={() => { seek(at); setError(false); setNoting(true); }} />
+        {/* Its preparation would end the search that runs. */}
+        <NoteEntry disabled={searched?.state === "running"} onOpen={() => { seek(at); setError(false); setNoting(true); }} />
         {view.edit.pointer && <PointerLook look={view.edit.pointer} onChange={pointer => void edit({ pointer })} />}
         {selected && <TrackControls key={selected.stream} selected={selected} name={trackName(selected,track)} solo={solo === selected.stream}
           listen={() => { setSolo(solo === selected.stream ? undefined : selected.stream); seek(at); }}

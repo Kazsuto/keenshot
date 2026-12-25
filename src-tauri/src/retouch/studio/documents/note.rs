@@ -1,6 +1,6 @@
 //! A note the user gives by hand to an agent, or to anyone: their words, a few pictures of the film and a short passage.
 //! Its files are made once, in memory. The page shows these very bytes and the export writes them, so nothing leaves that
-//! was not seen, and any edit drops them. No command of an agent reads them.
+//! was not seen, and any edit of the film drops them. No command of an agent reads them.
 use super::*;
 use crate::output::{encode, Format};
 use std::ops::Range;
@@ -82,7 +82,8 @@ impl Note {
     }
 
     /// Says what is the user's, and what each file is. Neither the project, a folder nor a window has its name in it.
-    fn write(&self, (w, h): (u32, u32), french: bool) -> String {
+    /// `heard`: the passage has a sound track.
+    fn write(&self, (w, h): (u32, u32), heard: bool, french: bool) -> String {
         let say = |key: &str, values: &[(&str, String)]| {
             let key = format!("note.{key}");
             let text = crate::marks::interface(&key, french).unwrap_or(key);
@@ -116,9 +117,9 @@ impl Note {
             };
             out += &format!("- `{}`: {told}\n", guide::file(index));
         }
-        if let Some(Clip { span, sound }) = &self.clip {
+        if let Some(Clip { span, .. }) = &self.clip {
             let values = [("from", clock(span.start)), ("to", clock(span.end))];
-            let told = say(if *sound { "clipSound" } else { "clip" }, &values);
+            let told = say(if heard { "clipSound" } else { "clip" }, &values);
             out += &format!("- `{CLIP}`: {told}\n");
         }
         out
@@ -151,17 +152,20 @@ pub(super) fn pack(
         if !note.valid(film, timeline.duration()) {
             return Err("invalid note".into());
         }
-        let words = note.write(film, french);
+        let clip = note.clip.as_ref().map(|clip| clip.settings(project));
+        let heard = clip.as_ref().is_some_and(|(o, levels)| o.voiced(levels));
+        let words = note.write(film, heard, french);
         let mut papers = vec![Paper {
             name: "note.md".into(),
             mime: "text/plain",
             bytes: words.into_bytes(),
         }];
-        // Like the other stills: one full-size decode at a time.
-        let _guard = session.playback.encoding.lock().map_err(text)?;
         for (index, Picture { at, area }) in note.pictures.iter().enumerate() {
             let options = project.render_settings(None).0;
+            // Like the other stills: one full-size decode at a time.
+            let guard = session.playback.encoding.lock().map_err(text)?;
             let (mut image, _) = media::project_still(source, &timeline, options, *at, stale)?;
+            drop(guard);
             if image.dimensions() != film {
                 return Err("another size".into());
             }
@@ -176,11 +180,13 @@ pub(super) fn pack(
                 bytes: encode(&image, Format::Jpeg, QUALITY)?,
             });
         }
-        if let Some(clip) = &note.clip {
+        if let Some((options, levels)) = clip {
             papers.push(Paper {
                 name: CLIP.into(),
                 mime: "video/mp4",
-                bytes: clip.film(source, project, stale)?,
+                bytes: media::preview_bytes(
+                    source, &timeline, &levels, 0, &options, HEAVIEST, stale,
+                )?,
             });
         }
         Ok(papers)
@@ -206,12 +212,7 @@ pub(super) fn pack(
 
 impl Clip {
     /// Only its passage, at a size and a rate made to be attached. Without the sound, it has no track for it.
-    fn film(
-        &self,
-        source: &Path,
-        project: &Project,
-        stale: &dyn Fn() -> bool,
-    ) -> Result<Vec<u8>, String> {
+    fn settings(&self, project: &Project) -> (media::ProjectTrial, Vec<media::TrackLevel>) {
         let (mut options, mut levels) = project.render_settings(None);
         let edge = EDGE.min((self.span.end - self.span.start) / 4);
         options.portion = Some(self.span.start + edge..self.span.end - edge);
@@ -227,8 +228,7 @@ impl Clip {
                 pointer.look.click = false;
             }
         }
-        let timeline = project.timeline()?;
-        media::preview_bytes(source, &timeline, &levels, 0, &options, HEAVIEST, stale)
+        (options, levels)
     }
 }
 
@@ -254,10 +254,11 @@ pub(super) fn hand(
 ) -> Result<(), String> {
     let session = &film.session;
     let note = session.note.as_ref().filter(|note| note.token == token);
-    let papers = &note.ok_or("guide changed")?.papers;
+    let papers = &note.ok_or("note changed")?.papers;
     let made = storage.export(
         parent,
-        &format!("{} - note", stem(&session.view.name)),
+        // The name of the project would leave with the folder.
+        "note",
         "",
         papers.iter().map(|paper| paper.bytes.len() as u64).sum(),
         |path| {
@@ -371,8 +372,21 @@ mod tests {
             (levels, media::project_streams(&clip).unwrap().len())
         };
 
+        let part = |token: &str, range: &str| {
+            let address = format!("/project-{}/note/1/3/4/{token}", grant());
+            let request = tauri::http::Request::get(address).header("Range", range);
+            crate::library::project_preview(LABEL, &request.body(Vec::new()).unwrap())
+        };
+
         let first = pack(LABEL, "initial", &note(false), false).unwrap();
         let shown = bytes(&first.token);
+        let parts = ["bytes=8-19", "bytes=9999999-"].map(|range| part(&first.token, range));
+        let sized = Change::Movie(Movie {
+            size: Size::Lines(720),
+            rate: Rate::Quality(Quality::Low),
+            fps: None,
+        });
+        revise(LABEL, &store, &grant(), sized, || Ok(()), |_| Ok(())).unwrap();
         let older = paper(LABEL, "another", 1).is_err();
         let made = export(&first.token, &|| ());
         let heard = pack(LABEL, "initial", &note(true), false).unwrap();
@@ -418,16 +432,23 @@ mod tests {
         assert_eq!(made, Ok(false));
         assert_eq!(
             [replaced, outrun, after],
-            [const { Err::<bool, _>("guide changed") }; 3].map(|e| e.map_err(String::from))
+            [const { Err::<bool, _>("note changed") }; 3].map(|e| e.map_err(String::from))
+        );
+        // The page can move in the passage it shows.
+        assert_eq!(parts[0].status(), 206);
+        assert_eq!(parts[0].body()[..], shown[3][8..20]);
+        assert_eq!(
+            (parts[1].status().as_u16(), parts[1].body()),
+            (200, &shown[3])
         );
         // One folder, the very files that were shown, and nothing that names the project.
         let written = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path());
-        assert_eq!(written.collect::<Vec<_>>(), [folder.join("client - note")]);
+        assert_eq!(written.collect::<Vec<_>>(), [folder.join("note")]);
         let names = ["note.md", "1.jpg", "2.jpg", "clip.mp4"];
-        let read = |name: &str| fs::read(folder.join("client - note").join(name)).unwrap();
+        let read = |name: &str| fs::read(folder.join("note").join(name)).unwrap();
         assert!(names.map(read).to_vec() == shown);
         assert!(first.files.iter().map(|(name, _)| name).eq(names.iter()));
-        let files = fs::read_dir(folder.join("client - note")).unwrap();
+        let files = fs::read_dir(folder.join("note")).unwrap();
         assert_eq!(files.count(), names.len());
 
         assert!(picture(&hidden[1]).get_pixel(20, 90)[0] < 20);

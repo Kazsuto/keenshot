@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { call, type Note, type ProjectView, type Rect, type Span } from "../commands";
 import { weight } from "../files";
 import { t } from "../i18n";
-import { applyTyped, button } from "./ProjectFields";
-import { Text } from "./ProjectGuide";
+import { button } from "./ProjectFields";
 import { Poster } from "./ProjectPoster";
 import { lasts, second, stamp } from "./projectTime";
 
 type Edit = ProjectView["edit"];
-/** The files as they would leave, and the edit of the film they were made from. */
-export type Packed = NonNullable<ProjectView["packed"]> & { edit: Edit };
+/** The files as they would leave, and the film they were made from. */
+export type Packed = NonNullable<ProjectView["packed"]> & { preview: string };
 /** A note being made. `land` is the film its moments and its areas were chosen in. */
 type Noted = Note & { land?: string };
 
@@ -19,23 +18,27 @@ const LONGEST = 30 * second;
 
 export const blank: Noted = { words: "", pictures: [], clip: null };
 
-/** What tells which picture shows at a moment, and where: once it changes, what was chosen can show something else. */
-export const lands = ({ parts, film, kept, reframe, backdrop, zooms }: Edit) => JSON.stringify([parts, film, kept, reframe, backdrop, zooms]);
+/**
+ * What tells which picture shows at a moment, and where: once it changes, what was chosen can show something else. A zoom
+ * doesn't follow the pointer where a mask hides it.
+ */
+export const lands = ({ parts, film, kept, reframe, backdrop, zooms, masks }: Edit) =>
+  JSON.stringify([parts, film, kept, reframe, backdrop, zooms, zooms.some(([, zoom]) => zoom.follow) && masks]);
 
-export function NoteEntry({ onOpen }: { onOpen: () => void }) {
+export function NoteEntry({ disabled, onOpen }: { disabled: boolean; onOpen: () => void }) {
   return <div className="flex flex-col gap-1 border-t border-gc-line pt-2">
     <strong>{t("project.note")}</strong>
     <p className="text-gc-ink-2">{t("project.noteHint")}</p>
-    <button className={button + " self-start"} onClick={onOpen}>{t("project.noteOpen")}</button>
+    <button className={button + " self-start"} disabled={disabled} onClick={onOpen}>{t("project.noteOpen")}</button>
   </div>;
 }
 
 const primary = button + " bg-gc-primary text-white hover:bg-(--gc-primary-h)!";
 
 /** The words, the pictures and the passage of a note, then all that would leave, which the user sees before the export. */
-export function ProjectNote({ preview, edit, land, note, at, range, busy, exporting, packed, onNote, onPacked, onSee, onArea, onExport, onDone }: {
-  preview: string; edit: Edit; land: string; note: Noted; at: number; range: Span; busy: boolean; exporting: boolean;
-  /** Its files, once they are made and as long as nothing changed. */
+export function ProjectNote({ preview, land, note, at, range, busy, exporting, packed, onNote, onPacked, onSee, onArea, onExport, onDone }: {
+  preview: string; land: string; note: Noted; at: number; range: Span; busy: boolean; exporting: boolean;
+  /** Its files, once they are made and as long as the film is the same. */
   packed?: Packed;
   onNote: (note: Noted) => void; onPacked: (packed?: Packed) => void; onSee: (time: number) => void;
   /** Draws the part of a picture to keep. */
@@ -61,7 +64,7 @@ export function ProjectNote({ preview, edit, land, note, at, range, busy, export
     try {
       const next = await call("project_document", { action: { packNote: { preview, note: { words: note.words, pictures, clip } } } });
       if (!open.current) return;
-      if (next?.packed) onPacked({ ...next.packed, edit });
+      if (next?.packed) onPacked({ ...next.packed, preview });
       setState(undefined);
     } catch (error) {
       const ended = error === "cancelled" || error === "expired project";
@@ -98,7 +101,8 @@ export function ProjectNote({ preview, edit, land, note, at, range, busy, export
       <button className={button} onClick={onDone}>{t("editor.done")}</button>
     </div>
     <fieldset disabled={state === "running"} className="flex shrink-0 grow flex-col gap-2">
-      <Text label={t("project.noteWords")} value={note.words} most={WORDS} lines onChange={words => { setState(undefined); onNote({ ...note, words }); }} />
+      <textarea rows={3} aria-label={t("project.noteWords")} placeholder={t("project.noteWords")} maxLength={WORDS} value={note.words}
+        className="w-full resize-none rounded-md border border-gc-line bg-gc-bg px-2 py-1 select-text" onChange={e => { setState(undefined); onNote({ ...note, words: e.target.value }); }} />
       <div className="flex flex-wrap gap-1">
         <button className={button} disabled={pictures.length >= MOST || pictures.some(one => one.at === at && !one.area)}
           onClick={() => { onSee(at); change({ pictures: [...pictures, { at, area: null }] }); }}>{t("project.noteAdd")}</button>
@@ -132,7 +136,7 @@ export function ProjectNote({ preview, edit, land, note, at, range, busy, export
     {moved && <p role="status">{t("project.noteMoved")}</p>}
     <p role="status" className={state === "failed" ? "text-gc-record" : "text-gc-ink-2"}>{t(state === "running" ? "project.notePacking" : state === "failed" ? "project.noteFailed" : "project.noteKept")}</p>
     <div className="flex flex-wrap gap-2">
-      <button className={primary} disabled={busy || state === "running" || !pictures.length && !clip} onClick={() => { applyTyped(); void check(); }}>{t("project.noteCheck")}</button>
+      <button className={primary} disabled={busy || state === "running" || !pictures.length && !clip} onClick={() => void check()}>{t("project.noteCheck")}</button>
       {state === "running" && <button className={button} onClick={stop}>{t("project.cancel")}</button>}
     </div>
   </section>;
