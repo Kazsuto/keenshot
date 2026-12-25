@@ -337,11 +337,12 @@ impl Writer {
             let attributes = attributes.ok_or("no attributes")?;
             // On our two-track clips the Windows reader advances video by
             // one track tick across MP4 fragments, losing the join frame.
-            // Finalize project audio exports with a single sample table.
+            // Finalize project films with a single sample table: a player also
+            // knows from the start how long one lasts, with a sound or not.
             attributes
                 .SetGUID(
                     &MF_TRANSCODE_CONTAINERTYPE,
-                    if preserve_timing && !tracks.is_empty() {
+                    if preserve_timing {
                         &MFTranscodeContainerType_MPEG4
                     } else {
                         &MFTranscodeContainerType_FMPEG4
