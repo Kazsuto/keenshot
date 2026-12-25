@@ -4,7 +4,7 @@ use super::*;
 
 /// The smallest side of a crop, unless the picture itself is smaller: Windows encodes nothing much under 48 pixels,
 /// and the preview halves the film.
-const LEAST: u32 = 96;
+pub(super) const LEAST: u32 = 96;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

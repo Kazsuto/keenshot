@@ -148,6 +148,7 @@ impl Storage<'_> {
                     project.settled.clear();
                     project.waits.clear();
                     project.pauses.clear();
+                    project.guide = None;
                     // Each one stays where it started.
                     project.zooms.iter_mut().for_each(|zoom| zoom.follow = None);
                     project.revision =
@@ -251,6 +252,10 @@ mod tests {
         fs::write(folder.join(NAME), row).unwrap();
         project.gestures = Some(Sha256::digest(row).into());
         project.settled = vec![0];
+        project.guide = Some(guide::Guide {
+            title: "Clicks".into(),
+            steps: vec![],
+        });
         project.waits = std::iter::once(0..1).collect();
         project.zooms.push(Zoom {
             span: 0..media::SECOND,
@@ -282,7 +287,8 @@ mod tests {
         assert!(store.recover(id).is_err());
         drop(track);
         for slot in [Slot::Saved, Slot::Recovery] {
-            assert!(slot.open(&folder).unwrap().gestures.is_none());
+            let erased = slot.open(&folder).unwrap();
+            assert!(erased.gestures.is_none() && erased.guide.is_none());
         }
         assert!(store.save_as(id, &root, "blocked", |_| {}).is_err());
         assert!(!root.join("blocked").exists());

@@ -305,6 +305,29 @@ pub fn surface<'a>(
         })
 }
 
+/// The window of a page made to be printed, never shown: `label` is the only folder it reads, and it stays there.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub fn unseen<'a>(
+    app: &'a AppHandle,
+    label: &str,
+) -> Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, String> {
+    let url = format!("asset://localhost/{label}/");
+    let url = WebviewUrl::CustomProtocol(url.parse().map_err(|_| "invalid page")?);
+    let home = format!("/{label}/");
+    let window = WebviewWindowBuilder::new(app, label, url)
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .skip_taskbar(true)
+        .on_navigation(move |url| url.host_str() == Some("asset.localhost") && url.path() == home);
+    // Windows refuses two sets of switches for one profile: the same as the other windows.
+    #[cfg(not(test))]
+    let window = window.additional_browser_args(BROWSER_ARGS);
+    #[cfg(test)]
+    let window = window.data_directory(app.state::<std::path::PathBuf>().join("profile"));
+    Ok(window)
+}
+
 /// Whether a surface may go to `url`: the app's own pages only, and the dev server in a debug build. A link
 /// dropped on a page before its own drop guard is ready would otherwise replace the page.
 fn own_page(url: &tauri::Url) -> bool {

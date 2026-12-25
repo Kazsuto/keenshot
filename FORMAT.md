@@ -286,6 +286,23 @@ A project whose background is missing or damaged opens with the film blurred in 
 
 `profile`, beside `backdrop`, is the id of the video profile the look came from: 1 to 64 ASCII letters, digits or dashes. Left out when the film has none. KeenShot only uses it to say that the film has changed since. The project never holds the name or the settings of the profile, and the film never depends on it: a profile that is gone, or an id from another PC, changes nothing. A build older than this field refuses a project that has it.
 
+## Video project guide (Studio development builds only)
+
+The `project.json` of a video project can hold a step by step guide made from the clicks of the recording. The film never depends on it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `guide` | object | Left out until the user makes one. It goes when `gestures` are erased. |
+| `guide.title` | string | Up to 200 characters. Can be empty. |
+| `guide.steps` | array | Up to 200 objects, in the order of `at`. |
+| `guide.steps[].at` | number | The moment of `source.mp4` it shows, in units of 100 ns, from `0` to less than `duration`, each one later than the one before. |
+| `guide.steps[].text` | string | Up to 1,000 characters. Can be empty. |
+| `guide.steps[].frame` | array | Left, top, right and bottom of its picture, in whole pixels of `source.mp4`, under the same limits as `reframe.crop`. Left out, the picture is around the click. |
+
+KeenShot keeps no picture: it makes each one from the film when it shows or exports the guide, with its masks, its pointer, its drawings and its `reframe`, without its zooms and its background. A picture never goes past the part the film keeps. It shows the whole of that part when a mask hides the click or the film leaves it out: nothing then tells where the click was. A step whose moment is cut stays in the project, and the guide goes without it.
+
+A project without `guide` opens with none. A build older than this field refuses a project that has it.
+
 ## Video project exports (Studio development builds only)
 
 The `project.json` of a video project can keep how its exports are made. The film, its preview and its source never depend on it. Every field of `movie` and `gif` is required.

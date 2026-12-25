@@ -661,7 +661,7 @@ impl<'a> Shown<'a> {
 }
 
 /// Lays a colour over a picture, as much as `cover` says at each distance from `center`.
-fn tint(
+pub(super) fn tint(
     picture: &mut [u8],
     (width, height): (u32, u32),
     center: [f64; 2],

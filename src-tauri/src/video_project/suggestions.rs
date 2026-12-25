@@ -4,7 +4,7 @@ use super::gestures::{Button, Motion};
 use super::*;
 use crate::media::SECOND;
 
-/// The most double clicks looked at: a received journal can hold anything.
+/// The most double clicks looked at, and as many single ones: a received journal can hold anything.
 const MAX_CLICKS: usize = 1000;
 pub(super) const MAX_SETTLED: usize = MAX_MARKS + MAX_CLICKS;
 /// Between the two presses of a double click, and how far apart they can be, in pixels of the film.
@@ -21,12 +21,29 @@ const JOIN: i64 = 4 * SECOND;
 /// The part of the enlarged picture they must fit in.
 const FRAME: f64 = 0.8;
 
-/// Something worth a zoom, on the clock of the source and in pixels of the film.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Kind {
+    Mark,
+    Left,
+    Double,
+    Right,
+    Middle,
+}
+
+/// Something the user did, on the clock of the source and in pixels of the film.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Moment {
-    at: i64,
-    place: [f64; 2],
-    mark: bool,
+    pub at: i64,
+    pub place: [f64; 2],
+    pub kind: Kind,
+}
+
+impl Moment {
+    /// Single clicks are too many to be worth one each.
+    fn zooms(&self) -> bool {
+        matches!(self.kind, Kind::Mark | Kind::Double)
+    }
 }
 
 /// Every one of a film, in order. None without its journal: a mark alone does not say where to look.
@@ -37,7 +54,8 @@ pub(crate) fn moments(folder: &Path, project: &Project) -> Result<Vec<Moment>, S
     }
     let mut rows = pointer::rows(folder)?;
     let mut marks = project.marks.iter().copied().peekable();
-    let (mut place, mut pressed, mut clicks) = (None, None::<(i64, [f64; 2])>, 0);
+    let (mut place, mut pressed) = (None, None::<(i64, [f64; 2])>);
+    let (mut clicks, mut doubles) = (0, 0);
     loop {
         let event = rows()?;
         // The pointer stayed where the last row left it.
@@ -45,7 +63,7 @@ pub(crate) fn moments(folder: &Path, project: &Project) -> Result<Vec<Moment>, S
             found.extend(place.map(|place| Moment {
                 at,
                 place,
-                mark: true,
+                kind: Kind::Mark,
             }));
         }
         let Some(event) = event else { break };
@@ -54,23 +72,47 @@ pub(crate) fn moments(folder: &Path, project: &Project) -> Result<Vec<Moment>, S
             pressed = None;
             continue;
         };
-        if !matches!(event.1, Some((.., Motion::Down(_)))) {
+        let Some((.., Motion::Down(button))) = event.1 else {
             continue;
-        }
-        let left = matches!(event.1, Some((.., Motion::Down(Button::Left))));
+        };
+        let left = button == Button::Left;
         let twice = pressed.take().filter(|(at, [x, y])| {
             left && event.0 - at <= DOUBLE && (now[0] - x).hypot(now[1] - y) <= NEAR
         });
         match twice {
-            Some((at, place)) if clicks < MAX_CLICKS => {
-                clicks += 1;
-                found.push(Moment {
-                    at,
-                    place,
-                    mark: false,
-                });
+            Some((at, place)) if doubles < MAX_CLICKS => {
+                doubles += 1;
+                // Its first press is no click of its own.
+                let first = |m: &&mut Moment| m.at == at && m.kind == Kind::Left;
+                match found.iter_mut().rev().find(first) {
+                    Some(click) => {
+                        click.kind = Kind::Double;
+                        clicks -= 1;
+                    }
+                    None => found.push(Moment {
+                        at,
+                        place,
+                        kind: Kind::Double,
+                    }),
+                }
             }
-            None if left => pressed = Some((event.0, now)),
+            None => {
+                if left {
+                    pressed = Some((event.0, now));
+                }
+                if clicks < MAX_CLICKS {
+                    clicks += 1;
+                    found.push(Moment {
+                        at: event.0,
+                        place: now,
+                        kind: match button {
+                            Button::Left => Kind::Left,
+                            Button::Right => Kind::Right,
+                            Button::Middle => Kind::Middle,
+                        },
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -107,10 +149,10 @@ pub(super) fn propose(
     let size = [area[2], area[3]];
     let mut groups: Vec<Group> = Vec::new();
     let mut before = 0;
-    for moment in moments {
-        let Moment { at, place, mark } = *moment;
+    for moment in moments.iter().filter(|moment| moment.zooms()) {
+        let Moment { at, place, kind } = *moment;
         if settled.binary_search(&at).is_ok()
-            || mark && project.marks.binary_search(&at).is_err()
+            || kind == Kind::Mark && project.marks.binary_search(&at).is_err()
             || project.zooms.iter().any(|zoom| zoom.span.contains(&at))
             || !reframe::keeps(area, place)
             || pointer::covered(&project.masks, at, place)
@@ -203,6 +245,7 @@ pub(super) fn propose(
 pub(super) fn settle(moments: &[Moment], settled: &mut Vec<i64>, more: impl Fn(i64) -> bool) {
     let mut all: Vec<_> = moments
         .iter()
+        .filter(|moment| moment.zooms())
         .map(|moment| moment.at)
         .filter(|at| settled.binary_search(at).is_ok() || more(*at))
         .collect();
@@ -279,23 +322,39 @@ mod tests {
         ];
         let events: Vec<_> = events.into_iter().flat_map(|(a, b)| [a, b]).collect();
         let (mut project, found) = film("moments", &events);
-        let expected = |at, x, mark| Moment {
-            at,
+        let expected = |at: i64, x, kind| Moment {
+            at: at * SECOND / 10,
             place: [x, 20.5],
-            mark,
+            kind,
         };
+        let zooms: Vec<_> = found.iter().filter(|m| m.zooms()).copied().collect();
         assert_eq!(
-            found,
+            zooms,
             [
-                expected(10 * SECOND, 10.5, false),
-                expected(25 * SECOND, 12.5, true)
+                expected(100, 10.5, Kind::Double),
+                expected(250, 12.5, Kind::Mark)
             ]
         );
+        // Every press can be a step of a guide, and a double click only one.
+        let presses: Vec<_> = found.iter().map(|m| (m.at * 10 / SECOND, m.kind)).collect();
+        let left = [1, 7, 20, 21, 35, 40, 42, 104, 120].map(|at| (at, Kind::Left));
+        let right = [30, 31, 36].map(|at| (at, Kind::Right));
+        let mut all = [&left[..], &right].concat();
+        all.extend([(100, Kind::Double), (250, Kind::Mark)]);
+        all.sort_by_key(|(at, _)| *at);
+        assert_eq!(presses, all);
         // A forged journal gives no more than a project can settle.
         let many: Vec<_> = (0..MAX_CLICKS as i64 + 5)
             .flat_map(|n| twice(n * 10, 0, 0))
             .collect();
-        assert_eq!(film("many", &many).1.len(), MAX_SETTLED - MAX_MARKS + 2);
+        let (_, many) = film("many", &many);
+        let zooms = many.iter().filter(|m| m.zooms()).count();
+        assert_eq!(zooms, MAX_SETTLED - MAX_MARKS + 2);
+        let single = (0..MAX_CLICKS as i64 + 5).map(|n| (n * 10, Some((0, 0, Down(Left)))));
+        assert_eq!(
+            film("single", &single.collect::<Vec<_>>()).1.len(),
+            MAX_CLICKS + 2
+        );
         // Without the journal, nothing to read: not even a missing file.
         project.gestures = None;
         assert_eq!(moments(Path::new("missing"), &project).unwrap(), []);

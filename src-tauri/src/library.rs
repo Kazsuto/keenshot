@@ -177,6 +177,29 @@ fn open_media(path: &Path) -> Result<(fs::File, String), String> {
     Ok((file, mime))
 }
 
+/// A page made to be printed and its pictures, for its own window only. It loads nothing else and runs nothing.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+pub(crate) fn printed_page(label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let sheet = crate::retouch::studio::sheet(label, request.uri().path());
+    let (status, body, kind) = match sheet.filter(|_| request.method() == "GET") {
+        Some((body, kind)) => (200, body.to_vec(), kind),
+        None => (403, Vec::new(), "text/plain"),
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = tauri::http::StatusCode::from_u16(status).unwrap_or_default();
+    let policy = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
+    for (name, value) in [
+        ("Content-Type", kind),
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", policy),
+    ] {
+        let value = tauri::http::HeaderValue::from_static(value);
+        response.headers_mut().insert(name, value);
+    }
+    response
+}
+
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) fn project_preview(label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());

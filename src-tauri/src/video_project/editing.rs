@@ -128,6 +128,8 @@ pub enum Change {
     /// How the film is exported.
     Movie(delivery::Movie),
     Gif(delivery::Gif),
+    /// The whole of it, or none any more.
+    Guide(Option<guide::Guide>),
     Undo,
     Redo,
 }
@@ -170,6 +172,9 @@ pub struct EditView {
     film: (u32, u32),
     profile: Option<String>,
     pointer: Option<pointer::Look>,
+    /// What can be a step of the guide, in the order of the film.
+    clicks: Vec<guide::Click>,
+    guide: Option<guide::GuideView>,
     undo: bool,
     redo: bool,
 }
@@ -198,6 +203,7 @@ struct State {
     movie: Option<delivery::Movie>,
     gif: Option<delivery::Gif>,
     pointer: Option<pointer::Pointer>,
+    guide: Option<guide::Guide>,
 }
 
 /// The source span for a span on the edited clock. A side the user did not
@@ -267,6 +273,7 @@ impl Editor {
                 movie: project.movie,
                 gif: project.gif,
                 pointer: project.pointer.clone(),
+                guide: project.guide.clone(),
                 ..Default::default()
             }),
             undo: VecDeque::new(),
@@ -275,10 +282,14 @@ impl Editor {
         }
     }
 
-    /// Suggests zooms over these moments.
+    /// Suggests zooms and steps over these moments.
     pub fn over(mut self, moments: Vec<Moment>) -> Self {
         self.moments = moments.into();
         self
+    }
+
+    pub fn moments(&self) -> &[Moment] {
+        &self.moments
     }
 
     /// The records an undo or a redo can bring back, and those of now.
@@ -383,6 +394,8 @@ impl Editor {
             film: project.film(),
             profile: project.profile.clone(),
             pointer: project.pointer.as_ref().map(|pointer| pointer.look.clone()),
+            clicks: guide::clicks(project, &self.moments, &timeline),
+            guide: guide::view(project, &self.moments, &timeline),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
         })
@@ -674,6 +687,7 @@ impl Editor {
                         put(&mut next.dips, index, sounds::Dip { span, percent })?;
                     }
                     Change::RemoveDip(index) => take(&mut next.dips, index)?,
+                    Change::Guide(guide) => next.guide = guide,
                     Change::Reframe(reframe) => next.reframe = reframe,
                     Change::Backdrop(backdrop) => next.backdrop = backdrop,
                     Change::Pointer(look) => {
@@ -726,6 +740,7 @@ impl Editor {
         p.profile.clone_from(&self.state.profile);
         (p.movie, p.gif) = (self.state.movie, self.state.gif);
         p.pointer.clone_from(&self.state.pointer);
+        p.guide.clone_from(&self.state.guide);
         p.revision = current
             .revision
             .checked_add(1)
