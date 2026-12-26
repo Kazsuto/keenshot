@@ -12,9 +12,6 @@ const LONGEST: i64 = 30 * SECOND;
 /// The longest side of a picture.
 const SIDE: f64 = 1920.;
 const QUALITY: u8 = 90;
-/// Left out at both ends of a passage. A file can date its pictures a little early: the one that follows would show for an
-/// instant, and stay on the screen of a player at the end.
-const EDGE: i64 = SECOND / 500;
 /// Of the passage, in bytes. It never takes a quarter of that at the size and the rate it has.
 const HEAVIEST: usize = 64 << 20;
 
@@ -214,8 +211,7 @@ impl Clip {
     /// Only its passage, at a size and a rate made to be attached. Without the sound, it has no track for it.
     fn settings(&self, project: &Project) -> (media::ProjectTrial, Vec<media::TrackLevel>) {
         let (mut options, mut levels) = project.render_settings(None);
-        let edge = EDGE.min((self.span.end - self.span.start) / 4);
-        options.portion = Some(self.span.start + edge..self.span.end - edge);
+        options.portion = Some(self.span.clone());
         options.movie = Movie {
             size: Size::Lines(1080),
             rate: Rate::Quality(Quality::Medium),
