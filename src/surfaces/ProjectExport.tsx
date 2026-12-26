@@ -69,7 +69,7 @@ function Settings({ view, known, gif, movie, animation, onMovie, onGif }: {
 export type Wanted = { gif: boolean; close: boolean | null };
 
 /** How the last export of a window goes. `outdated`: the project changed while it ran. `leave`: the window can close. */
-export type Exported = { state: "running" | "cancelled" | "protected" | "changed" | "refused" | "failed" } | { state: "done"; path: string; outdated: boolean; leave: boolean };
+export type Exported = { state: "running" | "cancelled" | "protected" | "changed" | "noted" | "refused" | "failed" } | { state: "done"; path: string; outdated: boolean; leave: boolean };
 
 function Progress() {
   const [[percent, again], setDone] = useState<[number?, boolean?]>([]);
@@ -81,7 +81,7 @@ function Progress() {
   </>;
 }
 
-const ENDED = { cancelled: "project.exportCancelled", protected: "project.exportProtected", changed: "project.guideChanged", refused: "project.exportUnwritten", failed: "project.exportFailed" } as const;
+const ENDED = { cancelled: "project.exportCancelled", protected: "project.exportProtected", changed: "project.guideChanged", noted: "project.noteChanged", refused: "project.exportUnwritten", failed: "project.exportFailed" } as const;
 
 /** Follows an export beside the film, which can change meanwhile. */
 export function ExportStatus({ ref, export: { state, ...made }, onChoose, onDismiss }: {

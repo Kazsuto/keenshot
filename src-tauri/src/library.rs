@@ -228,7 +228,27 @@ pub(crate) fn project_preview(label: &str, request: &Request<Vec<u8>>) -> Respon
         if let Err(error) = &portion {
             eprintln!("preview portion failed: {error}");
         }
-        if let Ok((bytes, mime)) = portion {
+        if let Ok((mut bytes, mime)) = portion {
+            // A video element asks for a part of its file to move in it.
+            let len = bytes.len() as u64;
+            let asked = request.headers().get("Range").and_then(|range| {
+                match http_range::HttpRange::parse_bytes(range.as_bytes(), len).ok()?[..] {
+                    [one] => Some(one),
+                    _ => None,
+                }
+            });
+            if let Some(http_range::HttpRange { start, length }) = asked {
+                let span = format!("bytes {start}-{}/{len}", start + length - 1);
+                if let Ok(span) = span.parse() {
+                    bytes = bytes[start as usize..(start + length) as usize].to_vec();
+                    *response.status_mut() = tauri::http::StatusCode::PARTIAL_CONTENT;
+                    response.headers_mut().insert("Content-Range", span);
+                }
+            }
+            response.headers_mut().insert(
+                "Accept-Ranges",
+                tauri::http::HeaderValue::from_static("bytes"),
+            );
             response
                 .headers_mut()
                 .insert("Content-Type", tauri::http::HeaderValue::from_static(mime));

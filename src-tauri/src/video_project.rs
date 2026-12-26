@@ -350,6 +350,8 @@ impl Project {
             waits: Vec::new(),
             pauses: Vec::new(),
             guide: None,
+            movie: None,
+            gif: None,
             ..film.clone()
         });
         ours == theirs

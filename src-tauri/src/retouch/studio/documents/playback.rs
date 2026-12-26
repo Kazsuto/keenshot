@@ -128,6 +128,10 @@ pub fn portion(label: &str, address: &str) -> Result<(Vec<u8>, &'static str), St
             session(label, Some(grant), id.parse().map_err(text)?)?;
             return drawing(label, track).map(|bytes| (bytes, "application/octet-stream"));
         }
+        "note" => {
+            session(label, Some(grant), id.parse().map_err(text)?)?;
+            return note::paper(label, track, start.parse().map_err(text)?);
+        }
         "number" => {
             session(label, Some(grant), id.parse().map_err(text)?)?;
             return highest(label).map(|bytes| (bytes, "text/plain"));

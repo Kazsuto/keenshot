@@ -436,6 +436,11 @@ export type Dip = { span: Span; percent: number };
  */
 export type Guide = { title: string; steps: GuideStep[] };
 export type GuideStep = { at: number; text: string; frame?: Rect | null };
+/**
+ * What the user gives by hand: up to 2,000 characters, 6 pictures and a passage of 30 s, on the clock of the film. `area` is
+ * the only part of a picture that leaves, in the pixels of the film.
+ */
+export type Note = { words: string; pictures: { at: number; area: Rect | null }[]; clip: { span: Span; sound: boolean } | null };
 /** Left, top, right, bottom in source pixels. */
 export type Rect = [number, number, number, number];
 /** What an export would give, and the settings it follows. */
@@ -505,6 +510,8 @@ export type ProjectView = {
   measured: Clean | null;
   /** The record of a sound that has just come in, and how long it is, for a "sound" edit. */
   added: [string, number] | null;
+  /** What `packNote` made: its words, then each file with its weight in bytes. The page reads one by its place, from 0. */
+  packed: { token: string; words: string; files: [string, number][] } | null;
 };
 export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "reconnect" | "cancelExport" | "cancelSearch" | "reveal"
   // Asks for a file of sound and answers with `added`, or without when the user cancels.
@@ -527,7 +534,10 @@ export type ProjectAction = "info" | "save" | "saveAs" | "keep" | "discard" | "r
   | { export: { gif: boolean; close: boolean | null } }
   // The guide, as one PDF or as a folder with its words in Markdown and its pictures. It ends like "export", and fails
   // with "guide changed" at any edit of the film or of the guide.
-  | { exportGuide: { preview: string; pdf: boolean } } | { edit: { preview: string; change: ProjectChange } };
+  | { exportGuide: { preview: string; pdf: boolean } }
+  // Makes the files of a note and answers with `packed`, without writing anything. "cancelSearch" or an edit ends it, and
+  // an edit made later drops them. Then writes these very files in a new folder: it ends like "exportGuide".
+  | { packNote: { preview: string; note: Note } } | { exportNote: { token: string } } | { edit: { preview: string; change: ProjectChange } };
 /** What is heard for a while, one track alone or the voices as recorded: the film stays the same. */
 export type Listen = { solo?: number; raw: boolean };
 export type PlayerOrder = "clock" | "stop" | { start: number }
