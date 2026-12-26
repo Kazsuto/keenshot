@@ -639,6 +639,12 @@ impl Frames {
             let (path, width, preserve_timing) = &self.source;
             *self = Self::decode(path, *width, *preserve_timing)?;
         }
+        // The first picture after a move can come with a date well before its own: never land on one due after `time`.
+        let time = if self.source.2 {
+            (time - EARLY).max(0)
+        } else {
+            time
+        };
         // SAFETY: Media Foundation was started on the thread that opened this reader; GUID_NULL with a VT_I8
         // position is the format every source takes.
         unsafe {
@@ -692,6 +698,8 @@ impl Frames {
                         return Err("the video changes size midway".into());
                     }
                 }
+                #[cfg(any(test, all(debug_assertions, feature = "studio")))]
+                let time = if self.source.2 { on_slot(time) } else { time };
                 if let Some(read) = read.filter(|_| time >= from) {
                     return Ok(Some((time, read)));
                 }
@@ -1379,6 +1387,22 @@ pub fn cut(from: &Path, to: &Path, cut: &Cut) -> Result<(), String> {
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
 pub(crate) fn boundary(index: i64, rate: u32) -> i64 {
     (i128::from(index) * i128::from(SECOND) / i128::from(rate)) as i64
+}
+
+/// How much earlier than written, at most, Windows reads the pictures of a take once its sound splits it in fragments: one
+/// unit of the track, 1/30000 s rounded up.
+const EARLY: i64 = SECOND / 30_000 + 1;
+
+/// The date a picture was written at: a take starts each one on a multiple of 1/60 s. Read early, a cut or a mask would
+/// take the wrong one at its edges.
+#[cfg(any(test, all(debug_assertions, feature = "studio")))]
+fn on_slot(time: i64) -> i64 {
+    let slot = boundary(time.saturating_mul(60).div_euclid(SECOND) + 1, 60);
+    if slot - time <= EARLY {
+        slot
+    } else {
+        time
+    }
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "studio")))]
@@ -3697,14 +3721,18 @@ pub(crate) mod tests {
         for n in 0..30 * fps {
             let private = matches!(n / fps, 5..7 | 16..19);
             let code = n | (i64::from(private) << 11);
-            for (i, stripe) in bgra.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-                stripe.fill(if code & (1 << (i % 12)) == 0 { 16 } else { 240 });
-            }
+            write_number(&mut bgra, code);
             writer
                 .video_for(&bgra, stamp(n), stamp(n + 1) - stamp(n))
                 .unwrap();
         }
         writer.finish().unwrap();
+    }
+
+    fn write_number(bgra: &mut [u8], code: i64) {
+        for (i, stripe) in bgra.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            stripe.fill(if code & (1 << (i % 12)) == 0 { 16 } else { 240 });
+        }
     }
 
     fn number(pixels: &[u8]) -> i64 {
@@ -4342,6 +4370,79 @@ pub(crate) mod tests {
                 for n in 120..150 {
                     let (_, pixels) = masked.next_bgra(0).unwrap().unwrap();
                     assert_eq!(number(&pixels), if n == 149 { 0 } else { n });
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The file a recording leaves, in fragments and with a sound: Windows reads its pictures a little early, and the first
+    /// one after a seek with the date of another.
+    #[test]
+    #[ignore = "run with pnpm check:media"]
+    fn media_e2e_a_take_with_sound_shows_the_right_pictures_at_every_edge() {
+        let dir = crate::video_project::tests::scratch("take-edges");
+        for fps in [30, 60] {
+            let slot = |n| boundary(n, fps);
+            let (take, out) = (
+                dir.join(format!("{fps}.mp4")),
+                dir.join(format!("{fps}-out.mp4")),
+            );
+            let size = (192, 96);
+            let mut writer = Writer::recording(&take, size, size, fps, &[1]).unwrap();
+            let mut bgra = vec![0; 192 * 96 * 4];
+            let total = 8 * i64::from(fps);
+            for n in 0..total {
+                write_number(&mut bgra, n);
+                writer
+                    .video_for(&bgra, slot(n), slot(n + 1) - slot(n))
+                    .unwrap();
+                writer
+                    .audio(0, &vec![0; (RATE / fps) as usize], slot(n))
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            let levels = crate::retouch::project_levels(&take).unwrap();
+
+            // One ends on the whole picture of the third second, one between two of them, and one with the film.
+            let half = SECOND / 2;
+            let cuts = [3 * half..6 * half, 8 * half..9 * half, 15 * half..16 * half];
+            let edit = Timeline::from_cuts(8 * SECOND, &cuts).unwrap();
+            let mask = 11 * half..12 * half;
+            let film = |portion| ProjectTrial {
+                masks: vec![(mask.clone(), [0., 0., 192., 96.])],
+                portion,
+                ..Default::default()
+            };
+            let kept: Vec<_> = (0..total)
+                .filter(|n| !cuts.iter().any(|cut| cut.contains(&slot(*n))))
+                .collect();
+            let seen = |n: i64| if mask.contains(&slot(n)) { 0 } else { n };
+            let whole: Vec<_> = kept.iter().map(|n| seen(*n)).collect();
+            let shown = |portion| {
+                let _ = std::fs::remove_file(&out);
+                render_trial(&take, &out, &edit, &levels, 0, &film(portion)).unwrap();
+                let mut frames = Frames::decode(&out, None, true).unwrap();
+                let mut shown = Vec::new();
+                while let Some((_, pixels)) = frames.next_bgra(i64::MIN).unwrap() {
+                    shown.push(number(&pixels));
+                }
+                shown
+            };
+            assert_eq!(shown(None), whole, "{fps}");
+            // A passage alone, as a note takes it, on each side of the first join.
+            let step = fps as usize / 2;
+            for part in [1..3, 3..4] {
+                let film = part.start * half..part.end * half;
+                let due = &whole[part.start as usize * step..part.end as usize * step];
+                assert_eq!(shown(Some(film)), due, "{fps}");
+            }
+            // A picture copied just before a join, then on it: like a preview, it looks a little before its instant.
+            for join in [3 * half, 5 * half] {
+                let next = kept.partition_point(|n| edit.output_at(slot(*n)).unwrap() < join);
+                for (at, due) in [(join - 1, kept[next - 1]), (join, kept[next])] {
+                    let still = project_still(&take, &edit, film(None), at, || false);
+                    assert_eq!(number(still.unwrap().0.as_raw()), due, "{fps} {at}");
                 }
             }
         }
